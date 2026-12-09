@@ -1,107 +1,107 @@
-# 脚本与口播
+# Script and voice-over
 
-S1 非叙事类内容的方法：宣传片、广告、知识解说、纪实与活动、包装类片子的脚本怎么写。它们没有"人物被逼着做选择"的主线，靠的是**一句主张 + 一条看得见的证据链**。
+The method for S1 non-narrative content: how to write scripts for promotional films, commercials, knowledge explainers, documentaries and events, and packaging films. They do not have a mainline where "a character is forced to make a choice"; they rely on **one claim + one visible chain of evidence**.
 
-本文管所有非叙事类共用的写法；有剧情冲突的段落（品牌微短剧、情景广告）另按剧作方法写，各片型的段落结构与时长占比也不在本文。
+This document covers the writing shared by all non-narrative types; paragraphs with dramatic conflict (brand micro-dramas, scenario ads) are written according to the drama method instead, and the paragraph structure and duration proportions of each film type are not in this document either.
 
-## 一、先写一句话
+## 1. Write one sentence first
 
-动笔前写出这一句，写不出不进脚本：
+Write this sentence before starting; if you cannot write it, do not start the script:
 
-| 片型 | 这一句是什么 | 判据 |
+| Film type | What this sentence is | Criterion |
 |---|---|---|
-| 宣传 | 我们干成过哪件事 / 你为什么该来 | 看完能说出"这家（这座城、这个岗位）干成过什么" |
-| 广告 | 你为什么现在就该买 / 点 | 看完能说出一个具体的买点，而不是"挺好的" |
-| 知识 | 一条可转述的因果 / 一个能照做的步骤 | 看完能用自己的话讲给第三个人 |
-| 纪实 | 这件事真实发生过，它意味着什么 | 看完记得住一个人、一个瞬间 |
-| 包装 | 让人记住的一个画面或一个节奏 | 关掉之后脑子里还剩一个画面 |
+| Promotional | Which thing we have accomplished / why you should come | After watching, one can say "what this company (this city, this position) has accomplished" |
+| Commercial | Why you should buy / click now | After watching, one can state a concrete buying point, not "it's quite good" |
+| Knowledge | One retellable cause-and-effect / one step that can be followed | After watching, one can explain it to a third person in their own words |
+| Documentary | This really happened; what it means | After watching, one remembers a person or a moment |
+| Packaging | One image or one rhythm to remember | After turning it off, one image remains in the head |
 
-**只准一件。** 用户想说三件，先让他挑一件当主张，其余降成证据或切片。一条片说三件事，观众一件都记不住。
+**Only one.** When the user wants to say three things, first make them pick one as the claim and downgrade the rest to evidence or slices. If one film says three things, the audience remembers none.
 
-## 二、证据链：每个说法配一个可拍载体
+## 2. Evidence chain: every statement gets a filmable carrier
 
-- **形容词测试**：每个形容词后面必须跟一个能拍到的东西。说"研发强"，拍实验室和工程师的手；说"好吸收"，拍溶解的过程。配不上载体的形容词删掉，删完画面仍成立才算过。
-- **证据优先于美感**：先保证"这个能力被看见"，再谈光比与运镜。一个真实的交付现场，胜过十秒航拍大楼。
-- **数字带出处和年份**，全片口径一致；拿不到出处的数字不写。"研究表明"不带来源，就是空引。
-- **相关不写成因果**："喝了以后好了"不等于"喝了所以好了"。
+- **Adjective test**: every adjective must be followed by something that can be filmed. To say "strong R&D", film the lab and the engineers' hands; to say "easy to absorb", film the dissolving process. Delete adjectives that cannot be matched with a carrier; it only passes if the picture still holds after deletion.
+- **Evidence before aesthetics**: first ensure "this capability is seen", then talk about light ratio and camera movement. A real delivery site is worth more than ten seconds of aerial shots of the building.
+- **Numbers carry source and year**, and the notation is consistent throughout the film; do not write a number without a source. "Research shows" without a source is an empty citation.
+- **Do not write correlation as causation**: "felt better after drinking it" does not equal "felt better because of drinking it".
 
-把证据列成表再写稿，表填不满说明还没想清楚：
+List the evidence in a table before writing the script; an unfilled table means you have not thought it through:
 
-| 说法 | 载体（拍什么） | 来源 / 真实素材 | 放在第几秒 |
+| Statement | Carrier (what to film) | Source / real material | At which second |
 |---|---|---|---|
 
-## 三、开头与结尾
+## 3. Opening and ending
 
-**开头三秒给结果、问题或反常**，不铺垫：
+**Give the result, question or anomaly in the first three seconds**; no setup:
 
-- 不用 logo 开场、大楼航拍、城市空镜、"大家好今天聊聊"。
-- 给一个具体结果（一条下线产品、一个交付现场），或一个真实问题（"你家的汤其实没多少钙"），或一个反常画面。
-- 背景信息压到后面一句带过；只有自己关心的信息（成立年份、荣誉墙）不进前二十秒。
+- Do not open with a logo, aerial shots of the building, empty city shots, or "hello everyone, today let's talk about".
+- Give a concrete result (a product off the line, a delivery site), or a real question ("the soup at your home actually has very little calcium"), or an anomalous picture.
+- Push background information to a later sentence and mention it in passing; information only you care about (founding year, honors wall) does not enter the first twenty seconds.
 
-**结尾只做一件事**：给一个具体行动（联系、到店、下单、报名、关注），或一句能被转述的结论。不加"谢谢观看"，不把全片再念一遍。
+**The ending does only one thing**: give a concrete action (contact, visit the store, place an order, sign up, follow), or a conclusion that can be retold. Do not add "thanks for watching", and do not read the whole film again.
 
-## 四、写给耳朵的稿
+## 4. A script written for the ear
 
-口播和旁白是听的，不是读的：
+Voice-over and narration are for listening, not reading:
 
-- 一句一个意思，短句；能念出口，不写书面长句。
-- 中文语速按每秒 4–5 字估，留出换气；一句超过 25 字先试读。
-- 术语第一次出现，紧跟一句白话。
-- **旁白说为什么，画面说是什么**，两边不重复。旁白说"我们的工艺更稳"，画面给三次同样的焊点；不要旁白和画面同时念"工艺"。
-- 真人出镜口播：一句台词一条，方便改口型、换句。
-- **采访不写稿**：给受访者三个问题，让他用自己的话说，剪辑时留口音和停顿。背出来的稿子一听就是演的。
+- One meaning per sentence, short sentences; can be spoken aloud, do not write long written sentences.
+- Estimate Chinese speech rate at 4–5 characters per second, leaving room for breathing; test-read any sentence over 25 characters.
+- When a term appears for the first time, follow it immediately with a plain-language sentence.
+- **Narration says why, the picture says what**; the two sides do not repeat. Narration says "our process is more stable", the picture shows three identical weld points; do not have the narration and the picture both say "process" at the same time.
+- On-camera voice-over by a real person: one line per sentence, making it easy to fix lip sync and swap sentences.
+- **Do not write a script for interviews**: give the interviewee three questions, let them speak in their own words, and keep the accent and pauses when editing. A memorized script sounds acted the moment you hear it.
 
-## 五、画面分工：真实的拍，生成的补
+## 5. Division of the picture: film what is real, generated material fills gaps
 
-非叙事片的可信度来自真实。先分清每个镜头的来源：
+The credibility of non-narrative films comes from reality. First distinguish the source of each shot:
 
-| 来源 | 用在 | 不用在 |
+| Source | Use for | Do not use for |
 |---|---|---|
-| 实拍 / 用户提供的真实素材 | 真实的人、场所、产品、事件、数据现场 | — |
-| 生成 | 空镜、氛围、示意、原理动画、转场、包装 | 冒充真实存在的员工、客户、当事人、现场 |
-| 图形 | 数据图表、字幕卡、流程图、标识 | 代替本该被拍到的证据 |
+| Live action / real material provided by the user | Real people, places, products, events, data sites | — |
+| Generated | Empty shots, atmosphere, schematics, principle animations, transitions, packaging | Impersonating real employees, customers, parties involved or sites that exist |
+| Graphics | Data charts, caption cards, flowcharts, logos | Replacing evidence that should have been filmed |
 
-**红线**：不用生成的人脸冒充真实的人；真实素材不够时列补拍清单，交给用户去拍，不虚构场景。
+**Red line**: do not use generated faces to impersonate real people; when real material is insufficient, list a pickup shooting list and let the user film it; do not fabricate scenes.
 
-节奏：一镜一信息；画面每 7–10 秒至少换一次（换镜、换图表、换演示都算），连续同一画面不超过 10 秒。
+Rhythm: one piece of information per shot; change the picture at least once every 7–10 seconds (changing shot, chart or demonstration all count), and do not keep the same picture for more than 10 seconds in a row.
 
-## 六、字幕与静音可读
+## 6. Subtitles and silent readability
 
-- 默认全程字幕；多数人静音刷到，静音也要看得懂主张。
-- 展会循环、商场大屏这类无声场合，单出一版无解说版，信息全由字幕和画面承担。
-- 字幕避开画面底部与右侧边缘区域，不遮脸、不压产品。
-- 关键数字和结论单独一屏，停留不少于 2 秒。
+- By default, subtitles throughout; most people scroll with the sound off, and the claim must be understandable even when muted.
+- For silent occasions such as trade-show loops and shopping-mall screens, produce a separate no-narration version where all information is carried by subtitles and the picture.
+- Keep subtitles away from the bottom and right edge of the picture; do not cover faces or press on the product.
+- Key numbers and conclusions get their own screen and stay for at least 2 seconds.
 
-## 七、版本矩阵
+## 7. Version matrix
 
-一版通吃所有场合，必然每处都不合适。开工就定版本：
+One version that works for every occasion is necessarily unsuitable everywhere. Decide the versions at the start:
 
-| 版本 | 时长 | 讲什么 |
+| Version | Duration | What it says |
 |---|---|---|
-| 主片 | 按片型规格 | 完整主张 + 全部证据 |
-| 切片 | 30–90 秒 | 每条只讲一件事，一条证据 + 行动 |
-| 竖版 | 同切片 | 重新构图，不是把横版裁一刀 |
-| 无声版 | 同主片或切片 | 字幕承担全部信息 |
+| Main film | Per film-type spec | Complete claim + all evidence |
+| Slice | 30–90 seconds | Each slice says one thing only, one piece of evidence + action |
+| Vertical | Same as the slice | Re-composed, not the horizontal version cropped |
+| Silent version | Same as the main film or slice | Subtitles carry all information |
 
-投放素材要做 A/B 时，一组只换一个变量（开头、买点、行动语），换两个就说不清哪个起效。
+When making A/B test material, change only one variable per group (opening, buying point, call to action); changing two makes it impossible to tell which one worked.
 
-## 八、分寸与事实核对
+## 8. Restraint and fact-checking
 
-写稿时逐条核对表述，拿不准的说法改成可当场验证的事实陈述，或删掉：
+Check each statement while writing; change uncertain statements into facts that can be verified on the spot, or delete them:
 
-- 不堆空洞极限词（最、第一、唯一），功效、性能、优惠只写有实测或事实依据的。
-- 涉及专业门槛的内容（操作安全、健康、数据），附上生效条件或前提，不夸大承诺。
+- Do not pile up empty superlatives (most, first, only); write efficacy, performance and discounts only with measured or factual basis.
+- For content involving professional thresholds (operational safety, health, data), attach the effective conditions or premises; do not exaggerate promises.
 
-## 九、常见失败
+## 9. Common failures
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 看完说不出讲了啥 | 没有那一句话，或一次说了三件 | 回到一，只留一件当主张 |
-| 全是"专业、创新、领先" | 没有证据链 | 每个形容词配载体，配不上就删 |
-| 画面和旁白说同一件事 | 两边都怕漏信息 | 旁白说为什么，画面说是什么 |
-| 开头二十秒在铺垫 | 按"气势"套路写 | 把结果或问题提到第 0 秒 |
-| 像念说明书 / 念百科 | 名词解释代替过程 | 把定义换成看得见的过程或因果 |
-| 受访者像演员 | 给了稿子让他背 | 给三个问题，用自己的话说 |
-| 数据和实际对不上 | 沿用旧资料 | 每个数字回到最新来源核对 |
-| 一版用在所有地方 | 没做版本矩阵 | 主片、切片、竖版、无声版分开做 |
-| 生成画面被质疑造假 | 用生成冒充真实 | 真实的人和事用实拍；生成只做空镜与示意 |
+| Cannot say what it was about after watching | No one sentence, or three things said at once | Go back to section 1, keep one thing as the claim |
+| All "professional, innovative, leading" | No evidence chain | Match each adjective with a carrier; delete if it cannot be matched |
+| Picture and narration say the same thing | Both sides afraid of missing information | Narration says why, the picture says what |
+| The first twenty seconds are all setup | Written following the "momentum" formula | Move the result or question to second 0 |
+| Sounds like reading a manual / encyclopedia | Noun explanations instead of process | Replace definitions with a visible process or cause-and-effect |
+| The interviewee looks like an actor | Gave them a script to memorize | Give three questions, let them speak in their own words |
+| Data does not match reality | Reusing old material | Check every number against the latest source |
+| One version used everywhere | No version matrix | Make main film, slice, vertical and silent versions separately |
+| Generated picture accused of forgery | Using generation to impersonate reality | Film real people and events; generated material only for empty shots and schematics |

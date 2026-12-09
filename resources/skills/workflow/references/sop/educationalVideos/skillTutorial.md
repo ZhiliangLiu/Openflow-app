@@ -1,136 +1,136 @@
-# 技能教程
+# Skill tutorial
 
-交付的是**一个人照着做能复现**。判据：关掉解说只看画面，能不能跟上？跟不上，说明某一步没有可见结果。教程的敌人是跳步，所以每一步都写成三件套：**做什么（动作）→ 变成什么样（可见结果）→ 怎么知道对了（判断标准）**。
+What is delivered is **something one person can follow and reproduce**. Criterion: turn off the narration and look only at the picture — can you keep up? If not, some step has no visible result. The enemy of the tutorial is skipping steps, so write every step as a three-piece set: **what to do (action) → what it becomes (visible result) → how to know it is right (judgment criterion)**.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：软件操作、手工制作、维修、化妆、烹饪、器材使用、动作要领；有明确起点与终点、能验证"做成了没有"的内容。
-- 不适用：解释原理与机制 → `scienceExplainer.md`；有课时、章节、作业的系统课 → `courseVideo.md`；纯展示成品 → `ecommerceAds/productVideo.md`；只记录过程不教人复现 → `documentariesAndEvents/processDocumentary.md`；体育动作教学 → `sportsAndEvents/sportsTutorial.md`。
-- **前提：先定义成品**——做完了是什么样、拿什么判断做成了。这一步不清，后面所有步骤都没有验收标准。
+- Applicable: software operations, handcrafts, repair, makeup, cooking, equipment use, movement essentials; content with a clear start and end where "whether it was done" can be verified.
+- Not applicable: explaining principles and mechanisms → `scienceExplainer.md`; systematic courses with class hours, chapters and assignments → `courseVideo.md`; pure display of the finished product → `ecommerceAds/productVideo.md`; recording a process without teaching reproduction → `documentariesAndEvents/processDocumentary.md`; sports movement instruction → `sportsAndEvents/sportsTutorial.md`.
+- **Premise: define the finished product first** — what it looks like when done, and what to use to judge that it is done. If this is unclear, all the following steps have no acceptance criteria.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **学完能做出什么？** "自己换好一个水龙头，还是调出一杯稳定的手冲？"——成品定义决定步骤边界。
-2. **他手上有什么、缺什么？**——决定要不要加准备清单和替代方案。
-3. **最难的是哪一步？** "拧不动、对不齐，还是配比算不准？"——难点决定时间分配。
-4. **拍手部特写还是全身动作？** "俯拍看手，还是侧机位看全身？"——两种不能混着拍。
-5. **有没有安全或失败代价？** "会烫到、会短路、会毁材料吗？"——有就必须给前置警告与错误示范。
+1. **What can they make after learning it?** "Change a faucet yourself, or brew a stable cup of pour-over?" — The definition of the finished product determines the step boundaries.
+2. **What do they have on hand, and what are they missing?** — Determines whether to add a preparation list and alternatives.
+3. **Which step is the hardest?** "Cannot twist it loose, cannot line it up, or cannot calculate the ratio accurately?" — The difficulty determines the time allocation.
+4. **Shoot hand close-ups or full-body movements?** "Overhead shot of the hands, or a side camera on the full body?" — The two must not be mixed.
+5. **Are there safety or failure costs?** "Will it scald, short-circuit, or ruin the material?" — If so, you must give advance warnings and a wrong-way demonstration.
 
-"你看着办"就落：一个可验证成品、俯拍手部、5 步、给错误示范、90 秒，说明可推翻。
+If they say "you decide", settle: one verifiable finished product, overhead hand shot, 5 steps, give a wrong-way demonstration, 90 seconds, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 60–180 秒 | 步骤多就拆集，不靠加速压缩 |
-| 单步时长 | 9–18 秒 | 超过 18 秒拆两步；不足 9 秒并进相邻步 |
-| 步骤数 | 90 秒版 3–6 步 | 步骤段时长 ÷ 单步时长；超过 6 步拆集 |
-| 机位 | 固定为主，一步一机位 | 运镜只用于跟随动作 |
-| 字幕 | 每步一行动作指令 + 一行结果验收 | 静音可跟做 |
-| 变速 | 只对等待、重复段加速并标倍数 | 关键动作必须原速 |
-| 安全提示 | 危险操作（电、火、高处、化学品、刀具）给前置警告，不省略安全步骤 | |
+| Duration | 60–180 seconds | Split into episodes when there are many steps; do not compress by speeding up |
+| Single step duration | 9–18 seconds | Over 18 seconds, split into two steps; under 9 seconds, merge into the adjacent step |
+| Step count | 3–6 steps for a 90-second version | Step segment duration ÷ single step duration; over 6 steps, split into episodes |
+| Camera | Mostly fixed, one camera per step | Camera movement only to follow the action |
+| Subtitles | One line of action instruction + one line of result verification per step | Followable with the sound off |
+| Speed change | Accelerate only for waiting and repeated segments, and label the multiplier | Key actions must be at original speed |
+| Safety notice | Dangerous operations (electricity, fire, heights, chemicals, blades) get advance warnings; do not omit safety steps | |
 
-## 四、结构
+## 4. Structure
 
-90 秒基准；步骤段装 3–6 步：
+90-second baseline; the step segment holds 3–6 steps:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 成品先行 | 0–9 秒 | 0–10% | 先给做完的样子 + 一句"几步能做完" |
-| 准备清单 | 9–18 秒 | 10–20% | 工具、材料、替代方案一次铺开 |
-| 步骤 1–N | 18–72 秒 | 20–80% | 每步三件套；难点步给两个机位或慢放 |
-| 错误示范 | 72–81 秒 | 80–90% | 最常错的那一步错一次给人看，再说怎么救 |
-| 验收与延伸 | 81–90 秒 | 90–100% | 怎么判断做成了；"做到这一步可以停"或"下一步做什么" |
+| Finished product first | 0–9 seconds | 0–10% | Show the finished look first + one sentence "how many steps it takes" |
+| Preparation list | 9–18 seconds | 10–20% | Tools, materials and alternatives laid out at once |
+| Steps 1–N | 18–72 seconds | 20–80% | Three-piece set per step; difficult steps get two cameras or slow motion |
+| Wrong-way demonstration | 72–81 seconds | 80–90% | Show the most commonly made mistake once, then say how to recover |
+| Verification and extension | 81–90 seconds | 90–100% | How to judge it is done; "you can stop here" or "what to do next" |
 
-三件套例：「沿逆时针拧到底 → 阀体不再渗水 → 用纸巾擦一圈，纸上没有水痕」。
+Three-piece set example: "Turn counterclockwise all the way → the valve body no longer leaks → wipe around with a tissue; there is no water mark on the paper".
 
-三条硬约束：每一步都有可见结果和判断标准；最难那一步给特写或慢放；危险段落不加速。
+Three hard constraints: every step has a visible result and a judgment criterion; the hardest step gets a close-up or slow motion; dangerous segments are not accelerated.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed | Must make a sheet | Description |
 |---|---|---|---|
-| 手 / 操作者 | 必须 | 是（可只做手与前臂） | 同一双手、同一袖口，跨镜不许换 |
-| 工作台 / 操作面 | 必须 | 是（俯拍视角单独一版） | 台面材质、底色、边界固定 |
-| 工具 | 必须 | 关键工具做板 | 型号、颜色、磨损一致 |
-| 材料 | 必须 | 前、中、后三个状态各一版 | 教程的价值在"变化"，状态必须可辨 |
-| 成品 | 必须 | 是 | 开头与结尾用同一件 |
-| 错误示范 | 有错误段就要 | 变体板 | 与正确版同构图，方便对照 |
+| Hands / operator | Required | Yes (hands and forearms only is fine) | The same pair of hands, the same cuffs; no swapping across shots |
+| Workbench / work surface | Required | Yes (a separate version for the overhead viewpoint) | Table material, base color and boundary fixed |
+| Tools | Required | Make a sheet for key tools | Model, color and wear consistent |
+| Materials | Required | One version each for the before, during and after states | The value of a tutorial is in the "change"; the states must be discernible |
+| Finished product | Required | Yes | The same one used at the start and end |
+| Wrong-way demonstration | Needed when there is an error segment | Variant sheet | Same composition as the correct version, for easy comparison |
 
-软件教程以真实录屏为主线，不生成界面；实物教程有实拍就以实拍为主，生成补示意与难拍角度。
+Software tutorials use real screen recording as the mainline, and do not generate interfaces; physical tutorials use live action as the mainline when available, with generation filling in schematics and hard-to-film angles.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、四、五 | 产出步骤卡：每步一行动作 + 一行可见结果 + 一行判断标准；写不满三行的那步是还没想清 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、三（道具）、七（变体）；[光与色](../../methods/lightingAndColor.md) 三、六 | 材料按三态做变体；台面光均匀、无硬阴影遮挡操作区 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 四、八；[镜头设计](../../methods/shotDesign.md) 二、四、七；[表演与动作](../../methods/actingAndMovement.md) 五、十 | 一步一镜，镜内按"进入 → 操作 → 停在结果"三拍写；俯拍写死"手从画面哪一侧进入、初始在哪"；俯拍给高度（"距台面 40 厘米垂直向下"）；默认机位固定 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 先做最难那一步，能看清再补简单步 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 四、六 | 口播一步一句、每句 ≤ 20 字，句间留 0.3–0.5 秒；关键数字（温度、时长、比例）单独一屏 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 2, 4, 5 | Produce step cards: one line of action + one line of visible result + one line of judgment criterion per step; a step you cannot fill in three lines for is not yet thought through |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 3 (props), 7 (variants); [Light and color](../../methods/lightingAndColor.md) 3, 6 | Make variants for the three material states; even light on the work surface, no hard shadows blocking the operation area |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 4, 8; [Shot design](../../methods/shotDesign.md) 2, 4, 7; [Performance and movement](../../methods/actingAndMovement.md) 5, 10 | One camera per step, written within the shot in three beats "enter → operate → stop at the result"; for overhead shots fix "which side of the frame the hand enters from and where it starts"; give the overhead shot a height ("40 cm straight down from the work surface"); fixed camera by default |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) 1 | Do the hardest step first; add the simple steps once it is clear |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and voice-over](../../methods/scriptsAndNarration.md) 4, 6 | One line of voice-over per step, each ≤ 20 characters, 0.3–0.5 seconds between sentences; key numbers (temperature, duration, ratio) get their own screen |
 
-本类目用不上：故事与剧作。
+This category does not use: story and drama.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 先要成品定义 + 判断标准；查工具或软件当前版本的操作路径 | 规格 |
-| S1 | 步骤卡 → 口播稿 | 步骤卡 + 口播稿 |
-| S2 | 手、台面、工具、材料三态、成品盘点 | 资产表 |
-| S3 | 工作台与手先做板；材料三态 | 已采用资产 |
-| S4 | 一步一镜，机位开工前定死 | 分镜提示词 |
-| S5 | 难点步先做，再补简单步；录屏与生成拼接 | 粗剪 |
-| S6 | 指令字幕、关键数字屏、口播 | 混音版 |
-| S7 | 第八节清单 + 跟做测试（找没做过的人照做，记卡在第几步） | 成片 |
+| S0 | Get the finished product definition + judgment criterion first; check the operation path of the current version of the tool or software | Specifications |
+| S1 | Step cards → voice-over script | Step cards + voice-over script |
+| S2 | Inventory hands, work surface, tools, three material states and finished product | Asset table |
+| S3 | Make the workbench and hands sheets first; three material states | Adopted assets |
+| S4 | One camera per step, camera positions fixed before starting | Storyboard prompts |
+| S5 | Do the difficult steps first, then the simple ones; splice screen recording and generation | Rough cut |
+| S6 | Instruction subtitles, key number screens, voice-over | Mixdown version |
+| S7 | Section 8 checklist + follow-along test (find someone who has not done it, have them follow along, record which step they get stuck at) | Finished film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 前 9 秒给出成品和"几步能做完"
-- [ ] 准备清单齐，缺件给了替代方案
-- [ ] 每一步都有可见结果和判断标准
-- [ ] 步数 3–6、每步 9–18 秒
-- [ ] 最难那一步有特写或慢放
-- [ ] 有一个错误示范和补救办法
-- [ ] 机位稳定，没有无意义运镜
-- [ ] 危险操作有前置警告，安全步骤没省
-- [ ] 静音看画面能跟上；关键数字有字幕
-- [ ] 跟做测试里没人卡在同一处
+- [ ] The first 9 seconds give the finished product and "how many steps it takes"
+- [ ] The preparation list is complete; missing items have alternatives
+- [ ] Every step has a visible result and a judgment criterion
+- [ ] 3–6 steps, each 9–18 seconds
+- [ ] The hardest step has a close-up or slow motion
+- [ ] There is one wrong-way demonstration and a recovery method
+- [ ] The camera is stable, with no meaningless camera movement
+- [ ] Dangerous operations have advance warnings; safety steps are not omitted
+- [ ] Watchable with the sound off; key numbers have subtitles
+- [ ] In the follow-along test, nobody gets stuck at the same place
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 观众卡在第 3 步 | 作者觉得"显而易见"而跳步 | 补中间动作，一步拆两步；补"怎么知道对了" |
-| 手一会出现一会不见 | 初始位置没写死 | 每镜写清手从哪进、初始位置、离开方向 |
-| 台面跳动 | 台面板没做，或每镜换底色 | 做台面板，同一集固定台面 |
-| 步骤都对，做出来不一样 | 省略了温度、力度、型号这些条件 | 把隐含条件写成字幕数字 |
-| 出了事故 | 没给警告，只演对的 | 前置警告 + 错误示范 + 补救 |
-| 太长没人看完 | 细节平铺 | 主线 3–6 步一集，进阶单独一集 |
-| 工具在镜头里换了一把 | 分几次拍、拿错工具 | 工具板固定型号与颜色，补拍用同一把 |
-| 观众买错配件 | 没给型号与尺寸 | 准备清单写明型号、尺寸与怎么核对 |
+| Viewers get stuck at step 3 | The author thought it was "obvious" and skipped a step | Add the intermediate action, split one step into two; add "how to know it is right" |
+| The hand appears and disappears | The starting position was not fixed | In every shot write where the hand enters from, the starting position and the leaving direction |
+| The work surface jumps | No work surface sheet, or the base color changes every shot | Make a work surface sheet; fix the work surface within one episode |
+| All steps correct, but the result differs | Omitted conditions such as temperature, force and model | Write the implicit conditions as subtitle numbers |
+| An accident happened | No warning given, only the correct way shown | Advance warning + wrong-way demonstration + recovery |
+| Too long; nobody finishes it | Details laid out flat | 3–6 steps for the mainline in one episode; advanced content in a separate episode |
+| The tool changes to a different one in frame | Shot in several sessions, grabbed the wrong tool | Fix the model and color in the tool sheet; use the same one for pickups |
+| Viewers buy the wrong accessory | No model or size given | State the model, size and how to check them in the preparation list |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："教大家自己换一个漏水的水龙头阀芯。"
-- 落值：成品是"关上后出水口 1 分钟内不滴水"；俯拍看手；4 步；给一个错误示范；90 秒。
-- 一句话：关掉声音只看画面，也能跟着换完。
+- Requirement: "Teach everyone to replace a leaking faucet cartridge themselves."
+- Settled values: the finished product is "after closing, the outlet does not drip within 1 minute"; overhead hand shot; 4 steps; give one wrong-way demonstration; 90 seconds.
+- One sentence: with the sound off, looking only at the picture, one can still follow along and finish the replacement.
 
-步骤卡（S1 的产物，步骤段 18–72 秒，4 步各约 13 秒）：
+Step cards (an S1 output; step segment 18–72 seconds, 4 steps at about 13 seconds each):
 
-| 步 | 做什么 | 变成什么样 | 怎么知道对了 |
+| Step | What to do | What it becomes | How to know it is right |
 |---|---|---|---|
-| 1 | 关掉水槽下的进水角阀 | 打开龙头，水流变细后停 | 开到最大也没有水 |
-| 2 | 撬开手柄装饰帽，拧下螺丝，取下手柄 | 露出阀芯的铜螺母 | 螺母完整露出，没有被手柄挡住 |
-| 3 | 扳手逆时针拧出旧阀芯 | 旧阀芯取出 | 新旧阀芯并排，齿数和长度一致 |
-| 4 | 装入新阀芯，顺时针拧紧，装回手柄，打开角阀 | 龙头出水正常 | 关上后 1 分钟内出水口没有水滴 |
+| 1 | Close the water inlet angle valve under the sink | Open the faucet; the water flow thins and then stops | Fully open it and there is still no water |
+| 2 | Pry off the handle's decorative cap, unscrew the screw, remove the handle | The cartridge's brass nut is exposed | The nut is fully exposed and not hidden by the handle |
+| 3 | Use a wrench to turn out the old cartridge counterclockwise | The old cartridge is removed | Old and new cartridges side by side, with the same tooth count and length |
+| 4 | Insert the new cartridge, tighten clockwise, put the handle back, open the angle valve | The faucet delivers water normally | Within 1 minute after closing, there is no drip at the outlet |
 
-0–9 秒先给成品：关上的龙头特写，字幕"1 分钟不滴水，4 步换完"；72–81 秒错误示范：没关角阀就拧螺母，水喷出来，立刻拧回去再关角阀。
+0–9 seconds show the finished product first: a close-up of the closed faucet, subtitle "no drip for 1 minute, replaced in 4 steps"; 72–81 seconds the wrong-way demonstration: unscrewing the nut without closing the angle valve, water sprays out, immediately screw it back and close the angle valve.
 
-最容易错的一处：准备清单只写"买个阀芯"。要写明怎么核对型号：拿旧阀芯数齿数、量长度再买。
+The most easily made mistake: the preparation list says only "buy a cartridge". State how to check the model: count the teeth on the old cartridge, measure its length, then buy.

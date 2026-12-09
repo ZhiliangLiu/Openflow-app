@@ -1,140 +1,140 @@
-# 好物开箱
+# Product unboxing
 
-开箱给的是一个判断，不是一个包裹。两种目的二选一：**决策型要判断，解压型要声音与节奏**。两边都占就是四不像。
+An unboxing gives a judgment, not a parcel. Choose one of two purposes: **decision type wants a judgment, stress-relief type wants sound and rhythm**. Occupying both makes it a neither-here-nor-there piece.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：单品开箱、同款对比、包装内含与配件、第一印象与上手。决策型 45–90 秒，解压型 15–45 秒。
-- 不适用：一道菜怎么做 → `cookingVideo.md`；一家店值不值得去 → `venueVisit.md`；只讲外观与规格、不给判断 → `ecommerceAds/productVideo.md`；种草分享 → `ecommerceAds/productRecommendation.md`。
-- **一句话判据**：决策型必须有可验证的判断与一条劝退；解压型不要求判断与参数，只核声音、节奏与收口。
+- Applicable: single-product unboxing, same-model comparison, package contents and accessories, first impression and hands-on. Decision type 45–90 seconds, stress-relief type 15–45 seconds.
+- Not applicable: how to make a dish → `cookingVideo.md`; whether a shop is worth visiting → `venueVisit.md`; only showing appearance and specs without giving a judgment → `ecommerceAds/productVideo.md`; recommendation and sharing → `ecommerceAds/productRecommendation.md`.
+- **One-sentence criterion**: the decision type must have a verifiable judgment and one reason not to buy; the stress-relief type does not require judgment or parameters, and checks only sound, rhythm and ending.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. **决策型还是解压型？**——决定结构与验收，定了不再改。
-2. 一句话结论是什么，能验证吗？"89 块，我把家里另外两个扔了"。
-3. 给谁用、什么场景？——观众要在描述里认出自己。
-4. 三个可感知的细节是什么、什么人别买？——接缝有没有毛刺、支架是不是金属；参数不算细节。
+1. **Decision type or stress-relief type?** — Determines structure and acceptance; once decided, do not change it.
+2. What is the one-sentence conclusion, and can it be verified? "89 yuan, and I put away the other two at home."
+3. Who uses it, in what scenario? — Viewers must recognize themselves in the description.
+4. What are three perceptible details, and who should not buy it? — Whether the seam has burrs, whether the arm is metal; specs do not count as details.
 
-决策型还是解压型问不出来，各说一句会拍成什么样让他挑；其余答不上来落保守值：60 秒、至少一条劝退，说明可推翻。
+If you cannot tell whether it is decision type or stress-relief type, describe what each would look like and let them choose; if they cannot answer the rest, settle conservative values: 60 seconds, at least one reason not to buy, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 决策型 45–90 秒（45–60 秒最稳）；解压型 15–45 秒 | |
-| 声音 | 现场声（撕、扣、按、放）+ 口播 | 解压型靠声音吃饭 |
-| 字幕 | 价格、型号、尺寸、结论关键词 | 参数进字幕不进旁白 |
-| 真实性 | 测试读数必须实拍，仪器屏幕入画；不伪造读数与对比，不二次封箱摆拍"第一次打开" | |
+| Duration | Decision type 45–90 seconds (45–60 is the most stable); stress-relief type 15–45 seconds | |
+| Sound | Diegetic sound (tearing, snapping, pressing, setting down) + voice-over | The stress-relief type lives on sound |
+| Subtitles | Price, model, size, conclusion keywords | Specs go into subtitles, not the narration |
+| Authenticity | Test readings must be shot live, with the instrument screen in frame; do not fabricate readings and comparisons, and do not re-seal the box to stage a "first opening" | |
 
-## 四、结构
+## 4. Structure
 
-决策型 60 秒（45 与 90 秒按同一占比）：
+Decision type 60 seconds (45 and 90 seconds use the same proportions):
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 结论前置 | 0–3 秒 | 0–5% | 先给判断或最强画面，不从拆快递开始 |
-| 身份与场景 | 3–9 秒 | 5–15% | 什么品类、多少钱、给谁用 |
-| 拆 + 评 | 9–39 秒 | 15–65% | 每拆出一样，立刻给一句评价；用可感知细节 |
-| 判断 + 劝退 | 39–57 秒 | 65–95% | 适合谁、不适合谁；给一个替代或升级方向 |
-| 收口 | 57–60 秒 | 95–100% | 回全貌或补一句规格；带货版才加行动指令 |
+| Conclusion first | 0–3 seconds | 0–5% | Give the judgment or the strongest picture first; do not start from opening the parcel |
+| Identity and scenario | 3–9 seconds | 5–15% | What category, how much, who uses it |
+| Unbox + comment | 9–39 seconds | 15–65% | Each item unpacked gets one comment immediately; use perceptible details |
+| Judgment + reason not to buy | 39–57 seconds | 65–95% | Who it suits, who it does not; give one alternative or upgrade direction |
+| Ending | 57–60 seconds | 95–100% | Return to the overall view or add one spec; only the sales version adds a call to action |
 
-解压型 30 秒（15 与 45 秒按同一占比）：
+Stress-relief type 30 seconds (15 and 45 seconds use the same proportions):
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 拆封第一下 | 0–3 秒 | 0–10% | 声音优先，第一下就要清楚 |
-| 逐个拆 | 3–21 秒 | 10–70% | 边拆边给一句；不判断值不值，不上参数 |
-| 摆齐 | 21–27 秒 | 70–90% | 一件件摆齐，给全貌与质感 |
-| 收口 | 27–30 秒 | 90–100% | 一句感受；不总结、不劝买 |
+| The first unboxing move | 0–3 seconds | 0–10% | Sound first; the first move must be clear |
+| Unpack one by one | 3–21 seconds | 10–70% | One comment while unpacking each; do not judge whether it is worth it, no specs |
+| Lay everything out | 21–27 seconds | 70–90% | Lay out item by item, giving the overall view and texture |
+| Ending | 27–30 seconds | 90–100% | One sentence of feeling; do not summarize, do not urge buying |
 
-三条硬约束：决策型别从拆开始，边拆边评（"说明书是中文的，上一代全英文"才是信息）；劝退具体到场景；解压型不叠加判断。
+Three hard constraints: the decision type does not start from the unboxing, and comments while unpacking ("the manual is in Chinese, the previous generation was all English" — that is information); the reason not to buy must be specific to a scenario; the stress-relief type does not pile on judgments.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed | Must make a sheet | Description |
 |---|---|---|---|
-| 产品本体 | 必须 | 补拍时做（2×2） | 决定全片是不是同一个东西 |
-| 包装与内含 | 必须 | 否 | 与实物清单逐项对齐 |
-| 手 | 必须 | 固定 | 同一双手、同一副指甲 |
-| 参照物 | 有尺寸段就要 | 否 | 手掌、A4 纸；不造假比例 |
-| 使用场景 | 决策型有场景段就要 | 补拍时做 | 真实桌面或厨房 |
-| 价格与型号 | 决策型必须 | — | 出现在画面或字幕 |
+| The product itself | Required | Make one for pickups (2×2) | Determines whether the whole film is the same thing |
+| Packaging and contents | Required | No | Aligned item by item with the physical contents list |
+| Hands | Required | Fixed | The same pair of hands, the same nails |
+| Reference object | Needed when there is a size segment | No | Palm, A4 paper; do not fake proportions |
+| Usage scenario | Needed when the decision type has a scenario segment | Make one for pickups | Real desk or kitchen |
+| Price and model | Required for the decision type | — | Appears in frame or subtitles |
 
-**真实拆封一律实拍**；生成只补内部结构、剖面、示意，并引用同一张产品板。
+**Real unboxing is always shot live**; generation only fills in internal structure, cross-sections and schematics, and references the same product sheet.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、四、八 | 决策型产出"一句结论 + 三个细节 + 一条劝退"；解压型产出"拆件顺序 + 三处声音" |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 三（道具）、四；[结构规则/资产](../../methods/formatRules/assets.md) 五 | 补拍时产品板先做先验收；文字给精确文案或写空白 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 七、八；[表演与动作](../../methods/actingAndMovement.md) 十一 | 只写补拍镜；参照物与产品同框写死相对距离；材质写可见响应，不写"高级质感" |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 补拍先出 4–5 秒材质测试镜 |
-| S6 | [声音](../../methods/sound.md) 二、三 | 保留拆封声，单独补录撕、扣、按、放；配乐压到垫底 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 2, 4, 8 | The decision type produces "one conclusion + three details + one reason not to buy"; the stress-relief type produces "unboxing order + three sounds" |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 3 (props), 4; [Structure rules/assets](../../methods/formatRules/assets.md) 5 | For pickups, make and accept the product sheet first; give exact copy for text or write it blank |
+| S4 | [Shot design](../../methods/shotDesign.md) 7, 8; [Performance and movement](../../methods/actingAndMovement.md) 11 | Write only pickup shots; fix the relative distance between the reference object and the product in the same frame; write visible material responses, not "premium texture" |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) 1 | For pickups, produce a 4–5 second material test shot first |
+| S6 | [Sound](../../methods/sound.md) 2, 3 | Keep the unboxing sound, and separately record tearing, snapping, pressing and setting down; push the score to the background |
 
-本类目用不上：故事与剧作、表演与动作的表演部分。
+This category does not use: story and drama, the performance part of performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 先定目的（决策型或解压型）与时长 | 规格表 |
-| S1 | 结论句或拆件表 | 脚本 |
-| S2 | 产品、包装内含、参照物、检测截图、场景；缺件先补 | 资产表 |
-| S3 | 补拍时产品板 | 已采用资产 |
-| S4 | 补拍镜提示词（可空） | 补镜清单 |
-| S5 | 实拍拆封为主线，补拍叠入 | 粗剪 |
-| S6 | 拆封声、价格型号字幕、口播 | 混音版 |
-| S7 | 按目的分别验收 | 成片 |
+| S0 | Fix the purpose (decision type or stress-relief type) and duration first | Specification table |
+| S1 | Conclusion sentence or unboxing table | Script |
+| S2 | Product, package contents, reference object, test screenshots, scenario; fill gaps first | Asset table |
+| S3 | Make the product sheet for pickups | Adopted assets |
+| S4 | Pickup shot prompts (may be empty) | Pickup shot list |
+| S5 | Live-action unboxing as the mainline, overlay pickups | Rough cut |
+| S6 | Unboxing sound, price and model subtitles, voice-over | Mixdown version |
+| S7 | Accept separately according to the purpose | Finished film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-决策型：
-- [ ] 时长 45–90 秒；结论一句话，画面能验证
-- [ ] 价格在片中出现，型号版本没说错；三个细节可感知
-- [ ] 至少一条具体劝退
-- [ ] 尺寸段有参照物；产品颜色与实物一致
+Decision type:
+- [ ] Duration 45–90 seconds; the conclusion is one sentence and verifiable by the picture
+- [ ] The price appears in the film, the model and version are not misstated; three details are perceptible
+- [ ] At least one specific reason not to buy
+- [ ] The size segment has a reference object; the product color matches the real object
 
-解压型：
-- [ ] 时长 15–45 秒；拆封声清楚
-- [ ] 第一下在 3 秒内；逐个拆，不跳件、不补件
-- [ ] 收口一句感受，不上参数
+Stress-relief type:
+- [ ] Duration 15–45 seconds; the unboxing sound is clear
+- [ ] The first move is within 3 seconds; unpack one by one, no skipping items, no adding items
+- [ ] The ending is one sentence of feeling, with no specs
 
-共同：
-- [ ] 数字有出处；读数镜全部实拍；不用别人素材冒充开箱
+Common:
+- [ ] Numbers have sources; all reading shots are shot live; do not use other people's material to impersonate an unboxing
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 三十秒还在拆胶带 | 从拆开始 | 结论前置，拆的过程压到 3 秒内 |
-| 全是夸 | 不敢说不足 | 补一条具体劝退场景 |
-| 数据可疑 | 读数没有出处 | 删掉，或换成可核的参数并注明来源 |
-| 解压型没声音 | 拆封声轻、配乐盖住 | 单独补录，配乐压到垫底 |
-| 劝退写成"见仁见智" | 不敢具体 | 写清一个具体场景："想当主灯的别买" |
-| 开箱时间和实际使用时长对不上 | 说"用了一个月"其实刚拆 | 写真实时长："拆开第一天"或"用了 21 天" |
+| Still cutting tape at thirty seconds | Starting from the unboxing | Conclusion first; compress the unboxing process to within 3 seconds |
+| All praise | Afraid to point out shortcomings | Add one specific scenario not to buy |
+| Suspicious data | The reading has no source | Delete it, or replace it with a verifiable spec and cite the source |
+| No sound in the stress-relief type | The unboxing sound is quiet and the score covers it | Record it separately and push the score to the background |
+| The reason not to buy written as "it depends on the person" | Afraid to be specific | Write one specific scenario: "do not buy it if you want it as the main room light" |
+| The unboxing time does not match the actual usage duration | Claiming "used for a month" when it was just unboxed | Write the real duration: "the first day after unboxing" or "used for 21 days" |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："买了个 89 块的台灯，想做个开箱，告诉大家值不值。"
-- 落值：决策型 60 秒；用了 21 天。
-- 一句话结论："89 块，我把家里另外两个台灯都收起来了。"
+- Requirement: "Bought an 89-yuan desk lamp; want to make an unboxing and tell everyone whether it is worth it."
+- Settled values: decision type, 60 seconds; used for 21 days.
+- One-sentence conclusion: "89 yuan, and I put away the other two desk lamps at home."
 
-结论 + 三个细节 + 一条劝退（S1 的产物）：
+Conclusion + three details + one reason not to buy (an S1 output):
 
-| 项 | 内容 | 画面怎么证明 |
+| Item | Content | How the picture proves it |
 |---|---|---|
-| 细节 1 | 灯臂是金属的，掰到哪停到哪 | 掰到三个角度各停 1 秒 |
-| 细节 2 | 底座有配重，碰一下不倒 | 用手指推灯臂，底座不动 |
-| 细节 3 | 调光旋钮有段落感 | 旋钮特写 + 咔哒声 |
-| 劝退 | 想当房间主灯的别买，它只照得亮一张桌子 | 关掉顶灯，只开它，房间其余地方是暗的 |
+| Detail 1 | The lamp arm is metal and stops wherever you bend it | Bend to three angles, hold 1 second each |
+| Detail 2 | The base has a counterweight; bump it and it does not fall | Push the lamp arm with a finger; the base does not move |
+| Detail 3 | The dimming knob has tactile detents | Knob close-up + clicking sound |
+| Reason not to buy | Do not buy it as the main room light; it only lights up one desk | Turn off the ceiling light, leave only this one on; the rest of the room is dark |
 
-结构落地：0–3 秒结论 + 灯亮起；3–9 秒"89 块，书桌台灯，给晚上要加班的人"；9–39 秒边拆边评三个细节；39–57 秒判断与劝退；57–60 秒灯的全貌 + "高 45 厘米"。
+Structure in practice: 0–3 seconds the conclusion + the lamp lights up; 3–9 seconds "89 yuan, a desk lamp for people who work overtime at night"; 9–39 seconds unpack while commenting on the three details; 39–57 seconds the judgment and the reason not to buy; 57–60 seconds the lamp's overall view + "45 cm tall".
 
-最容易错的一处：说"护眼"。没有检测与资质就不说功效，只说你看得见的东西。
+The most easily made mistake: saying "eye-friendly". Without tests and certification, do not claim efficacy; only say what you can see.

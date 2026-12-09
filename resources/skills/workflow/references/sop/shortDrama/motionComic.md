@@ -1,131 +1,131 @@
-# 动态漫
+# Motion comic
 
-用**静帧 + 确定性的图层运动**做的漫画视频：分格推进、推拉摇移、局部动效（眨眼、发丝、口型）、配音与字幕。成本在"画"和"排"，不在"生成"。
+A comic video made with **still frames + deterministic layer motion**: panel-to-panel progression, push-pull and pans, local motion effects (blinking, strands of hair, lip movement), voice acting and subtitles. The cost is in "drawing" and "layout", not "generation".
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：已有漫画、条漫、IP 插画要视频化；或预算周期不足以做连续生成。单集 60–90 秒、成系列的竖屏连载。
-- 不适用：需要连续表演、大运动、打斗长镜头 → `aiComicDrama.md`；真人实拍 → 不按本文件；单条品牌、产品、城市片 → `promotionalVideos/`。
-- **一句话判据：画面里有没有"从 A 动到 B"的连续过程？** 只有缩放、位移、图层视差，按本文件；有角色完成一整段连续动作，去 `aiComicDrama.md`。
+- Applicable: existing comics, webtoons and IP illustrations to be turned into video; or when the budget cycle is insufficient for continuous generation. A serial vertical series with 60–90 seconds per episode.
+- Not applicable: needing continuous performance, large movements and long fight shots → `aiComicDrama.md`; real live action → do not follow this document; single brand, product or city films → `promotionalVideos/`.
+- **One-sentence criterion: is there a continuous process in the picture that "moves from A to B"?** Only scaling, displacement and layer parallax → follow this document; a character completes a full continuous action → go to `aiComicDrama.md`.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. 画面素材从哪来：手上已有漫画或插画，还是要新画？——决定工作量与一致性基线。
-2. 单集多长、多少集？——决定分格密度与产能。
-3. 动效做到哪一级：微动（呼吸、发丝）、中动（推拉 + 局部），还是接近动画？——决定成本与失败率。
-4. 配音怎么出：TTS、真人，还是先无声看节奏？——决定口型与停顿。
+1. Where do the picture materials come from: existing comics or illustrations on hand, or do they need to be drawn new? — Determines the workload and the consistency baseline.
+2. How long is a single episode, and how many episodes? — Determines the panel density and the production capacity.
+3. To what level should the motion go: micro motion (breathing, strands of hair), medium motion (push-pull + local), or close to animation? — Determines cost and failure rate.
+4. How should the voice be produced: TTS, a real person, or first silent to check the rhythm? — Determines lip movement and pauses.
 
-答不上来落保守值：新画、60 秒、中动、TTS，说明可推翻。
+If they cannot answer, settle conservative values: draw new, 60 seconds, medium motion, TTS, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 单集时长 | 60–90 秒 | 60 秒是底线 |
-| 分格 | 一格 3–5 秒；60 秒 12–20 格、90 秒 18–30 格 | 格数 = 单集时长 ÷ 格长；任何一格超过 6 秒，必须靠运镜或对白撑住 |
-| 台词 | 单集 ≤ 12 句，一句一格 | |
+| Per-episode duration | 60–90 seconds | 60 seconds is the lower limit |
+| Panels | 3–5 seconds per panel; 12–20 panels for 60 seconds, 18–30 panels for 90 seconds | Panel count = per-episode duration ÷ panel length; any panel over 6 seconds must be held up by camera movement or dialogue |
+| Lines | ≤ 12 per episode, one line per panel | |
 
-## 四、结构
+## 4. Structure
 
-60 秒单集：
+60-second episode:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 定帧钩 | 0–2 秒 | 0–3.3% | 一张信息量最大的画：人物在冲突现场，不是风景 |
-| 三格推进 | 2–10 秒 | 3.3–16.7% | 三格三句台词，每格换一次信息（谁、要什么、被什么挡着） |
-| 对话与动效 | 10–40 秒 | 16.7–66.7% | 每 3–5 秒一次画面变化（换格、推拉、局部动），台词推进冲突 |
-| 反转定格 | 40–52 秒 | 66.7–86.7% | 一格大画，把前面的理解翻一次 |
-| 集末 | 52–60 秒 | 86.7–100% | 一句台词或一个动作留下必须回答的问题 |
+| Still-frame hook | 0–2 seconds | 0–3.3% | A picture with the most information: the character at the scene of the conflict, not scenery |
+| Three-panel progression | 2–10 seconds | 3.3–16.7% | Three panels, three lines, each panel changes the information (who, wants what, blocked by what) |
+| Dialogue and motion effects | 10–40 seconds | 16.7–66.7% | One picture change every 3–5 seconds (panel change, push-pull, local motion), lines advance the conflict |
+| Reversal freeze | 40–52 seconds | 66.7–86.7% | One large panel that flips the earlier understanding |
+| Episode end | 52–60 seconds | 86.7–100% | One line or one action leaving a question that must be answered |
 
-90 秒版按同一占比：0–3 / 3–15 / 15–60 / 60–78 / 78–90 秒。
+The 90-second version uses the same proportions: 0–3 / 3–15 / 15–60 / 60–78 / 78–90 seconds.
 
-系列层：第 1 集 10 秒内让人看懂"这是什么规则、什么关系"；每 5 集一次小结算；最后一集回答主问题。
+Series level: within 10 seconds of episode 1, make clear "what rules, what relationships"; a small settlement every 5 episodes; the last episode answers the main question.
 
-三条硬约束：每 3–5 秒必须有一次画面变化；单集台词 ≤ 12 句，一句一格；集末停在一句没说完的话或一个动作上。
+Three hard constraints: one picture change every 3–5 seconds; ≤ 12 lines per episode, one line per panel; the episode ends on an unfinished sentence or an action.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a sheet | Description |
 |---|---|---|---|
-| 主角设定 | 1 套 | 是 | 三视图 + 6–9 张表情（喜、怒、悲、惊、尬、冷、笑、哭） |
-| 配角设定 | 2–3 | 是 | 靠发色、轮廓、服装色块区分 |
-| 场景 | 3–5 | 是（分层） | 每张拆前景、中景、背景三层，供视差与推拉；固定一个 3/4 视角 |
-| 道具 | 2–4 | 视剧情 | 证据、信物、手机界面；要能单独动 |
-| 动效素材 | 按格 | 否 | 眨眼、口型、发丝、雨雪、光斑，各 2–3 帧循环 |
+| Protagonist design | 1 set | Yes | Three-view sheet + 6–9 expressions (happy, angry, sad, surprised, awkward, cold, smiling, crying) |
+| Supporting character design | 2–3 | Yes | Distinguished by hair color, silhouette and clothing color blocks |
+| Scenes | 3–5 | Yes (layered) | Each split into foreground, midground and background layers for parallax and push-pull; fix one 3/4 viewpoint |
+| Props | 2–4 | Depending on the plot | Evidence, tokens, phone interfaces; must be able to move independently |
+| Motion effect material | Per panel | No | Blinking, lip movement, strands of hair, rain and snow, light spots, 2–3 frame loops each |
 
-**分层是硬要求**：不拆层只能整张推拉，做不出视差，观众会觉得是 PPT。生成只用在资产图和少数局部动效镜（雨、烟、光）；画面运动靠合成参数，不靠视频生成。
+**Layering is a hard requirement**: without splitting layers, you can only push-pull the whole image, cannot create parallax, and viewers will feel it is a PPT. Generation is used only for asset images and a few local motion effect shots (rain, smoke, light); picture motion relies on compositing parameters, not video generation.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 五、六、八、十；[结构规则/剧本](../../methods/formatRules/script.md) 五 | 写"分格脚本"而不是分镜：每格一句台词、一个画面任务；单句 ≤ 38 字 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一至七；[结构规则/资产](../../methods/formatRules/assets.md) | 表情先补够再开工；分层导出时保持同一构图与光向；变体从上一状态改 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 二、三；[光与色](../../methods/lightingAndColor.md) 六（二维的控制对象） | 每格写动效参数（起止缩放、位移、时长、缓动、是否循环）；局部动效镜才写视频提示词，单镜 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) | 只用于局部动效镜 |
-| S6 | [声音](../../methods/sound.md) 九 | 配音先定，再排格、对口型 |
+| S1 | [Story and drama](../../methods/storyDevelopment.md) 5, 6, 8, 10; [Structure rules/script](../../methods/formatRules/script.md) 5 | Write a "panel script", not a storyboard: each panel has one line and one picture task; single line ≤ 38 characters |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1 to 7; [Structure rules/assets](../../methods/formatRules/assets.md) | Add enough expressions before starting; keep the same composition and light direction when exporting layers; variants change from the previous state |
+| S4 | [Shot design](../../methods/shotDesign.md) 2, 3; [Light and color](../../methods/lightingAndColor.md) 6 (the control target for 2D) | Write motion effect parameters per panel (start and end scale, displacement, duration, easing, whether it loops); write video prompts only for local motion effect shots, one shot each |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) | Use only for local motion effect shots |
+| S6 | [Sound](../../methods/sound.md) 9 | Fix the voice first, then lay out the panels and match lip movement |
 
-本类目用不上：分段与装配（不做连续生成）、表演与动作的运动机制。
+This category does not use: segmentation and assembly (no continuous generation), the motion mechanisms of performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定动效等级与单集格数 | 规格表 + 格数表 |
-| S1 | 分格脚本 | 分格表（格号、时长、台词、动效） |
-| S2 | 先盘已有素材，能复用不新画；表情不够先补 | 资产表 + 缺口清单 |
-| S3 | 主角三视图、表情、3–5 张分层场景 | 已采用资产 |
-| S4 | 每格动效参数；少数局部动效镜写提示词 | 动效参数表 |
-| S5 | 按参数合成；局部动效镜生成后叠入 | 合成片 |
-| S6 | 配音、对口型、字幕、音效 | 混音版 |
-| S7 | 按第八节验收 | 成片 |
+| S0 | Fix the motion level and the per-episode panel count | Specification table + panel count table |
+| S1 | Panel script | Panel table (panel number, duration, line, motion effect) |
+| S2 | Inventory existing material first; reuse instead of drawing new; add expressions first if insufficient | Asset table + gap list |
+| S3 | Protagonist three-view sheet, expressions, 3–5 layered scenes | Adopted assets |
+| S4 | Motion effect parameters per panel; write prompts for the few local motion effect shots | Motion effect parameter table |
+| S5 | Composite according to the parameters; generate and overlay local motion effect shots | Composited film |
+| S6 | Voice, lip sync, subtitles, sound effects | Mixdown version |
+| S7 | Accept per section 8 | Finished film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 单集 60–90 秒；60 秒 12–20 格、90 秒 18–30 格
-- [ ] 每格 3–5 秒，无一格超过 6 秒；每 3–5 秒有一次画面变化
-- [ ] 单集台词 ≤ 12 句，一句一格；单句 ≤ 38 字
-- [ ] 前景、中景、背景层次正确，推拉时不错位、不切边
-- [ ] 角色跨格一致：发色、瞳色、服装、疤痣位置
-- [ ] 对白优先，配乐压在对白下面；口型和停顿与配音对得上
-- [ ] 字幕不遮脸、不压底部与右侧边缘
+- [ ] Per-episode 60–90 seconds; 12–20 panels for 60 seconds, 18–30 panels for 90 seconds
+- [ ] Each panel 3–5 seconds, none over 6 seconds; one picture change every 3–5 seconds
+- [ ] ≤ 12 lines per episode, one line per panel; single line ≤ 38 characters
+- [ ] Foreground, midground and background layers correct, no misalignment or edge cut when pushing and pulling
+- [ ] Characters consistent across panels: hair color, eye color, clothing, scar and mole positions
+- [ ] Dialogue takes priority; the score sits under the dialogue; lip movement and pauses match the voice
+- [ ] Subtitles do not cover faces or press on the bottom and right edges
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 像 PPT，一张图停 10 秒 | 格数太少、没做动效 | 补到规格格数，每格给推拉或局部动 |
-| 动效太大，像幻灯片切换 | 位移、缩放过量 | 单格位移 ≤ 画面 8%、缩放 1.0→1.15 以内，用缓动不用线性 |
-| 图层切边、错位 | 分层时没对齐 | 用同一构图导出三层，边缘各留 5% 余量 |
-| 配音比画面快 | 先做画面后配音 | 先定配音时长，再排格 |
-| 表情不够用，全靠台词 | 表情没做够 | 先补 6–9 张表情，再分格 |
-| 背景透视和角色对不上 | 场景不是同一视角 | 场景固定一个 3/4 视角，角色按这个视角摆 |
-| 90 秒版后半段拖 | 格数照 60 秒版抄 | 按 18–30 格重排，多出的格给反转与集末 |
-| 雨雪特效遮住脸 | 粒子层压在角色层之上 | 粒子放到角色层之后，或避开脸部区域 |
-| 同一角色每格大小忽大忽小 | 没定角色在画面里的尺度 | 每种景别定一个角色高度占比，全集沿用 |
+| Like a PPT, one image holds for 10 seconds | Too few panels, no motion effects | Fill to the specified panel count, give each panel push-pull or local motion |
+| Motion effects too large, like a slide transition | Excessive displacement or scaling | Single-panel displacement ≤ 8% of the picture, scaling within 1.0→1.15, use easing not linear |
+| Layer edges cut or misaligned | Layers not aligned when splitting | Export the three layers with the same composition, leaving 5% margin on each edge |
+| Voice is faster than the picture | Picture first, voice later | Fix the voice duration first, then lay out panels |
+| Not enough expressions, everything carried by lines | Expressions not made in sufficient number | Add 6–9 expressions first, then divide into panels |
+| Background perspective does not match the characters | The scene is not from the same viewpoint | Fix the scene at one 3/4 viewpoint and place the characters according to that viewpoint |
+| The second half of the 90-second version drags | Panel count copied from the 60-second version | Re-layout with 18–30 panels, giving the extra panels to the reversal and episode end |
+| Rain and snow effects cover faces | The particle layer is above the character layer | Put particles behind the character layer, or avoid the face area |
+| The same character changes size from panel to panel | The character's scale in frame was not fixed | Fix one character height proportion per shot size, used for the whole episode |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："我有一部自己画的条漫，想做成竖屏动态漫。"
-- 落值：已有条漫、60 秒、中动、TTS；60 秒按一格 3–5 秒排 15 格。
-- 一句话：第 1 集结束时的问题是"门后那个人为什么认得这只猫？"
+- Requirement: "I have a webtoon I drew myself and want to turn it into a vertical motion comic."
+- Settled values: existing webtoon, 60 seconds, medium motion, TTS; for 60 seconds, 15 panels at 3–5 seconds each.
+- One sentence: the question at the end of episode 1 is "why does the person behind the door recognize this cat?"
 
-分格表（节选）：
+Panel table (excerpt):
 
-| 格号 | 时间 | 台词 | 画面任务 | 动效参数 |
+| Panel | Time | Line | Picture task | Motion effect parameters |
 |---|---|---|---|---|
-| 01 | 0–2 秒 | — | 定帧钩：雨夜，外卖员抱着一只湿透的猫站在陌生人家门口 | 缩放 1.00→1.06，缓出，雨丝层循环 |
-| 02 | 2–5 秒 | "这是你家的猫吗？" | 门开一条缝 | 门板层横移 3%，缓入缓出 |
-| 03 | 5–8 秒 | "它叫豆豆。" | 门缝里露出半张脸 | 角色层上移 2%，眨眼 2 帧 |
-| 04 | 8–10 秒 | "可它三年前就丢了。" | 猫的眼睛特写 | 缩放 1.10→1.15，瞳孔层轻微放大 |
+| 01 | 0–2 seconds | — | Still-frame hook: rainy night, a delivery rider holding a soaked cat stands at a stranger's door | Scale 1.00→1.06, ease out, rain layer loops |
+| 02 | 2–5 seconds | "Is this your cat?" | The door opens a crack | Door panel shifts 3% horizontally, ease in and out |
+| 03 | 5–8 seconds | "Its name is Doudou." | Half a face appears in the door gap | Character layer moves up 2%, blink 2 frames |
+| 04 | 8–10 seconds | "But it went missing three years ago." | Close-up of the cat's eyes | Scale 1.10→1.15, pupil layer dilates slightly |
 | …… | | | | |
-| 11 | 40–52 秒 | "那天送它走的人，是你。" | 反转定格：一格大画，墙上贴着外卖员三年前的照片 | 视差：前景门框 4%，背景墙 1% |
-| 15 | 57–60 秒 | "你……" | 集末：外卖员后退半步，雨伞掉在地上 | 雨伞层下落 6%，停住不循环 |
+| 11 | 40–52 seconds | "The person who took it away that day was you." | Reversal freeze: one large panel, a photo of the delivery rider from three years ago on the wall | Parallax: foreground door frame 4%, background wall 1% |
+| 15 | 57–60 seconds | "You…" | Episode end: the delivery rider steps back half a step, the umbrella falls to the ground | Umbrella layer drops 6%, stops, does not loop |
 
-最容易错的一处：反转那一格塞两句台词。一句一格，第二句挪到下一格。
+The most easily made mistake: stuffing two lines into the reversal panel. One line per panel; move the second line to the next panel.

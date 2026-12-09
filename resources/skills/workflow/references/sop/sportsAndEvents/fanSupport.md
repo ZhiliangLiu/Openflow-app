@@ -1,111 +1,111 @@
-# 球迷应援
+# Fan support
 
-判据：**一句口号、几个球迷瞬间、一次集体爆发，看完情绪立住。** 没有比赛画面也能做应援：原创插画、手绘看台、球迷自拍、口述回忆、原创口号与合唱、数据可视化。
+Criterion: **one slogan, a few fan moments, one collective burst, and the emotion holds after watching.** You can make fan support without match footage: original illustrations, hand-drawn stands, fan selfies, spoken memories, original slogans and chants, data visualization.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：赛前应援、赛后致谢、球员生日与告别、看台文化、球迷组织招募、远征记录；短版 30 秒，长版 90–180 秒。
-- 不适用：赛事结果回顾 → `eventHighlights.md`；赛前信息前瞻 → `eventPreview.md`。
-- **一句话判据：主角是看台上的人和那句口号吗？** 是，按本文件；以比赛回合为主，去 `eventHighlights.md`。
+- Applicable: pre-match support, post-match thanks, player birthdays and farewells, stand culture, fan group recruitment, away-trip records; short version 30 seconds, long version 90–180 seconds.
+- Not applicable: event result recaps → `eventHighlights.md`; pre-match information previews → `eventPreview.md`.
+- **One-sentence criterion: are the protagonists the people in the stands and that slogan?** If yes, follow this document; if match rounds dominate, go to `eventHighlights.md`.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. 给谁应援：球队、某个球员，还是球迷组织自己？——决定主视觉与称呼。
-2. 手上有哪些素材：看台自拍、远征记录，还是全靠生成插画或氛围？——决定实拍与生成的配比。
-3. 情绪落点是燃、暖，还是告别？——决定音乐速度与节奏。
-4. 做 30 秒短版，还是 90–180 秒长版？——决定记忆点数量。
+1. Who is being supported: the team, a certain player, or the fan group itself? — Determines the main visual and the form of address.
+2. What material is on hand: stand selfies, away-trip records, or does it all rely on generated illustrations or atmosphere? — Determines the ratio of live action to generation.
+3. Is the emotional landing point passion, warmth, or farewell? — Determines the music tempo and rhythm.
+4. A 30-second short version, or a 90–180 second long version? — Determines the number of memory points.
 
-答不上来落保守值：短版 30 秒、落点是"燃"，说明可推翻。
+If they cannot answer, settle conservative values: 30-second short version, landing point "passion", and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 短版 | 长版 |
+| Item | Short version | Long version |
 |---|---|---|
-| 时长 | 30 秒 | 90 / 120 / 180 秒（120 秒基准） |
-| 口号 | 全片 1 句 | 全片 1 句 |
-| 字幕 | 避开画面底部与右侧边缘，口号不被压住 | 同左 |
+| Duration | 30 seconds | 90 / 120 / 180 seconds (120 seconds baseline) |
+| Slogan | 1 line for the whole film | 1 line for the whole film |
+| Subtitles | Avoid the bottom and right edge of the picture; do not cover the slogan | Same as the short version |
 
-## 四、结构
+## 4. Structure
 
-| 段落 | 短版 | 长版 120 秒 | 占比 | 这一段要完成什么 |
+| Segment | Short version | Long version 120 seconds | Proportion | What this segment must accomplish |
 |---|---|---|---|---|
-| 情绪先行 | 0–3 秒 | 0–12 秒 | 0–10% | 一个镜头定调：看台、雨、围巾、空场；不要片头 |
-| 我们是谁 | 3–9 秒 | 12–36 秒 | 10–30% | 哪座城、哪支队、哪群人；一句口号或一个地名 |
-| 记忆点 | 9–21 秒 | 36–84 秒 | 30–70% | 短版 3 个、长版 5 个瞬间：进球后的拥抱、远征、老球迷、孩子 |
-| 集体镜头 | 21–27 秒 | 84–108 秒 | 70–90% | 合唱、鼓点、旗帜同时起来，全片情绪峰值 |
-| 一句话落点 | 27–30 秒 | 108–120 秒 | 90–100% | 口号、日期或"下一场见"；停住，不淡出 |
+| Emotion first | 0–3 seconds | 0–12 seconds | 0–10% | One shot sets the tone: stands, rain, scarf, empty ground; no title sequence |
+| Who we are | 3–9 seconds | 12–36 seconds | 10–30% | Which city, which team, which group of people; one slogan or one place name |
+| Memory points | 9–21 seconds | 36–84 seconds | 30–70% | 3 moments in the short version, 5 in the long version: the hug after a goal, away trips, an old fan, a child |
+| Collective shot | 21–27 seconds | 84–108 seconds | 70–90% | Chanting, drums and flags rise together; the emotional peak of the film |
+| One-line landing | 27–30 seconds | 108–120 seconds | 90–100% | The slogan, a date, or "see you at the next match"; hold, no fade-out |
 
-90 秒与 180 秒按同一占比换算。
+The 90-second and 180-second versions use the same proportions.
 
-三条硬约束：一条片子只喊一句口号；峰值给集体镜头，前后各留一拍安静；不攻击对手、不引战。
+Three hard constraints: one film chants only one slogan; the peak goes to the collective shot, with one beat of quiet before and after; do not attack the opponent, do not start fights.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 合格标准 |
+| Asset | Needed | Qualification standard |
 |---|---|---|
-| 看台与远征素材 | 必须 | 按看台、街头、远征、家庭分类 |
-| 口号与字样 | 必须 | 统一字形字号；后期贴，不交给模型画 |
-| 球迷组织标识 | 有就要 | 矢量图形，后期合成 |
-| 音乐与助威歌 | 必须 | 节拍与合唱段落清楚 |
+| Stand and away-trip material | Required | Categorized by stands, streets, away trips and families |
+| Slogan and lettering | Required | Uniform font and size; applied in post, not left for the model to draw |
+| Fan group logo | Required if present | Vector graphics, composited in post |
+| Music and cheer songs | Required | Clear beat and chant segments |
 
-生成只补氛围镜（空场、灯光、旗帜、原创插画风格的看台），不生成真实球员脸，不插在真人特写中间。
+Generation only fills in atmosphere shots (empty ground, lights, flags, stands in an original illustration style); do not generate real players' faces, and do not insert them between live-action close-ups.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、五 | 不写剧本，写一句口号 + 3–5 个记忆点，每个记忆点标素材来源 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一 | 不建角色板；只做口号字卡、日期落版、字幕模板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 七；[光与色](../../methods/lightingAndColor.md) 七；[提示词写法](../../methods/promptWriting.md) 二 | 只写氛围补镜，一条一句交付目标；与实拍素材同一调色 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先排记忆点，再看缺哪种氛围补镜 |
-| S6 | [声音](../../methods/sound.md) 二、六 | 现场声优先，音乐让路；合唱段不加字幕盖住 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 5 | Do not write a script; write one slogan + 3–5 memory points, each marked with its material source |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1 | Do not create character sheets; make only the slogan caption card, date end card and subtitle template |
+| S4 | [Shot design](../../methods/shotDesign.md) 7; [Light and color](../../methods/lightingAndColor.md) 7; [Prompt writing](../../methods/promptWriting.md) 2 | Write only atmosphere pickup shots, one delivery goal per sentence; same grading as the live-action material |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Arrange the memory points first, then see which kind of atmosphere shot is missing |
+| S6 | [Sound](../../methods/sound.md) 2, 6 | On-site sound takes priority; music gives way; do not cover the chant segment with subtitles |
 
-本类目用不上：故事与剧作、表演与动作、分段与装配。
+This category does not use: story and drama, performance and movement, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定时长、情绪落点与一句口号 | 规格表 |
-| S1 | 一句口号 + 记忆点 | 脚本 |
-| S2 | 看台、远征、音乐、标识盘点 | 素材表 |
-| S3 | 口号字卡、日期落版、字幕模板 | 模板 |
-| S4 | 氛围补镜提示词（可空） | 补镜清单 |
-| S5 | 排记忆点 → 补镜 | 粗剪 |
-| S6 | 现场声、音乐、口号字幕 | 混音版 |
-| S7 | 按第八节验收 | 成片 |
+| S0 | Fix the duration, emotional landing point and one slogan | Specification table |
+| S1 | One slogan + memory points | Script |
+| S2 | Inventory stands, away trips, music and logos | Material table |
+| S3 | Slogan caption card, date end card, subtitle template | Templates |
+| S4 | Atmosphere pickup shot prompts (may be empty) | Pickup shot list |
+| S5 | Arrange memory points → pickup shots | Rough cut |
+| S6 | On-site sound, music, slogan subtitles | Mixdown version |
+| S7 | Accept per section 8 | Finished film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 没有生成的真实球员脸
-- [ ] 口号与日期逐字校过；全片只有一句口号
-- [ ] 峰值给集体镜头，前后各留一拍安静
-- [ ] 时长与五段占比按表
+- [ ] No generated real players' faces
+- [ ] Slogan and date proofread word for word; only one slogan in the whole film
+- [ ] The peak goes to the collective shot, with one beat of quiet before and after
+- [ ] Duration and the five-segment proportions follow the table
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 球员脸"像又不对" | 用生成替代真人 | 删掉，用背影、剪影、远景代替 |
-| 情绪一直顶，看完没感觉 | 没有落点与呼吸 | 峰值给集体镜头，前后留安静 |
-| 合唱被配乐盖住 | 配乐推太满 | 合唱段压低配乐，留现场原声做主轨 |
+| The player's face "looks almost right but not right" | Used generation to replace a real person | Delete it; use the back, a silhouette or a distant shot instead |
+| Emotion is pinned the whole time; no feeling after watching | No landing point, no breathing | Give the peak to the collective shot, leave quiet before and after |
+| The chant is covered by the score | The score is pushed too full | Push the score down during the chant, keeping the on-site audio as the main track |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："我们球迷协会想给主场最后一场做个应援视频。"
-- 落值：短版 30 秒；落点是"燃"；素材是会员拍的看台与远征照片。
+- Requirement: "Our fan club wants to make a support video for the last home match."
+- Settled values: short version 30 seconds; landing point "passion"; material is stand and away-trip photos taken by members.
 
-记忆点清单（S1 的产物）：
-- 记忆点 1：远征大巴上的合唱
-- 记忆点 2：看台上一位白发老球迷
-- 记忆点 3：一个孩子第一次进球场的背影
+Memory point list (an S1 output):
+- Memory point 1: chanting on the away-trip bus
+- Memory point 2: an old white-haired fan in the stands
+- Memory point 3: the back of a child entering the stadium for the first time
 
-结构落地：0–3 秒雨里举着的一条围巾；3–9 秒"北看台，十年"；9–21 秒三个瞬间依次切入；21–27 秒全场围巾同时举起；27–30 秒口号"我们一直在"，停住。
+Structure in practice: 0–3 seconds a single scarf held up in the rain; 3–9 seconds "North Stand, ten years"; 9–21 seconds the three moments cut in one after another; 21–27 seconds the whole stadium raises scarves at the same time; 27–30 seconds the slogan "we have always been here", hold.
 
-最容易错的一处：从头到尾音乐顶满。在 21 秒集体合唱起势前留半秒安静，爆发力才出来。
+The most easily made mistake: music pinned at full from beginning to end. Leave half a second of quiet before the collective chant rises at 21 seconds; that is when the impact comes out.

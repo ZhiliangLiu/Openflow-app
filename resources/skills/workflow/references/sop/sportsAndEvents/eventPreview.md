@@ -1,128 +1,128 @@
-# 赛事预告
+# Event preview
 
-判据：**静音只看画面上的字，能不能说出"谁打谁、几号几点、在哪看"。** 三样缺一样就是废片。影视预告藏的是结局；赛事预告藏的是还没发生、而且可能变的东西——倾向、首发、伤情、结果。所以多一道工序：给什么、藏什么、怎么标"这是预测"。
+Criterion: **muted, looking only at the text on the picture, can you say "who plays whom, on what date and at what time, where to watch".** Missing any of the three makes it a useless film. A film trailer hides the ending; an event preview hides what has not happened yet and may still change — tendencies, starting lineups, injuries, results. So there is one extra step: what to give, what to hide, and how to label "this is a prediction".
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：赛前 1–7 天的单场前瞻、系列赛与联赛轮次预告、开票与报名、赛事周预告；短版 30 秒、长版 60 秒。
-- 不适用：赛后回顾 → `eventHighlights.md`；球迷情绪向 → `fanSupport.md`；现场开场片 → `documentariesAndEvents/eventOpening.md`；影视、剧集预告 → `musicAndMotion/trailer.md`。
-- **赛程天天变**：对阵卡、赛程图、落版三件做成可替换图层，改期只换字不重做。
+- Applicable: single-match previews 1–7 days before the match, series and league round previews, ticket sales and registration, weekly event previews; short version 30 seconds, long version 60 seconds.
+- Not applicable: post-match recaps → `eventHighlights.md`; fan-emotion-oriented → `fanSupport.md`; on-site opening films → `documentariesAndEvents/eventOpening.md`; film and series trailers → `musicAndMotion/trailer.md`.
+- **Schedules change every day**: make the matchup card, schedule graphic and end card as replaceable layers, so a date change only swaps the text instead of redoing everything.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。第 3 题决定边界——没确认的一律不给，给了又被证伪，比不给更伤。
+One at a time. Question 3 determines the boundary — anything unconfirmed is simply not given; giving it and then being proven wrong hurts more than not giving it.
 
-1. 时间、地点、观看方式定了吗？会不会改期？——会改期就先只做"待定"版。
-2. 观众看完必须知道哪三件事？——写成三句。
-3. **哪些信息不能给**：首发、伤情、内部消息、交易传闻？
-4. 手上有哪些往期画面、队徽、球员图？——决定哪些用实拍、哪些用中性图形。
+1. Are the time, place and way to watch fixed? Could the date change? — If the date may change, first make only a "to be determined" version.
+2. What three things must viewers know after watching? — Write them as three sentences.
+3. **Which information must not be given**: starting lineups, injuries, internal news, transfer rumors?
+4. What past footage, team crests and player images do you have? — Determines what uses live action and what uses neutral graphics.
 
-答不上来落保守值：短版 30 秒、只给已确认的信息、队徽用自制中性图形，说明可推翻。
+If they cannot answer, settle conservative values: 30-second short version, give only confirmed information, use self-made neutral graphics for team crests, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 短版 | 长版 |
+| Item | Short version | Long version |
 |---|---|---|
-| 时长 | 30 秒 | 60 秒 |
-| 首帧 | 0 秒即出现对阵或时间，不做台标动画 | 同左 |
-| 片段长度 | 1.5–3 秒 | 2–5 秒 |
-| 落版停留 | ≥ 2 秒 | ≥ 3 秒 |
-| 表述边界 | 预测带"预测""目前格局"限定词，只提问不下死结论 | |
+| Duration | 30 seconds | 60 seconds |
+| First frame | The matchup or time appears at second 0; no station logo animation | Same as the short version |
+| Clip length | 1.5–3 seconds | 2–5 seconds |
+| End card hold | ≥ 2 seconds | ≥ 3 seconds |
+| Wording boundary | Predictions carry qualifiers such as "prediction" or "current situation"; only ask questions, do not draw final conclusions | |
 
-## 四、结构
+## 4. Structure
 
-| 段落 | 短版 | 长版 | 占比 | 这一段要完成什么 |
+| Segment | Short version | Long version | Proportion | What this segment must accomplish |
 |---|---|---|---|---|
-| 引子 | 0–3 秒 | 0–6 秒 | 0–10% | 一个动作或一次对峙，配一句问题；不出台标 |
-| 对阵背景 | 3–9 秒 | 6–18 秒 | 10–30% | 谁打谁、什么赛事、什么阶段 |
-| 看点 | 9–21 秒 | 18–42 秒 | 30–70% | 短版 2 个、长版 3 个看点，每个 1–2 个片段作证据 |
-| 赛程与对阵图 | 21–27 秒 | 42–54 秒 | 70–90% | 时间、地点、观看方式、晋级路径；这一段必须可替换 |
-| 一个问题收尾 | 27–30 秒 | 54–60 秒 | 90–100% | 抛一个具体问题，不给答案 |
+| Lead-in | 0–3 seconds | 0–6 seconds | 0–10% | One action or one confrontation, with one question; no station logo |
+| Matchup background | 3–9 seconds | 6–18 seconds | 10–30% | Who plays whom, what competition, what stage |
+| Highlights to watch | 9–21 seconds | 18–42 seconds | 30–70% | 2 in the short version, 3 in the long version, each with 1–2 clips as evidence |
+| Schedule and bracket | 21–27 seconds | 42–54 seconds | 70–90% | Time, place, how to watch, advancement path; this segment must be replaceable |
+| One-question ending | 27–30 seconds | 54–60 seconds | 90–100% | Throw out a concrete question and do not answer it |
 
-三条硬约束：信息分三层——必知（时间、对阵、入口）、加分（状态、交手、已公开伤情）、不要（数据堆、长语录、未证实传闻）；只提问不下结论（"这套防守能在季后赛活下去吗"可以，"他们必输"不行）；得分连击用快剪，对阵图、数据对比给足时间读。
+Three hard constraints: information in three layers — must know (time, matchup, entry), bonus (form, head-to-head, already-public injuries), do not want (data dumps, long quotes, unconfirmed rumors); only ask questions, do not conclude ("can this defense survive the playoffs" is fine, "they will definitely lose" is not); use fast cuts for scoring streaks, and give enough time to read the bracket and data comparisons.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 合格标准 |
+| Asset | Needed | Qualification standard |
 |---|---|---|
-| 对阵卡与赛程图 | 必须 | 分层可替换，角落标"更新日期"；核心资产 |
-| 队徽与球队色 | 有就用 | 矢量图或自制中性图形 |
-| 球员图与历史画面 | 有就用 | 与对阵双方匹配 |
-| 数据表 | 必须 | 战绩、排名、交手记录，每项标核对日期 |
-| 时间地点与入口 | 必须 | 逐字校对 |
-| 落版模板 | 必须 | 日期、地点、入口三行 |
+| Matchup card and schedule graphic | Required | Layered and replaceable, with an "updated on" date in the corner; core asset |
+| Team crests and team colors | Use if available | Vector graphics or self-made neutral graphics |
+| Player images and historical footage | Use if available | Match the two sides playing |
+| Data table | Required | Records, rankings, head-to-head history; mark the verification date for each item |
+| Time, place and entry | Required | Proofread word for word |
+| End card template | Required | Three lines: date, place, entry |
 
-必须做的是"信息清单"，不是气氛板。生成只补氛围、转场、数据条底；不生成比赛画面、球员脸、队徽。
+What must be made is the "information list", not a mood sheet. Generation only fills in atmosphere, transitions and data bar backgrounds; do not generate match pictures, players' faces or team crests.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 七（悬念）；[脚本与口播](../../methods/scriptsAndNarration.md) 二、三 | 一句问题 + 看点，每个看点配 1–2 个片段作证据；问题越具体，观众越知道在等什么 |
-| S2–S3 | — | 盘"会变的东西"：赛程、排名、伤情、入口，逐项标核对日期；对阵卡、赛程图、落版做成可替换图层 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 四；[提示词写法](../../methods/promptWriting.md) 二 | 只写补镜，一条一句交付目标 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先搭骨架再填片段；片段不够就减看点，不拉长 |
-| S6 | [声音](../../methods/sound.md) 三；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 音效用来分段，不每个剪接都换一个；字幕卡一张一个概念 |
+| S1 | [Story and drama](../../methods/storyDevelopment.md) 7 (suspense); [Script and voice-over](../../methods/scriptsAndNarration.md) 2, 3 | One question + highlights, each highlight backed by 1–2 clips as evidence; the more concrete the question, the more viewers know what they are waiting for |
+| S2–S3 | — | Inventory "things that will change": schedule, rankings, injuries, entry; mark the verification date for each; make the matchup card, schedule graphic and end card as replaceable layers |
+| S4 | [Shot design](../../methods/shotDesign.md) 4; [Prompt writing](../../methods/promptWriting.md) 2 | Write only pickup shots, one delivery goal per sentence |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Build the skeleton first, then fill in clips; if clips are insufficient, reduce the highlights instead of stretching |
+| S6 | [Sound](../../methods/sound.md) 3; [Script and voice-over](../../methods/scriptsAndNarration.md) 6 | Sound effects are used for segmentation, not changed at every cut; one caption card, one concept |
 
-本类目用不上：资产设计、表演与动作、分段与装配。
+This category does not use: asset design, performance and movement, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 信息三层表 + 时长版本 | 规格 |
-| S1 | 一句问题 + 看点 + 片段证据 | 脚本 |
-| S2 | 会变的东西逐项标核对日期与负责人 | 信息表 |
-| S3 | 对阵卡、赛程图、落版（可替换图层） | 图形资产 |
-| S4 | 补镜提示词（可空） | 补镜清单 |
-| S5 | 骨架 → 填片段 | 粗剪 |
-| S6 | 音效、音乐、字幕卡 | 混音版 |
-| S7 | 各比例排版；时间地点入口逐字校；改期预案 | 成片 + 可替换工程 |
+| S0 | Three-layer information table + duration version | Specifications |
+| S1 | One question + highlights + clip evidence | Script |
+| S2 | Mark the verification date and owner for each thing that will change | Information table |
+| S3 | Matchup card, schedule graphic, end card (replaceable layers) | Graphic assets |
+| S4 | Pickup shot prompts (may be empty) | Pickup shot list |
+| S5 | Skeleton → fill in clips | Rough cut |
+| S6 | Sound effects, music, caption cards | Mixdown version |
+| S7 | Layout each aspect ratio; proofread time, place and entry word for word; date-change contingency plan | Finished film + replaceable project |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长按第三节
-- [ ] 时间、地点、对阵、观看方式逐字校对无误
-- [ ] 开头是动作或对峙，且已出现对阵或时间
-- [ ] 必知三件事说清，没有堆数据
-- [ ] 预测带限定词，无结论式判断；没有把传闻当事实
-- [ ] 对阵图有更新日期，是可替换图层
-- [ ] 无声可读；落版停留够
+- [ ] Duration per section 3
+- [ ] Time, place, matchup and way to watch proofread word for word
+- [ ] The opening is an action or confrontation, and the matchup or time already appears
+- [ ] The three must-know things are clear, with no data dump
+- [ ] Predictions carry qualifiers, with no conclusion-style judgments; rumors are not treated as facts
+- [ ] The bracket has an updated date and is a replaceable layer
+- [ ] Readable without sound; the end card holds long enough
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 把结果写进去了 | 想制造确定性 | 改成问句 |
-| 日期或开赛时间错 | 抄了旧截图 | 官方渠道复核 |
-| 做成了集锦 | 用高光当主体 | 删掉不支持看点的镜头 |
-| 发布时信息已过时 | 做完压了几天 | 落版标更新日期，改期只换图层 |
-| 30 秒版塞了三个看点 | 舍不得删 | 30 秒只留 2 个 |
-| 对阵卡上的队名用了简称 | 图省地方 | 用官方全称，简称只放在口播 |
-| 发布后赛程改了没人管 | 没有负责人 | 信息表里每一项写负责人，改期当天替换图层 |
+| Wrote the result in | Wanted to create certainty | Change to a question |
+| Wrong date or kickoff time | Copied an old screenshot | Verify through official channels |
+| Turned into highlights | Used highlight footage as the main body | Delete shots that do not support the highlights |
+| Information already outdated when published | It sat for a few days after finishing | Put an updated date on the end card; a date change only swaps layers |
+| The 30-second version stuffed with three highlights | Reluctant to cut | Keep only 2 for 30 seconds |
+| Team names on the matchup card use abbreviations | Saved space | Use the official full names; abbreviations only in the voice-over |
+| Schedule changed after publishing and nobody handled it | No owner | Write an owner for every item in the information table; replace the layer on the day of the change |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："城市业余篮球联赛半决赛，周六晚上打，做个预告。"
-- 落值：短版 30 秒；画面用两队往期比赛的自拍素材；队徽用自制的色块编号。
-- 信息三层表（S0 的产物）：
+- Requirement: "The semifinal of the city amateur basketball league is on Saturday night; make a preview."
+- Settled values: short version 30 seconds; the picture uses self-shot footage from both teams' past matches; team crests are self-made color blocks with numbers.
+- Three-layer information table (an S0 output):
 
-| 层 | 内容 |
+| Layer | Content |
 |---|---|
-| 必知 | 12 月 13 日 19:00，某体育馆，A 队对 B 队，现场免费、线上同步直播 |
-| 加分 | 两队常规赛 1 比 1；A 队 3 号场均 25 分 |
-| 不要 | B 队主力伤情传闻（未证实）；任何比分预测 |
+| Must know | December 13, 19:00, at a certain gymnasium, Team A vs Team B, free on site and simulcast online |
+| Bonus | The two teams are 1–1 in the regular season; Team A's No. 3 averages 25 points per game |
+| Do not want | Rumors about Team B's key player's injury (unconfirmed); any score predictions |
 
-| 时间 | 段落 | 放什么 |
+| Time | Segment | What goes in |
 |---|---|---|
-| 0–3 秒 | 引子 | 两队上次交手的一次对抗；字幕"上次他们打到了加时" |
-| 3–9 秒 | 对阵背景 | A 队对 B 队，半决赛，赢的进决赛 |
-| 9–21 秒 | 看点 | 两个：A 队 3 号的突破；B 队的联防 |
-| 21–27 秒 | 赛程与对阵图 | 时间、地点、直播入口（可替换图层，角落标更新日期） |
-| 27–30 秒 | 一个问题 | "这次谁能撑过加时？" |
+| 0–3 seconds | Lead-in | One confrontation from the teams' last meeting; subtitle "last time they went to overtime" |
+| 3–9 seconds | Matchup background | Team A vs Team B, semifinal, the winner advances to the final |
+| 9–21 seconds | Highlights to watch | Two: Team A's No. 3 driving; Team B's zone defense |
+| 21–27 seconds | Schedule and bracket | Time, place, livestream entry (replaceable layers, updated date in the corner) |
+| 27–30 seconds | One question | "Who can survive overtime this time?" |
 
-最容易错的一处：把伤情传闻当看点。没证实的不说，问题留给比赛。
+The most easily made mistake: treating injury rumors as highlights. Do not say what is unconfirmed; leave the question to the match.

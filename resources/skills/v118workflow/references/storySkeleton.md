@@ -1,60 +1,60 @@
-# 故事骨架与分集大纲
+# Story skeleton and episode outline
 
-本阶段确定故事线、人物弧和分集方案；旧版将它们统一放在故事骨架中。
+This stage determines the story line, character arc and episode plan; the legacy version groups them all under the story skeleton.
 
-## 输入
+## Input
 
-- 已确认的项目配置：总集数、单集时长、来源范围、画幅、风格及改编限制。
-- 已确认的原文索引和章节事件表，以及剧本画布已有的骨架与确认记录。
-- 用户明确要求的重点人物、保留情节、结局方向及适用的发行安排。
+- Confirmed project configuration: total episode count, per-episode duration, source scope, aspect ratio, style and adaptation constraints.
+- The confirmed original text index and chapter event table, plus any skeleton and confirmation records already in the script canvas.
+- Key characters, plot points to keep, ending direction the user explicitly requested, and any applicable distribution arrangements.
 
-## 执行前必读
+## Required reading before execution
 
-- 必须读取 [编剧方法](knowledge/scriptCraft.md) 的密度、故事核、人物、信息差与反转、成果模板及审核章节；采用商业短剧节奏时再读其量化参考。
-- 必须读取 [叙事类型](knowledge/narrativeGenres.md) 的通用规则和已确认主类型；确有类型融合再读辅助类型。按对应节拍组织骨架，不把单线、反转数量或快节奏套给所有题材。
+- You must read the density, story core, characters, information gap and reversal, result template and review sections of [Screenwriting method](knowledge/scriptCraft.md); read its quantitative reference as well when using a commercial short-drama rhythm.
+- You must read the common rules and the confirmed main genre of [Narrative genres](knowledge/narrativeGenres.md); read auxiliary genres only when there is a real genre blend. Organize the skeleton by the corresponding beats, and do not apply single-thread, reversal counts or fast pacing to every subject.
 
-## 执行方法
+## Execution method
 
-1. 按 [画布操作](canvasOperations.md) 回读真实节点；已有骨架先理解再局部修改。
-2. 用一句话确定故事核：主角的目标、核心阻碍及故事最有吸引力的矛盾。
-3. 写出主角从初始状态，经关键变故，到最终变化的人物弧；核心人物写身份、特征、境遇、行动、结局方向。
-4. 组织建立、发展、高潮与收束的三幕结构，说明每幕功能、覆盖来源、对应集数及幕末转折。
-5. 按已确认总集数逐集编排；每集明确因果承接、冲突/关系/情绪变化、新信息与结束点。普通集建立下一集期待；终集兑现已确认结局，只有用户要求开放结局或续季时才保留后续悬念。
-6. 对每一处保留、压缩、合并或删除说明依据，避免只把章节平均分配到集数。
-7. 为关键反转登记预埋信息与兑现位置；揭晓必须有前置依据，不能改写未获允许的人设。
-8. 项目确有付费或发行卡点要求时按已确认配置设计；未要求时不强加营销节奏。
+1. Read back the real nodes according to [Canvas operations](canvasOperations.md); if a skeleton already exists, understand it first and then modify it locally.
+2. Define the story core in one sentence: the protagonist's goal, the core obstacle, and the most compelling conflict in the story.
+3. Write the protagonist's character arc from the initial state, through the key turn, to the final change; for core characters write identity, traits, circumstances, actions and ending direction.
+4. Organize the three-act structure of setup, development, climax and resolution, explaining each act's function, the source it covers, the corresponding episodes and the turn at the end of each act.
+5. Plan episode by episode according to the confirmed total episode count; each episode must make clear the causal continuity, conflict/relationship/emotional changes, new information and ending point. A regular episode builds expectation for the next episode; the final episode delivers the confirmed ending, and leaves a follow-up hook only when the user asks for an open ending or a next season.
+6. For every keep, compress, merge or delete, explain the basis, and avoid simply distributing chapters evenly across episodes.
+7. For key reversals, register the planted information and the payoff position; a reveal must have prior basis, and must not rewrite a character setting that has not been permitted.
+8. When the project really has payment or distribution beat requirements, design according to the confirmed configuration; when not required, do not impose marketing beats.
 
-## 写入剧本画布
+## Write to the script canvas
 
-默认位置为工作区 `画布/剧本.json`；所有骨架与全部集数的大纲都在这一总画布。
+The default location is the workspace `画布/剧本.json`; the skeleton and the outlines of all episodes are all in this main canvas.
 
-- “故事骨架”节点：故事核、欲望与阻碍、人物弧的关键事件、五要素小传、能力边界/代价、说话方式、出场设计、三幕结构。
-- “分集大纲”节点或按集分组的节点：来源处理、目标/阻碍/选择/结果、情绪变化、新信息及观众与角色的知情差、结尾期待。
-- “改编决策记录”节点：全局删减依据、伏笔来源与预埋/揭晓位置、适用的发行卡点。
-- “叙事方法决策”节点：主/辅助类型、选用的段落节拍、关系或权力变化、具体表演动作、声音意图及放弃的模板与原因；不能只写类型标签。
-- 更新对应的已有节点，并按 [画布操作](canvasOperations.md) 保留真实节点定位。
+- "故事骨架" (story skeleton) node: story core, desire and obstacle, key events of the character arc, five-element mini-biography, ability boundary/cost, way of speaking, appearance design, three-act structure.
+- "分集大纲" (episode outline) node, or nodes grouped by episode: source handling, goal/obstacle/choice/result, emotional changes, new information and the knowledge gap between audience and characters, ending expectation.
+- "改编决策记录" (adaptation decision record) node: global cut basis, foreshadowing sources and planting/payoff positions, applicable distribution beats.
+- "叙事方法决策" (narrative method decision) node: main/auxiliary genres, selected paragraph beats, relationship or power changes, concrete performance actions, sound intent and the abandoned templates with reasons; do not write only genre tags.
+- Update the corresponding existing nodes, and preserve real node locations according to [Canvas operations](canvasOperations.md).
 
-逐集大纲最少包含：
+The per-episode outline contains at minimum:
 
-| 集号 | 集标题 | 来源范围 | 戏剧功能 | 场景核心 | 来源处理及理由 | 结束点与期待/收束 |
+| Episode | Episode title | Source scope | Dramatic function | Scene core | Source handling and reason | Ending point and expectation/resolution |
 |---|---|---|---|---|---|---|
-| 单个整数 | 本集标题 | 真实章/段 | 本集作用 | 主要冲突与变化 | 保留/压缩/合并/删除 | 下一步期待或终集兑现 |
+| A single integer | Title of this episode | Real chapters/paragraphs | Role of this episode | Main conflict and change | Keep/compress/merge/delete | Next-step expectation or final-episode payoff |
 
-总集数较多时先写总览，再展开首集、幕末转折集、高潮集及用户指定集；总览仍须一行一集，不用范围行代替多个集数。
+When there are many episodes, write the overview first, then expand the first episode, the act-turn episodes, the climax episode and user-specified episodes; the overview must still have one row per episode, and must not use a range row to stand in for multiple episodes.
 
-## 质量门与确认
+## Quality gate and confirmation
 
-- 分集数量恰好等于配置，不跳号、不重复；一章拆成多集时注明各集使用片段。
-- 全部来源均有明确去向，包括被删内容；无不存在的章节或未经允许的新情节。
-- 人物动机和变化成立；三幕因果连贯；每集有实质推进和适合本项目的结束点。
-- 预计篇幅适合目标时长；删减记录与分集内容一致；反转能追溯到预埋依据。
-- 按编剧方法的审核维度定位问题：欲望与阻碍是否成立、人物选择是否带来后果、各集是否新增信息/情绪/关系，类型节拍是否实际落到集数和场景。
-- 写入后回读成果，独立检查上述问题，向用户展示方案摘要、具体问题与建议。
-- 等待用户明确通过、指定修改或重做；评分、内部自检通过均不能代替用户确认。
-- 局部修改只更新受影响的集、人物或决策，同时检查上下集和主线连贯性。
+- The number of episodes exactly equals the configuration, with no skipped or repeated numbers; when one chapter is split into multiple episodes, note the fragments used by each episode.
+- Every source has a clear destination, including deleted content; there are no nonexistent chapters or new plot points without permission.
+- Character motivations and changes hold up; the three acts are causally coherent; each episode has substantive progress and an ending point suitable for this project.
+- The estimated length suits the target duration; the cut records are consistent with the episode content; reversals can be traced back to planted basis.
+- Locate problems according to the review dimensions of the screenwriting method: whether desire and obstacle hold up, whether character choices bring consequences, whether each episode adds information/emotion/relationship, whether the genre beats actually land on episodes and scenes.
+- After writing, read back the results, independently check the above problems, and show the user a summary of the plan, the specific problems and suggestions.
+- Wait for the user to explicitly approve, request changes, or redo; scores and internal self-checks passing cannot replace user confirmation.
+- Local revisions update only the affected episodes, characters or decisions, while checking continuity with the previous and next episodes and the mainline.
 
-确认后进入 [改编策略](adaptationStrategy.md)。
+After confirmation, proceed to [Adaptation strategy](adaptationStrategy.md).
 
-## 旧版依据
+## Legacy basis
 
-`data/skills/script_execution_skeleton.md`、`data/skills/script_agent_supervision.md`、`data/skills/script_agent_decision.md`。
+`data/skills/script_execution_skeleton.md`, `data/skills/script_agent_supervision.md`, `data/skills/script_agent_decision.md`.

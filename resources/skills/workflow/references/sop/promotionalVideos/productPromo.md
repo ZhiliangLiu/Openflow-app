@@ -1,145 +1,145 @@
-# 产品宣传片
+# Product promo
 
-解决一个具体的购买阻力：不知道、不信、怕麻烦、怕买错。时长 30–90 秒，横竖双版本，常需静音可看。
+Solves one concrete purchase resistance: not knowing, not believing, afraid of the hassle, afraid of buying wrong. Duration 30–90 seconds, both horizontal and vertical versions, often needing to be watchable muted.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：新品发布、电商详情页主视频、众筹预热、展会演示、门店循环。
-- 不适用：讲公司整体实力 → `companyPromo.md`；真人出镜口播 → `ecommerceAds/salesPitch.md`；纯商品展示 → `ecommerceAds/productVideo.md`；没有样机、没有测试资料、也不打算补证据 → 先补证据，别先做片。
-- **一句话判据：看完，买方少了一个具体的顾虑吗？** 少的是"我还不了解这家公司"，去 `companyPromo.md`；少的必须是"怕它不行、怕装不上、怕买错"里的一个。
+- Applicable: new product launch, e-commerce detail page main video, crowdfunding preheating, trade-show demo, in-store loop.
+- Not applicable: talking about the company's overall strength → `companyPromo.md`; on-camera sales pitch → `ecommerceAds/salesPitch.md`; pure product display → `ecommerceAds/productVideo.md`; no prototype, no test material and not planning to add evidence → add evidence first, do not make the film first.
+- **One-sentence criterion: after watching, does the buyer lose one specific concern?** If what is lost is "I still do not understand this company", go to `companyPromo.md`; what is lost must be one of "afraid it will not work, afraid it cannot be installed, afraid of buying wrong".
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。第一个问题决定整条片的结构。
+One at a time. The first question determines the structure of the whole film.
 
-1. 目标买方此刻因为什么还不能决定：不知道这个品类、不信性能、怕装不上，还是嫌贵？——决定主主张。
-2. 只能留一条主主张，是哪条？——其余信息只能当证据。
-3. 样机能不能在真实条件下稳定复现这个结果？——决定主张是"可直接拍"还是"需补证据"。
-4. 有没有测试报告、对比数据或实测记录？——没有就降级表述。
-5. 要不要同时出静音可看版（如展会循环、详情页静音播放）？——决定版本与字幕密度。
+1. Because of what can the target buyer not decide right now: do not know this category, do not believe the performance, afraid it cannot be installed, or think it is too expensive? — Determines the main claim.
+2. Only one main claim may remain; which one is it? — All other information can only be evidence.
+3. Can the prototype reproducibly achieve this result under real conditions? — Determines whether the claim is "directly filmable" or "needs more evidence".
+4. Is there a test report, comparison data or measured record? — Without it, downgrade the statement.
+5. Should a mute-watchable version be produced at the same time (e.g. trade-show loop, silent playback on the detail page)? — Determines the version and subtitle density.
 
-答不上来落保守值：60 秒、横竖双版、一条主主张 + 两条证据、静音可看，说明可推翻。
+If they cannot answer, settle conservative values: 60 seconds, both horizontal and vertical versions, one main claim + two pieces of evidence, watchable muted, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 30 / 60 / 90 秒三档 | 详情页主视频常见 30–60 秒 |
-| 版本 | 横竖双版 + 静音可看版 | 竖版重新构图并保留条件字幕 |
-| 证据配比 | 一条主主张 + 两条证据 | 证据超过两条，一条都记不住 |
-| 字幕 | 单行 ≤ 16 字 | 不遮产品与手；生效条件进画面 |
+| Duration | Three tiers: 30 / 60 / 90 seconds | Detail page main video is commonly 30–60 seconds |
+| Version | Horizontal and vertical versions + mute-watchable version | The vertical version is re-composed and keeps the condition subtitles |
+| Evidence ratio | One main claim + two pieces of evidence | With more than two pieces of evidence, none is remembered |
+| Subtitles | Single line ≤ 16 characters | Do not cover the product or the hands; effective conditions go into the picture |
 
-## 四、结构
+## 4. Structure
 
-60 秒版：
+60-second version:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 结果或冲突 | 0–3 秒 | 0–5% | 使用后的状态，或使用前的麻烦；不出现 logo |
-| 品类与用途 | 3–10 秒 | 5–16.7% | 这是什么、给谁用、替代什么 |
-| 主主张 | 10–20 秒 | 16.7–33.3% | 一个可观察的连续动作，看到起始状态与结果 |
-| 证据一 | 20–30 秒 | 33.3–50% | 换一种证据形式（场景、对比、动画、引证） |
-| 证据二 | 30–40 秒 | 50–66.7% | 最硬的一条，或换成"怕麻烦"那类阻力 |
-| 条件与边界 | 40–52 秒 | 66.7–86.7% | 兼容设备、环境、版本、设置；条件入画 |
-| 行动 | 52–60 秒 | 86.7–100% | 怎么买、怎么试、去哪看；回扣最硬的证据 |
+| Result or conflict | 0–3 seconds | 0–5% | The state after use, or the trouble before use; no logo |
+| Category and use | 3–10 seconds | 5–16.7% | What this is, who uses it, what it replaces |
+| Main claim | 10–20 seconds | 16.7–33.3% | One observable continuous action, showing the starting state and the result |
+| Evidence one | 20–30 seconds | 33.3–50% | Switch to another form of evidence (scenario, comparison, animation, citation) |
+| Evidence two | 30–40 seconds | 50–66.7% | The hardest piece, or switch to the "afraid of the hassle" type of resistance |
+| Conditions and boundaries | 40–52 seconds | 66.7–86.7% | Compatible devices, environment, version, settings; conditions in frame |
+| Action | 52–60 seconds | 86.7–100% | How to buy, how to try, where to look; echo the hardest evidence |
 
-30 秒版：结果 0–3、品类 3–8、主主张 8–20（条件并入字幕）、证据一 20–26、行动 26–30 秒。90 秒版：0–4 / 4–13 / 13–28 / 28–43 / 43–58 / 58–80 / 80–90 秒。
+30-second version: result 0–3, category 3–8, main claim 8–20 (conditions merged into subtitles), evidence one 20–26, action 26–30 seconds. 90-second version: 0–4 / 4–13 / 13–28 / 28–43 / 43–58 / 58–80 / 80–90 seconds.
 
-三种阻力对应三种开头：不知道品类 → 先给使用场景；不信性能 → 先给结果；怕麻烦 → 先给上手第一步。
+Three kinds of resistance correspond to three openings: do not know the category → show the usage scenario first; do not believe the performance → show the result first; afraid of the hassle → show the first step to get started first.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a sheet | Description |
 |---|---|---|---|
-| 产品本体 | 1 | 是（2×2 板） | 材质、配色、丝印与实际一致 |
-| 界面 / 包装 | 按需 | 是 | 屏幕内容、包装文字逐字精确 |
-| 使用场景 | 3–5 | 是（母版） | 桌面、车内、户外、厨房；一个场景一张 |
-| 手部 / 人物 | 按需 | 否 | 只出现手时不立角色资产；出现脸才建 |
-| 对比样品 | 按需 | 否 | 竞品不露 logo、不指名，对比条件一致 |
-| 测试素材 | 按需 | 否 | 报告、仪表读数、录屏；只用真实的 |
+| The product itself | 1 | Yes (2×2 sheet) | Material, color scheme and silkscreen consistent with reality |
+| Interface / packaging | As needed | Yes | Screen content and packaging text word-for-word exact |
+| Usage scenarios | 3–5 | Yes (master) | Desk, car interior, outdoors, kitchen; one per scene |
+| Hands / people | As needed | No | When only hands appear, do not create a character asset; create one only when a face appears |
+| Comparison samples | As needed | No | Competitor products without logos or names, with identical comparison conditions |
+| Test material | As needed | No | Reports, instrument readings, screen recordings; use only real ones |
 
-使用场景和质感镜可以生成；测试结果、读数、认证**绝不生成**。
+Usage scenarios and texture shots can be generated; test results, readings and certifications **must never be generated**.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、三、六、八 | 每条信息先分状态：可直接拍 / 需说明条件 / 需补证据 / 删除降级 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 三（道具）、四（道具板）、六；[结构规则/资产](../../methods/formatRules/assets.md) 五 | 产品就是道具：结构、材质、文字三样不能错；跨镜引用同一张板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、二；[表演与动作](../../methods/actingAndMovement.md) 十、十一；[光与色](../../methods/lightingAndColor.md) 四、六；[提示词写法](../../methods/promptWriting.md) 四 | 演示镜写"起始状态 → 动作 → 可观察反馈 → 结果"；材质写可见响应（拉丝有方向、磨砂透光不透明） |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) | 先做能复现的那条主张；拍不出来的回去改表述，不靠跳切 |
-| S6 | [声音](../../methods/sound.md)；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 条件做成画面内字幕或旁白；出静音版 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 2, 3, 6, 8 | Classify each piece of information first: directly filmable / needs conditions explained / needs more evidence / delete and downgrade |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 3 (props), 4 (prop sheet), 6; [Structure rules/assets](../../methods/formatRules/assets.md) 5 | The product is a prop: structure, material and text must all be correct; reference the same sheet across shots |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 2; [Performance and movement](../../methods/actingAndMovement.md) 10, 11; [Light and color](../../methods/lightingAndColor.md) 4, 6; [Prompt writing](../../methods/promptWriting.md) 4 | Write the demo shot as "starting state → action → observable feedback → result"; write visible material responses (brushed lines have direction, frosted transmits light but is not transparent) |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) | Do the reproducible claim first; if it cannot be filmed, revise the statement instead of relying on jump cuts |
+| S6 | [Sound](../../methods/sound.md); [Script and voice-over](../../methods/scriptsAndNarration.md) 6 | Turn the conditions into in-picture subtitles or narration; produce the silent version |
 
-每个演示镜先过六问：起始状态是什么、谁做了什么、产品给出什么反馈、结果变了什么、哪些条件决定成立、画面支持的是过程还是性能结论。
+Every demo shot first passes six questions: what is the starting state, who did what, what feedback does the product give, what changed in the result, which conditions determine that it holds, and does the picture support the process or the performance conclusion.
 
-本类目用不上：故事与剧作、表演与动作的角色主档与群戏。
+This category does not use: story and drama, the character master file and ensemble scenes of performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定购买阻力，再定时长与版本 | 规格表 + 版本表 |
-| S1 | 主张状态表 → 脚本 | 主张状态表 + 脚本 |
-| S2 | 按状态表盘点样机、配件、场景、测试资料 | 资产表 + 缺口 |
-| S3 | 产品板先做；界面与包装文字逐字校对 | 已采用资产 |
-| S4 | 主主张与两条证据各一组镜头卡：条件、动作、结果、限制 | 证据镜头卡 + 提示词 |
-| S5 | 实拍演示 + 生成场景镜拼接 | 素材库 + 粗剪 |
-| S6 | 字幕、旁白、音效 | 混音母版 |
-| S7 | 横竖版、静音版分别验收 | 各版本成片 |
+| S0 | Fix the purchase resistance, then the duration and version | Specification table + version table |
+| S1 | Claim status table → script | Claim status table + script |
+| S2 | Inventory prototypes, accessories, scenarios and test material according to the status table | Asset table + gaps |
+| S3 | Make the product sheet first; proofread interface and packaging text word for word | Adopted assets |
+| S4 | One set of shot cards each for the main claim and the two pieces of evidence: conditions, action, result, limits | Evidence shot cards + prompts |
+| S5 | Live-action demo + generated scene shots spliced in | Material library + rough cut |
+| S6 | Subtitles, narration, sound effects | Mixdown master |
+| S7 | Accept the horizontal, vertical and silent versions separately | Finished films of each version |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 3 秒内出现使用后的状态或使用前的麻烦
-- [ ] 只有一条主主张；另外两条只是证据
-- [ ] 每条主张与证据都有可观察的镜头，不靠旁白断言
-- [ ] 条件在画面里，不在片尾小字
-- [ ] 所有数字、对比、"领先"表述有出处与范围
-- [ ] 静音看一遍，关键结论都在字幕上
-- [ ] 竖版重新构图，产品与手不被裁，条件字幕仍在
-- [ ] 样机在拍摄条件下能复现，没有靠剪辑省略步骤
-- [ ] 没有生成的测试读数；竞品不露 logo
-- [ ] 结尾有明确行动
+- [ ] The state after use or the trouble before use appears within 3 seconds
+- [ ] There is only one main claim; the other two are only evidence
+- [ ] Every claim and piece of evidence has an observable shot, not asserted by narration
+- [ ] The conditions are in the picture, not in small print at the end
+- [ ] All numbers, comparisons and "leading" statements have sources and scope
+- [ ] Watch it once muted; all key conclusions are in the subtitles
+- [ ] The vertical version is re-composed; product and hands are not cropped, and the condition subtitles remain
+- [ ] The prototype can reproduce under the shooting conditions; no steps are omitted by editing
+- [ ] No generated test readings; competitors show no logos
+- [ ] The ending has a clear action
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 12 条卖点塞进 60 秒 | 按资料页顺序写 | 只留一条主主张，其余降为证据或删 |
-| 用跳切假装"一秒装好" | 过程拍不出来 | 补真实步骤，或把主张降级为"几步完成" |
-| 大字主张 + 小字免责 | 条件没进叙事 | 条件做成画面内字幕或旁白 |
-| 生成画面伪造测试读数 | 没有真实素材 | 改用真实录屏或仪表，或改成体验表达 |
-| 产品旋转 30 秒 | 没有购买阻力判断 | 先回答"他为什么还不买" |
-| 90 秒版比 60 秒更散 | 只拉长时长没加证据 | 按 90 秒占比给主张、证据、条件各加时间 |
-| 演示在样板间里，用户不信 | 环境太干净 | 至少一个镜头在真实用户家里或真实使用环境 |
-| 条件字幕一闪而过 | 条件放在快切镜上 | 条件字幕跟着停留 ≥ 2 秒的镜头出 |
+| 12 selling points stuffed into 60 seconds | Written in the order of the spec sheet | Keep only one main claim; downgrade the rest to evidence or delete |
+| Using jump cuts to pretend "installed in one second" | The process cannot be filmed | Add the real steps, or downgrade the claim to "completed in a few steps" |
+| Large-type claim + small-type disclaimer | The conditions did not enter the narrative | Turn the conditions into in-picture subtitles or narration |
+| Generated picture fakes test readings | No real material | Switch to real screen recording or instruments, or change to an experience statement |
+| The product spins for 30 seconds | No purchase resistance judgment | Answer first "why they still have not bought" |
+| The 90-second version is more scattered than the 60-second one | Only stretched the duration without adding evidence | Give the claim, evidence and conditions extra time per the 90-second proportions |
+| The demo is in a showroom; users do not believe it | The environment is too clean | At least one shot in a real user's home or a real usage environment |
+| The condition subtitles flash by | The conditions were placed on fast-cut shots | Put the condition subtitles on shots that hold for ≥ 2 seconds |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："我们出了一款免打孔的浴室置物架，要做详情页视频。"
-- 落值：60 秒；电商详情页（竖版、静音可看）；购买阻力是"怕粘不牢掉下来"。
-- 一句话：看完少了一个顾虑——"它在光滑瓷砖上真的挂得住"。
+- Requirement: "We launched a drill-free bathroom shelf and need a detail page video."
+- Settled values: 60 seconds; e-commerce detail page (vertical, mute-watchable); the purchase resistance is "afraid it will not stick firmly and fall off".
+- One sentence: after watching, one concern is gone — "it really holds on smooth tile".
 
-主张状态表：
+Claim status table:
 
-| 信息 | 状态 | 处理 |
+| Information | Status | Handling |
 |---|---|---|
-| 贴合 24 小时后承重 5 公斤 | 需说明条件 | 实测 + 条件字幕"光滑瓷砖，贴合 24 小时后" |
-| 三步安装 | 可直接拍 | 撕膜、按压 10 秒、挂上，连续实拍 |
-| 撕下不伤墙 | 需补证据 | 补一段撕下后墙面无残胶的实拍；补不到就删 |
-| 防锈 | 删除降级 | 没有测试报告，不说 |
+| Holds 5 kg after 24 hours of adhesion | Needs conditions explained | Live test + condition subtitle "smooth tile, 24 hours after adhesion" |
+| Three-step installation | Directly filmable | Peel the film, press for 10 seconds, hang it up; continuous live shoot |
+| Does not damage the wall when peeled off | Needs more evidence | Add a live shot of no glue residue on the wall after peeling; if unavailable, delete |
+| Rust-proof | Delete and downgrade | No test report, do not say it |
 
-| 时间 | 段落 | 放什么 |
+| Time | Segment | What goes in |
 |---|---|---|
-| 0–3 秒 | 结果或冲突 | 一个旧置物架连同瓶瓶罐罐从墙上掉进浴缸 |
-| 3–10 秒 | 品类与用途 | 免打孔浴室置物架，租房也能装 |
-| 10–20 秒 | 主主张 | 挂上 5 公斤哑铃，静置 24 小时的实拍延时，计时器入画 |
-| 20–30 秒 | 证据一 | 三步安装的连续实拍 |
-| 30–40 秒 | 证据二 | 一位租房用户家里用了三个月的样子 |
-| 40–52 秒 | 条件与边界 | 字幕："只适用于光滑瓷砖、玻璃；墙砖有缝、墙纸不行；贴好 24 小时内别挂重物" |
-| 52–60 秒 | 行动 | 下单时备注墙面类型，回扣那 24 小时的计时器 |
+| 0–3 seconds | Result or conflict | An old shelf along with bottles and jars falls off the wall into the bathtub |
+| 3–10 seconds | Category and use | Drill-free bathroom shelf, even renters can install it |
+| 10–20 seconds | Main claim | Hang a 5 kg dumbbell, 24-hour timelapse live shot, with the timer in frame |
+| 20–30 seconds | Evidence one | Continuous live shot of the three-step installation |
+| 30–40 seconds | Evidence two | How it looked after a renter used it for three months |
+| 40–52 seconds | Conditions and boundaries | Subtitle: "only for smooth tile and glass; wall tiles with gaps and wallpaper do not work; do not hang heavy objects within 24 hours of adhesion" |
+| 52–60 seconds | Action | Note the wall type when ordering; echo that 24-hour timer |
 
-最容易错的一处：用生成画面拍"挂满东西的置物架"冒充承重测试。承重只能实测。
+The most easily made mistake: using a generated picture of "a shelf full of things" to pass as a load-bearing test. Load-bearing can only be measured live.

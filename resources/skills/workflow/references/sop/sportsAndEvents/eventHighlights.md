@@ -1,125 +1,125 @@
-# 赛事集锦
+# Event highlights
 
-只做**已发生的事的排序**。判据：静音播前 3 秒，看不看得出谁赢了？看不出就重排结果条；看得出但回合之间说不出因果，就重剪回合组。
+Only **ranking of things that have already happened**. Criterion: play it muted, and within the first 3 seconds can you tell who won? If not, reorder the result bar; if you can tell, but cannot explain causality between the plays, re-cut the play groups.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：单场高光、轮次与赛季回顾、球员个人集锦、赛事周报；竖屏切片 60–90 秒，横屏全场集锦 3–8 分钟。
-- 不适用：完整回放与战术长片；赛前造势 → `eventPreview.md`；球迷情绪 → `fanSupport.md`；动作拆解 → `sportsTutorial.md`。
-- 主线是剪辑；只要剪辑、不需要任何生成时，按 `sopRouting.md` 一说明边界。
+- Applicable: single-match highlights, round and season recaps, individual player highlights, weekly event recaps; vertical clips 60–90 seconds, full-match horizontal highlights 3–8 minutes.
+- Not applicable: complete replays and tactical feature films; pre-match buildup → `eventPreview.md`; fan emotion → `fanSupport.md`; movement breakdown → `sportsTutorial.md`.
+- The mainline is editing; when you only need editing and no generation at all, state the boundary per section 1 of `sopRouting.md`.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. 结果是什么：比分、逆转、个人纪录？写成一句话。——决定前 3 秒放什么。
-2. 给谁看：本队球迷、中立观众、没看比赛的人？——三种人的"结果"定义不一样。
-3. 手上有几路机位、有没有现场声或解说音轨？——决定剪辑与混音方式。
-4. 做一条，还是"主片 + 切片组"？——决定时长档位。
+1. What is the result: the score, a comeback, an individual record? Write it in one sentence. — Determines what goes in the first 3 seconds.
+2. Who watches it: the team's fans, neutral viewers, or people who did not watch the match? — The three groups define "result" differently.
+3. How many camera angles do you have, and is there on-site sound or commentary audio? — Determines the editing and mixing method.
+4. One piece, or "main film + clip group"? — Determines the duration tier.
 
-答不上来落保守值：竖屏 60 秒短版、给中立观众看，说明可推翻。
+If they cannot answer, settle conservative values: vertical 60-second short version, for neutral viewers, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 短版（竖屏切片） | 长版（横屏全场） |
+| Item | Short version (vertical clip) | Long version (full-match horizontal) |
 |---|---|---|
-| 时长 | 60–90 秒 | 3–8 分钟 |
-| 结果出现 | 前 3 秒 | 前 15 秒 |
-| 回合数 | 3–6 个，每个 8–12 秒 | 9–24 个，每个 8–12 秒 |
-| 剪切节奏 | 回合内 2–3 秒切一次，得分镜 8–10 秒 | 同左 |
+| Duration | 60–90 seconds | 3–8 minutes |
+| Result appears | First 3 seconds | First 15 seconds |
+| Play count | 3–6, each 8–12 seconds | 9–24, each 8–12 seconds |
+| Cutting rhythm | Within a play, cut every 2–3 seconds; scoring shots 8–10 seconds | Same as the short version |
 
-## 四、结构
+## 4. Structure
 
-短版 60 秒、长版 5 分钟两个基准：
+Short version 60 seconds, long version 5 minutes, two baselines:
 
-| 段落 | 短版 | 长版 | 占比 | 这一段要完成什么 |
+| Segment | Short version | Long version | Proportion | What this segment must accomplish |
 |---|---|---|---|---|
-| 结果条 | 0–3 秒 | 0–15 秒 | 0–5% | 比分、胜负或最炸一球，一句字卡说清谁赢了 |
-| 反向交代 | 3–9 秒 | 15–45 秒 | 5–15% | 为什么值得看：赛前预期、排名落差、恩怨 |
-| 回合组 | 9–45 秒 | 45–225 秒 | 15–75% | 短版 4 回合、长版 15 回合，按因果排 |
-| 决胜 | 45–54 秒 | 225–270 秒 | 75–90% | 决定胜负的那一下，给一个完整回合，不切碎 |
-| 定格收尾 | 54–60 秒 | 270–300 秒 | 90–100% | 结果、关键数据、下一场 |
+| Result bar | 0–3 seconds | 0–15 seconds | 0–5% | The score, win or loss, or the most explosive ball; one caption card makes clear who won |
+| Reverse setup | 3–9 seconds | 15–45 seconds | 5–15% | Why it is worth watching: pre-match expectations, ranking gap, history between the sides |
+| Play group | 9–45 seconds | 45–225 seconds | 15–75% | 4 plays in the short version, 15 in the long version, arranged by causality |
+| Decider | 45–54 seconds | 225–270 seconds | 75–90% | The moment that decided the outcome; give one complete play, do not cut it up |
+| Freeze ending | 54–60 seconds | 270–300 seconds | 90–100% | Result, key data, next match |
 
-短版拉到 90 秒时，结果条、反向交代、决胜、收尾的秒数不变，多出来的全给回合组。高光段少于 3 个不做集锦，改做单条切片；多于 24 个拆"主片 + 切片组"。回合之间要有因果：这一球为什么发生、改变了什么——堆进球是素材流，不是集锦。
+When the short version is extended to 90 seconds, the seconds for the result bar, reverse setup, decider and ending stay the same, and everything extra goes to the play group. With fewer than 3 highlight plays, do not make highlights; make a single clip instead; with more than 24, split into "main film + clip group". Plays must have causality: why this ball happened, what it changed — piling up goals is a material stream, not highlights.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 合格标准 |
+| Asset | Needed | Qualification standard |
 |---|---|---|
-| 结果清单 | 必须 | 时间码、比分、球员、事件类型，行行对准——同时决定剪辑顺序与字幕 |
-| 机位优先表 | 多机位必须 | 得分用主机位，反应切观众与替补席 |
-| 解说音轨 | 有就用 | 与现场声分层 |
-| 比分条与数据条模板 | 必须 | 字号、位置、安全区固定 |
-| 封面首帧 | 必须 | 用结果镜头 |
+| Result list | Required | Timecode, score, player, event type, every row aligned — determines both the editing order and the subtitles |
+| Camera priority table | Required for multiple cameras | Goals use the main camera; reactions cut to the audience and the bench |
+| Commentary audio | Use if available | Layered separately from the on-site sound |
+| Score bar and data bar templates | Required | Font size, position and safe area fixed |
+| Cover first frame | Required | Use the result shot |
 
-**不生成比赛画面、队徽、球衣、球员脸**；慢镜用素材自身变速，不用生成补帧造瞬间。生成只补转场、空镜、数据条底。
+**Do not generate match pictures, team crests, jerseys or players' faces**; slow motion uses the material's own speed change, and does not use generated frame interpolation to create moments. Generation only fills in transitions, empty shots and data bar backgrounds.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、三 | 不写剧本，写结果清单 + 回合顺序；每个回合标"改变了什么" |
-| S2–S3 | — | 不做角色板；只做比分条、数据条、封面首帧 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 四；[提示词写法](../../methods/promptWriting.md) 二 | 只写补镜（转场、空镜、数据条底），一条一句交付目标 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先剪回合，再补镜；补镜插在回合之间，不插在动作内部 |
-| S6 | [声音](../../methods/sound.md) 二、六 | 现场声铺底、解说抬峰值、音乐让路；比分与球员名逐字校 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 3 | Do not write a script; write a result list + play order; mark "what changed" for each play |
+| S2–S3 | — | Do not make character sheets; make only the score bar, data bar and cover first frame |
+| S4 | [Shot design](../../methods/shotDesign.md) 4; [Prompt writing](../../methods/promptWriting.md) 2 | Write only pickup shots (transitions, empty shots, data bar backgrounds), one delivery goal per sentence |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Cut the plays first, then fill in pickup shots; insert pickups between plays, not inside actions |
+| S6 | [Sound](../../methods/sound.md) 2, 6 | On-site sound as the bed, commentary raising the peaks, music giving way; check the score and player names word for word |
 
-本类目用不上：故事与剧作、资产设计、表演与动作、分段与装配。
+This category does not use: story and drama, asset design, performance and movement, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 结果一句话与时长版本先定 | 规格 |
-| S1 | 结果清单 + 回合顺序 | 结果清单 |
-| S2 | 多机位素材、解说音轨、比分数据 | 素材表 |
-| S3 | 比分条、数据条、封面首帧 | 图形资产 |
-| S4 | 补镜提示词（可空） | 补镜清单 |
-| S5 | 剪回合 → 补镜 | 粗剪 |
-| S6 | 现场声、解说、音乐、字幕 | 混音版 |
-| S7 | 按第八节清单验收 | 短版 + 长版 |
+| S0 | Fix the one-sentence result and the duration version first | Specifications |
+| S1 | Result list + play order | Result list |
+| S2 | Multi-camera material, commentary audio, score data | Material table |
+| S3 | Score bar, data bar, cover first frame | Graphic assets |
+| S4 | Pickup shot prompts (may be empty) | Pickup shot list |
+| S5 | Cut plays → fill in pickup shots | Rough cut |
+| S6 | On-site sound, commentary, music, subtitles | Mixdown version |
+| S7 | Accept per the section 8 checklist | Short version + long version |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长与回合数按第三节
-- [ ] 前 3 秒给出比分或最炸一球（长版 15 秒内）
-- [ ] 每个回合说清了"改变了什么"
-- [ ] 决胜那一下给足 8 秒以上
-- [ ] 比分、时间、球员名与号码逐字核对
-- [ ] 没有生成的比赛画面、队徽、球衣、球员脸
-- [ ] 整画面冲击（闪白、震屏）≤ 3 处
-- [ ] 竖屏与横屏各自成立，不是裁边
+- [ ] Duration and play count match section 3
+- [ ] The score or the most explosive ball is given in the first 3 seconds (within the first 15 seconds for the long version)
+- [ ] Every play makes clear "what changed"
+- [ ] The decider gets at least 8 seconds
+- [ ] Score, time, player names and numbers checked word for word
+- [ ] No generated match pictures, team crests, jerseys or players' faces
+- [ ] Full-picture impact (flash white, screen shake) ≤ 3
+- [ ] The vertical and horizontal versions each stand on their own, not cropped
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 只堆进球，看完不知道谁赢了 | 结果没前置 | 开头加结果条；回合按因果重排 |
-| 中立观众看不懂背景 | 默认观众看过比赛 | 反向交代段补一句字卡 |
-| 竖版主角跑出画面 | 硬裁中央 | 跟随主体横转竖 |
-| 音乐盖住解说 | 音乐铺满 | 解说段压低音乐 |
-| 比分条和实际比分对不上 | 剪辑时没对结果清单 | 每个回合的比分条从结果清单取，不凭记忆 |
-| 中立观众不知道谁是谁 | 球员只有号码 | 关键球员第一次出现时上一次名字条 |
+| Only goals piled up; you cannot tell who won | The result is not up front | Add a result bar at the start; re-arrange plays by causality |
+| Neutral viewers do not understand the background | Assumed the audience watched the match | Add one caption card in the reverse setup segment |
+| The main subject runs out of frame in the vertical version | Hard-cropped the center | Pan from horizontal to vertical following the subject |
+| Music covers the commentary | Music fills everything | Push the music down during commentary segments |
+| The score bar does not match the actual score | Did not check against the result list while editing | Take each play's score bar from the result list, not from memory |
+| Neutral viewers do not know who is who | Players are only numbers | Show a name bar the first time a key player appears |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："我们城市业余足球联赛决赛，我拍了两台机，想发个集锦。"
-- 落值：两台机位实拍素材；竖屏 60 秒。
-- 结果一句话："蓝队第 88 分钟 1 比 2 逆转夺冠。"
+- Requirement: "The final of our city's amateur football league; I filmed with two cameras and want to post highlights."
+- Settled values: two-camera live material; vertical 60 seconds.
+- One-sentence result: "The blue team came back from 1–2 down in the 88th minute to win the title."
 
-结果清单（S1 的产物）：
+Result list (an S1 output):
 
-| 时间码 | 比分 | 球员 | 事件 | 改变了什么 |
+| Timecode | Score | Player | Event | What changed |
 |---|---|---|---|---|
-| 23' | 1:0 | 红 9 | 进球 | 红队领先 |
-| 61' | 1:1 | 蓝 7 | 进球 | 扳平，蓝队开始压上 |
-| 79' | 1:1 | 蓝门将 | 扑点 | 守住平局 |
-| 88' | 1:2 | 蓝 10 | 进球 | 逆转 |
+| 23' | 1:0 | Red 9 | Goal | Red team leads |
+| 61' | 1:1 | Blue 7 | Goal | Equalizer; the blue team starts pushing up |
+| 79' | 1:1 | Blue goalkeeper | Penalty save | Preserves the tie |
+| 88' | 1:2 | Blue 10 | Goal | Comeback |
 
-结构落地：0–3 秒 88 分钟那一脚 + 比分条"1:2"；3–9 秒字卡"上半场落后，蓝队去年在决赛输过"；9–45 秒前三个回合按因果排；45–54 秒 88 分钟完整回合，不切碎；54–60 秒捧杯 + "下赛季见"。
+Structure in practice: 0–3 seconds the kick in the 88th minute + score bar "1:2"; 3–9 seconds a caption card "Trailing at halftime, the blue team lost the final last year"; 9–45 seconds the first three plays arranged by causality; 45–54 seconds the complete 88th-minute play, not cut up; 54–60 seconds the trophy lift + "see you next season".
 
-最容易错的一处：开头放赛前合影。结果条必须先出，静音也看得出谁赢了。
+The most easily made mistake: opening with the pre-match group photo. The result bar must come first, so that even muted you can tell who won.
