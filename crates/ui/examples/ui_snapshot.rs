@@ -39,6 +39,7 @@ const CANVAS_NODE_POINT: (f32, f32) = (350.0, 230.0);
 const CANVAS_ADD_NODE_POINT: (f32, f32) = (700.0, 650.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 63.0);
+const PRIMARY_BUTTON_POINT: (f32, f32) = (690.0, 482.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
 const SAMPLE_PROJECT_NAME: &str = "Night Courier";
@@ -643,7 +644,7 @@ fn reset_overlays(
 #[derive(Clone, Copy, Debug)]
 enum PointerGesture {
     None,
-    Hover,
+    Hover((f32, f32)),
     RightClick((f32, f32)),
     DoubleClick((f32, f32)),
 }
@@ -657,7 +658,7 @@ fn overlay_gesture(overlay: SnapshotOverlay) -> PointerGesture {
             PointerGesture::RightClick(FILE_TREE_ROW_POINT)
         }
         SnapshotOverlay::WorkspaceTabContextMenu => PointerGesture::RightClick(TAB_STRIP_POINT),
-        SnapshotOverlay::HoverPrimaryButton => PointerGesture::Hover,
+        SnapshotOverlay::HoverPrimaryButton => PointerGesture::Hover(PRIMARY_BUTTON_POINT),
         SnapshotOverlay::NewProject
         | SnapshotOverlay::CommandPalette
         | SnapshotOverlay::QuickOpen
@@ -675,8 +676,10 @@ fn overlay_gesture(overlay: SnapshotOverlay) -> PointerGesture {
 
 fn gesture_position(gesture: PointerGesture) -> (f32, f32) {
     match gesture {
-        PointerGesture::None | PointerGesture::Hover => POINTER_AWAY,
-        PointerGesture::RightClick(position) | PointerGesture::DoubleClick(position) => position,
+        PointerGesture::None => POINTER_AWAY,
+        PointerGesture::Hover(position)
+        | PointerGesture::RightClick(position)
+        | PointerGesture::DoubleClick(position) => position,
     }
 }
 
@@ -695,7 +698,7 @@ fn open_overlay(
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(pointer), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     match gesture {
-        PointerGesture::None | PointerGesture::Hover => {
+        PointerGesture::None => {
             let opened = cx.update_window(window_handle, |_, window, cx| {
                 shell.update(cx, |shell, cx| {
                     shell.snapshot_open_overlay(overlay, Some(SAMPLE_CANVAS_FILE), window, cx)
@@ -705,6 +708,7 @@ fn open_overlay(
                 .map_err(|error| format!("window unavailable for {}: {error}", overlay.slug()))?
                 .map_err(|error| format!("failed to open {}: {error}", overlay.slug()))?;
         }
+        PointerGesture::Hover(_) => {}
         PointerGesture::RightClick(position) => {
             dispatch_pointer_click(window_handle, position, MouseButton::Right, 1, cx)?;
         }
@@ -714,13 +718,7 @@ fn open_overlay(
     }
     settle(cx, ROUTE_SETTLE_DELAY);
     cx.update(|cx| cx.refresh_windows());
-    let keep_pointer = match gesture {
-        PointerGesture::Hover => None,
-        PointerGesture::None | PointerGesture::RightClick(_) | PointerGesture::DoubleClick(_) => {
-            Some(pointer)
-        }
-    };
-    pump_frames(window_handle, POST_SETTLE_FRAMES, keep_pointer, cx)?;
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(pointer), cx)?;
     Ok(())
 }
 

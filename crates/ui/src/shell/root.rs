@@ -653,27 +653,10 @@ impl AppShell {
                 }),
                 None => Err("settings view is unavailable".to_owned()),
             },
-            SnapshotOverlay::HoverPrimaryButton => {
-                let Some(center) = self
-                    .welcome
-                    .as_ref()
-                    .and_then(|welcome| welcome.read(cx).snapshot_primary_button_center())
-                else {
-                    return Err("welcome primary button is not laid out yet".to_owned());
-                };
-                window.dispatch_event(
-                    PlatformInput::MouseMove(MouseMoveEvent {
-                        position: center,
-                        pressed_button: None,
-                        modifiers: Modifiers::default(),
-                    }),
-                    cx,
-                );
-                Ok(())
-            }
             SnapshotOverlay::CanvasContextMenu
             | SnapshotOverlay::CanvasNodeContextMenu
             | SnapshotOverlay::CanvasAddNodeMenu
+            | SnapshotOverlay::HoverPrimaryButton
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu => {
                 Err(format!("{} opens through window input", overlay.slug()))

@@ -83,7 +83,7 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `settings-logs-export` | Export diagnostics dialog | Logs section |
 | `projects-rename` | Rename project dialog | Projects page |
 
-The menu captures use fixed window coordinates, so they assume the tool's 1280×800 window and the built-in sample project. `hover-primary-button` moves the pointer to the painted centre of the Welcome primary button, so it follows the localized label, and prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=Arrow`.
+The pointer captures use fixed window coordinates inside the 1280×800 sample-project layout: the menu captures click the canvas, a node, a file tree row and a tab, and `hover-primary-button` targets the area the Welcome primary button covers in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=Arrow`.
 
 The sample project seeds one text provider named `Snapshot Provider` with a single `Snapshot Model` entry so that the text model dialog has something to edit. Media provider dialogs are attempted but skipped in the isolated installation directory because no media provider plugins are installed there; add the plugins and rerun to capture them.
 
