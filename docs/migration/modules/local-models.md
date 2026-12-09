@@ -1,77 +1,77 @@
 # `local-models`
 
-> 优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/local-models/`
+> Priority: P2　Owning agent: unassigned　Type: business crate　Location: `crates/local-models/`
 
-## 职责
+## Responsibilities
 
-在用户电脑上运行的 AI 模型：模型清单与下载、推理会话、各类任务的前后处理。**进程内运行**，不起子进程、不起本地服务。
+AI models that run on the user's computer: model catalog and downloads, inference sessions, and pre/post-processing for each kind of task. **Runs in-process**: it starts no child processes and no local services.
 
-- **模型目录**：模型 ID、名称、版本、文件名、大小、SHA-256、多来源下载地址、依赖资源。
-- **模型文件管理**：下载（多源回退、断点、进度、校验）、安装、删除、状态查询、变更通知。
-- **推理运行时**：ONNX（`ort`）会话管理、执行后端选择（CPU、CoreML、DirectML、CUDA）、会话缓存与回收。
-- **任务**：图像（抠图、超分、深度估计、法线、轮廓与线稿、擦除修复、人脸与手部检测、人像分割）、视频（补帧、超分、抠像、跟踪）、音频（语音转字幕、降噪、人声分离、对白停顿压缩）。
-- 每个任务返回统一的任务事件（进度、取消、结果）。
+- **Model catalog**: model ID, name, version, file name, size, SHA-256, download addresses from multiple sources, dependent resources.
+- **Model file management**: download (multi-source fallback, resume, progress, verification), install, delete, status queries, change notifications.
+- **Inference runtime**: ONNX (`ort`) session management, execution backend selection (CPU, CoreML, DirectML, CUDA), session cache and reclamation.
+- **Tasks**: image (matting, upscaling, depth estimation, normals, contours and line art, inpainting, face and hand detection, portrait segmentation), video (frame interpolation, upscaling, matting, tracking), audio (speech to subtitles, denoising, vocal separation, dialogue pause tightening).
+- Every task returns uniform task events (progress, cancellation, result).
 
-## master 参考
+## master reference
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。
+Paths are relative to the repository root; view them with `git show master:<path>`.
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Drop |
 |---|---|---|---|
-| `apps/server/src/utils/localModel/catalog.ts` | 模型目录 `modelAssets`：每项 `id`、`name`、`displayName`、`version`、`fileName`、`size`、`sha256`、`sources[]`；已列模型：`teed`、`animeFace`、`palmDetection`、`handPose`、`anime4kFast/Balanced/Quality`、`rife`（4.25 Lite）、`faceDetection`、`personSegmentation`、`realEsrgan`（×4）、`depthAnything`（V2 Small）、`ormbg`、`migan`、`whisper`（Base Q5_1）、`whisperRuntime`（仅 Windows x64）以及 `assets/` 下的抠图法线、语音降噪、视频生产资源 | **全部 ID、文件名、大小、SHA-256 与来源**（用户已下载的文件按 `fileName` 与哈希识别，必须继续有效）；来源回退顺序（Hugging Face、ModelScope、镜像、官方） | `markMessages` 的文案（改为 `ui` 的本地化键） |
-| `.../assets/sources.ts`、`mattingNormals.ts`、`speech.ts`、`videoProduction.ts` | 来源构造（`huggingFaceSources`、`modelScopeSource`、`githubSources`）和各类资源定义 | 来源列表与固定修订号（防供应链漂移） | 无 |
-| `.../runners.ts`、`onnx/runner.ts`、`onnx/localModelProcess.ts`、`onnx/format.ts` | 推理运行器：`configureModelRunners`、`getDeploymentModelRunner`；ONNX 在**独立进程**里运行（`process.on("message")`），消息协议传输张量，断连即退出 | 运行器选择语义；张量格式处理（`format.ts`）；会话关闭语义 | 独立进程与 IPC（原生版进程内，见设计） |
-| `apps/server/src/utils/localModel/index.ts`、`apps/server/src/utils/localModel/pluginCatalog.ts`、`apps/server/src/utils/localModel/pluginChanges.ts` | `assetPathFor`、`isInstalled`、`installModel` 与插件模型清单 | `model/` 布局、大小和 SHA-256、插件模型身份和版本隔离 | 旧 JS 运行器的安装依赖 |
-| `apps/server/src/utils/localModel/audio/speech.ts`、`apps/server/src/routes/localModels/processAudio.ts` | `processSpeech`、`tighten` 与 `tightenSpeech.pauseMs` 校验 | 200–2500 ms 的停顿阈值、Silero VAD 帧映射、原始立体声片段拼接和无对白错误 | HTTP 壳 |
-| `apps/server/src/utils/localModel/audio/whisper.ts`、`audio/deepFilterNet.ts`、`audio/separation.ts` | `transcribeSpeech`、降噪与人声分离 | 字幕时间轴、降噪和分离的分段拼接 | 本地推理命令行包装，媒体解码仍经 `media` |
-| `.../image/handPose.ts`、`materialNormals.ts`、`parts.ts`、`upscale.ts` | 手部姿势、材质法线、人脸分区、超分 | 前后处理（缩放、归一化、分块、拼接、阈值） | 无 |
-| `.../video/processing.ts` | 视频帧处理流水线 | 帧级流水线与进度 | 无 |
-| `apps/server/src/routes/localModels/` | 路由：目录、下载、删除、运行 | 业务行为：下载可取消、安装需校验、删除用户模型需确认 | 路由壳 |
-| `packages/nodes/videoNode/src/`（`rifeFrames.ts`、`portraitMatting.ts`、`subtitleRepair.ts`、`videoTracking.ts` 等）、`packages/nodes/imageNode/src/`（`handPose.ts`、`imageInpaint.ts`、`materialNormals.ts`） | **节点侧算法**：前端里直接做的后处理 | 算法本身（与 `ui` 的 Canvas 绑定的部分另算） | 与 Vue 耦合的部分 |
+| `apps/server/src/utils/localModel/catalog.ts` | Model catalog `modelAssets`: each entry has `id`, `name`, `displayName`, `version`, `fileName`, `size`, `sha256`, `sources[]`; listed models: `teed`, `animeFace`, `palmDetection`, `handPose`, `anime4kFast/Balanced/Quality`, `rife` (4.25 Lite), `faceDetection`, `personSegmentation`, `realEsrgan` (×4), `depthAnything` (V2 Small), `ormbg`, `migan`, `whisper` (Base Q5_1), `whisperRuntime` (Windows x64 only), and the matting normals, speech denoising and video production resources under `assets/` | **All IDs, file names, sizes, SHA-256 hashes and sources** (files the user has already downloaded are identified by `fileName` and hash and must keep working); source fallback order (Hugging Face, ModelScope, mirror, official) | The messages of `markMessages` (become localization keys in `ui`) |
+| `.../assets/sources.ts`, `mattingNormals.ts`, `speech.ts`, `videoProduction.ts` | Source construction (`huggingFaceSources`, `modelScopeSource`, `githubSources`) and the definitions of each resource | Source lists and pinned revisions (against supply-chain drift) | None |
+| `.../runners.ts`, `onnx/runner.ts`, `onnx/localModelProcess.ts`, `onnx/format.ts` | Inference runners: `configureModelRunners`, `getDeploymentModelRunner`; ONNX runs in a **separate process** (`process.on("message")`), a message protocol carries tensors, and the process exits when the connection drops | Runner selection semantics; tensor format handling (`format.ts`); session close semantics | The separate process and IPC (the native version runs in-process, see Design) |
+| `apps/server/src/utils/localModel/index.ts`, `apps/server/src/utils/localModel/pluginCatalog.ts`, `apps/server/src/utils/localModel/pluginChanges.ts` | `assetPathFor`, `isInstalled`, `installModel` and the plugin model catalog | The `model/` layout, size and SHA-256, and plugin model identity and version isolation | The installation dependencies of the old JS runner |
+| `apps/server/src/utils/localModel/audio/speech.ts`, `apps/server/src/routes/localModels/processAudio.ts` | `processSpeech`, `tighten` and the `tightenSpeech.pauseMs` validation | The 200–2500 ms pause threshold, the Silero VAD frame mapping, stitching of the original stereo segments, and the no-dialogue error | The HTTP shell |
+| `apps/server/src/utils/localModel/audio/whisper.ts`, `audio/deepFilterNet.ts`, `audio/separation.ts` | `transcribeSpeech`, denoising and vocal separation | Subtitle timelines, and segment stitching for denoising and separation | The command-line wrapper around local inference; media decoding still goes through `media` |
+| `.../image/handPose.ts`, `materialNormals.ts`, `parts.ts`, `upscale.ts` | Hand pose, material normals, face parts, upscaling | Pre/post-processing (scaling, normalization, tiling, stitching, thresholds) | None |
+| `.../video/processing.ts` | Video frame processing pipeline | The frame-level pipeline and progress | None |
+| `apps/server/src/routes/localModels/` | Routes: catalog, download, delete, run | Business behavior: downloads are cancelable, installation requires verification, deleting a user model requires confirmation | The route shell |
+| `packages/nodes/videoNode/src/` (`rifeFrames.ts`, `portraitMatting.ts`, `subtitleRepair.ts`, `videoTracking.ts` etc.), `packages/nodes/imageNode/src/` (`handPose.ts`, `imageInpaint.ts`, `materialNormals.ts`) | **Node-side algorithms**: post-processing done directly in the front end | The algorithms themselves (the parts bound to the `ui` canvas are counted separately) | The parts coupled to Vue |
 
-## 边界（不做什么）
+## Boundaries (what it does not do)
 
-- `app` 传入应用数据根，经 `ModelStore` 把模型的暂存、已验证文件的发布和经确认的删除交给 `workspace`。
-- **不做界面**：模型管理页、进度条、选择在 `ui`。
-- **不做云端推理**（在 `providers`）。
-- **不做视频解码编码**（在 `media`）：输入是已解码的帧或样本，输出是帧或样本。`app` 负责连接 `media` 与本模块。
-- **不依赖其他业务 crate**。
+- `app` passes in the application data root; through `ModelStore` it hands the staging of models, publication of verified files and confirmed deletions to `workspace`.
+- **No interface**: the model management page, progress bars and selection are in `ui`.
+- **No cloud inference** (that is in `providers`).
+- **No video decoding or encoding** (that is in `media`): the input is already decoded frames or samples, and the output is frames or samples. `app` connects `media` to this module.
+- **No dependency on other business crates**.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：`types`、`logging`。第三方：
+Internal: `types`, `logging`. Third-party:
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| ONNX 推理 | `ort`（ONNX Runtime 绑定） | 执行后端按平台启用 |
-| 语音识别 | `whisper-rs`（whisper.cpp 绑定） | 进程内；替代旧版 Windows 的可执行文件 |
-| 降噪 | DeepFilterNet 官方 Rust 库（`deep_filter`，评估许可证） | 或经 `ort` 运行其 ONNX 导出 |
-| 张量 | `ndarray` | 前后处理 |
-| 图像 | `image`、`fast_image_resize` | |
-| 下载与校验 | `reqwest`、`sha2` | 断点续传、校验 |
-| 异步 | `tokio` | |
+| ONNX inference | `ort` (ONNX Runtime bindings) | Execution backends are enabled per platform |
+| Speech recognition | `whisper-rs` (whisper.cpp bindings) | In-process; replaces the old Windows executable |
+| Denoising | The official DeepFilterNet Rust library (`deep_filter`, evaluation license) | Or run its ONNX export through `ort` |
+| Tensors | `ndarray` | Pre/post-processing |
+| Images | `image`, `fast_image_resize` | |
+| Downloads and verification | `reqwest`, `sha2` | Resume and verification |
+| Async | `tokio` | |
 
-## 设计
+## Design
 
-### 进程内推理
+### In-process inference
 
-ONNX 在进程内运行，避免跨进程传输张量；代价是推理库崩溃会带走应用：
+ONNX runs in-process to avoid transferring tensors across processes; the price is that a crash in the inference library takes the application down with it:
 
-- 后台线程运行推理。每次 ONNX 调用使用独立 `RunOptions` 与 `Session::run_with_options`，取消时从另一线程调用 `RunOptions::terminate`。Whisper 通过 `FullParams::set_abort_callback_safe` 查询任务的取消状态。每段前后仍检查取消，丢弃已取消的输出，后台实际返回后才释放该次推理资源。取消时延以各平台的 CPU 和启用的加速后端实测为准。 [ORT Session](https://docs.rs/ort/latest/ort/session/struct.Session.html) · [Whisper FullParams](https://docs.rs/whisper-rs/latest/whisper_rs/struct.FullParams.html)
-- 会话缓存：按（模型 ID、后端）缓存，空闲超时回收；内存超过预算时按最久未用淘汰。
-- 崩溃隔离：若风险不可接受，可保留可选的"子进程模式"，但这与"不起子进程"的决定冲突，需所有者确认（见待定问题）。
+- Inference runs on background threads. Each ONNX call uses its own `RunOptions` and `Session::run_with_options`; cancellation calls `RunOptions::terminate` from another thread. Whisper queries the task's cancellation state through `FullParams::set_abort_callback_safe`. Cancellation is still checked before and after every segment, cancelled output is discarded, and the resources of that inference call are released only after the background call actually returns. Cancellation latency is measured per platform with the CPU and the enabled acceleration backend. [ORT Session](https://docs.rs/ort/latest/ort/session/struct.Session.html) · [Whisper FullParams](https://docs.rs/whisper-rs/latest/whisper_rs/struct.FullParams.html)
+- Session cache: cached by (model ID, backend), reclaimed after an idle timeout; when memory exceeds the budget, the least recently used entries are evicted.
+- Crash isolation: if the risk is unacceptable, an optional "child process mode" could be kept, but that conflicts with the "no child processes" decision and needs owner confirmation (see Open questions).
 
-### 下载与安装
+### Download and installation
 
-每个模型有一个来源列表；按顺序尝试，失败回退；支持断点（`Range`）；下载到临时文件，校验 SHA-256 与大小，通过后安装，失败则删除临时文件。应用数据根是所选 `settings.json` 的父目录。内置模型位于 `model/<fileName>`，插件模型位于 `model/plugins/<SHA-256(模型 ID + ":" + 内容 SHA-256)><原扩展名>`。识别需普通文件、精确大小、内容哈希及当前目录声明。保留旧运行库与未识别文件。下载可取消，进度以 `TaskEvent` 上报；目录变更通过订阅通知 `ui`。
+Every model has a list of sources, tried in order with fallback on failure; resume is supported (`Range`); the download goes to a temporary file, is verified against SHA-256 and size, and is installed only on success; on failure the temporary file is deleted. The application data root is the parent directory of the selected `settings.json`. Built-in models live at `model/<fileName>`; plugin models live at `model/plugins/<SHA-256(model ID + ":" + content SHA-256)><original extension>`. Recognition requires a regular file, the exact size, the content hash and the current catalog declaration. Old runtime libraries and unrecognized files are kept. Downloads are cancelable and report progress through `TaskEvent`; catalog changes notify `ui` through a subscription.
 
-### 任务
+### Tasks
 
-每种任务接收帧或样本与参数，返回帧、样本或结构化结果。前后处理沿用旧规则。对白停顿压缩在 16 kHz 单声道上用 Silero VAD，每帧 512 样本并携带上帧 64 点上下文及递归状态。检测沿用 0.50 起点、低于 0.35 的停顿判定、最短五帧及三帧两侧余量。把检测区间映射到原 48 kHz 立体声 PCM，输出 `dialogue.wav`。未检测到可保留对白时返回 `local_models.no_speech`。
+Each kind of task takes frames or samples and parameters and returns frames, samples or a structured result. Pre/post-processing follows the old rules. Dialogue pause tightening uses Silero VAD on 16 kHz mono, 512 samples per frame with 64 points of context from the previous frame and recursive state. Detection uses the old 0.50 onset, a pause decision below 0.35, a minimum of five frames, and three frames of margin on each side. The detected ranges are mapped to the original 48 kHz stereo PCM and written to `dialogue.wav`. When no keepable dialogue is detected, it returns `local_models.no_speech`.
 
-## 契约（Contracts）
+## Contracts
 
-### 对外提供
+### Provided
 
 ```rust
 pub struct LocalModels { }
@@ -111,60 +111,60 @@ pub enum VideoTask { Interpolate { factor: u32 }, Upscale, Matting, Track }
 pub enum AudioTask { Transcribe { language: Option<String> }, Denoise, SeparateVocals, TightenSpeech { pause_ms: u16 } }
 ```
 
-- `ModelItem.name` 与版本是技术名称（如 `Real-ESRGAN`、`×4`），**界面名称**（"图片与视频高清放大"）由 `ui` 用本地化键映射，键按 `ModelId` 派生。
-- `ModelId` 沿用旧 ID 字符串（`teed`、`realEsrgan`……）。
+- `ModelItem.name` and version are technical names (such as `Real-ESRGAN`, `×4`); the **interface name** ("图片与视频高清放大", image and video upscaling) is mapped by `ui` through a localization key derived from `ModelId`.
+- `ModelId` reuses the old ID strings (`teed`, `realEsrgan`, ...).
 
-### 需要的端口
+### Required ports
 
-| 端口 | 由谁实现 | 作用 |
+| Port | Implemented by | Purpose |
 |---|---|---|
-| `ModelStore` | `app`（经 `workspace`） | 列出已安装文件、安装下载完成的临时文件、删除；写入遵守工作区外的数据目录规则 |
-| `PluginModelCatalog` | `app` | 插件提供的额外模型目录（旧 `pluginCatalog.ts`） |
+| `ModelStore` | `app` (through `workspace`) | List installed files, install downloaded temporary files, delete; writes follow the data directory rules outside the workspace |
+| `PluginModelCatalog` | `app` | Additional model catalog provided by plugins (the old `pluginCatalog.ts`) |
 
-测试用内存假 `ModelStore` 与本地假下载服务器。
+Tests use an in-memory fake `ModelStore` and a local fake download server.
 
-### 事件与错误
+### Events and errors
 
-`LocalModelError`（稳定码）：`local_models.not_installed`、`local_models.download_failed`、`local_models.checksum_mismatch`、`local_models.unsupported_backend`、`local_models.out_of_memory`、`local_models.invalid_input`、`local_models.no_speech`（无可保留对白）、`local_models.inference_failed`、`local_models.cancelled`。进度阶段码：`downloading`、`verifying`、`installing`、`loading`、`running`。
+`LocalModelError` (stable codes): `local_models.not_installed`, `local_models.download_failed`, `local_models.checksum_mismatch`, `local_models.unsupported_backend`, `local_models.out_of_memory`, `local_models.invalid_input`, `local_models.no_speech` (no keepable dialogue), `local_models.inference_failed`, `local_models.cancelled`. Progress stage codes: `downloading`, `verifying`, `installing`, `loading`, `running`.
 
-### 数据格式
+### Data formats
 
-- 模型文件：按旧目录布局，文件名与哈希必须与目录一致；未知文件保留，不删除。
-- 目录数据：内置于本 crate（Rust 常量或随包 JSON），字段同旧 `ModelAsset`；插件目录经端口合并。
-- 字幕输出：时间轴格式与旧版一致（以 `whisper.ts` 为准）。
+- Model files: the old directory layout; file names and hashes must match the catalog; unknown files are kept, not deleted.
+- Catalog data: built into this crate (Rust constants or JSON shipped with the package), with the same fields as the old `ModelAsset`; the plugin catalog is merged through the port.
+- Subtitle output: the timeline format matches the old version (as defined by `whisper.ts`).
 
-### 并发与线程
+### Concurrency and threading
 
-任务在后台线程池；同一模型的并发调用遵循选定 ORT API 的借用与执行后端限制，每次推理拥有独立的运行选项；全局并发上限与内存预算由配置决定。方法不阻塞调用线程。
+Tasks run on a background thread pool; concurrent calls for the same model follow the borrowing and execution backend limits of the chosen ORT API, and each inference has its own run options; the global concurrency limit and memory budget are set by configuration. Methods do not block the calling thread.
 
-### 稳定性
+### Stability
 
-任务枚举与错误为 `#[non_exhaustive]`；新增模型是新增目录项与任务变体。
+Task enums and errors are `#[non_exhaustive]`; adding a model means adding a catalog entry and a task variant.
 
-## 对其他模块的要求
+## Requirements on other modules
 
-- `app` 连接 `media` 解码出的帧到 `run_video`，并保存输出；提供 `ModelStore`。
-- `ui` 把 `ModelId` 映射为本地化名称与说明，管理页面展示 `ModelItem`；删除模型要用户确认（`ModelRemoval` 由 `app` 在确认后创建）。
-- 日志：模型 ID、后端、输入尺寸、耗时、峰值内存；不记录输入内容。
+- `app` connects frames decoded by `media` to `run_video` and saves the output; it provides `ModelStore`.
+- `ui` maps `ModelId` to a localized name and description, and the management page displays `ModelItem`; deleting a model requires user confirmation (`ModelRemoval` is created by `app` after confirmation).
+- Logging: model ID, backend, input size, duration, peak memory; input content is never logged.
 
-## 验收与测试
+## Acceptance and testing
 
-验收项如下。运行 `cargo test -p local-models`，不联网（本地假服务器），模型用小型假 ONNX 或固定小模型：
+The acceptance items are below. Run `cargo test -p local-models` without network access (a local fake server) and with small fake ONNX models or fixed small models:
 
-- **目录**：每个条目的 ID、文件名、大小、SHA-256 与旧 `catalog.ts` 逐项一致（用脚本从 master 导出对比表）；来源顺序。
-- **下载**：多源回退、断点续传、校验失败删除临时文件、取消、进度单调、并发下载同一模型去重。
-- **安装与识别**：旧目录里已有的模型文件被识别为已安装；哈希不符的文件不被识别。
-- **推理**：每类任务一组固定输入输出快照（小图、短音频），与旧版结果在容差内一致（旧版结果由 master 生成并保存为 fixtures）；分块拼接无缝；用可控的长调用验证 ORT 与 Whisper 主动取消、取消错误、晚到结果丢弃、任务退出与资源释放。
-- **内存**：会话缓存淘汰；超大输入返回 `out_of_memory` 而不是崩溃。
-- **对白停顿压缩**：固定单声道 VAD 概率和立体声夹具验证阈值两侧、短对白、段边缘、左右声道、无对白和取消。基于旧模型输出对照区间与 WAV 时长。
-- **字幕**：固定音频的识别结果与时间轴格式。
-- **后端**：执行后端选择与回退（有 GPU 时用，没有时回退 CPU），需要在各平台验证。
-- **日志**：没有输入内容进入 `info` 及以上。
+- **Catalog**: the ID, file name, size and SHA-256 of every entry match the old `catalog.ts` item by item (compare with a table exported from master by script); source order.
+- **Download**: multi-source fallback, resume, deletion of the temporary file on verification failure, cancellation, monotonic progress, deduplication of concurrent downloads of the same model.
+- **Installation and recognition**: model files already present in the old directory are recognized as installed; files whose hash does not match are not recognized.
+- **Inference**: one set of fixed input/output snapshots per task kind (small images, short audio), matching the old version's results within tolerance (old results are generated from master and stored as fixtures); seamless stitching of tiles; with a controllable long call, verify active cancellation of ORT and Whisper, the cancellation error, discarding of late results, task exit and resource release.
+- **Memory**: session cache eviction; oversized input returns `out_of_memory` instead of crashing.
+- **Dialogue pause tightening**: fixed mono VAD probabilities and stereo fixtures verify both sides of the threshold, short dialogue, segment edges, left and right channels, no dialogue, and cancellation. Compare ranges and WAV duration against the old model output.
+- **Subtitles**: recognition results and timeline format for fixed audio.
+- **Backends**: execution backend selection and fallback (use the GPU when present, fall back to CPU otherwise), which must be verified on each platform.
+- **Logging**: no input content reaches `info` or above.
 
-## 待定问题
+## Open questions
 
-- **进程内还是子进程推理**（仅所有者可决定）：进程内最简单但崩溃会带走应用；不允许子进程是既定决定。建议进程内加输入尺寸与内存上限，并在阶段 0 观察崩溃率。
-- **执行后端**：CoreML、DirectML、CUDA 是否都要支持，以及随包的 ONNX Runtime 动态库分发方式与体积。
-- **DeepFilterNet 与 Demucs**：库的许可证与可用性，是否改为 ONNX 导出模型。
-- **插件模型目录**的格式与安全（下载来源白名单）。
-- **节点侧算法**（补帧、字幕修复、跟踪）里哪些留在 `ui`，哪些进入本模块，读完 `packages/nodes/*` 对应文件后确定。
+- **In-process or child-process inference** (owner decision only): in-process is simplest but a crash takes the application down; disallowing child processes is a settled decision. Recommendation: stay in-process with input size and memory limits, and observe the crash rate during phase 0.
+- **Execution backends**: whether CoreML, DirectML and CUDA all need support, and how the bundled ONNX Runtime dynamic libraries are distributed and how large they are.
+- **DeepFilterNet and Demucs**: the licenses and availability of the libraries, and whether to switch to ONNX-exported models.
+- **Plugin model catalog** format and security (download source allowlist).
+- **Node-side algorithms** (frame interpolation, subtitle repair, tracking): which stay in `ui` and which move into this module, to be determined after reading the corresponding files under `packages/nodes/*`.

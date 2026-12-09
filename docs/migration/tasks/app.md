@@ -1,95 +1,95 @@
-# app 施工单
+# Executable work order for app
 
-## 1. 概览
+## 1. Overview
 
-`app` 持有项目租约和已打开画布的会话。本施工单实现无界面的打开、编辑、撤销、保存、重载和关闭，复用工作区写入和画布数据接口。公开签名、错误及行为以 [app 模块规格](../modules/app.md) 为准。
+`app` holds the project lease and the sessions of open canvases. This work order implements headless open, edit, undo, save, reload and close, reusing the workspace write and canvas data interfaces. Public signatures, errors and behavior follow the [app module specification](../modules/app.md).
 
-## 2. 实现约定
+## 2. Implementation conventions
 
-- 在独立 worktree 执行。只修改对应任务列出的文件，保持模块规格与 `src/contracts.rs` 一致。
-- 复用仓库已有的 Tokio 和测试依赖。实现文件不可写注释，避免 `unwrap`、`panic!` 和 `unsafe`。通过 `workspace` 写用户文件。
-- 使用 [Rust 约定](../../../crates/AGENTS.md) 和 [迁移依赖规则](../AGENTS.md)。对最终 diff 应用 code-review-skill，修复发现的问题后运行第 7 节命令。
+- Work in a separate worktree. Modify only the files listed for the corresponding task, and keep the module specification consistent with `src/contracts.rs`.
+- Reuse the Tokio and test dependencies already in the repository. Implementation files carry no comments; avoid `unwrap`, `panic!` and `unsafe`. Write user files through `workspace`.
+- Follow the [Rust conventions](../../../crates/AGENTS.md) and the [migration dependency rules](../AGENTS.md). Apply code-review-skill to the final diff, fix the issues it finds, then run the §7 commands.
 
-## 3. 依赖图与并行顺序
+## 3. Dependency graph and parallel order
 
-| 波次 | 任务 | 前置与所有权 |
+| Wave | Task | Prerequisites and ownership |
 |---|---|---|
-| 1 | T1 契约、T2 工作区校验 | T1 写 `app` 规格与施工单。T2 由 `workspace` 所有者负责，先在其规格定下接口。 |
-| 2 | T3 保存链路、T4 集成测试 | T1 完成后可在独立文件并行。T3 引用 T2 的签名，T4 对照 T1 的公开契约编写。 |
-| 3 | T5 合并验收 | T2–T4 完成后由 `app` 所有者同步根锁文件、复核接口和运行验收。 |
+| 1 | T1 contracts, T2 workspace validation | T1 writes the `app` specification and the work order. T2 is owned by the `workspace` owner, who settles the interface in its own specification first. |
+| 2 | T3 save chain, T4 integration tests | After T1 completes these can run in parallel on separate files. T3 references T2's signatures, and T4 is written against T1's public contract. |
+| 3 | T5 merge acceptance | After T2–T4 complete, the `app` owner syncs the root lock file, reviews the interface and runs acceptance. |
 
-## 4. 文件
+## 4. Files
 
-| 文件 | 职责 |
+| File | Responsibility |
 |---|---|
-| `docs/migration/modules/app.md`、`docs/migration/tasks/app.md`、`docs/migration/tasks/README.md` | 公开契约、施工与索引 |
-| `crates/app/Cargo.toml`、`Cargo.lock` | 接入依赖与锁定解析结果 |
-| `crates/app/src/contracts.rs` | 应用公开数据、事件和相关业务重导出 |
-| `crates/app/src/app.rs`、`crates/app/src/project.rs`、`crates/app/src/save.rs` | 生命周期、项目会话与画布保存 |
-| `crates/app/tests/save_chain.rs` | 旧数据往返与保存行为的无界面集成测试 |
-| `crates/workspace/src/files.rs`、`crates/workspace/src/settings.rs` | 校验目录项身份的写入与清除当前项目登记 |
-| `crates/workspace/tests/`、`docs/migration/modules/workspace.md` | 工作区校验与对外契约 |
+| `docs/migration/modules/app.md`, `docs/migration/tasks/app.md`, `docs/migration/tasks/README.md` | Public contract, work order and index |
+| `crates/app/Cargo.toml`, `Cargo.lock` | Wire in dependencies and pin the resolution result |
+| `crates/app/src/contracts.rs` | Application public data, events and related business re-exports |
+| `crates/app/src/app.rs`, `crates/app/src/project.rs`, `crates/app/src/save.rs` | Lifecycle, project sessions and canvas saving |
+| `crates/app/tests/save_chain.rs` | Headless integration tests for old-data round trips and save behavior |
+| `crates/workspace/src/files.rs`, `crates/workspace/src/settings.rs` | Validated writes that bind directory-entry identity, and clearing the current project registration |
+| `crates/workspace/tests/`, `docs/migration/modules/workspace.md` | Workspace validation and its public contract |
 
-## 5. 数据流
+## 5. Data flow
 
 ```text
-调用方 → AppHandle → CanvasSession → 带编辑修订号的快照
-                                          ↓
-                   WorkspaceEntryKey + FileRevision + 字节
-                                          ↓
-                 Workspace 校验并发布 → 应用记录结果 → AppEvent
+caller → AppHandle → CanvasSession → snapshot with edit revision
+                                         ↓
+                   WorkspaceEntryKey + FileRevision + bytes
+                           ↓
+                 Workspace validates and publishes → app records the result → AppEvent
 ```
 
-## 6. 任务
+## 6. Tasks
 
-### T1 确认契约
+### T1 Confirm the contract
 
-- **目的**　将本施工单交付的入口与其余业务接口明确下来。
-- **前置**　读取 `master:apps/web/src/pages/workspace/panels/canvas/index.vue` 中的 `scheduleCanvasSave`、`saveCanvas`、`flushCanvasSave`，`master:apps/web/src/pages/workspace/index.vue` 的 `flushSave` 和离开守卫，`master:apps/web/src/stores/workspace.ts` 的 `useWorkspaceStore`，以及 `master:apps/server/src/routes/workspaces/files/write.ts` 的 `expectedRevision` 比较。
-- **文件**　修改 `docs/migration/modules/app.md`；新增本施工单并更新 `docs/migration/tasks/README.md`。
-- **接口**　见 [公开契约](../modules/app.md#对外提供)。确认 `CanvasId` 是进程内会话标识，`WorkspacePath` 是持久化数据所用的相对路径。
-- **步骤**　记录 500 ms 尾沿保存、项目切换先保存、旧设置原地兼容和内容修订比较。将关闭失败定义为保留项目及编辑后返回原错误。
-- **注意事项**　保存成功只确认该次提交的修订。日志结构和 i18n 码在规格中定义，测试直接比对状态和稳定码。
-- **测试与完成条件**　逐项核对规格与上一版本源码，再运行 `git diff --check`。
+- **Purpose** Settle the entry points delivered by this work order together with the rest of the business interface.
+- **Prerequisites** Read `scheduleCanvasSave`, `saveCanvas` and `flushCanvasSave` in `master:apps/web/src/pages/workspace/panels/canvas/index.vue`, `flushSave` and the leave guard in `master:apps/web/src/pages/workspace/index.vue`, `useWorkspaceStore` in `master:apps/web/src/stores/workspace.ts`, and the `expectedRevision` comparison in `master:apps/server/src/routes/workspaces/files/write.ts`.
+- **Files** Modify `docs/migration/modules/app.md`; add this work order and update `docs/migration/tasks/README.md`.
+- **Interfaces** See [Public API](../modules/app.md#对外提供). Confirm that `CanvasId` is an in-process session identifier and that `WorkspacePath` is the relative path used by persistent data.
+- **Steps** Record the 500 ms trailing save, saving before switching projects, in-place compatibility with old settings, and content revision comparison. Define a failed close as keeping the project and the edits and returning the original error.
+- **Caveats** A successful save confirms only the revision of that submission. Log structure and i18n codes are defined in the specification, and tests compare states and stable codes directly.
+- **Tests and completion criteria** Check the specification item by item against the previous version's source, then run `git diff --check`.
 
-### T2 将保存绑定到目录项
+### T2 Bind saving to directory entries
 
-- **目的**　即使另一个目录中有同名且字节完全相同的文件，旧画布也不能误写到替换后的目录项。
-- **前置**　`Workspace::read`、`WorkspaceEntryKey`、`WriteMode` 与 `ProjectRegistry` 的现有契约。
-- **文件**　修改 `crates/workspace/src/files.rs`、`crates/workspace/src/settings.rs` 和工作区现有集成测试、模块规格。由工作区所有者负责。
-- **接口**　`FileContent::path(&self) -> &WorkspacePath`、`Workspace::write_checked(&self, path: &WorkspacePath, bytes: &[u8], mode: WriteMode, expected_entry: &WorkspaceEntryKey) -> Result<FileRevision, WorkspaceError>`、`ProjectRegistry::clear_current(&self, root: &Path) -> Result<(), WorkspaceError>`。
-- **步骤**　在读取快照返回规范路径。附带目录项键的写入在工作区内部校验身份及原有内容修订，目录项失配返回冲突。清除当前项目使用现有设置写入锁，只清除与传入根路径匹配的当前记录，保留最近项目、场景和未知字段。
-- **注意事项**　保留既有 `write` 行为。由现有结构化写入日志记录发布结果，调用方呈现 `workspace.revision_conflict` 或映射后的 `app.conflict`。
-- **测试与完成条件**　通过 `cargo test -p workspace --locked`，覆盖同内容父目录替换、目录项别名和登记字段保留。
+- **Purpose** Even when a file with the same name and exactly the same bytes exists in another directory, an old canvas must not mistakenly write to the replaced directory entry.
+- **Prerequisites** The existing contracts of `Workspace::read`, `WorkspaceEntryKey`, `WriteMode` and `ProjectRegistry`.
+- **Files** Modify `crates/workspace/src/files.rs`, `crates/workspace/src/settings.rs`, the existing workspace integration tests and the module specification. Owned by the workspace owner.
+- **Interfaces** `FileContent::path(&self) -> &WorkspacePath`, `Workspace::write_checked(&self, path: &WorkspacePath, bytes: &[u8], mode: WriteMode, expected_entry: &WorkspaceEntryKey) -> Result<FileRevision, WorkspaceError>`, `ProjectRegistry::clear_current(&self, root: &Path) -> Result<(), WorkspaceError>`.
+- **Steps** Return the canonical path from the read snapshot. A write that carries a directory entry key validates identity and the original content revision inside the workspace, and an entry mismatch returns a conflict. Clearing the current project uses the existing settings write lock and clears only the current record matching the passed root path, preserving recent projects, scenes and unknown fields.
+- **Caveats** Keep the existing `write` behavior. The existing structured write log records the publication result, and the caller presents `workspace.revision_conflict` or the mapped `app.conflict`.
+- **Tests and completion criteria** `cargo test -p workspace --locked` passes, covering parent-directory replacement with identical content, directory entry aliases and preservation of registration fields.
 
-### T3 实现应用状态与保存
+### T3 Implement application state and saving
 
-- **目的**　提供项目会话、可重试关闭和可订阅的保存状态。
-- **前置**　T1 的公开签名和 T2 的目录项校验入口。
-- **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`、`crates/app/Cargo.toml`，新增私有模块 `crates/app/src/project.rs` 与 `crates/app/src/save.rs`。
-- **接口**　使用 [公开契约](../modules/app.md#对外提供) 中的 `App`、`AppHandle`、`CanvasView`、`SaveResolution` 和事件。重载用新会话 ID 发布 `CanvasReloaded { previous, canvas }`。
-- **步骤**　用目录同一性合并项目别名。获取候选项目的租约，暂停接收旧项目的写命令并等保存完成，登记成功后才切换。按 `WorkspaceEntryKey` 索引已打开画布并复用 `CanvasSession`。同一画布串行派发写入，写入期间重复编辑只更新最新待保存状态。监听复查在该文件的写入完成后比较状态，项目已切换时丢弃旧通知。快照读取、事件序号与订阅注册在同一观察边界内。
-- **注意事项**　调用者停止等待后仍等待已派发写入。确认重建缺失目标使用 `CreateNew`。重载成功前核对本地编辑修订号。覆盖仅对先前观察的磁盘修订进行条件写入。记录打开与关闭的 `info` 和冲突的 `warn`，使用错误码与结构化状态，避免文件内容及完整路径。i18n 由调用方使用模块规格的稳定码。
-- **测试与完成条件**　`cargo build -p app --locked` 和 T4 的集成测试通过。
+- **Purpose** Provide project sessions, retryable close and subscribable save state.
+- **Prerequisites** The public signatures from T1 and the directory entry validation entry points from T2.
+- **Files** Modify `crates/app/src/app.rs`, `crates/app/src/contracts.rs` and `crates/app/Cargo.toml`; add the private modules `crates/app/src/project.rs` and `crates/app/src/save.rs`.
+- **Interfaces** Use `App`, `AppHandle`, `CanvasView`, `SaveResolution` and the events from the [Public API](../modules/app.md#对外提供). Reload publishes `CanvasReloaded { previous, canvas }` with the new session ID.
+- **Steps** Merge project aliases by directory identity. Acquire the lease of the candidate project, stop accepting write commands for the old project and wait for saving to finish, and switch only after registration succeeds. Index open canvases by `WorkspaceEntryKey` and reuse `CanvasSession`. Dispatch writes for the same canvas serially, and repeated edits during a write update only the latest pending-save state. The watcher re-check compares state after that file's write completes, and drops old notifications once the project has switched. Snapshot reads, event sequence numbers and subscription registration happen within the same observation boundary.
+- **Caveats** Dispatched writes are still awaited after the caller stops waiting. Confirmed rebuilding of a missing target uses `CreateNew`. Verify the local edit revision before a reload succeeds. Overwrite performs a conditional write only against the previously observed disk revision. Log `info` on open and close and `warn` on conflicts, using error codes and structured state, avoiding file content and full paths. i18n is handled by the caller with the specification's stable codes.
+- **Tests and completion criteria** `cargo build -p app --locked` and the T4 integration tests pass.
 
-### T4 覆盖旧数据、竞争与关闭失败
+### T4 Cover old data, races and failed close
 
-- **目的**　验证从正常入口调用时，旧格式和用户编辑能跨保存和关闭完整保留。
-- **前置**　T1 的 `AppHandle` 接口。读取 `crates/canvas/tests/fixtures/legacy-canvas.json` 与 `crates/workspace/tests/fixtures/legacy-settings.json` 的脱敏样本。
-- **文件**　新增 `crates/app/tests/save_chain.rs` 并复用现有样本。在 `app` 私有测试使用可暂停的 Tokio 时钟与受控写入顺序。
-- **步骤**　覆盖打开旧项目、命令修改、撤销、保存及重开。用受控时钟检查 500 ms 尾沿和写入期间的更新。覆盖外部替换、删除、另存、确认后再修改、旧画布 ID、订阅落后、监听降级和保存失败重试。
-- **注意事项**　使用临时目录，断言磁盘内容、未保存状态和稳定错误码。日志生命周期的真实初始化用隔离进程。测试本身不添加业务日志及文案。
-- **测试与完成条件**　`cargo test -p app --locked` 通过。
+- **Purpose** Verify that, when called through the normal entry points, old formats and user edits survive saving and closing intact.
+- **Prerequisites** The `AppHandle` interface from T1. Read the redacted samples in `crates/canvas/tests/fixtures/legacy-canvas.json` and `crates/workspace/tests/fixtures/legacy-settings.json`.
+- **Files** Add `crates/app/tests/save_chain.rs` and reuse the existing samples. Use a pausable Tokio clock and controlled write ordering in `app`'s private tests.
+- **Steps** Cover opening an old project, modifying by command, undo, save and reopen. Use the controlled clock to check the 500 ms trailing edge and updates during a write. Cover external replacement, deletion, save-as, editing after confirmation, old canvas IDs, lagging subscriptions, watcher degradation and retrying a failed save.
+- **Caveats** Use temporary directories and assert disk content, unsaved state and stable error codes. Real initialization of the logging lifecycle uses a separate process. The tests themselves add no business logging or copy.
+- **Tests and completion criteria** `cargo test -p app --locked` passes.
 
-### T5 复核
+### T5 Review
 
-- **目的**　验证跨模块契约、依赖及文件系统行为。
-- **前置**　T2–T4 完成。
-- **文件**　根 `Cargo.lock` 仅更新本次依赖边，检查整个 worktree 的 diff。
-- **步骤**　比较模块规格与公共实现。按 code-review-skill 复核，重点检查关闭与在途写入、目录项校验、订阅边界、数据兼容及错误处理。
-- **测试与完成条件**　第 7 节命令全部通过并记录实际验证平台与跳过项。
+- **Purpose** Verify the cross-module contract, dependencies and filesystem behavior.
+- **Prerequisites** T2–T4 complete.
+- **Files** The root `Cargo.lock` changes only for this work's dependency edges; review the diff of the whole worktree.
+- **Steps** Compare the module specification with the public implementation. Review per code-review-skill, focusing on close and in-flight writes, directory entry validation, subscription boundaries, data compatibility and error handling.
+- **Tests and completion criteria** All §7 commands pass, and the platforms actually verified and the skipped items are recorded.
 
-## 7. 最终验收
+## 7. Final acceptance
 
 ```sh
 cargo fmt --check
@@ -101,44 +101,44 @@ cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ```
 
-所有命令退出码为 0。`app` 在本施工单的本地依赖为 `logging`、`types`、`workspace` 和 `canvas`。无 GPUI 依赖。
+Every command exits with 0. The local dependencies of `app` in this work order are `logging`, `types`, `workspace` and `canvas`. There is no GPUI dependency.
 
-## 8. 供应商与 Agent 装配
+## 8. Provider and Agent assembly
 
-此批次由 `app` 所有者在 [providers](providers.md) 和 [agent](agent.md) 独立验收通过后执行。沿用第 2 节约定。只使用已通过两份施工单验收的依赖。公共接口以 [app 规格](../modules/app.md#对外提供)为准。
+This batch is executed by the `app` owner after [providers](providers.md) and [agent](agent.md) pass their own acceptance. The conventions of §2 apply. Use only dependencies that have passed the acceptance of both work orders. The public interface follows the [app specification](../modules/app.md#对外提供).
 
-**文件归属。** `crates/app/src/{app,contracts,adapters}.rs`、`crates/app/Cargo.toml` 与根 `Cargo.lock` 只由 [remediation 施工单](remediation.md) 的 `APP-1` 脚手架任务编辑：它预先声明本节与 [connectors 施工单](connectors.md#t7-应用装配与无界面验收)用到的全部模块和公开类型，并把每个端口适配器创建为 `crates/app/src/adapters/<port>.rs` 的可编译桩。I1–I3 与 connectors T7 只填充各自列出的适配器文件和测试，不得修改共享文件。
+**File ownership.** `crates/app/src/{app,contracts,adapters}.rs`, `crates/app/Cargo.toml` and the root `Cargo.lock` are edited only by the `APP-1` scaffolding task of the [remediation work order](remediation.md): it pre-declares every module and public type used by this section and the [connectors work order](connectors.md#t7-应用装配与无界面验收), and creates each port adapter as a compilable stub at `crates/app/src/adapters/<port>.rs`. I1–I3 and connectors T7 fill only their own listed adapter files and tests, and must not modify shared files.
 
-**前置清单。** I2 开工前须具备：`agent` 的按运行 `ToolProvider`、`ModelResolver`、`ExecutionHost`、`QuestionSink::approve`、远程团队端口与 `close_session`（以 [agent 施工单](agent.md)验收通过的契约为准）；`providers::TextClient`；`workspace` 的设置修订与 `set_if`；`app` 的运行时桥接与 `CanvasSlot`（`APP-2`）；本节 I1 的任务中心。
+**Prerequisite checklist.** Before I2 starts, the following must exist: `agent`'s per-run `ToolProvider`, `ModelResolver`, `ExecutionHost`, `QuestionSink::approve`, remote team ports and `close_session` (per the contract accepted by the [agent work order](agent.md)); `providers::TextClient`; `workspace`'s settings revision and `set_if`; `app`'s runtime bridge and `CanvasSlot` (`APP-2`); and the task center from I1 in this section.
 
-### I1 接入应用任务与审批
+### I1 Wire in application tasks and approvals
 
-- **目的**　为 Agent 运行与媒体生成提供同一任务生命周期，并确保用户回复只影响所属操作。
-- **前置**　两个模块的终态、取消和事件契约，以及 T3 的快照与订阅边界。核对 [app 规格](../modules/app.md#连接器授权与审批)中 `AgentCommand`、`AgentPatch` 变体。
-- **文件**　创建（填充脚手架桩）`crates/app/src/tasks.rs` 和 `crates/app/tests/task_integration.rs`。不修改共享文件。
-- **接口**　实现 `AppHandle::{task,cancel,answer_question,answer_approval}` 和 `AppSnapshot::{tasks,pending_questions,pending_approvals}`。
-- **步骤**　任务先登记再消费业务事件。登记提问与审批后才通知订阅者。核对项目、运行与请求 ID，结束时原子移除未决项。`answer_approval` 对 Agent 审批只接受批准、拒绝、中止，请求已失效时返回 `agent.approval_invalid`。终态提交后可经新订阅读取。日志记录任务 ID 和终态类别。本地化从 `AppError` 稳定码和任务状态取得。
-- **测试与完成条件**　`cargo test -p app --locked --test task_integration` 通过。覆盖取消与成功竞争、掉队重订阅、重复回复和项目切换时的旧回复。同一 `TaskId` 恢复后，旧句柄保留原执行终态，旧取消和迟到事件不影响新执行。
+- **Purpose** Give Agent runs and media generation the same task lifecycle, and ensure that a user reply affects only the operation it belongs to.
+- **Prerequisites** The terminal-state, cancellation and event contracts of both modules, and the snapshot and subscription boundaries from T3. Check the `AgentCommand` and `AgentPatch` variants in the [app specification](../modules/app.md#连接器授权与审批).
+- **Files** Create (fill the scaffolding stubs) `crates/app/src/tasks.rs` and `crates/app/tests/task_integration.rs`. Do not modify shared files.
+- **Interfaces** Implement `AppHandle::{task,cancel,answer_question,answer_approval}` and `AppSnapshot::{tasks,pending_questions,pending_approvals}`.
+- **Steps** Register a task before consuming business events. Notify subscribers only after a question or approval is registered. Verify the project, run and request ID, and remove pending entries atomically at the end. `answer_approval` accepts only approve, deny and abort for Agent approvals, and returns `agent.approval_invalid` when the request has expired. A terminal state is readable through a new subscription after it is committed. Logging records task IDs and terminal-state categories. Localization is derived from `AppError` stable codes and task states.
+- **Tests and completion criteria** `cargo test -p app --locked --test task_integration` passes. Cover cancellation racing with success, lagging re-subscription, duplicate replies and stale replies across a project switch. After the same `TaskId` is resumed, the old handle keeps the original execution's terminal state, and stale cancellation and late events do not affect the new execution.
 
-### I2 装配 Agent 会话与工具
+### I2 Assemble Agent sessions and tools
 
-- **目的**　把运行交到项目、会话和任务的共同作用域，让画布操作经过原有编辑和保存机制。
-- **前置**　I1、`agent` 运行及存储端口、`providers` 文本客户端。核对 `master:apps/server/src/agent/bridge/canvas.ts` 的 `createCanvasContext`、`finishCanvasCall` 和 `bridge/question.ts` 的 `createQuestionContext`、`answerQuestion`，保留调用归属和等待行为。
-- **文件**　填充脚手架桩 `crates/app/src/adapters/{session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider}.rs`，创建 `crates/app/tests/agent_integration.rs`。不修改共享文件和 `Cargo.toml`。
-- **接口**　实现 `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}`（方法体放在适配器文件的 `impl AppHandle` 块中）、`agent` 定义的宿主端口（含 `QuestionSink::approve` 和仅 macOS 装配的 `ExecutionHost`、`WorkspaceFiles`，见 [app 规格](../modules/app.md#agent-装配)）、`ModelResolver`、按运行 `ToolProvider`（聚合画布、工作区文件（`read`、`ls`、`find`、`grep`，非只读模式再加 `write`、`edit`）、媒体工具，连接器（含 MCP 资源三个工具）与插件工具由各自任务提供）以及真实 `TextClient` 的模型流适配。纯文本附件由 `app` 读取（至多 400 000 字节、100 000 字符，去 BOM，拒绝非法 UTF-8）后嵌入用户消息。使用已有 `AppHandle::undo` 和保存接口。
-- **步骤**　取得待启动句柄后绑定项目、会话、画布和运行，再启动模型流。宿主端口用 `workspace` 验证路径、文件身份及写入修订。画布调用在应用队列复核授权后提交。`execution_host.rs` 按每次运行取当前项目的画布列表计算保护路径（`.agent/` 与全部画布文件），`WorkspaceFiles` 的写入走 `workspace` 的原子发布与修订比较；`Scheduled` 运行不登记审批；命令结束后对已打开画布做一次外部变更比较。项目切换或应用退出取消所属运行和待处理请求。自动化用独立命名空间持有数据根租约直至收尾。日志只记录任务、会话标识与结果类别。本地化沿用模块稳定码。
-- **测试与完成条件**　`cargo test -p app --locked --test agent_integration` 通过。用本地流式响应和临时旧项目验证发送及启动类命令在绑定前均无模型请求、思考、画布修改、撤销、保存重开、模型流和待答取消、订阅恢复、磁盘写冲突、迟到调用与调度租约。macOS 上另测命令与补丁审批的三种答复、取消与项目切换使审批失效、沙箱外与保护路径写入被拒、命令改文件后的外部变更提示、补丁写入无外部变更提示；`master` 写入的会话文件在列表中只读且打开返回 `agent.session_invalid`。
+- **Purpose** Put a run into the joint scope of project, session and task, so that canvas operations go through the existing editing and saving mechanisms.
+- **Prerequisites** I1, the `agent` run and storage ports, and the `providers` text client. Check `createCanvasContext` and `finishCanvasCall` in `master:apps/server/src/agent/bridge/canvas.ts` and `createQuestionContext` and `answerQuestion` in `bridge/question.ts`, keeping call ownership and waiting behavior.
+- **Files** Fill the scaffolding stubs `crates/app/src/adapters/{session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider}.rs`, and create `crates/app/tests/agent_integration.rs`. Do not modify shared files or `Cargo.toml`.
+- **Interfaces** Implement `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}` (method bodies go in `impl AppHandle` blocks in the adapter files), the host ports defined by `agent` (including `QuestionSink::approve` and the macOS-only `ExecutionHost` and `WorkspaceFiles`, see the [app specification](../modules/app.md#agent-装配)), `ModelResolver`, the per-run `ToolProvider` (aggregating canvas, workspace files (`read`, `ls`, `find`, `grep`, plus `write` and `edit` in non-read-only mode), media tools, with connectors (including the three MCP resource tools) and plugin tools supplied by their own tasks) and the model stream adapter for the real `TextClient`. Plain-text attachments are read by `app` (at most 400 000 bytes, 100 000 characters, BOM removed, illegal UTF-8 rejected) and then embedded in the user message. Use the existing `AppHandle::undo` and the save interface.
+- **Steps** Obtain the pending handle, then bind project, session, canvas and run, and only then start the model stream. Host ports use `workspace` to validate paths, file identity and write revisions. Canvas calls are submitted after the application queue re-checks authorization. `execution_host.rs` computes protected paths (`.agent/` and all canvas files) from the canvas list of the current project at each run; `WorkspaceFiles` writes go through `workspace`'s atomic publication and revision comparison; `Scheduled` runs register no approvals; after a command ends, compare open canvases once for external changes. Switching projects or quitting the application cancels the associated runs and pending requests. Automation holds the data root lease in a separate namespace until finishing. Logging records only tasks, session identifiers and result categories. Localization reuses the module's stable codes.
+- **Tests and completion criteria** `cargo test -p app --locked --test agent_integration` passes. Using local streaming responses and a temporary old project, verify that neither sending nor start-class commands issue a model request before binding, thinking, canvas modification, undo, save and reopen, model streaming and cancelling a pending answer, subscription recovery, disk write conflicts, late calls and the scheduling lease. On macOS also test the three replies for command and patch approvals, cancellation and project switching invalidating approvals, rejection of writes outside the sandbox and to protected paths, the external change notice after a command modifies files, and the absence of a notice for patch writes; session files written by `master` are read-only in the list and opening them returns `agent.session_invalid`.
 
-### I3 装配媒体任务与恢复
+### I3 Assemble media tasks and recovery
 
-- **目的**　让用户在应用重启后继续查询原任务或完成产物挂接，避免为同一次任务重复付费。
-- **前置**　I1、I2 的依赖调整、`providers` 注册表与检查点契约。核对 `master:apps/server/src/utils/media/generation.ts` 的 `generateMedia`、`isMediaNotSubmitted` 和 `tasks.ts` 的任务状态与恢复路径。
-- **文件**　填充脚手架桩 `crates/app/src/media_generation.rs` 与 `crates/app/src/adapters/{task_checkpoint_sink,media_provider_plugin}.rs`，创建 `crates/app/tests/media_integration.rs` 和 `crates/app/tests/fixtures/legacy-media-task.json`。不修改共享文件。
-- **接口**　实现 `AppHandle::{generate,resume_generation}` 和 `providers::TaskCheckpointSink`。经注册表挂接可用的内置、模板和 Wasm 适配器。
-- **步骤**　持有项目租约时登记任务并独占创建原生记录，再按检查点契约提交。按 `TaskId` 合并并发恢复，校验已有产物并把已验证索引传给供应商层。读取检查点时核对工作区、适配器与有效供应商连接，复用可验证产物，按索引合并缺失结果。挂接前记录原引用和目标引用，确认画布已保存后发布成功。日志记录阶段、任务 ID 和稳定码。清洗后的 `AppError` 为界面提供本地化输入。
-- **测试与完成条件**　`cargo test -p app --locked --test media_integration` 通过。用脱敏 v1 样本验证兼容恢复和原件保留。验证并发恢复与项目切换、接单后超时、检查点写入失败、只有部分索引有效、画布保存后终态写入失败及用户修改原引用。统计假供应商提交和查询次数，确认连接改变但旧标记仍在时没有历史查询，重启及修改无关设置时原连接仍可恢复，完整本地产物不依赖供应商在线，且已保存挂接只确认一次。
+- **Purpose** Let the user continue querying the original task or finish attaching artifacts after an application restart, avoiding paying twice for the same task.
+- **Prerequisites** I1, the dependency adjustments from I2, the `providers` registry and its checkpoint contract. Check `generateMedia` and `isMediaNotSubmitted` in `master:apps/server/src/utils/media/generation.ts` and the task states and recovery paths in `tasks.ts`.
+- **Files** Fill the scaffolding stubs `crates/app/src/media_generation.rs` and `crates/app/src/adapters/{task_checkpoint_sink,media_provider_plugin}.rs`, and create `crates/app/tests/media_integration.rs` and `crates/app/tests/fixtures/legacy-media-task.json`. Do not modify shared files.
+- **Interfaces** Implement `AppHandle::{generate,resume_generation}` and `providers::TaskCheckpointSink`. Attach the available built-in, template and Wasm adapters through the registry.
+- **Steps** Register the task while holding the project lease and create the native record exclusively, then submit per the checkpoint contract. Merge concurrent resumes by `TaskId`, verify existing artifacts and pass the verified index to the provider layer. When reading a checkpoint, verify the workspace, the adapter and a valid provider connection, reuse verifiable artifacts, and merge missing results by index. Record the original and target references before attaching, and publish success only after the canvas has been saved. Logging records stages, task IDs and stable codes. The sanitized `AppError` provides localization input for the interface.
+- **Tests and completion criteria** `cargo test -p app --locked --test media_integration` passes. Use a redacted v1 sample to verify compatible recovery and preservation of original files. Verify concurrent resumes and project switching, a timeout after submission, checkpoint write failure, only part of the index being valid, terminal-state write failure after a canvas save, and the user modifying the original reference. Count fake provider submissions and queries; confirm there is no historical query when the connection changed but the old marker is still present, that the original connection can still be resumed after a restart and after modifying unrelated settings, that complete local artifacts do not depend on the provider being online, and that a saved attachment is confirmed only once.
 
-### 整体验收
+### Overall acceptance
 
 ```sh
 cargo fmt --check
@@ -149,69 +149,69 @@ cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ```
 
-应用既有保存链路和三份新集成测试均通过。核对 `app` 对两个业务 crate 的依赖，保持与 GPUI 隔离。记录真实供应商和跨平台租约实测的平台与结果，第三方可选模块通过端口测试，真实装配随各自模块交付。此批次验收通过后开工 UI。
+The existing save chain of the application and the three new integration tests all pass. Verify `app`'s dependencies on the two business crates and keep it isolated from GPUI. Record the platforms and results measured with real providers and cross-platform leases; optional third-party modules are tested through ports, and real assembly ships with their own modules. Start the UI work after this batch's acceptance passes.
 
-## 9. 界面支撑接口
+## 9. UI support interfaces
 
-本节补齐 [app 模块规格](../modules/app.md) 面向 `ui` 的全部支撑接口：公共类型重导出、同步待处理交互查询、50 ms 进度事件合并、会话/技能/自动化/引用候选查询、供应商与模型设置及余额查询、文档会话、项目概览/改名/未打开项目导出/新建画布与排版、全局素材库与画布素材互转、画布运行编排/报价与费用确认、`test-support` 测试支架、项目全文搜索与替换，以及个性化文档/本地记忆与 `agentNodeTools` 权限。
+This section completes every support interface of the [app module specification](../modules/app.md) for `ui`: re-exports of public types, synchronous reads of pending interactions, 50 ms progress event coalescing, session/skill/automation/mention candidate queries, provider and model settings and balance queries, document sessions, project overview/rename/export of unopened projects/creating canvases and arrangement, conversion between the global asset library and canvas assets, canvas run orchestration/quoting and cost confirmation, the `test-support` test harness, project full-text search and replace, and personalization documents/local memory plus `agentNodeTools` permissions.
 
-### 实施者规则
+### Implementer rules
 
-- 在独立 worktree 中执行，只修改所领任务**文件**一栏列出的路径，严禁改动其他任务的文件。
-- 全部公开签名、类型形状、错误码与事件以 [app 模块规格](../modules/app.md#契约contracts) 为准；不得在任务中发明未写入规格的公开 API。
-- 代码中严禁出现任何注释（`//` 或 `/* */`）；测试之外严禁使用 `unwrap`、`expect`、`panic!`、`todo!`、`unimplemented!` 与 `unsafe`。
-- 所有用户数据与项目/数据目录磁盘写入一律经 `workspace` 完成，不得绕过 `workspace` 直接使用 `std::fs` 或 `tokio::fs` 写入用户文件。
-- `crates/app` 严禁依赖 `gpui`、`ui` 或 `library/*`，也不得产生任何 UI 本地化文案，所有错误与状态使用 `AppError` 稳定码和 `StageCode`。
-- 不新增未经 `MIGRATION_PLAN.md` §3 批准的第三方依赖；`test-support` 特性仅允许把已有的 `tempfile` 提升为可选依赖，默认构建不得编入 `tempfile` 或 `test_support`。
-- 每个任务结束时运行该任务**完成条件**列出的命令并确认全部通过。
+- Work in a separate worktree and modify only the paths listed in the **Files** column of the assigned task; modifying files of other tasks is strictly forbidden.
+- All public signatures, type shapes, error codes and events follow the [app module specification](../modules/app.md#契约contracts); do not invent public APIs in a task that are not written in the specification.
+- No comments (`//` or `/* */`) may appear in code; outside tests, `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!` and `unsafe` are strictly forbidden.
+- All user data and all disk writes to the project/data directories go through `workspace`; never bypass `workspace` and write user files directly with `std::fs` or `tokio::fs`.
+- `crates/app` must not depend on `gpui`, `ui` or `library/*`, and must produce no UI localization copy; all errors and states use `AppError` stable codes and `StageCode`.
+- Add no third-party dependency that is not approved by `MIGRATION_PLAN.md` §3; the `test-support` feature may only promote the existing `tempfile` to an optional dependency, and the default build must not compile `tempfile` or `test_support`.
+- At the end of each task, run the commands listed under that task's **Completion criteria** and confirm that all pass.
 
-### 依赖图与并行波次
+### Dependency graph and parallel waves
 
-- 依赖关系：`U2`–`U9`、`U11` 依赖 `U1`。在 `U5` 合入后启动 `U10`，复用实际文档锁与编解码器。`U12` 依赖 `U2`–`U11`。
-- 共享文件（`Cargo.toml`、`Cargo.lock`、`crates/workspace/src/settings.rs`、`src/app.rs`、`src/contracts.rs`、`src/runtime.rs`、`src/startup.rs`、`src/project.rs`、`src/project_library.rs`、`src/watcher.rs`、`src/save.rs`、`src/platform_entry.rs`、`src/media_generation.rs`、`src/adapters/{connector_approvals,run_admission,model_stream,media_provider_plugin}.rs`）全部由波次 1 的 `U1` 唯一编辑；此外 `U1` 在波次 1 结束前为 `src/tasks.rs` 预置方法桩签名、为 `src/adapters/tool_provider.rs` 接入 `Weak<Shared>` 构造参数，并为波次 2 每个新模块预置可编译桩和跨模块 `pub(crate)` 钩子。波次 2 仅在波次 1 合入后启动，因此 `U1` 对 `tasks.rs` 和 `tool_provider.rs` 的前置改动与波次 2 的 `U2`/`U11` 零并发冲突。
-- 波次 2 的任务各有独占文件。`U2`–`U9` 与 `U11` 可并行，`U10` 以已合入 `U5` 的分支为基线，可与其余仍在执行的任务并行。
-- 合并策略：波次 1 合入后分发波次 2；每个子 agent 只提交自己清单内的路径；波次 3 的 `U12` 负责合并、执行跨模块联调测试、按 `code-review-skill` 复核并跑通最终验收命令。
+- Dependencies: `U2`–`U9` and `U11` depend on `U1`. Start `U10` after `U5` is merged, reusing the actual document lock and codec. `U12` depends on `U2`–`U11`.
+- Shared files (`Cargo.toml`, `Cargo.lock`, `crates/workspace/src/settings.rs`, `src/app.rs`, `src/contracts.rs`, `src/runtime.rs`, `src/startup.rs`, `src/project.rs`, `src/project_library.rs`, `src/watcher.rs`, `src/save.rs`, `src/platform_entry.rs`, `src/media_generation.rs`, `src/adapters/{connector_approvals,run_admission,model_stream,media_provider_plugin}.rs`) are all edited solely by `U1` in wave 1; in addition, before wave 1 ends, `U1` pre-creates method stub signatures for `src/tasks.rs`, wires the `Weak<Shared>` constructor argument into `src/adapters/tool_provider.rs`, and pre-creates compilable stubs and cross-module `pub(crate)` hooks for every new module in wave 2. Wave 2 starts only after wave 1 is merged, so `U1`'s preliminary changes to `tasks.rs` and `tool_provider.rs` have zero concurrency conflict with `U2`/`U11` in wave 2.
+- Wave 2 tasks each have exclusive files. `U2`–`U9` and `U11` can run in parallel; `U10` uses a branch with `U5` already merged as its base and can run in parallel with the remaining tasks still in progress.
+- Merge strategy: distribute wave 2 after wave 1 is merged; each subagent commits only the paths in its own list; `U12` in wave 3 handles merging, runs the cross-module integration tests, reviews per `code-review-skill` and runs the final acceptance commands to completion.
 
-| 波次 | 任务 | 前置 | 独占文件所有权 |
+| Wave | Task | Prerequisite | Exclusive file ownership |
 |---|---|---|---|
-| 1 | U1 脚手架、重导出与公共契约 | 第 8 节验收通过 | 全部共享文件、既有生命周期/监听/协调钩子，以及 9 个新模块的可编译桩 |
-| 2 | U2 同步待处理读取与进度事件合并 | U1 | `crates/app/src/tasks.rs`、`crates/app/tests/ui_support_events.rs` |
-| 2 | U3 会话管理、技能、自动化与引用候选 | U1 | `crates/app/src/agent_queries.rs`、`crates/app/tests/agent_queries.rs` |
-| 2 | U4 供应商、模型设置与余额查询 | U1 | `crates/app/src/provider_settings.rs`、`crates/app/tests/provider_settings.rs` |
-| 2 | U5 文档会话 | U1 | `crates/app/src/documents.rs`、`crates/app/tests/documents.rs` |
-| 2 | U6 项目概览、改名、导出与画布排版 | U1 | `crates/app/src/project_overview.rs`、`crates/app/tests/project_overview.rs` |
-| 2 | U7 全局素材库与画布素材互转 | U1 | `crates/app/src/asset_library.rs`、`crates/app/tests/asset_library.rs` |
-| 2 | U8 画布运行编排、报价与费用确认 | U1 | `crates/app/src/canvas_run.rs`、`crates/app/tests/canvas_run.rs` |
-| 2 | U9 界面测试支撑 | U1 | `crates/app/src/test_support.rs`、`crates/app/tests/test_support_smoke.rs` |
-| 2 | U10 项目全文搜索与替换 | U5 合入 | `crates/app/src/text_search.rs`、`crates/app/tests/text_search.rs` |
-| 2 | U11 个性化文档、本地记忆与节点工具权限 | U1 | `crates/app/src/personalization.rs`、`crates/app/src/adapters/{tool_provider,skill_catalog}.rs`、`crates/app/tests/personalization.rs` |
-| 3 | U12 合并复核与整体验收 | U2–U11 | 跨模块联调验证、根 `Cargo.lock` 终审与整体验收 |
+| 1 | U1 scaffolding, re-exports and public contract | §8 acceptance passed | All shared files, the existing lifecycle/watcher/coordination hooks, and compilable stubs for the 9 new modules |
+| 2 | U2 synchronous pending reads and progress event coalescing | U1 | `crates/app/src/tasks.rs`, `crates/app/tests/ui_support_events.rs` |
+| 2 | U3 session management, skills, automation and mention candidates | U1 | `crates/app/src/agent_queries.rs`, `crates/app/tests/agent_queries.rs` |
+| 2 | U4 providers, model settings and balance queries | U1 | `crates/app/src/provider_settings.rs`, `crates/app/tests/provider_settings.rs` |
+| 2 | U5 document sessions | U1 | `crates/app/src/documents.rs`, `crates/app/tests/documents.rs` |
+| 2 | U6 project overview, rename, export and canvas arrangement | U1 | `crates/app/src/project_overview.rs`, `crates/app/tests/project_overview.rs` |
+| 2 | U7 global asset library and canvas asset conversion | U1 | `crates/app/src/asset_library.rs`, `crates/app/tests/asset_library.rs` |
+| 2 | U8 canvas run orchestration, quoting and cost confirmation | U1 | `crates/app/src/canvas_run.rs`, `crates/app/tests/canvas_run.rs` |
+| 2 | U9 interface test support | U1 | `crates/app/src/test_support.rs`, `crates/app/tests/test_support_smoke.rs` |
+| 2 | U10 project full-text search and replace | U5 merged | `crates/app/src/text_search.rs`, `crates/app/tests/text_search.rs` |
+| 2 | U11 personalization documents, local memory and node tool permissions | U1 | `crates/app/src/personalization.rs`, `crates/app/src/adapters/{tool_provider,skill_catalog}.rs`, `crates/app/tests/personalization.rs` |
+| 3 | U12 merge review and overall acceptance | U2–U11 | Cross-module integration verification, final review of the root `Cargo.lock`, and overall acceptance |
 
-### 最终文件树（本节新增与修改）
+### Final file tree (added and modified by this section)
 
-| 文件 | 职责 |
+| File | Responsibility |
 |---|---|
-| `crates/app/Cargo.toml`、`Cargo.lock` | 声明 `test-support` 特性与可选 `tempfile` 依赖 |
-| `crates/workspace/src/settings.rs` | `SettingsStore::set_many_if` 与设置批次原子性测试，由 U1 独占 |
-| `crates/app/src/app.rs` | 注册 8 个新业务模块与条件编译 `test_support` 模块 |
-| `crates/app/src/contracts.rs` | 重导出业务类型、扩展 `SettingsPatch::{with_path, paths}`、`CanvasId`/`DocumentId` 的 `as_u64` 与 `Display`、`SaveToAssets::{output_id, with_output_id}`、`AssetSort::Size`、公开全部新结构体/枚举、`project_export_file_name`、`ApprovalRequest::GenerationCost` 与 `AppEvent` 新变体 |
-| `crates/app/src/runtime.rs`、`startup.rs` | 扩展 `Shared`（余额缓存、报价缓存、个性化写锁、测试供应商注入槽）与 `Project`（文档表、节点运行状态表）；`update_settings` 经 `SettingsStore::set_many_if` 原子提交 `SettingsPatch::values()` 与 `paths()` |
-| `crates/app/src/project.rs`、`project_library.rs`、`watcher.rs`、`save.rs`、`platform_entry.rs`、`media_generation.rs` | 挂接 `ProjectsChanged`、文档外部变更与关闭/文件操作协调、画布运行取消与未结束媒体任务恢复、目标挂接与测试替身挂钩 |
-| `crates/app/src/adapters/{connector_approvals,run_admission,model_stream,media_provider_plugin}.rs` | 补齐 `GenerationCost` 分支匹配；提升 `AgentManager`/`for_handle`/`ensure_current_project` 为 `pub(crate)` 并新增 `runtime()`、`close_session_by_file` 与向 `AppToolProvider` 注入 `Weak<Shared>`；`model_stream` 读取 `settings.customProviders` 与测试文本供应商挂钩；`media_provider_plugin` 读取 `settings.mediaProviderConfigs` |
-| `crates/app/src/tasks.rs` | 同步读取待处理提问/审批、`GenerationCost` 审批生命周期、50 ms 进度事件合并 |
-| `crates/app/src/agent_queries.rs` | 会话列表/删除、技能与自动化查询、`mention_candidates` 与 `resolve_mention` |
-| `crates/app/src/provider_settings.rs` | 文本与媒体供应商设置读写、模型发现、旧 `.ts` 删除、`media_balance` 与缓存 |
-| `crates/app/src/documents.rs` | 文档会话（打开、编码识别与写回、保存与冲突、外部变更、关闭与重命名/删除协调） |
-| `crates/app/src/project_overview.rs` | 项目概览、项目改名、未打开项目导出、`project_export_file_name`、新建画布与画布排版 |
-| `crates/app/src/asset_library.rs` | 全局素材库 CRUD/检索/导入、素材与外部文件放入画布、选中节点输出存入素材库 |
-| `crates/app/src/canvas_run.rs` | 画布拓扑运行编排、并发限制、文本节点流式生成、报价缓存与 `GenerationCost` 确认、重开恢复 |
-| `crates/app/src/test_support.rs` | `#[cfg(feature = "test-support")]` 测试支架、记录型假平台端口与脚本化供应商 |
-| `crates/app/src/text_search.rs` | 项目磁盘全文搜索（四项硬上限与跳过规则）与串行批量替换（含已打开文档协调） |
-| `crates/app/src/personalization.rs` | `<数据目录>/AGENTS.md` 与 `<数据目录>/memories/memory.md` 的唯一读写与删除入口 |
-| `crates/app/src/adapters/skill_catalog.rs`、`crates/app/src/adapters/tool_provider.rs` | 接入个性化文档与 `["settings", "personalization", "memoryEnabled"]` 开关；接入 `["settings", "agentNodeTools"]` 节点工具权限过滤（使用 U1 注入的 `Weak<Shared>`） |
-| `crates/app/tests/{ui_support_events,agent_queries,provider_settings,documents,project_overview,asset_library,canvas_run,test_support_smoke,text_search,personalization}.rs` | 对应每个 Wave 2 任务的无界面集成测试 |
+| `crates/app/Cargo.toml`, `Cargo.lock` | Declare the `test-support` feature and the optional `tempfile` dependency |
+| `crates/workspace/src/settings.rs` | `SettingsStore::set_many_if` and settings batch atomicity tests, owned exclusively by U1 |
+| `crates/app/src/app.rs` | Register the 8 new business modules and the conditionally compiled `test_support` module |
+| `crates/app/src/contracts.rs` | Re-export business types, extend `SettingsPatch::{with_path, paths}`, the `as_u64` and `Display` of `CanvasId`/`DocumentId`, `SaveToAssets::{output_id, with_output_id}`, `AssetSort::Size`, expose all new structs/enums, `project_export_file_name`, `ApprovalRequest::GenerationCost` and the new `AppEvent` variants |
+| `crates/app/src/runtime.rs`, `startup.rs` | Extend `Shared` (balance cache, quote cache, personalization write lock, test provider injection slots) and `Project` (document table, node run state table); `update_settings` submits `SettingsPatch::values()` and `paths()` atomically through `SettingsStore::set_many_if` |
+| `crates/app/src/project.rs`, `project_library.rs`, `watcher.rs`, `save.rs`, `platform_entry.rs`, `media_generation.rs` | Wire in `ProjectsChanged`, document external changes and close/file operation coordination, canvas run cancellation and recovery of unfinished media tasks, target attachment and test double hooks |
+| `crates/app/src/adapters/{connector_approvals,run_admission,model_stream,media_provider_plugin}.rs` | Complete the `GenerationCost` branch matching; promote `AgentManager`/`for_handle`/`ensure_current_project` to `pub(crate)` and add `runtime()`, `close_session_by_file` and injection of `Weak<Shared>` into `AppToolProvider`; `model_stream` reads `settings.customProviders` and the test text provider hooks; `media_provider_plugin` reads `settings.mediaProviderConfigs` |
+| `crates/app/src/tasks.rs` | Synchronous reads of pending questions/approvals, the `GenerationCost` approval lifecycle, 50 ms progress event coalescing |
+| `crates/app/src/agent_queries.rs` | Session list/delete, skill and automation queries, `mention_candidates` and `resolve_mention` |
+| `crates/app/src/provider_settings.rs` | Reading and writing text and media provider settings, model discovery, legacy `.ts` deletion, `media_balance` and its cache |
+| `crates/app/src/documents.rs` | Document sessions (open, encoding detection and write-back, saving and conflicts, external changes, close and rename/delete coordination) |
+| `crates/app/src/project_overview.rs` | Project overview, project rename, export of unopened projects, `project_export_file_name`, creating canvases and canvas arrangement |
+| `crates/app/src/asset_library.rs` | Global asset library CRUD/search/import, putting assets and external files onto a canvas, saving selected node output to the asset library |
+| `crates/app/src/canvas_run.rs` | Canvas topological run orchestration, concurrency limits, streaming text node generation, quote cache and `GenerationCost` confirmation, reopen recovery |
+| `crates/app/src/test_support.rs` | `#[cfg(feature = "test-support")]` test harness, recording fake platform ports and scripted providers |
+| `crates/app/src/text_search.rs` | Project disk full-text search (four hard limits and skip rules) and serial batch replace (including coordination with open documents) |
+| `crates/app/src/personalization.rs` | The sole read, write and delete entry points for `<data directory>/AGENTS.md` and `<data directory>/memories/memory.md` |
+| `crates/app/src/adapters/skill_catalog.rs`, `crates/app/src/adapters/tool_provider.rs` | Wire in personalization documents and the `["settings", "personalization", "memoryEnabled"]` switch; wire in node tool permission filtering from `["settings", "agentNodeTools"]` (using the `Weak<Shared>` injected by U1) |
+| `crates/app/tests/{ui_support_events,agent_queries,provider_settings,documents,project_overview,asset_library,canvas_run,test_support_smoke,text_search,personalization}.rs` | Headless integration tests for each corresponding Wave 2 task |
 
-### 数据流草图
+### Data flow sketch
 
 ```text
 ui ─AppHandle─▶ contracts / runtime
@@ -222,87 +222,87 @@ ui ─AppHandle─▶ contracts / runtime
                   ├── project_overview.rs ──▶ ProjectRegistry / Workspace / CanvasDocument
                   ├── asset_library.rs ──▶ data_dir/assets WorkspaceRoot ◀──▶ CanvasSlot
                   ├── canvas_run.rs ──▶ CanvasSlot + TextClient + MediaClient + tasks.rs
-                  ├── text_search.rs ──▶ Workspace + documents.rs (串行锁与 ExternalChange)
+                  ├── text_search.rs ──▶ Workspace + documents.rs (serial lock and ExternalChange)
                   └── personalization.rs ──▶ data_dir Workspace ──▶ skill_catalog.rs
 ```
 
-### U1 脚手架、重导出与公共契约
+### U1 Scaffolding, re-exports and public contract
 
-- **目的**　一次性建立所有共享类型、重导出、生命周期钩子与可编译模块桩，使波次 2 的任务按依赖顺序进入各自的独占文件，并可独立通过 `cargo build -p app`。
-- **前置**　第 8 节验收通过。对照 [app 模块规格](../modules/app.md#契约contracts) 以及 `crates/{types,workspace,canvas,agent,providers}/src/contracts.rs` 逐项核对重导出符号。
-- **文件**
-  - 修改：`crates/workspace/src/settings.rs`（按 [workspace 设置契约](../modules/workspace.md#设置文件与项目列表) 实现 `SettingsStore::set_many_if` 与原子性单元测试）。
-  - 修改：`crates/app/Cargo.toml`、`Cargo.lock`（将 `tempfile = { version = "3", optional = true }` 加入 `[dependencies]`，添加 `[features] test-support = ["dep:tempfile"]`，保持 `[dev-dependencies]` 兼容）。
-  - 修改：`crates/app/src/app.rs`（声明新模块 `agent_queries`、`asset_library`、`canvas_run`、`documents`、`personalization`、`project_overview`、`provider_settings`、`text_search` 及 `#[cfg(feature = "test-support")] pub mod test_support;`）。
-  - 修改：`crates/app/src/contracts.rs`（添加全部新 `pub use` 重导出、`SettingsPatch` 扩展 `pub fn with_path(mut self, path: Vec<String>, value: Value) -> Self` 与 `pub fn paths(&self) -> &[(Vec<String>, Value)]`、`CanvasId` 与 `DocumentId` 添加 `pub fn as_u64(self) -> u64` 与 `impl std::fmt::Display`、`SaveToAssets` 含 `pub output_id: Option<String>` 与 `pub fn with_output_id(mut self, output_id: String) -> Self`、`AssetSort` 含 `Name`/`ModifiedNewest`/`Size`、`apply_text_provider_settings` 与 `apply_media_provider_settings` 按值接收 `expected: SettingsRevision`、`pub fn project_export_file_name(name: &str) -> String`、`ApprovalRequest::GenerationCost`、`AppEvent` 新增变体 `ProjectsChanged`/`DocumentSaved`/`DocumentSaveFailed`/`DocumentReloaded`/`NodeRunChanged`、`AppSnapshot::documents()`、`GenerationRequest::{with_target, target}`、以及全部新公开结构体与枚举）。
-  - 修改：`crates/app/src/runtime.rs`、`crates/app/src/startup.rs`（在 `Shared` 中新增余额缓存容器、报价缓存容器、个性化文档写锁、以及 `#[cfg(feature = "test-support")]` 脚本化文本/媒体供应商注入槽；在 `Project` 中新增已打开文档索引与画布运行状态索引；`AppHandle::subscribe()` 填充 `AppSnapshot::documents()`；在 `startup.rs` 的 `AppHandle::update_settings` 中拒绝空的嵌套路径及空路径段，再将根键按 `patch.values()` 的迭代顺序、嵌套路径按 `patch.paths()` 的添加顺序一次交给 `store.set_many_if`，保留既有错误映射，在成功后发布 `SettingsChanged`）。
-  - 修改：`crates/app/src/project.rs`、`crates/app/src/project_library.rs`、`crates/app/src/watcher.rs`、`crates/app/src/save.rs`、`crates/app/src/platform_entry.rs`、`crates/app/src/media_generation.rs`（挂接 `ProjectsChanged`、文档关闭/外部变更/文件操作协调、画布运行取消与未结束 `data.mediaTask` 恢复、`GenerationRequest::target()` 绑定，以及 `#[cfg(feature = "test-support")]` 媒体测试替身挂钩）。
-  - 修改：`crates/app/src/adapters/connector_approvals.rs`（在两个 `ApprovalRequest` `match` 中补齐 `ApprovalRequest::GenerationCost { .. }` 分支）。
-  - 修改：`crates/app/src/adapters/run_admission.rs`（将 `AgentManager`、`AgentManager::for_handle`、`AgentManager::ensure_current_project` 提升为 `pub(crate)`；新增 `pub(crate) fn runtime(&self) -> &AgentRuntime` 与 `pub(crate) async fn close_session_by_file(&self, project_id: u64, file: &SessionFile) -> Result<(), AppError>`，在 `projects` 锁内按 `SessionFile` 查找并移除活动的 `SessionHandle`、释放锁后调用 `self.runtime.close_session(&handle)` 并忽略 `AgentError::SessionNotFound`，未打开时直接返回 `Ok(())`；在构造 `AppToolProvider` 处传入 `Weak::clone(&weak)`）。
-  - 修改：`crates/app/src/adapters/tool_provider.rs`（为 `AppToolProvider` 新增只读设置快照闭包 `settings: Arc<dyn Fn() -> Option<Map<String, Value>> + Send + Sync>`，构造签名更新为 `pub(crate) fn new(settings, providers) -> Self`；`run_admission.rs` 在构造时捕获 `Weak<Shared>` 并在每次取工具时读取当前设置快照。`tools()` 在闭包无法取得应用时跳过节点工具权限过滤，`agentNodeTools` 过滤逻辑留待波次 2 的 U11 实现）。
-  - 修改：`crates/app/src/adapters/model_stream.rs`（更新 `provider_values_from_settings`：优先读取 `snapshot["settings"]["customProviders"]` 与顶层 `snapshot["customProviders"]` 回退，再沿用既有 `providers` / `ai.providers` / `stores["openflow.providers"]`；并在 `#[cfg(feature = "test-support")]` 下优先使用 `Shared` 中注入的 `ScriptedTextProvider`）。
-  - 修改：`crates/app/src/adapters/media_provider_plugin.rs`（更新 `extract_provider_configs`：在既有来源之后追加顶层 `mediaProviderConfigs` 与 `settings.mediaProviderConfigs`，使后者在 `collect_provider_configs` 合并时拥有最高优先级）。
-  - 修改：`crates/app/src/tasks.rs`（仅新增 `pub(crate)` 桩方法签名 `emit_node_run_progress` 与 `register_generation_cost_approval` 以及 `pending_question`/`pending_approval` 空桩，确保波次 2 的 U2 与 U8 互不阻塞）。
-  - 创建（可编译桩）：`crates/app/src/agent_queries.rs`、`crates/app/src/provider_settings.rs`、`crates/app/src/documents.rs`（为 U1 的生命周期接线提供 `refresh_external_change`、`coordinate_entry_change`、`close_all_for_project` 的 `pub(crate)` 桩，空文档表时保持原有操作行为）、`crates/app/src/project_overview.rs`、`crates/app/src/asset_library.rs`、`crates/app/src/canvas_run.rs`、`crates/app/src/text_search.rs`、`crates/app/src/personalization.rs`、`crates/app/src/test_support.rs`。
-- **接口**　严格按 [app 模块规格](../modules/app.md#对外提供) 完整声明所有公开重导出、`SettingsPatch::{with_path, paths}`、`CanvasId::{as_u64, Display}`、`DocumentId::{as_u64, Display}`、`SaveToAssets::{output_id, with_output_id}`、`AssetSort::Size`、自由函数 `project_export_file_name`、`AppHandle` 新方法签名（其中 `apply_text_provider_settings` 与 `apply_media_provider_settings` 按值接收 `expected: SettingsRevision`）、所有公开结构体/枚举、`AppEvent` 新变体、`ApprovalRequest::GenerationCost` 与 `#[cfg(feature = "test-support")] pub mod test_support`。跨 crate 边界的全部公有字段结构体和公开枚举标记 `#[non_exhaustive]`，并为公有字段结构体提供 `new(...)` 与链式构建器。
-- **步骤**
-  1. 更新 `crates/app/Cargo.toml`，添加可选 `tempfile` 依赖与 `test-support` 特性，运行 `cargo metadata --no-deps` 与 `cargo check -p app --features test-support` 同步 `Cargo.lock`（不改动其他 crate 版本）。
-  2. 在 `crates/app/src/contracts.rs` 添加全部新重导出、`SettingsPatch::{with_path, paths}`、`CanvasId` 与 `DocumentId` 的 `as_u64` / `Display`、`SaveToAssets::{output_id, with_output_id}`、`AssetSort::Size`、全部类型定义/构建器/访问器、`ApprovalRequest::GenerationCost` 与 `AppEvent` 新变体，并在 `contracts.rs` 的 `contracts_compile` 单测中补充新类型的 `Send + Sync`、构建器、格式化与尺寸检查。
-  3. 在 `crates/app/src/adapters/connector_approvals.rs` 两个匹配 `ApprovalRequest` 的分支补齐 `ApprovalRequest::GenerationCost { .. }`。
-  4. 在 `crates/workspace/src/settings.rs` 实现 `SettingsStore::set_many_if`，复用现有的设置写锁、磁盘修订校验、路径应用、权限与缓存更新。先在候选对象完整应用所有变更，再执行最多一次原子写入。空批次走同样的修订校验且不写盘。在 `crates/app/src/runtime.rs` 与 `startup.rs` 扩展 `Shared` 和 `Project` 字段，在 `AppHandle::subscribe()` 填充 `documents`，将 `AppHandle::update_settings` 接到批量设置接口。
-  5. 在 `crates/app/src/project.rs`、`project_library.rs`、`watcher.rs`、`save.rs`、`platform_entry.rs`、`media_generation.rs`、`adapters/run_admission.rs`（提升 `AgentManager`/`for_handle`/`ensure_current_project`，新增 `runtime()` 与 `close_session_by_file`，传入 `Weak::clone(&weak)` 至 `AppToolProvider::new`）、`adapters/tool_provider.rs`（接入 `handle: Weak<Shared>`）、`adapters/model_stream.rs`（`provider_values_from_settings` 支持 `settings.customProviders` 及顶层回退）、`adapters/media_provider_plugin.rs`（`extract_provider_configs` 支持 `settings.mediaProviderConfigs` 及顶层回退）、`tasks.rs` 接入前述 `pub(crate)` 钩子与空桩。
-  6. 在 `crates/app/src/app.rs` 声明全部新模块并创建 9 个新模块桩文件（其公开方法返回 `Err(unavailable())` 或空 `Vec`，文档生命周期钩子在空表时不改变现有保存、监听与项目关闭行为）。
-- **注意事项与陷阱**
-  - 不得重导出 `agent::ApprovalRequest` 或 `agent::ApprovalDecision`，避免与 `app` 同名类型冲突。
-  - 所有标记 `#[non_exhaustive]` 且带公有字段的结构体（如 `CostReminder`、`SaveToAssets`、`MentionQuery`、`TextSearchRequest`、`TextReplaceExpectedMatch`、`TextReplaceFile`、`TextReplaceRequest`）必须提供 `pub fn new(...)`（或 `Default`），否则外部 crate `ui` 无法构造。
-  - `test_support` 模块与 `Shared` 中的测试注入槽必须全部用 `#[cfg(feature = "test-support")]` 严格隔离，确保默认构建零警告、零测试依赖。
-  - `crates/app/src/tasks.rs` 与 `crates/app/src/adapters/tool_provider.rs` 在波次 1（U1）合入后再分发波次 2；U1 在 `tasks.rs` 中仅添加方法签名桩、在 `tool_provider.rs` 中仅接入 `handle: Weak<Shared>` 构造参数，合并波次 2 时分别以 U2 的 `tasks.rs` 和 U11 的 `tool_provider.rs` 为准，不存在并行冲突。
-  - `extract_provider_configs` 按数组顺序调用 `target.insert` 覆盖旧条目，因此 `settings.mediaProviderConfigs` 必须排在 `sources` 最后（紧接顶层 `mediaProviderConfigs` 之后），确保它覆盖旧键而不被旧 `providers` 键反向覆盖。
-  - `close_session_by_file` 必须在释放 `self.projects` 锁后再 `.await` `self.runtime.close_session(&handle)`，绝不在持有 `StateMutex` 时跨 `.await` 点。
-- **日志**　无新增业务日志（本任务仅搭建契约与桩；各业务日志由对应波次 2 任务发出）。
-- **i18n**　无新增业务文案；确认 `contracts.rs` 不含任何 UI 显示字符串，所有错误保持 `ErrorCode` 稳定码。
-- **测试**　在 `crates/app/src/contracts.rs` 内扩展 `contracts_compile` 单元测试，覆盖全部新公开类型的 `Send + Sync` 约束、构建器与默认构造（如 `CostReminder::default()` 为 `enabled: true, amount: 30.0`、`PersonalizationRevision::missing().file().is_none()`、`SettingsPatch::with_path`、`SaveToAssets::with_output_id`、`AssetSort::Size`、`CanvasId`/`DocumentId` 的 `as_u64` 与 `Display`）；并在对应模块单元测试中验证 `update_settings` 混用根键和 `SettingsPatch::with_path` 写入 `["settings", "ui", "theme"]` 时按顺序生效且保留兄弟键与未知根键（空路径和空路径段返回 `workspace.invalid_settings_value` 且不写入）、`provider_values_from_settings` 读取 `settings.customProviders` 以及 `extract_provider_configs` 读取 `settings.mediaProviderConfigs`。
-  - 在 `crates/workspace/src/settings.rs` 验证：同批根键和嵌套键按顺序生效并保留无关字段；后续路径无效时先前变更也不会写入，磁盘和缓存保持原状；缓存或磁盘修订冲突时不写入；空批次仍检查已被外部修改的磁盘修订，成功的空批次保留修订，文件不存在时也不创建文件。
-- **完成条件**　`cargo build -p app --locked`、`cargo build -p app --features test-support --locked`、`cargo clippy -p app --all-targets --all-features --locked -- --deny warnings`、`cargo test -p app --lib --locked` 与 `cargo test -p workspace --lib --locked settings::tests` 全部通过（退出码 0，0 警告），且现有全部集成测试不退化。
+- **Purpose** Establish all shared types, re-exports, lifecycle hooks and compilable module stubs in one pass, so that wave 2 tasks enter their own exclusive files in dependency order and can pass `cargo build -p app` independently.
+- **Prerequisites** §8 acceptance passed. Compare the re-exported symbols item by item against the [app module specification](../modules/app.md#契约contracts) and `crates/{types,workspace,canvas,agent,providers}/src/contracts.rs`.
+- **Files**
+  - Modify: `crates/workspace/src/settings.rs` (implement `SettingsStore::set_many_if` and atomicity unit tests per the [workspace settings contract](../modules/workspace.md#设置文件与项目列表)).
+  - Modify: `crates/app/Cargo.toml`, `Cargo.lock` (add `tempfile = { version = "3", optional = true }` to `[dependencies]`, add `[features] test-support = ["dep:tempfile"]`, keep `[dev-dependencies]` compatible).
+  - Modify: `crates/app/src/app.rs` (declare the new modules `agent_queries`, `asset_library`, `canvas_run`, `documents`, `personalization`, `project_overview`, `provider_settings`, `text_search` and `#[cfg(feature = "test-support")] pub mod test_support;`).
+  - Modify: `crates/app/src/contracts.rs` (add all new `pub use` re-exports, extend `SettingsPatch` with `pub fn with_path(mut self, path: Vec<String>, value: Value) -> Self` and `pub fn paths(&self) -> &[(Vec<String>, Value)]`, add `pub fn as_u64(self) -> u64` and `impl std::fmt::Display` to `CanvasId` and `DocumentId`, add `pub output_id: Option<String>` and `pub fn with_output_id(mut self, output_id: String) -> Self` to `SaveToAssets`, add `Name`/`ModifiedNewest`/`Size` to `AssetSort`, accept `expected: SettingsRevision` by value in `apply_text_provider_settings` and `apply_media_provider_settings`, add `pub fn project_export_file_name(name: &str) -> String`, `ApprovalRequest::GenerationCost`, the new `AppEvent` variants `ProjectsChanged`/`DocumentSaved`/`DocumentSaveFailed`/`DocumentReloaded`/`NodeRunChanged`, `AppSnapshot::documents()`, `GenerationRequest::{with_target, target}`, and all new public structs and enums).
+  - Modify: `crates/app/src/runtime.rs`, `crates/app/src/startup.rs` (add a balance cache container, a quote cache container, a personalization document write lock, and `#[cfg(feature = "test-support")]` scripted text/media provider injection slots to `Shared`; add an open-document index and a canvas run state index to `Project`; have `AppHandle::subscribe()` populate `AppSnapshot::documents()`; have `AppHandle::update_settings` in `startup.rs` reject empty nested paths and empty path segments, then pass root keys in `patch.values()` iteration order and nested paths in `patch.paths()` insertion order to `store.set_many_if` in one call, keeping the existing error mapping and publishing `SettingsChanged` on success).
+  - Modify: `crates/app/src/project.rs`, `crates/app/src/project_library.rs`, `crates/app/src/watcher.rs`, `crates/app/src/save.rs`, `crates/app/src/platform_entry.rs`, `crates/app/src/media_generation.rs` (wire in `ProjectsChanged`, document close/external change/file operation coordination, canvas run cancellation and recovery of unfinished `data.mediaTask`, `GenerationRequest::target()` binding, and the `#[cfg(feature = "test-support")]` media test double hooks).
+  - Modify: `crates/app/src/adapters/connector_approvals.rs` (complete the `ApprovalRequest::GenerationCost { .. }` branch in both `ApprovalRequest` `match`es).
+  - Modify: `crates/app/src/adapters/run_admission.rs` (promote `AgentManager`, `AgentManager::for_handle` and `AgentManager::ensure_current_project` to `pub(crate)`; add `pub(crate) fn runtime(&self) -> &AgentRuntime` and `pub(crate) async fn close_session_by_file(&self, project_id: u64, file: &SessionFile) -> Result<(), AppError>`, which looks up and removes the active `SessionHandle` by `SessionFile` inside the `projects` lock, releases the lock, then calls `self.runtime.close_session(&handle)` ignoring `AgentError::SessionNotFound`, and returns `Ok(())` directly when not open; pass `Weak::clone(&weak)` where `AppToolProvider` is constructed).
+  - Modify: `crates/app/src/adapters/tool_provider.rs` (add a read-only settings snapshot closure `settings: Arc<dyn Fn() -> Option<Map<String, Value>> + Send + Sync>` to `AppToolProvider`, with the constructor signature updated to `pub(crate) fn new(settings, providers) -> Self`; `run_admission.rs` captures `Weak<Shared>` at construction and reads the current settings snapshot each time tools are taken. `tools()` skips node tool permission filtering when the closure cannot reach the application; the `agentNodeTools` filtering logic is left for U11 in wave 2).
+  - Modify: `crates/app/src/adapters/model_stream.rs` (update `provider_values_from_settings`: prefer `snapshot["settings"]["customProviders"]` with a top-level `snapshot["customProviders"]` fallback, then keep the existing `providers` / `ai.providers` / `stores["openflow.providers"]`; and under `#[cfg(feature = "test-support")]` prefer the `ScriptedTextProvider` injected into `Shared`).
+  - Modify: `crates/app/src/adapters/media_provider_plugin.rs` (update `extract_provider_configs`: append top-level `mediaProviderConfigs` and `settings.mediaProviderConfigs` after the existing sources, so that the latter has the highest priority when `collect_provider_configs` merges).
+  - Modify: `crates/app/src/tasks.rs` (only add `pub(crate)` stub method signatures `emit_node_run_progress` and `register_generation_cost_approval` plus empty `pending_question`/`pending_approval` stubs, ensuring that U2 and U8 in wave 2 do not block each other).
+  - Create (compilable stubs): `crates/app/src/agent_queries.rs`, `crates/app/src/provider_settings.rs`, `crates/app/src/documents.rs` (provide `pub(crate)` stubs for `refresh_external_change`, `coordinate_entry_change` and `close_all_for_project` for U1's lifecycle wiring, preserving existing operation behavior with an empty document table), `crates/app/src/project_overview.rs`, `crates/app/src/asset_library.rs`, `crates/app/src/canvas_run.rs`, `crates/app/src/text_search.rs`, `crates/app/src/personalization.rs`, `crates/app/src/test_support.rs`.
+- **Interfaces** Declare in full, strictly per the [app module specification](../modules/app.md#对外提供), all public re-exports, `SettingsPatch::{with_path, paths}`, `CanvasId::{as_u64, Display}`, `DocumentId::{as_u64, Display}`, `SaveToAssets::{output_id, with_output_id}`, `AssetSort::Size`, the free function `project_export_file_name`, the new `AppHandle` method signatures (where `apply_text_provider_settings` and `apply_media_provider_settings` accept `expected: SettingsRevision` by value), all public structs/enums, the new `AppEvent` variants, `ApprovalRequest::GenerationCost` and `#[cfg(feature = "test-support")] pub mod test_support`. Mark every struct with public fields and every public enum that crosses a crate boundary as `#[non_exhaustive]`, and provide `new(...)` and chained builders for structs with public fields.
+- **Steps**
+  1. Update `crates/app/Cargo.toml` to add the optional `tempfile` dependency and the `test-support` feature, and run `cargo metadata --no-deps` and `cargo check -p app --features test-support` to sync `Cargo.lock` (without changing other crate versions).
+  2. Add all new re-exports, `SettingsPatch::{with_path, paths}`, `as_u64` / `Display` for `CanvasId` and `DocumentId`, `SaveToAssets::{output_id, with_output_id}`, `AssetSort::Size`, all type definitions/builders/accessors, `ApprovalRequest::GenerationCost` and the new `AppEvent` variants to `crates/app/src/contracts.rs`, and extend the `contracts_compile` unit test in `contracts.rs` with `Send + Sync` checks, builders, formatting and size checks for the new types.
+  3. Complete `ApprovalRequest::GenerationCost { .. }` in both branches of `crates/app/src/adapters/connector_approvals.rs` that match `ApprovalRequest`.
+  4. Implement `SettingsStore::set_many_if` in `crates/workspace/src/settings.rs`, reusing the existing settings write lock, disk revision validation, path application, permission and cache updates. Fully apply all changes to the candidate object first, then perform at most one atomic write. An empty batch goes through the same revision validation and writes nothing. Extend the `Shared` and `Project` fields in `crates/app/src/runtime.rs` and `startup.rs`, populate `documents` in `AppHandle::subscribe()`, and connect `AppHandle::update_settings` to the batch settings interface.
+  5. Wire the preceding `pub(crate)` hooks and empty stubs into `crates/app/src/project.rs`, `project_library.rs`, `watcher.rs`, `save.rs`, `platform_entry.rs`, `media_generation.rs`, `adapters/run_admission.rs` (promote `AgentManager`/`for_handle`/`ensure_current_project`, add `runtime()` and `close_session_by_file`, pass `Weak::clone(&weak)` to `AppToolProvider::new`), `adapters/tool_provider.rs` (wire in `handle: Weak<Shared>`), `adapters/model_stream.rs` (`provider_values_from_settings` supports `settings.customProviders` plus a top-level fallback), `adapters/media_provider_plugin.rs` (`extract_provider_configs` supports `settings.mediaProviderConfigs` plus a top-level fallback) and `tasks.rs`.
+  6. Declare all new modules in `crates/app/src/app.rs` and create the 9 new module stub files (their public methods return `Err(unavailable())` or an empty `Vec`; document lifecycle hooks do not change the existing saving, watching and project closing behavior with an empty table).
+- **Caveats and pitfalls**
+  - Do not re-export `agent::ApprovalRequest` or `agent::ApprovalDecision`, to avoid clashing with the same-named types in `app`.
+  - Every struct marked `#[non_exhaustive]` with public fields (such as `CostReminder`, `SaveToAssets`, `MentionQuery`, `TextSearchRequest`, `TextReplaceExpectedMatch`, `TextReplaceFile`, `TextReplaceRequest`) must provide `pub fn new(...)` (or `Default`), otherwise the external crate `ui` cannot construct it.
+  - The `test_support` module and the test injection slots in `Shared` must be strictly isolated with `#[cfg(feature = "test-support")]`, ensuring the default build has zero warnings and zero test dependencies.
+  - `crates/app/src/tasks.rs` and `crates/app/src/adapters/tool_provider.rs` are distributed to wave 2 only after wave 1 (U1) is merged; U1 only adds method signature stubs in `tasks.rs` and only wires the `handle: Weak<Shared>` constructor argument in `tool_provider.rs`, and when wave 2 is merged, U2's `tasks.rs` and U11's `tool_provider.rs` take precedence, so there is no parallel conflict.
+  - `extract_provider_configs` calls `target.insert` in array order, overwriting old entries, so `settings.mediaProviderConfigs` must come last in `sources` (immediately after the top-level `mediaProviderConfigs`), ensuring that it overrides old keys instead of being overwritten back by old `providers` keys.
+  - `close_session_by_file` must release the `self.projects` lock before `.await`ing `self.runtime.close_session(&handle)`, and must never hold `StateMutex` across an `.await` point.
+- **Logging** No new business logging (this task only builds the contract and stubs; each business log is emitted by the corresponding wave 2 task).
+- **i18n** No new business copy; confirm that `contracts.rs` contains no UI display string and that all errors keep `ErrorCode` stable codes.
+- **Tests** Extend the `contracts_compile` unit test in `crates/app/src/contracts.rs` to cover the `Send + Sync` bounds, builders and default construction of all new public types (for example `CostReminder::default()` is `enabled: true, amount: 30.0`, `PersonalizationRevision::missing().file().is_none()`, `SettingsPatch::with_path`, `SaveToAssets::with_output_id`, `AssetSort::Size`, the `as_u64` and `Display` of `CanvasId`/`DocumentId`); and in the unit tests of the corresponding modules verify that `update_settings` mixing root keys and `SettingsPatch::with_path` writing `["settings", "ui", "theme"]` applies in order and preserves sibling keys and unknown root keys (an empty path or an empty path segment returns `workspace.invalid_settings_value` and writes nothing), that `provider_values_from_settings` reads `settings.customProviders`, and that `extract_provider_configs` reads `settings.mediaProviderConfigs`.
+  - In `crates/workspace/src/settings.rs`, verify: root keys and nested keys of the same batch apply in order and preserve unrelated fields; when a later path is invalid, earlier changes are also not written, and the disk and cache stay unchanged; nothing is written when the cache or disk revision conflicts; an empty batch still checks a disk revision that was externally modified, a successful empty batch keeps the revision, and no file is created when it does not exist.
+- **Completion criteria** `cargo build -p app --locked`, `cargo build -p app --features test-support --locked`, `cargo clippy -p app --all-targets --all-features --locked -- --deny warnings`, `cargo test -p app --lib --locked` and `cargo test -p workspace --lib --locked settings::tests` all pass (exit code 0, 0 warnings), and all existing integration tests do not regress.
 
-### U2 同步待处理读取与进度事件合并
+### U2 Synchronous pending reads and progress event coalescing
 
-- **目的**　为 `ui` 提供 O(1) 的待处理提问与审批读取，支持 `GenerationCost` 审批的独立失效语义，并通过按任务 50 ms 窗口合并高频进度事件（配合 `run_canvas` 至多 4 个并发活动节点的上限，将进度事件速率控制在 ≤ `4 × 20 = 80` 条/秒），避免大规模画布运行导致 256 容量事件通道频繁返回 `ResyncRequired`。
-- **前置**　U1 完成。阅读 `crates/app/src/tasks.rs` 现有任务/提问/审批表实现与 `crates/app/src/adapters/connector_approvals.rs` 的待处理连接器审批接口。
-- **文件**
-  - 修改：`crates/app/src/tasks.rs`（实现 `pending_question`、`pending_approval`、`GenerationCost` 审批登记与应答语义、50 ms 进度事件合并调度器）。
-  - 创建：`crates/app/tests/ui_support_events.rs`（集成测试）。
-- **接口**
+- **Purpose** Give `ui` O(1) reads of pending questions and approvals, support the independent expiry semantics of `GenerationCost` approvals, and coalesce high-frequency progress events in per-task 50 ms windows (combined with `run_canvas`'s limit of at most 4 concurrently active nodes, keeping the progress event rate at or below `4 × 20 = 80` per second), so that large canvas runs do not make the 256-capacity event channel return `ResyncRequired` frequently.
+- **Prerequisites** U1 complete. Read the existing task/question/approval table implementation in `crates/app/src/tasks.rs` and the pending connector approval interface in `crates/app/src/adapters/connector_approvals.rs`.
+- **Files**
+  - Modify: `crates/app/src/tasks.rs` (implement `pending_question`, `pending_approval`, the registration and reply semantics of `GenerationCost` approvals, and the 50 ms progress event coalescing scheduler).
+  - Create: `crates/app/tests/ui_support_events.rs` (integration tests).
+- **Interfaces**
   - `AppHandle::pending_question(&self, id: &QuestionId) -> Option<PendingQuestion>`
   - `AppHandle::pending_approval(&self, id: &ApprovalId) -> Option<PendingApproval>`
   - `pub(crate) fn AppHandle::emit_node_run_progress(&self, canvas: CanvasId, node: NodeId, state: NodeRunState, progress_only: bool)`
   - `pub(crate) fn AppHandle::register_generation_cost_approval(&self, project_id: u64, summary: ProjectSummary, task_id: TaskId, execution_id: u64, request: ApprovalRequest) -> (ApprovalId, oneshot::Receiver<Result<ApprovalDecision, AppError>>)`
-- **步骤**
-  1. 在 `crates/app/src/tasks.rs` 实现 `pending_question`（读 `state.tasks.pending_questions`）与 `pending_approval`（先查 `state.tasks.pending_approvals`，未命中再查 `self.connector_pending_approvals()`），均 O(1) 无 I/O 无 `await`。
-  2. 在 `TaskRegistry` 中区分 Agent 审批（`AgentCommand`/`AgentPatch`，失效/重复应答返回 `agent.approval_invalid`）与费用审批（`GenerationCost`，失效/重复应答返回 `app.request_expired`，接受 `Approve`/`Deny`/`Abort`）。实现 `register_generation_cost_approval`，项目切换或任务结束/取消时原子清理并唤醒等待方。
-  3. 在 `update_task_progress` 中区分“仅 `TaskProgress` 变化”与“`TaskState` 变化”：当任务处于 `TaskState::Running` 且距该 `TaskId` 上次发布 `TaskChanged` 不足 50 ms 时，只更新任务表中的最新 `TaskProgress` 并为该 `TaskId` 登记一个在 50 ms 窗口末触发的延迟刷出任务（复用 `Shared::runtime`）；`TaskState` 变化、终态、取消请求、提问与审批事件一律立即发布并取消该任务的待刷出标记。
-  4. 按同一 50 ms 合并规则实现 `emit_node_run_progress`：对同一 `(CanvasId, NodeId)` 仅进度变化的 `NodeRunChanged` 合并，状态变体变化或终态立即发布；画布或项目关闭时清理待刷出状态。
-- **注意事项与陷阱**
-  - 50 ms 定时器必须在 `self.0.runtime.spawn(...)` 内创建，严禁在调用方线程调用 `tokio::time`，保证非 Tokio 线程（GPUI 线程）调用同步方法绝不 panic。
-  - 窗口末刷出时须复核该任务/节点仍未进入终态且尚未被即时事件刷出，避免旧进度倒流覆盖终态事件。
-  - `pending_approval` 不得在持有 `self.state()` 锁时调用 `connector_pending_approvals()`（遵守先外部锁或分别短暂加锁，避免死锁）。
-- **日志**　在 `register_generation_cost_approval` 与 `answer_approval` 处理费用审批时记录 `logging::info!`（字段：`approval_id`、`task_id`、`decision` 或 `outcome`，禁止记录提示词或供应商密钥）；高频进度合并在 `trace` 级别记录或省略，绝不在 `debug` 及以上逐次打日志。
-- **i18n**　不产生 UI 文案。`ui` 本地化码：`app.request_expired`（`en`: `"Request expired or already resolved."`，`zh-CN`: `"请求已失效或已处理。"`）、`agent.approval_invalid`（复用既有 agent 码）。
-- **测试**　在 `crates/app/tests/ui_support_events.rs` 中：
-  - 验证 `QuestionChanged`/`ApprovalChanged` 通知的 ID 可经 `pending_question`/`pending_approval` 立即读出（覆盖 Agent、连接器、费用确认三种审批），应答或项目切换后立即返回 `None`。
-  - 验证 `GenerationCost` 的 `Approve`/`Deny`/`Abort`、重复应答与项目切换返回 `app.request_expired`，而 `AgentCommand` 失效仍返回 `agent.approval_invalid`。
-  - 用可控时钟模拟 4 个并发活动任务（以及按 4 并发分批执行的 1000 节点运行场景）在每个任务每秒发出数十次进度更新时，经按任务 50 ms 合并（速率 ≤ 80 条/秒），单个订阅者在 256 通道容量下不收到 `ResyncRequired`，且最终总能收到最新进度与全部终态、提问和审批事件（终态、提问与审批从不被合并或吞并）。
-  - 验证 `NodeRunChanged` 仅进度更新被 50 ms 合并，状态切换（`Running` → `Succeeded`/`Failed`）立即发布。
-- **完成条件**　`cargo test -p app --locked --test ui_support_events` 与 `cargo test -p app --locked --test task_integration` 全部通过。
+- **Steps**
+  1. In `crates/app/src/tasks.rs`, implement `pending_question` (reads `state.tasks.pending_questions`) and `pending_approval` (checks `state.tasks.pending_approvals` first, then falls back to `self.connector_pending_approvals()`), both O(1) with no I/O and no `await`.
+  2. In `TaskRegistry`, distinguish Agent approvals (`AgentCommand`/`AgentPatch`, whose expired/duplicate replies return `agent.approval_invalid`) from cost approvals (`GenerationCost`, whose expired/duplicate replies return `app.request_expired` and which accept `Approve`/`Deny`/`Abort`). Implement `register_generation_cost_approval`, removing entries atomically and waking the waiter when the project switches or the task ends or is cancelled.
+  3. In `update_task_progress`, distinguish "only `TaskProgress` changed" from "`TaskState` changed": when the task is `TaskState::Running` and less than 50 ms have passed since that `TaskId` last published `TaskChanged`, update only the latest `TaskProgress` in the task table and register for that `TaskId` a delayed flush task that fires at the end of the 50 ms window (reusing `Shared::runtime`); `TaskState` changes, terminal states, cancellation requests, questions and approvals are always published immediately and cancel that task's pending flush marker.
+  4. Implement `emit_node_run_progress` with the same 50 ms coalescing rule: coalesce `NodeRunChanged` updates for the same `(CanvasId, NodeId)` that change only progress, and publish state variant changes or terminal states immediately; clear pending flush state when the canvas or project closes.
+- **Caveats and pitfalls**
+  - The 50 ms timer must be created inside `self.0.runtime.spawn(...)`; calling `tokio::time` on the caller's thread is strictly forbidden, ensuring that synchronous methods called from non-Tokio threads (the GPUI thread) never panic.
+  - When flushing at the end of the window, re-check that the task/node has not reached a terminal state and has not already been flushed by an immediate event, so that stale progress does not flow backwards and overwrite a terminal event.
+  - `pending_approval` must not call `connector_pending_approvals()` while holding the `self.state()` lock (follow the rule of taking the external lock first or taking short locks separately, to avoid deadlock).
+- **Logging** Log with `logging::info!` in `register_generation_cost_approval` and in `answer_approval` when handling cost approvals (fields: `approval_id`, `task_id`, `decision` or `outcome`; prompts and provider keys are forbidden); high-frequency progress coalescing logs at `trace` level or not at all, and never logs per event at `debug` or above.
+- **i18n** Produces no UI copy. Codes localized by `ui`: `app.request_expired` (`en`: `"Request expired or already resolved."`, `zh-CN`: `"请求已失效或已处理。"`), `agent.approval_invalid` (reusing the existing agent code).
+- **Tests** In `crates/app/tests/ui_support_events.rs`:
+  - Verify that the IDs in `QuestionChanged`/`ApprovalChanged` notifications can be read immediately through `pending_question`/`pending_approval` (covering all three approval kinds: Agent, connector and cost confirmation), and that they return `None` immediately after a reply or a project switch.
+  - Verify that `GenerationCost`'s `Approve`/`Deny`/`Abort`, duplicate replies and project switches return `app.request_expired`, while an expired `AgentCommand` still returns `agent.approval_invalid`.
+  - With a controllable clock, simulate 4 concurrently active tasks (and a 1000-node run executed in batches of 4) each emitting dozens of progress updates per second; with per-task 50 ms coalescing (rate ≤ 80 per second), a single subscriber on a 256-capacity channel does not receive `ResyncRequired`, and always eventually receives the latest progress together with all terminal, question and approval events (terminal states, questions and approvals are never coalesced or swallowed).
+  - Verify that `NodeRunChanged` updates changing only progress are coalesced over 50 ms, while state transitions (`Running` → `Succeeded`/`Failed`) are published immediately.
+- **Completion criteria** `cargo test -p app --locked --test ui_support_events` and `cargo test -p app --locked --test task_integration` all pass.
 
-### U3 会话管理、技能、自动化与引用候选
+### U3 Session management, skills, automation and mention candidates
 
-- **目的**　提供当前项目的 Agent 会话列出与安全删除、技能列表、自动化配置转发，以及输入框 `@` 菜单的三类来源分页检索与引用解析。
-- **前置**　U1 完成。阅读 `master:apps/web/src/components/agent/index.vue`（`removeConversation`）、`master:apps/web/src/components/agent/menu.vue`（`renameHistory`）、`master:apps/server/src/agent/mentionSources.ts`（`queryMentionNodes`、`mentionNodeOutputs`、`createCanvasMention`、`mentionAssetType`）、`master:apps/server/src/agent/mentionFiles.ts`（`listMentionCanvases`、`queryStoredMentionNodes`、`storedMentionOutput`、`selectMentionAsset`）与 `master:apps/web/src/components/agent/mentionMenu.vue`；核对 `crates/agent/src/contracts.rs` 中的 `AgentMention`、`MentionSource`、`SessionSummary`、`SkillEntry`、`Automation`、`AutomationCommand`。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/agent_queries.rs`。
-  - 创建：`crates/app/tests/agent_queries.rs`。
-- **接口**
+- **Purpose** Provide listing and safe deletion of the current project's Agent sessions, skill lists, automation configuration forwarding, and paged search across the three sources of the input box's `@` menu plus mention resolution.
+- **Prerequisites** U1 complete. Read `master:apps/web/src/components/agent/index.vue` (`removeConversation`), `master:apps/web/src/components/agent/menu.vue` (`renameHistory`), `master:apps/server/src/agent/mentionSources.ts` (`queryMentionNodes`, `mentionNodeOutputs`, `createCanvasMention`, `mentionAssetType`), `master:apps/server/src/agent/mentionFiles.ts` (`listMentionCanvases`, `queryStoredMentionNodes`, `storedMentionOutput`, `selectMentionAsset`) and `master:apps/web/src/components/agent/mentionMenu.vue`; check `AgentMention`, `MentionSource`, `SessionSummary`, `SkillEntry`, `Automation` and `AutomationCommand` in `crates/agent/src/contracts.rs`.
+- **Files**
+  - Modify (fill the stub): `crates/app/src/agent_queries.rs`.
+  - Create: `crates/app/tests/agent_queries.rs`.
+- **Interfaces**
   - `AppHandle::list_agent_sessions(&self) -> Result<Vec<SessionSummary>, AppError>`
   - `AppHandle::delete_agent_session(&self, file: &SessionFile) -> Result<(), AppError>`
   - `AppHandle::list_skills(&self) -> Result<Vec<SkillEntry>, AppError>`
@@ -310,151 +310,151 @@ ui ─AppHandle─▶ contracts / runtime
   - `AppHandle::update_automation(&self, command: AutomationCommand) -> Result<Vec<Automation>, AppError>`
   - `AppHandle::mention_candidates(&self, query: MentionQuery) -> Result<MentionPage, AppError>`
   - `AppHandle::resolve_mention(&self, candidate: MentionCandidateRef) -> Result<AgentMention, AppError>`
-- **步骤**
-  1. 在 `crates/app/src/agent_queries.rs` 通过 `AgentManager::for_handle(self)?`、`manager.ensure_current_project()?` 与 `manager.runtime()` 转发 `list_agent_sessions`、`automations` 与 `update_automation` 到 `AgentRuntime` 的当前项目工作区（无打开项目返回 `app.no_project`）。
-  2. 实现 `list_skills`：调用 `AppSkillCatalog::load`（携带当前项目 `WorkspaceId`）并返回 `resources.skills`。
-  3. 实现 `delete_agent_session`：在项目级文件操作协调内先经 `manager.ensure_current_project()?` 取得 `(project_id, _, workspace_id, workspace)`，调用 `manager.runtime().list_sessions(&workspace_id)` 核对目标属于当前项目（缺失返回 `app.not_found`）、不在运行中（否则 `app.session_running`）、且项目会话总数大于 1（否则 `app.last_session`）；调用 `manager.close_session_by_file(project_id, file).await?` 释放内存中对应活动会话状态，再经 `Workspace::prepare_deletion` + `remove` 删除 `.agent/sessions/<file>`；`master` 写入的只读会话同样允许删除。
-  4. 实现 `mention_candidates`：
-     - `CurrentCanvas { canvas }`：读取已打开 `CanvasSlot` 快照，按节点 `data.label`（缺省节点 ID，截断到 255 字符）与节点 ID 不区分大小写匹配查询词；多输出节点展开为每输出一项（输出名截断 160 字符），输出类型与缩略图按 `mentionSources.ts` 规则提取；单页限额夹紧 `1..=50`（缺省 20），单页至多扫描 2000 节点；游标绑定 `(canvas_edit_revision, normalized_query, offset)`，不匹配返回 `app.stale_cursor`。
-     - `ProjectCanvases`：遍历当前项目（跳过 `assets` 与 `.agent`，ASCII 大小写不敏感），用 `canvas::is_canvas_header` 识别画布并按名称排序，支持查询词过滤与分页。
-     - `CanvasFile { path }`：若该画布已打开则复用 `CanvasSlot`，否则只读解析并维护最多 2 份 / 合计 256 MiB 的离线画布缓存（每次核对 `FileRevision`），按同 `CurrentCanvas` 的分页与游标规则返回节点候选。
-     - `Assets { directory }`：委托 `AppHandle::list_assets` 检索并将 `AssetEntry` 映射为 `MentionCandidateRef::{AssetDirectory, AssetFile}`，把 `workspace.stale_cursor` 统一映射为 `app.stale_cursor`。
-  5. 实现 `resolve_mention`：
-     - 传入 `CanvasFile` 或 `AssetDirectory` 返回 `agent.mention_invalid`。
-     - `CanvasOutput { canvas, node, output_id }`：优先从已打开画布读取节点，否则读磁盘画布；节点不存在返回 `app.not_found`；`output_id` 为 `None` 时返回 `dataType: "NODE", value: null`；指定输出无可用内容返回 `app.node_input_missing`；`STRING` 输出若来自 `textPath` 则经 `Workspace::read_limited` 读至多 400 000 字节并校验解码后不超过 100 000 字符（超出返回 `app.file_too_large`）；生成 `MentionSource::Canvas` 与截断到 500 字符的 `label`。
-     - `AssetFile { path }`：从全局素材库根读取元信息，不存在返回 `app.not_found`，空文件返回 `agent.mention_invalid`，超 100 MiB 返回 `app.file_too_large`；按 `mentionAssetType` 分类，文本类型按 400 000 字节 / 100 000 字符上限读取正文，其他类型返回 `{ url, mimeType }`，生成 `MentionSource::Asset`。
-- **注意事项与陷阱**
-  - 游标解析失败（畸形游标、跨作用域游标、画布修订变更、查询词变更）一律返回 `app.stale_cursor`，不得 panic 或回退到第 0 页。
-  - 文本截断（255 / 160 / 500 字符）必须按 Unicode 字符边界（`chars().take(n)`），严禁按字节切片。
-  - `delete_agent_session` 删除未打开或 `master` 只读历史会话时，`manager.close_session_by_file` 会因无活动句柄或忽略 `AgentError::SessionNotFound` 而安全返回 `Ok(())`，随后照常删除磁盘文件。
-  - 波次 2 并行阶段 `Assets` 作用域依赖 U7 的 `list_assets` 实现；本任务测试聚焦画布/会话/技能/自动化路径，素材引用端到端路径在 U12 合并后由同一测试套件覆盖。
-- **日志**　`delete_agent_session` 成功时 `logging::info!(session_file = %file, "agent session deleted")`；`mention_candidates` 离线画布缓存失效或解析失败记录 `logging::warn!`（仅 `error.code`，不记录查询词与节点正文）。
-- **i18n**　不产生 UI 文案。`ui` 本地化码：`app.session_running`（`en`: `"Cannot delete a running session."`，`zh-CN`: `"无法删除正在运行的会话。"`）、`app.last_session`（`en`: `"Cannot delete the only session in the project."`，`zh-CN`: `"无法删除项目中唯一的会话。"`）、`app.stale_cursor`（`en`: `"Results changed. Please search again."`，`zh-CN`: `"列表已变化，请重新搜索。"`）、`app.node_input_missing`、`app.file_too_large`、`agent.mention_invalid`。
-- **测试**　在 `crates/app/tests/agent_queries.rs` 中覆盖：
-  - `list_agent_sessions` 列出原生与 `master` 只读会话、`delete_agent_session` 成功删除普通与只读会话、拒绝运行中会话（`app.session_running`）、拒绝唯一会话（`app.last_session`）、拒绝不存在会话（`app.not_found`）。
-  - `list_skills` 合并项目与全局技能；`automations` 与 `update_automation` 往返。
-  - `mention_candidates`：`CurrentCanvas` 多输出展开、标签截断、分页游标与编辑后失效返回 `app.stale_cursor`、2000 节点扫描上限、`ProjectCanvases` 跳过 `assets` 与 `.agent`、`CanvasFile` 读取未打开画布。
-  - `resolve_mention`：画布文本（内嵌与 `textPath`）、媒体输出、无输出节点返回 `app.node_input_missing`、超 100 000 字符返回 `app.file_too_large`、不存在节点返回 `app.not_found`、传入 `CanvasFile`/`AssetDirectory` 返回 `agent.mention_invalid`。
-- **完成条件**　`cargo test -p app --locked --test agent_queries` 全部通过。
+- **Steps**
+  1. In `crates/app/src/agent_queries.rs`, forward `list_agent_sessions`, `automations` and `update_automation` to the current project workspace of `AgentRuntime` through `AgentManager::for_handle(self)?`, `manager.ensure_current_project()?` and `manager.runtime()` (returning `app.no_project` when no project is open).
+  2. Implement `list_skills`: call `AppSkillCatalog::load` (carrying the current project's `WorkspaceId`) and return `resources.skills`.
+  3. Implement `delete_agent_session`: within project-level file operation coordination, first obtain `(project_id, _, workspace_id, workspace)` through `manager.ensure_current_project()?`, call `manager.runtime().list_sessions(&workspace_id)` to verify that the target belongs to the current project (returning `app.not_found` when missing), is not running (otherwise `app.session_running`), and that the project has more than 1 session (otherwise `app.last_session`); call `manager.close_session_by_file(project_id, file).await?` to release the corresponding active session state in memory, then delete `.agent/sessions/<file>` through `Workspace::prepare_deletion` + `remove`; read-only sessions written by `master` may also be deleted.
+  4. Implement `mention_candidates`:
+     - `CurrentCanvas { canvas }`: read the snapshot of the open `CanvasSlot` and match the query text case-insensitively against the node's `data.label` (defaulting to the node ID, truncated to 255 characters) and the node ID; expand multi-output nodes into one item per output (output names truncated to 160 characters), extracting output types and thumbnails per the `mentionSources.ts` rules; clamp the page limit to `1..=50` (default 20) and scan at most 2000 nodes per page; bind the cursor to `(canvas_edit_revision, normalized_query, offset)`, and return `app.stale_cursor` on mismatch.
+     - `ProjectCanvases`: walk the current project (skipping `assets` and `.agent`, ASCII case-insensitive), identify canvases with `canvas::is_canvas_header`, sort by name, and support query filtering and pagination.
+     - `CanvasFile { path }`: reuse the `CanvasSlot` if the canvas is open; otherwise parse it read-only and maintain an offline canvas cache of at most 2 entries / 256 MiB in total (re-checking `FileRevision` each time), returning node candidates with the same pagination and cursor rules as `CurrentCanvas`.
+     - `Assets { directory }`: delegate to `AppHandle::list_assets` and map `AssetEntry` to `MentionCandidateRef::{AssetDirectory, AssetFile}`, mapping `workspace.stale_cursor` uniformly to `app.stale_cursor`.
+  5. Implement `resolve_mention`:
+     - Passing `CanvasFile` or `AssetDirectory` returns `agent.mention_invalid`.
+     - `CanvasOutput { canvas, node, output_id }`: read the node from the open canvas when possible, otherwise from the on-disk canvas; a missing node returns `app.not_found`; when `output_id` is `None`, return `dataType: "NODE", value: null`; a specified output without usable content returns `app.node_input_missing`; a `STRING` output coming from `textPath` is read through `Workspace::read_limited` up to 400 000 bytes and verified to decode to at most 100 000 characters (returning `app.file_too_large` when exceeded); produce `MentionSource::Canvas` and a `label` truncated to 500 characters.
+     - `AssetFile { path }`: read metadata from the global asset library root, returning `app.not_found` when missing, `agent.mention_invalid` for an empty file, and `app.file_too_large` above 100 MiB; classify per `mentionAssetType`, reading the body of text types under the 400 000 byte / 100 000 character limit and returning `{ url, mimeType }` for other types, producing `MentionSource::Asset`.
+- **Caveats and pitfalls**
+  - Cursor parse failures (malformed cursors, cross-scope cursors, changed canvas revision, changed query text) always return `app.stale_cursor`; never panic or fall back to page 0.
+  - Text truncation (255 / 160 / 500 characters) must follow Unicode character boundaries (`chars().take(n)`); byte slicing is strictly forbidden.
+  - When `delete_agent_session` deletes an unopened session or a read-only `master` history session, `manager.close_session_by_file` returns `Ok(())` safely because there is no active handle or it ignores `AgentError::SessionNotFound`, and then the file on disk is deleted as usual.
+  - During the parallel wave 2 phase the `Assets` scope depends on U7's `list_assets` implementation; this task's tests focus on the canvas/session/skill/automation paths, and the asset mention end-to-end path is covered by the same test suite after U12 merges.
+- **Logging** On a successful `delete_agent_session`, `logging::info!(session_file = %file, "agent session deleted")`; when the offline canvas cache is invalidated or parsing fails in `mention_candidates`, log `logging::warn!` (only `error.code`, never the query text or node body).
+- **i18n** Produces no UI copy. Codes localized by `ui`: `app.session_running` (`en`: `"Cannot delete a running session."`, `zh-CN`: `"无法删除正在运行的会话。"`), `app.last_session` (`en`: `"Cannot delete the only session in the project."`, `zh-CN`: `"无法删除项目中唯一的会话。"`), `app.stale_cursor` (`en`: `"Results changed. Please search again."`, `zh-CN`: `"列表已变化，请重新搜索。"`), `app.node_input_missing`, `app.file_too_large`, `agent.mention_invalid`.
+- **Tests** In `crates/app/tests/agent_queries.rs` cover:
+  - `list_agent_sessions` lists native and read-only `master` sessions; `delete_agent_session` successfully deletes ordinary and read-only sessions, rejects a running session (`app.session_running`), rejects the only session (`app.last_session`), and rejects a missing session (`app.not_found`).
+  - `list_skills` merges project and global skills; `automations` and `update_automation` round-trip.
+  - `mention_candidates`: `CurrentCanvas` multi-output expansion, label truncation, paging cursors, `app.stale_cursor` after an edit, the 2000-node scan limit, `ProjectCanvases` skipping `assets` and `.agent`, and `CanvasFile` reading an unopened canvas.
+  - `resolve_mention`: canvas text (embedded and `textPath`), media output, a node without output returning `app.node_input_missing`, more than 100 000 characters returning `app.file_too_large`, a missing node returning `app.not_found`, and passing `CanvasFile`/`AssetDirectory` returning `agent.mention_invalid`.
+- **Completion criteria** `cargo test -p app --locked --test agent_queries` all pass.
 
-### U4 供应商、模型设置与余额查询
+### U4 Providers, model settings and balance queries
 
-- **目的**　提供文本/媒体供应商设置的修订安全读写（保留未知字段、绝不泄露密钥）、草稿配置的模型列表发现、旧 `.ts` 媒体供应商安全删除，以及带连接修订缓存的媒体余额查询。
-- **前置**　U1 完成。阅读 `master:apps/web/src/stores/settings.ts`（`customProviders`、`getMediaCostReminder`、`mediaProviderConfigs`）、`master:apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue`（`fetchModels`）、`master:apps/web/src/components/settings/panels/mediaModel/index.vue`、`crates/app/src/adapters/legacy_providers.rs`、`crates/app/src/adapters/media_provider_plugin.rs`、`crates/providers/src/contracts.rs`（`TextClient::list_models`、`MediaClient::balance`、`ProviderBalance`、`KeyBalance`、`provider_config_from_value`）。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/provider_settings.rs`。
-  - 创建：`crates/app/tests/provider_settings.rs`。
-- **接口**
+- **Purpose** Provide revision-safe reads and writes of text/media provider settings (preserving unknown fields and never leaking keys), model list discovery from draft configuration, safe deletion of legacy `.ts` media providers, and media balance queries cached by connection revision.
+- **Prerequisites** U1 complete. Read `master:apps/web/src/stores/settings.ts` (`customProviders`, `getMediaCostReminder`, `mediaProviderConfigs`), `master:apps/web/src/components/settings/panels/languageModel/addCustomProviderDialog.vue` (`fetchModels`), `master:apps/web/src/components/settings/panels/mediaModel/index.vue`, `crates/app/src/adapters/legacy_providers.rs`, `crates/app/src/adapters/media_provider_plugin.rs` and `crates/providers/src/contracts.rs` (`TextClient::list_models`, `MediaClient::balance`, `ProviderBalance`, `KeyBalance`, `provider_config_from_value`).
+- **Files**
+  - Modify (fill the stub): `crates/app/src/provider_settings.rs`.
+  - Create: `crates/app/tests/provider_settings.rs`.
+- **Interfaces**
   - `AppHandle::text_provider_settings(&self) -> Result<TextProviderSettings, AppError>`
   - `AppHandle::apply_text_provider_settings(&self, expected: SettingsRevision, change: TextProviderChange) -> Result<TextProviderSettings, AppError>`
   - `AppHandle::discover_text_models(&self, draft: TextProviderDraft) -> Result<TaskHandle<Vec<DiscoveredModel>>, AppError>`
   - `AppHandle::media_provider_settings(&self) -> Result<MediaProviderSettings, AppError>`
   - `AppHandle::apply_media_provider_settings(&self, expected: SettingsRevision, change: MediaProviderChange) -> Result<MediaProviderSettings, AppError>`
   - `AppHandle::media_balance(&self, provider: &str, fresh: bool) -> Result<TaskHandle<ProviderBalanceSnapshot>, AppError>`
-- **步骤**
-  1. 实现 `text_provider_settings`：从 `SettingsStore` 读取 `["settings", "customProviders"]`（兼容顶层 `customProviders` 回退）与当前 `SettingsRevision`，用 `providers::provider_config_from_value` 解析条目，只暴露 `ProviderConfig` 与 `has_api_key: bool`（密钥本身剥离不返回）。
-  2. 实现 `apply_text_provider_settings`：除调用 `ProviderConfig::validate()`（HTTP(S)、无凭据与片段、合法请求头、非空 ID/标签等）外，直接在 `crates/app/src/provider_settings.rs` 补充以下校验，任一不通过返回 `providers.invalid_config`：
-     - URL 不得含查询串：`config.api_url.query().is_none()`；
-     - Provider ID 格式匹配 `^[A-Za-z0-9][A-Za-z0-9._-]*$`（首字符为 ASCII 字母或数字，其余字符为 ASCII 字母、数字或 `.`/`_`/`-`）；
-     - 跨供应商 Provider ID 按 ASCII 大小写不敏感唯一（`Upsert` 修改同 ID 允许替换自身，但不得与另一条已存供应商的 `id` 大小写折叠后冲突）；
-     - 同一供应商 `config.models` 内 `model.id` 唯一（`Upsert` 与 `UpdateModel` 均不得产生重复 `model.id`）。
-     `Upsert` 中 `api_key: None` 沿用同 ID 已存密钥，`Some("")` 清除密钥；保留 `["settings", "customProviders"]` 外所有 `"settings"` 兄弟键、未知根键及条目内未知字段（`extra`），经 `SettingsStore::set_if(&expected, &["settings", "customProviders"], ...)` 提交，修订不匹配返回 `app.conflict`，成功后发布 `SettingsChanged`。
-  3. 实现 `discover_text_models`：解析草稿密钥（缺省时从 `["settings", "customProviders"]` 或顶层回退读取同 ID 已存密钥），执行上述 `ProviderConfig::validate()` + URL 查询串与 Provider ID 格式校验，登记任务并在异步任务内调用 `TextClient::new(config, Secret::new(key))?.list_models(cancel)`（`#[cfg(feature = "test-support")]` 且存在注入 `ScriptedTextProvider` 时直接返回其预置列表）；结果绝不写入设置，取消句柄即中止请求并返回 `app.cancelled`。
-  4. 实现 `media_provider_settings`：装配媒体注册表获取每个供应商的 `ProviderDescriptor`，从 `["settings", "mediaProviderConfigs", <id>]`（兼容顶层 `mediaProviderConfigs.<id>` 回退）合并配置（过滤密钥字段，仅置 `has_api_key`）、按必填字段计算 `available_models`、从 `["settings", "mediaCostReminders", <id>]`（兼容顶层 `mediaCostReminders.<id>` 回退）读取费用提醒（缺省 `CostReminder::new(true, 30.0)`），并调用 `adapters::legacy_providers::scan_providers` 列出旧 `.ts` 供应商。
-  5. 实现 `apply_media_provider_settings`：`Configure`/`Clear` 写入 `["settings", "mediaProviderConfigs", <provider>]`（`Clear` 移除对应供应商键后回写 `["settings", "mediaProviderConfigs"]`）、`SetCostReminder` 写入 `["settings", "mediaCostReminders", <provider>]`，均经 `SettingsStore::set_if(&expected, ...)` 保留所有 `"settings"` 兄弟键、未知根键与未知字段并发布 `SettingsChanged`（`Configure` 的 `api_key: None` 沿用已存、`Some("")` 清除）；`RemoveLegacy { file_name, confirmation }` 先校验 `confirmation == file_name`（否则 `app.legacy_provider_confirmation_required`），再调用 `adapters::legacy_providers::delete_provider`。
-  6. 实现 `media_balance`：校验 `provider` 非空（空白返回 `providers.invalid_config`），计算该供应商当前有效 `connection_revision`；`fresh == false` 且 `Shared` 余额缓存命中 `(provider, connection_revision)` 时直接完成并返回 `from_cache() == true`；否则登记任务并以 20 秒超时调用 `MediaClient::balance(provider, cancel)`（支持取消与 `#[cfg(feature = "test-support")]` 替身），成功后更新缓存并返回 `from_cache() == false`。
-- **注意事项与陷阱**
-  - 严禁在返回值（`MediaProviderEntry::settings()`、`TextProviderEntry`）、日志或错误参数中泄露任何 `apiKey`/`token`/`secret` 值。
-  - 修改媒体供应商配置或密钥会改变 `connection_revision`，缓存按 `(provider, connection_revision)` 为键可自动失效旧账户余额。
-  - `SettingsStore` 不可用（损坏降级）时写入必须返回 `app.settings_unavailable`，绝不静默丢弃修改。
-- **日志**　配置变更记录 `logging::info!(provider = %id, "provider settings updated")`；`discover_text_models` 与 `media_balance` 记录任务开始/结束与耗时（含 `task_id`、`provider`、`from_cache`），失败记录 `logging::warn!` 仅带 `error.code`；严禁记录密钥、请求头值与响应体。
-- **i18n**　不产生 UI 文案。`StageCode`：`"app.model_discovery"`、`"app.media_balance"`。`ui` 本地化码：`app.conflict`、`app.settings_unavailable`、`app.legacy_provider_confirmation_required`、`app.legacy_provider_invalid`、`app.cancelled` 及 `providers.*`（含 `providers.invalid_config`、`providers.unauthorized`、`providers.unsupported`）。
-- **测试**　在 `crates/app/tests/provider_settings.rs` 中用 `crates/workspace/tests/fixtures/legacy-settings.json` 与本地假 HTTP 服务覆盖：
-  - 文本供应商新增/修改/删除/改单模型：写入落入 `settings.customProviders` 且完整保留 `legacy-settings.json` 中的 `settings.ui`、`settings.stores`、`pluginInstalledAt`、`unknownRoot` 及条目未知字段，`api_key: None` 保留原密钥、`Some("")` 清空、返回值无密钥、过期修订返回 `app.conflict`、含查询串的 URL（`?k=v`）、非法 Provider ID（首字符非字母数字或含空格/斜杠）、跨供应商大小写重复 ID（`OpenAI` vs `openai`）与重复 `model.id` 均返回 `providers.invalid_config`，且 `model_stream` / `model_resolver` 可立即读取新保存的供应商。
-  - `discover_text_models`：成功发现模型、401 返回 `providers.unauthorized`、取消任务返回 `app.cancelled` 且设置文件不变。
-  - 媒体供应商配置/清除/费用提醒默认值（`enabled: true, amount: 30.0`）与修改：写入落入 `settings.mediaProviderConfigs` 与 `settings.mediaCostReminders` 且 `media_provider_plugin` 可立即读取；旧 `.ts` 扫描及错误确认码被拒（`app.legacy_provider_confirmation_required`）与正确文件名删除。
-  - `media_balance`：首次查询写入缓存、`fresh: false` 命中缓存（`from_cache() == true`）、`fresh: true` 强制刷新、改密钥后缓存按连接修订自动失效、不支持余额返回 `providers.unsupported`、超时与取消。
-- **完成条件**　`cargo test -p app --locked --test provider_settings` 全部通过。
+- **Steps**
+  1. Implement `text_provider_settings`: read `["settings", "customProviders"]` (with a top-level `customProviders` fallback) and the current `SettingsRevision` from `SettingsStore`, parse entries with `providers::provider_config_from_value`, and expose only `ProviderConfig` and `has_api_key: bool` (the key itself is stripped and not returned).
+  2. Implement `apply_text_provider_settings`: in addition to calling `ProviderConfig::validate()` (HTTP(S), no credentials or fragment, valid request headers, non-empty ID/label, etc.), add the following checks directly in `crates/app/src/provider_settings.rs`, returning `providers.invalid_config` if any fails:
+     - The URL must contain no query string: `config.api_url.query().is_none()`;
+     - The Provider ID must match `^[A-Za-z0-9][A-Za-z0-9._-]*$` (the first character is an ASCII letter or digit, the rest are ASCII letters, digits or `.`/`_`/`-`);
+     - Provider IDs must be unique across providers in ASCII case-insensitive comparison (`Upsert` may replace itself when modifying the same ID, but must not collide with another stored provider's `id` after case folding);
+     - `model.id` must be unique within the same provider's `config.models` (neither `Upsert` nor `UpdateModel` may produce a duplicate `model.id`).
+     `Upsert` with `api_key: None` keeps the stored key for the same ID, and `Some("")` clears it; preserve every `"settings"` sibling key outside `["settings", "customProviders"]`, unknown root keys and unknown fields inside entries (`extra`), submit through `SettingsStore::set_if(&expected, &["settings", "customProviders"], ...)`, return `app.conflict` on a revision mismatch and publish `SettingsChanged` on success.
+  3. Implement `discover_text_models`: resolve the draft key (defaulting to the stored key for the same ID read from `["settings", "customProviders"]` or the top-level fallback), run the `ProviderConfig::validate()` above plus the URL query string and Provider ID format checks, register a task and inside the async task call `TextClient::new(config, Secret::new(key))?.list_models(cancel)` (returning the injected `ScriptedTextProvider`'s preset list directly under `#[cfg(feature = "test-support")]` when present); the result is never written to settings, and cancelling the handle aborts the request and returns `app.cancelled`.
+  4. Implement `media_provider_settings`: assemble the media registry to obtain each provider's `ProviderDescriptor`, merge configuration from `["settings", "mediaProviderConfigs", <id>]` (with a top-level `mediaProviderConfigs.<id>` fallback) (filtering key fields and setting only `has_api_key`), compute `available_models` from the required fields, read the cost reminder from `["settings", "mediaCostReminders", <id>]` (with a top-level `mediaCostReminders.<id>` fallback, defaulting to `CostReminder::new(true, 30.0)`), and call `adapters::legacy_providers::scan_providers` to list legacy `.ts` providers.
+  5. Implement `apply_media_provider_settings`: `Configure`/`Clear` write `["settings", "mediaProviderConfigs", <provider>]` (`Clear` removes the provider key and writes `["settings", "mediaProviderConfigs"]` back), and `SetCostReminder` writes `["settings", "mediaCostReminders", <provider>]`; all go through `SettingsStore::set_if(&expected, ...)`, preserving all `"settings"` sibling keys, unknown root keys and unknown fields, and publish `SettingsChanged` (`Configure` with `api_key: None` keeps the stored key, `Some("")` clears it); `RemoveLegacy { file_name, confirmation }` first verifies `confirmation == file_name` (otherwise `app.legacy_provider_confirmation_required`), then calls `adapters::legacy_providers::delete_provider`.
+  6. Implement `media_balance`: verify `provider` is non-empty (blank returns `providers.invalid_config`) and compute the provider's current effective `connection_revision`; when `fresh == false` and the `Shared` balance cache hits `(provider, connection_revision)`, complete immediately with `from_cache() == true`; otherwise register a task and call `MediaClient::balance(provider, cancel)` with a 20-second timeout (supporting cancellation and the `#[cfg(feature = "test-support")]` double), update the cache and return `from_cache() == false` on success.
+- **Caveats and pitfalls**
+  - Never leak any `apiKey`/`token`/`secret` value in return values (`MediaProviderEntry::settings()`, `TextProviderEntry`), logs or error parameters.
+  - Changing a media provider's configuration or key changes `connection_revision`; keying the cache by `(provider, connection_revision)` automatically invalidates the old account's balance.
+  - When `SettingsStore` is unavailable (corrupt degraded mode), writes must return `app.settings_unavailable` and must never silently drop the change.
+- **Logging** Configuration changes log `logging::info!(provider = %id, "provider settings updated")`; `discover_text_models` and `media_balance` log task start/end and duration (including `task_id`, `provider`, `from_cache`), and failures log `logging::warn!` with only `error.code`; logging keys, request header values and response bodies is strictly forbidden.
+- **i18n** Produces no UI copy. `StageCode`: `"app.model_discovery"`, `"app.media_balance"`. Codes localized by `ui`: `app.conflict`, `app.settings_unavailable`, `app.legacy_provider_confirmation_required`, `app.legacy_provider_invalid`, `app.cancelled` and `providers.*` (including `providers.invalid_config`, `providers.unauthorized`, `providers.unsupported`).
+- **Tests** In `crates/app/tests/provider_settings.rs`, use `crates/workspace/tests/fixtures/legacy-settings.json` and a local fake HTTP server to cover:
+  - Adding/modifying/deleting a text provider and changing a single model: writes land in `settings.customProviders` and fully preserve `settings.ui`, `settings.stores`, `pluginInstalledAt`, `unknownRoot` from `legacy-settings.json` and unknown fields inside entries; `api_key: None` keeps the original key, `Some("")` clears it; return values carry no key; a stale revision returns `app.conflict`; a URL with a query string (`?k=v`), an invalid Provider ID (first character not alphanumeric or containing a space/slash), a cross-provider case-duplicate ID (`OpenAI` vs `openai`) and a duplicate `model.id` all return `providers.invalid_config`; and `model_stream` / `model_resolver` can immediately read the newly saved provider.
+  - `discover_text_models`: successful model discovery, 401 returning `providers.unauthorized`, task cancellation returning `app.cancelled` with the settings file unchanged.
+  - Media provider configure/clear/cost reminder default (`enabled: true, amount: 30.0`) and modification: writes land in `settings.mediaProviderConfigs` and `settings.mediaCostReminders` and `media_provider_plugin` can read them immediately; legacy `.ts` scanning, rejection of a wrong confirmation code (`app.legacy_provider_confirmation_required`) and deletion with the correct file name.
+  - `media_balance`: the first query writes the cache, `fresh: false` hits the cache (`from_cache() == true`), `fresh: true` forces a refresh, the cache is automatically invalidated by connection revision after changing the key, an unsupported provider returns `providers.unsupported`, timeout and cancellation.
+- **Completion criteria** `cargo test -p app --locked --test provider_settings` all pass.
 
-### U5 文档会话
+### U5 Document sessions
 
-- **目的**　实现画布以外项目文本文件的会话管理，提供严格编码识别与写回、基于目录项键与内容修订的并发安全保存与冲突处置，以及与文件监听和文件操作的协同。
-- **前置**　U1 完成。阅读 `master:apps/server/src/routes/workspaces/files/read.ts`（`snapshot`、`maxBytes`）、`master:apps/web/src/lib/workspaceFiles.ts`（`readTextSnapshot`、`writeTextSnapshot`）、`master:apps/web/src/pages/workspace/panels/document/documentSession.ts`（`createDocumentSession`）；核对 [app 规格文档会话](../modules/app.md#文档会话) 与 `crates/app/src/save.rs` 的冲突处置模型。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/documents.rs`。
-  - 创建：`crates/app/tests/documents.rs`。
-- **接口**
+- **Purpose** Implement session management for project text files other than canvases, providing strict encoding detection and write-back, concurrency-safe saving and conflict handling based on directory entry keys and content revisions, and coordination with the file watcher and file operations.
+- **Prerequisites** U1 complete. Read `master:apps/server/src/routes/workspaces/files/read.ts` (`snapshot`, `maxBytes`), `master:apps/web/src/lib/workspaceFiles.ts` (`readTextSnapshot`, `writeTextSnapshot`) and `master:apps/web/src/pages/workspace/panels/document/documentSession.ts` (`createDocumentSession`); check the [app specification document sessions](../modules/app.md#文档会话) and the conflict handling model in `crates/app/src/save.rs`.
+- **Files**
+  - Modify (fill the stub): `crates/app/src/documents.rs`.
+  - Create: `crates/app/tests/documents.rs`.
+- **Interfaces**
   - `AppHandle::open_document(&self, path: &WorkspacePath) -> Result<DocumentView, AppError>`
   - `AppHandle::document_view(&self, document: &DocumentId) -> Result<DocumentView, AppError>`
   - `AppHandle::save_document(&self, document: &DocumentId, text: String, resolution: Option<SaveResolution>) -> Result<DocumentView, AppError>`
   - `AppHandle::close_document(&self, document: &DocumentId) -> Result<(), AppError>`
-  - `pub(crate)` 内部协作函数：`decode_text_bytes`、`encode_text_bytes`、`refresh_external_change`、`coordinate_entry_change`、`close_all_for_project`、`lock_document_for_replace`、`notify_open_document_replaced`。
-- **步骤**
-  1. 在 `crates/app/src/documents.rs` 直接实现纯 Rust 四编码 `decode_text_bytes` 与 `encode_text_bytes`（约 30 行，无需等待 `text` crate）：按前导 BOM 依次识别 `TextEncoding::Utf16Le`（`FF FE`）、`TextEncoding::Utf16Be`（`FE FF`）、`TextEncoding::Utf8Bom`（`EF BB BF`），无 BOM 视为 `TextEncoding::Utf8`。`Utf8` / `Utf8Bom` 剥离可选 BOM 后拒绝含 `\0` 字节的输入并经 `std::str::from_utf8` 严格解码；`Utf16Le` / `Utf16Be` 剥离 2 字节 BOM 后校验剩余字节数为偶数，按小端/大端读取 `u16` 码元经 `char::decode_utf16` 严格解码并拒绝孤立代理项与解码出的 `\0` 字符（同步拦截 UTF-32 LE BOM `FF FE 00 00`）；任何非法或不受支持的编码返回 `app.unsupported_text_encoding`。`encode_text_bytes` 写回时严格保留原编码与 BOM：`Utf8` 直接输出 UTF-8 字节，`Utf8Bom` 写入 `EF BB BF` + UTF-8，`Utf16Le` 写入 `FF FE` + `str::encode_utf16` 小端字节，`Utf16Be` 写入 `FE FF` + `str::encode_utf16` 大端字节。
-  2. 实现 `open_document`：经 `Workspace::read_limited(path, 20 * 1024 * 1024, &cancel)` 读取文件（超限返回 `workspace.file_too_large`），按 `WorkspaceEntryKey` 复用同一项目内等价路径的已打开 `DocumentId`；新建会话时登记 `DocumentSlot`（持有每文档串行 `tokio::sync::Mutex`、路径、目录项键、磁盘 `FileRevision`、`TextEncoding`、`Arc<str>` 最近磁盘文本、最近保存错误与外部变更状态）。
-  3. 实现 `document_view`（O(1) 读取，失效 ID 返回 `app.not_found`）与 `close_document`（先等该文档在途保存完成再注销槽位）。
-  4. 实现 `save_document`：在文档串行锁内按原编码编码 `text`：
-     - `None`：用当前已知 `FileRevision` 与 `WorkspaceEntryKey` 调用 `Workspace::write_checked`，成功更新基准、清除 `save_error` 与 `external_change`、发布 `DocumentSaved { document, revision }`；冲突时读取已核实磁盘状态写入 `external_change`、记录 `save_error`、发布 `DocumentSaveFailed` 并返回 `app.conflict`。
-     - `SaveResolution::Reload { .. }`：重读并严格解码文件，换发新 `DocumentId` 替换旧槽位，发布 `DocumentReloaded { previous, document }` 并返回新 `DocumentView`。
-     - `SaveResolution::SaveCopy(target)`：以 `WriteMode::CreateNew` 独占写入副本，不改动原文档会话的基准与状态。
-     - `SaveResolution::Overwrite { observed_revision }`：`Some(rev)` 用 `WriteMode::Overwrite { expected: Some(rev) }` 条件覆盖；`None` 用 `WriteMode::CreateNew` 独占重建已移走目标（期间新出现的文件仍返回 `app.conflict`）。
-  5. 实现 `refresh_external_change`（供 `watcher.rs` 调用，在文档串行锁后重读比较修订，相同则清除旧提示，不同或缺失写入 `external_change` 并发布 `ExternalChange`）、`coordinate_entry_change`（供 `platform_entry.rs` 重命名/删除时暂停并等待在途写入，更新路径或注销会话）、`close_all_for_project`（项目关闭时清理全部文档会话），以及 `lock_document_for_replace` / `notify_open_document_replaced`（供 U10 全文替换串行协作与发布 `ExternalChange`）。
-- **注意事项与陷阱**
-  - 锁顺序必须与 `CanvasSlot` 一致：先文档 slot 串行锁，后全局 `State` 锁；绝不在持有 `State` 锁时执行任何 `workspace` I/O。
-  - `open_document` 失败（含编码不支持或超 20 MiB）绝不创建槽位、绝不修改原文件字节。
-  - 外部变更只更新 `external_change` 并发布 `ExternalChange`，绝不自动覆盖 `DocumentView` 或静默推进基准修订。
-- **日志**　打开/关闭/重载记录 `logging::info!`（含 `document_id`、`encoding`，不记录正文与完整路径）；保存冲突与外部变更记录 `logging::warn!`（含 `error.code` 与 `state`）。
-- **i18n**　不产生 UI 文案。`ui` 本地化码：`app.unsupported_text_encoding`（`en`: `"This file is binary or uses an unsupported text encoding."`，`zh-CN`: `"文件为二进制或使用不支持的文本编码。"`）、`app.conflict`、`app.not_found`、`workspace.file_too_large`。
-- **测试**　在 `crates/app/tests/documents.rs` 中覆盖：
-  - UTF-8、UTF-8 BOM、UTF-16 LE（带 BOM，含代理对非 BMP 字符）与 UTF-16 BE（带 BOM，含代理对非 BMP 字符）四种编码打开与写回字节保持（BOM 保留）；含 `\0` 的 UTF-8、非法 UTF-8、奇数字节 UTF-16、含孤立代理项的 UTF-16、含 `\0` 码元的 UTF-16（含 UTF-32 LE BOM）均被拒返回 `app.unsupported_text_encoding` 且原文件字节不变；超 20 MiB 返回 `workspace.file_too_large`。
-  - 同一文件及大小写别名（在大小写不敏感文件系统上）复用同一 `DocumentId`。
-  - 并发 `save_document` 串行执行；外部修改引发 `app.conflict` 与 `DocumentSaveFailed`，以及 `Reload`（换发新 ID 并发布 `DocumentReloaded`，旧 ID 失效）、`SaveCopy`（独占创建不改原会话）、`Overwrite`（含二次修改再冲突与移走后独占重建）。
-  - 文件监听触发 `ExternalChange`（修改与移走）、重命名/删除已打开文档的会话协同、项目关闭注销全部文档会话。
-- **完成条件**　`cargo test -p app --locked --test documents` 全部通过。
+  - `pub(crate)` internal coordination functions: `decode_text_bytes`, `encode_text_bytes`, `refresh_external_change`, `coordinate_entry_change`, `close_all_for_project`, `lock_document_for_replace`, `notify_open_document_replaced`.
+- **Steps**
+  1. Implement pure-Rust four-encoding `decode_text_bytes` and `encode_text_bytes` directly in `crates/app/src/documents.rs` (about 30 lines, no need to wait for the `text` crate): detect `TextEncoding::Utf16Le` (`FF FE`), `TextEncoding::Utf16Be` (`FE FF`) and `TextEncoding::Utf8Bom` (`EF BB BF`) from the leading BOM in that order, treating no BOM as `TextEncoding::Utf8`. `Utf8` / `Utf8Bom` strips the optional BOM, then rejects input containing a `\0` byte and strictly decodes with `std::str::from_utf8`; `Utf16Le` / `Utf16Be` strips the 2-byte BOM, verifies the remaining byte count is even, reads `u16` code units little-endian/big-endian, strictly decodes with `char::decode_utf16`, and rejects lone surrogates and any decoded `\0` character (which also blocks the UTF-32 LE BOM `FF FE 00 00`); any illegal or unsupported encoding returns `app.unsupported_text_encoding`. `encode_text_bytes` strictly preserves the original encoding and BOM on write-back: `Utf8` outputs the UTF-8 bytes directly, `Utf8Bom` writes `EF BB BF` + UTF-8, `Utf16Le` writes `FF FE` + little-endian `str::encode_utf16` bytes, and `Utf16Be` writes `FE FF` + big-endian `str::encode_utf16` bytes.
+  2. Implement `open_document`: read the file through `Workspace::read_limited(path, 20 * 1024 * 1024, &cancel)` (returning `workspace.file_too_large` when exceeded), reuse the open `DocumentId` of an equivalent path in the same project by `WorkspaceEntryKey`, and register a `DocumentSlot` for a new session (holding a per-document serial `tokio::sync::Mutex`, the path, the directory entry key, the disk `FileRevision`, the `TextEncoding`, the latest on-disk text as `Arc<str>`, the latest save error and the external change state).
+  3. Implement `document_view` (an O(1) read, returning `app.not_found` for an expired ID) and `close_document` (wait for the document's in-flight save to finish, then unregister the slot).
+  4. Implement `save_document`: inside the document's serial lock, encode `text` in the original encoding:
+     - `None`: call `Workspace::write_checked` with the currently known `FileRevision` and `WorkspaceEntryKey`; on success update the baseline, clear `save_error` and `external_change`, and publish `DocumentSaved { document, revision }`; on conflict read the verified disk state into `external_change`, record `save_error`, publish `DocumentSaveFailed` and return `app.conflict`.
+     - `SaveResolution::Reload { .. }`: re-read and strictly decode the file, issue a new `DocumentId` replacing the old slot, publish `DocumentReloaded { previous, document }` and return the new `DocumentView`.
+     - `SaveResolution::SaveCopy(target)`: write the copy exclusively with `WriteMode::CreateNew`, without changing the baseline or state of the original document session.
+     - `SaveResolution::Overwrite { observed_revision }`: `Some(rev)` conditionally overwrites with `WriteMode::Overwrite { expected: Some(rev) }`; `None` exclusively rebuilds a target that has been moved away with `WriteMode::CreateNew` (a file that appears in the meantime still returns `app.conflict`).
+  5. Implement `refresh_external_change` (called by `watcher.rs`, re-reading and comparing the revision after the document's serial lock, clearing the old notice when equal, and writing `external_change` and publishing `ExternalChange` when different or missing), `coordinate_entry_change` (pausing and waiting for in-flight writes while `platform_entry.rs` renames/deletes, then updating the path or unregistering the session), `close_all_for_project` (clearing all document sessions when the project closes), and `lock_document_for_replace` / `notify_open_document_replaced` (for U10 full-text replace serial coordination and publishing `ExternalChange`).
+- **Caveats and pitfalls**
+  - Lock ordering must match `CanvasSlot`: first the document slot serial lock, then the global `State` lock; never perform any `workspace` I/O while holding the `State` lock.
+  - A failed `open_document` (including an unsupported encoding or more than 20 MiB) never creates a slot and never modifies the original file bytes.
+  - External changes only update `external_change` and publish `ExternalChange`; never automatically overwrite `DocumentView` or silently advance the baseline revision.
+- **Logging** Open/close/reload log `logging::info!` (including `document_id`, `encoding`, never the body or the full path); save conflicts and external changes log `logging::warn!` (including `error.code` and `state`).
+- **i18n** Produces no UI copy. Codes localized by `ui`: `app.unsupported_text_encoding` (`en`: `"This file is binary or uses an unsupported text encoding."`, `zh-CN`: `"文件为二进制或使用不支持的文本编码。"`), `app.conflict`, `app.not_found`, `workspace.file_too_large`.
+- **Tests** In `crates/app/tests/documents.rs` cover:
+  - Opening and write-back byte preservation (BOM preserved) for the four encodings UTF-8, UTF-8 BOM, UTF-16 LE (with BOM, including a surrogate pair for a non-BMP character) and UTF-16 BE (with BOM, including a surrogate pair for a non-BMP character); UTF-8 containing `\0`, illegal UTF-8, UTF-16 with an odd byte count, UTF-16 containing a lone surrogate and UTF-16 containing a `\0` code unit (including the UTF-32 LE BOM) are all rejected with `app.unsupported_text_encoding` and the original file bytes are unchanged; more than 20 MiB returns `workspace.file_too_large`.
+  - The same file and a case alias (on a case-insensitive filesystem) reuse the same `DocumentId`.
+  - Concurrent `save_document` calls execute serially; an external modification causes `app.conflict` and `DocumentSaveFailed`, and separately `Reload` (issuing a new ID and publishing `DocumentReloaded`, with the old ID expiring), `SaveCopy` (exclusive creation without changing the original session) and `Overwrite` (including a second modification conflicting again and exclusive rebuilding after the file was moved away).
+  - The file watcher triggers `ExternalChange` (modification and removal), coordination of renaming/deleting an open document's session, and closing the project unregistering all document sessions.
+- **Completion criteria** `cargo test -p app --locked --test documents` all pass.
 
-### U6 项目概览、改名、导出与画布排版
+### U6 Project overview, rename, export and canvas arrangement
 
-- **目的**　补齐项目列表页与画布工具条所需的只读项目概览、项目显示名修改、未打开项目 ZIP 导出、导出文件名清洗、空画布新建与后台画布自动排版。
-- **前置**　U1 完成。阅读 `master:apps/web/src/pages/home/pages/projects/index.vue`（`renameProject`、`exportProject`）、`master:apps/web/src/stores/workspace.ts`、`crates/workspace/src/settings.rs`（`ProjectRegistry::rename`、`ProjectEntry::last_opened_at`）、`crates/canvas/src/layout.rs`（`CanvasDocument::arrangement_input`、`ArrangementInput::compute`）、`crates/app/src/adapters/project_export.rs`（`validate_target`、`export`）。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/project_overview.rs`。
-  - 创建：`crates/app/tests/project_overview.rs`。
-- **接口**
+- **Purpose** Complete the read-only project overview, project display name changes, ZIP export of unopened projects, export file name sanitization, empty canvas creation and background automatic canvas arrangement needed by the project list page and the canvas toolbar.
+- **Prerequisites** U1 complete. Read `master:apps/web/src/pages/home/pages/projects/index.vue` (`renameProject`, `exportProject`), `master:apps/web/src/stores/workspace.ts`, `crates/workspace/src/settings.rs` (`ProjectRegistry::rename`, `ProjectEntry::last_opened_at`), `crates/canvas/src/layout.rs` (`CanvasDocument::arrangement_input`, `ArrangementInput::compute`) and `crates/app/src/adapters/project_export.rs` (`validate_target`, `export`).
+- **Files**
+  - Modify (fill the stub): `crates/app/src/project_overview.rs`.
+  - Create: `crates/app/tests/project_overview.rs`.
+- **Interfaces**
   - `pub fn project_export_file_name(name: &str) -> String`
   - `AppHandle::project_overview(&self, directory: &Path) -> Result<ProjectOverview, AppError>`
   - `AppHandle::rename_project(&self, directory: &Path, name: &str) -> Result<ProjectSummary, AppError>`
   - `AppHandle::export_registered_project(&self, directory: &Path, target: SaveTarget) -> Result<TaskHandle<ProjectExport>, AppError>`
   - `AppHandle::create_canvas(&self, path: &WorkspacePath) -> Result<CanvasView, AppError>`
   - `AppHandle::arrange_canvas(&self, canvas: &CanvasId, scope: ArrangeScope, measured: Vec<(NodeId, Size)>, available: Option<Size>) -> Result<CanvasChange, AppError>`
-- **步骤**
-  1. 实现纯函数 `project_export_file_name`：把 `<>:"/\|?*` 及控制字符（`U+0000..=U+001F`、`U+007F..=U+009F`）逐字符替换为 `_`，按 Unicode 字符截断至最多 120 字符，去除末尾 `.` 与空格；若为空或首段（`.` 之前或全文）ASCII 不区分大小写匹配 `con`、`prn`、`aux`、`nul`、`com1`–`com9`、`lpt1`–`lpt9` 则替换为 `"Openflow"`，最后追加 `".zip"`。
-  2. 实现 `project_overview`：不获取编辑租约、不切换当前项目；打开 `WorkspaceRoot::open(directory)`（不存在映射为 `app.not_found`），在 `assets/` 下广度优先扫描（最多 4 层、最多 2000 项）找最近修改时间的支持图像文件（`png`/`jpg`/`jpeg`/`webp`/`gif`/`avif`/`bmp`）作为 `cover` 绝对路径；在项目根下同样上限（跳过 `assets` 与 `.agent`）扫描 `.json` 并用 `canvas::is_canvas_header` 统计画布数；任一扫描触顶置 `truncated = true`；从 `ProjectRegistry::recent()` 取 `last_opened_at`（毫秒）。
-  3. 实现 `rename_project`：调用 `ProjectRegistry::rename(directory, name)`（遇设置冲突时重载重试一次，空白名透传 `workspace.invalid_name`，未登记透传 `workspace.not_found`）；若目录与当前已打开项目为同一目录，更新内存中 `Project::summary` 并发布 `ProjectChanged(Some(summary))`；随后发布 `ProjectsChanged`。
-  4. 实现 `export_registered_project`：先校验 `target`（`adapters::project_export::validate_target`），核对 `directory` 存在于 `ProjectRegistry::recent()` 或等于当前打开项目（否则返回 `app.not_found`）；登记任务并在任务内执行：若目标即当前打开项目，先等待当前项目所有已打开画布的在途保存完成再复用其 `Workspace` 导出；否则只读调用 `WorkspaceRoot::open(directory)` 而不获取编辑租约，调用 `adapters::project_export::export`，并把 `workspace.cancelled` 统一映射为 `app.cancelled`。
-  5. 实现 `create_canvas`：要求已打开项目（否则 `app.no_project`），以 `WriteMode::CreateNew` 独占写入空画布 `CanvasDocument::new().to_bytes()?`，成功后调用 `open_canvas(path)` 返回 `CanvasView`。
-  6. 实现 `arrange_canvas`：读取目标 `CanvasSlot` 当前快照的 `edit_revision` 与 `document.arrangement_input(scope, measured, available)`；把 `ArrangementInput::compute` 放到 `spawn_blocking` 后台计算；计算完成后回到同一 `CanvasSlot` 校验会话身份仍有效，通过 `apply_canvas(canvas, CanvasCommand::Arrange { expected_revision: edit_revision, arrangement })` 一次提交（期间若有编辑则返回 `canvas.stale_arrangement`）。
-- **注意事项与陷阱**
-  - `project_overview` 与 `export_registered_project`（对未打开项目）绝对不能获取 `try_lock_editing` 租约，也不得在扫描时跟随符号链接。
-  - `project_export_file_name` 必须处理诸如 `"CON.txt"`、`"aux   "`、`"...."`、多字节中文截断 120 字符不破坏 UTF-8 边界。
-  - `arrange_canvas` 在后台计算期间绝不能持有 `CanvasSlot` 的 `session` 锁，避免阻塞其他画布交互。
-- **日志**　`rename_project`、`create_canvas`、`arrange_canvas` 记录 `logging::info!`（不含路径原文，仅记录操作与计数）；`export_registered_project` 记录任务开始/成功/取消/失败及 `task_id`、`entries`、`archive_bytes`。
-- **i18n**　不产生 UI 文案。`StageCode`：`"app.project_export"`。`ui` 本地化码：`app.not_found`、`app.no_project`、`app.cancelled`、`app.invalid_path`、`app.invalid_file_name`、`workspace.invalid_name`、`workspace.not_found`、`workspace.already_exists`、`canvas.stale_arrangement`。
-- **测试**　在 `crates/app/tests/project_overview.rs` 中覆盖：
-  - `project_export_file_name` 表格驱动测试（非法字符、控制字符、120 Unicode 字符截断、尾部点空格、全部 Windows 保留名含带扩展名、空串）。
-  - `project_overview`：封面选择最新图片、跳过 `assets` 与 `.agent` 的画布计数、2000 项与 4 层截断标志 `truncated`、目录缺失返回 `app.not_found`、不取项目锁。
-  - `rename_project`：未打开项目与当前打开项目改名、发布 `ProjectsChanged`（打开项目同时发布 `ProjectChanged`）、空白名返回 `workspace.invalid_name`、未登记目录返回 `workspace.not_found`。
-  - `export_registered_project`：导出未打开已登记项目（含同时被另一进程锁定时仍可只读导出）、导出当前打开项目先等待未落盘保存、未登记返回 `app.not_found`、取消返回 `app.cancelled`。
-  - `create_canvas` 独占创建与重名冲突；`arrange_canvas` 正常一次提交可撤销与并发编辑触发 `canvas.stale_arrangement`。
-- **完成条件**　`cargo test -p app --locked --test project_overview` 全部通过。
+- **Steps**
+  1. Implement the pure function `project_export_file_name`: replace `<>:"/\|?*` and control characters (`U+0000..=U+001F`, `U+007F..=U+009F`) character by character with `_`, truncate to at most 120 Unicode characters, remove trailing `.` and spaces; if the result is empty, or its first segment (before a `.` or the whole string) matches `con`, `prn`, `aux`, `nul`, `com1`–`com9` or `lpt1`–`lpt9` in ASCII case-insensitive comparison, replace it with `"Openflow"`, and finally append `".zip"`.
+  2. Implement `project_overview`: do not acquire the edit lease and do not switch the current project; open `WorkspaceRoot::open(directory)` (mapping a missing directory to `app.not_found`), breadth-first scan `assets/` (at most 4 levels, at most 2000 entries) for the most recently modified supported image file (`png`/`jpg`/`jpeg`/`webp`/`gif`/`avif`/`bmp`) as the absolute `cover` path; scan the project root with the same limits (skipping `assets` and `.agent`) for `.json` files and count canvases with `canvas::is_canvas_header`; set `truncated = true` when any scan hits its limit; take `last_opened_at` (milliseconds) from `ProjectRegistry::recent()`.
+  3. Implement `rename_project`: call `ProjectRegistry::rename(directory, name)` (retrying once by reloading on a settings conflict, passing through `workspace.invalid_name` for a blank name and `workspace.not_found` for an unregistered directory); if the directory is the same as the currently open project, update the in-memory `Project::summary` and publish `ProjectChanged(Some(summary))`; then publish `ProjectsChanged`.
+  4. Implement `export_registered_project`: first validate `target` (`adapters::project_export::validate_target`) and verify that `directory` exists in `ProjectRegistry::recent()` or equals the currently open project (otherwise return `app.not_found`); register a task and inside the task: if the target is the currently open project, first wait for all in-flight saves of the current project's open canvases and then reuse its `Workspace` to export; otherwise call `WorkspaceRoot::open(directory)` read-only without acquiring the edit lease, call `adapters::project_export::export`, and map `workspace.cancelled` uniformly to `app.cancelled`.
+  5. Implement `create_canvas`: require an open project (otherwise `app.no_project`), exclusively write an empty canvas `CanvasDocument::new().to_bytes()?` with `WriteMode::CreateNew`, and on success call `open_canvas(path)` to return a `CanvasView`.
+  6. Implement `arrange_canvas`: read the `edit_revision` of the target `CanvasSlot`'s current snapshot together with `document.arrangement_input(scope, measured, available)`; run `ArrangementInput::compute` on a `spawn_blocking` background computation; when it completes, return to the same `CanvasSlot` and verify that the session identity is still valid, then commit once through `apply_canvas(canvas, CanvasCommand::Arrange { expected_revision: edit_revision, arrangement })` (returning `canvas.stale_arrangement` if there was an edit in the meantime).
+- **Caveats and pitfalls**
+  - `project_overview` and `export_registered_project` (for unopened projects) must never acquire the `try_lock_editing` lease, and must not follow symbolic links while scanning.
+  - `project_export_file_name` must handle cases such as `"CON.txt"`, `"aux   "`, `"...."`, and truncating multibyte text at 120 characters without breaking UTF-8 boundaries.
+  - `arrange_canvas` must never hold the `CanvasSlot`'s `session` lock during the background computation, to avoid blocking other canvas interactions.
+- **Logging** `rename_project`, `create_canvas` and `arrange_canvas` log `logging::info!` (without raw paths, recording only the operation and counts); `export_registered_project` logs task start/success/cancellation/failure together with `task_id`, `entries` and `archive_bytes`.
+- **i18n** Produces no UI copy. `StageCode`: `"app.project_export"`. Codes localized by `ui`: `app.not_found`, `app.no_project`, `app.cancelled`, `app.invalid_path`, `app.invalid_file_name`, `workspace.invalid_name`, `workspace.not_found`, `workspace.already_exists`, `canvas.stale_arrangement`.
+- **Tests** In `crates/app/tests/project_overview.rs` cover:
+  - Table-driven tests for `project_export_file_name` (illegal characters, control characters, truncation at 120 Unicode characters, trailing dots and spaces, all Windows reserved names including with an extension, the empty string).
+  - `project_overview`: the cover picks the newest image, canvas counting skips `assets` and `.agent`, the 2000-entry and 4-level truncation sets `truncated`, a missing directory returns `app.not_found`, and no project lock is taken.
+  - `rename_project`: renaming an unopened project and the currently open project, publishing `ProjectsChanged` (and `ProjectChanged` as well for the open project), a blank name returning `workspace.invalid_name`, an unregistered directory returning `workspace.not_found`.
+  - `export_registered_project`: exporting an unopened registered project (including read-only export while it is also locked by another process), exporting the currently open project waits for unsaved saves first, an unregistered project returns `app.not_found`, cancellation returns `app.cancelled`.
+  - `create_canvas` exclusive creation and name collision; `arrange_canvas` committing once normally and being undoable, and a concurrent edit triggering `canvas.stale_arrangement`.
+- **Completion criteria** `cargo test -p app --locked --test project_overview` all pass.
 
-### U7 全局素材库与画布素材互转
+### U7 Global asset library and canvas asset conversion
 
-- **目的**　提供独立于项目的 `<数据目录>/assets` 全局素材库管理，以及素材/外部文件放入画布、画布选中节点输出保存到素材库的完整闭环。
-- **前置**　U1 完成。阅读 `master:apps/server/src/utils/assets/index.ts`（`getAssetsDirectory`、`writeAssetFile`、`createAssetDirectory`、`moveAsset`、`removeAsset`、`importAssetFile`、`queryAssets`）、`master:apps/server/src/routes/assets/list.ts`、`master:apps/web/src/pages/workspace/panels/canvas/canvasDrop.ts`（`importCanvasSource`、`importCanvasFiles`、`getCanvasFileType`）、`master:packages/nodeScaffold/src/workspaceFiles.ts`（`uploadNodeFile`）、`master:apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue`（`saveAsset`、`uploadFiles`）；核对 `crates/workspace/src/directories.rs`（`Workspace::open_directory_root`、`Workspace::list_page`、`DirectoryPageRequest`）与 `crates/workspace/src/operations.rs`（`import_external`、`prepare_deletion`、`remove`、`rename`、`create_directory`）。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/asset_library.rs`。
-  - 创建：`crates/app/tests/asset_library.rs`。
-- **接口**
+- **Purpose** Provide management of the `<data directory>/assets` global asset library independent of projects, plus the complete loop of putting assets/external files onto a canvas and saving the output of selected canvas nodes to the asset library.
+- **Prerequisites** U1 complete. Read `master:apps/server/src/utils/assets/index.ts` (`getAssetsDirectory`, `writeAssetFile`, `createAssetDirectory`, `moveAsset`, `removeAsset`, `importAssetFile`, `queryAssets`), `master:apps/server/src/routes/assets/list.ts`, `master:apps/web/src/pages/workspace/panels/canvas/canvasDrop.ts` (`importCanvasSource`, `importCanvasFiles`, `getCanvasFileType`), `master:packages/nodeScaffold/src/workspaceFiles.ts` (`uploadNodeFile`) and `master:apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue` (`saveAsset`, `uploadFiles`); check `crates/workspace/src/directories.rs` (`Workspace::open_directory_root`, `Workspace::list_page`, `DirectoryPageRequest`) and `crates/workspace/src/operations.rs` (`import_external`, `prepare_deletion`, `remove`, `rename`, `create_directory`).
+- **Files**
+  - Modify (fill the stub): `crates/app/src/asset_library.rs`.
+  - Create: `crates/app/tests/asset_library.rs`.
+- **Interfaces**
   - `AssetPath::{root, parse, as_str}`
   - `AppHandle::list_assets(&self, directory: &AssetPath, query: AssetQuery) -> Result<AssetPage, AppError>`
   - `AppHandle::asset_file_source(&self, path: &AssetPath) -> Result<AssetFileSource, AppError>`
@@ -465,184 +465,184 @@ ui ─AppHandle─▶ contracts / runtime
   - `AppHandle::add_asset_to_canvas(&self, canvas: &CanvasId, assets: Vec<AssetPath>, position: Point) -> Result<CanvasImportReport, AppError>`
   - `AppHandle::import_files_to_canvas(&self, canvas: &CanvasId, sources: Vec<PathBuf>, position: Point) -> Result<CanvasImportReport, AppError>`
   - `AppHandle::save_selection_to_assets(&self, canvas: &CanvasId, request: SaveToAssets) -> Result<AssetSaveReport, AppError>`
-- **步骤**
-  1. 封装素材库根访问：首次使用时经数据目录根 `Workspace::create_directory("assets")` 创建 `<数据目录>/assets`，再调用 `Workspace::open_directory_root` 取得独立根；`AssetPath::parse` 复用 `WorkspacePath::parse`（空串代表根，拒绝绝对路径、`..` 与保留名，失败透传 `workspace.invalid_path`）。根目录用于 `rename_asset` 或 `delete_asset` 时返回 `workspace.protected`。
-  2. 实现 `list_assets`：
-     - 无查询词时调用 `Workspace::list` 获取直接子项，按 `AssetTypeFilter` 过滤并按 `AssetSort` 排序（目录优先；`Name` 按名称升序，`ModifiedNewest` 经 `stat` 按修改时间降序，`Size` 经 `stat` 按文件字节大小降序且目录无大小，平局按名称升序），单目录最多返回 5000 项并置 `truncated`。
-     - 有查询词时调用 `Workspace::list_page` 递归检索（每页至多 50 项、至多扫描 2000 项、最多 64 层，不区分大小写包含匹配），仅返回文件并过滤 `AssetTypeFilter`，游标失效透传 `workspace.stale_cursor`。
-  3. 实现 `asset_file_source`：校验目标为普通文件并返回规范绝对路径、大小、MIME 与修改时间（毫秒）。
-  4. 实现 `import_assets`：登记任务并在异步任务内逐个把 `sources` 经 `Workspace::import_external`（单文件上限 100 MiB）导入 `directory`；目标同名冲突时自动追加 ` (1)`、` (2)`… 顺延独占创建，绝不覆盖；单项失败记入 `failed` 不中断其余项；取消后保留已导入文件，进度经 `StageCode` `"app.asset_import"` 报告。
-  5. 实现 `create_asset_directory`、`rename_asset`（检测目标位于源目录自身子树时返回 `app.asset_move_into_self`，目标已存在透传 `workspace.already_exists`）与 `delete_asset`（文件夹非空须 `recursive == true`，经 `prepare_deletion` + `remove` 执行）。
-  6. 实现 `add_asset_to_canvas` 与 `import_files_to_canvas`：要求已打开项目且 `canvas` 属于当前项目；按扩展名与 MIME 归类为图像/音频/视频/文本（其他返回 `app.asset_unsupported_type`），核对对应 `remote-<种类>Node` 可用（否则 `app.node_type_unavailable`）；媒体文件复制到项目 `assets/<节点 ID>/<UUID>.<扩展名>` 并构建 `outputs` 数据，文本文件读取内嵌到 `textSnapshot`；多个文件从 `position` 起每项 X/Y 各错开 32 px，所有成功项以单条 `CanvasCommand::Batch` 提交进入一次撤销；若某项失败则清理该项已复制文件并在 `failed` 中仅记录文件名（非完整路径），全部失败时返回首个错误。
-  7. 实现 `save_selection_to_assets`：读取画布选中节点的输出，媒体输出经 `workspace` 复制到素材库，文本输出写为文件；当 `request.output_id` 为 `Some(id)` 时仅导出多输出节点中对应的该输出项（缺失记入 `failed`），为 `None` 时导出所选节点的全部可用输出；单输出用 `request.file_name`，批量按节点 `label` 并以 ` (n)` 顺延独占创建（不覆盖），冲突按单项失败报告。
-- **注意事项与陷阱**
-  - 素材库所有读写不发布 `AppEvent`（规格明确由 `ui` 操作完成后重新列出）。
-  - `rename_asset` 判断子树归属时在大小写不敏感文件系统上须统一大小写比较路径段，防止通过改变大小写绕过 `app.asset_move_into_self`。
-  - `add_asset_to_canvas` / `import_files_to_canvas` 在 `CanvasCommand::Batch` 提交失败时必须尽力清理本次已写入项目的媒体文件，避免孤儿文件。
-- **日志**　导入任务记录 `logging::info!(task_id = %id, imported, failed, "assets imported")`；创建/移动/删除/存入画布/存入素材库记录 `logging::info!`（仅计数与操作名，不记录完整路径或文件内容）；单项失败在 `warn` 级别仅记 `error.code`。
-- **i18n**　不产生 UI 文案。`StageCode`：`"app.asset_import"`。`ui` 本地化码：`app.asset_move_into_self`（`en`: `"Cannot move a folder into itself."`，`zh-CN`: `"不能将文件夹移入其自身子目录。"`）、`app.asset_unsupported_type`（`en`: `"Unsupported file type for canvas."`，`zh-CN`: `"该文件类型无法放入画布。"`）、`app.node_type_unavailable`（`en`: `"Required node type is unavailable."`，`zh-CN`: `"画布缺少承载该文件的节点类型。"`）、`app.no_project`、`app.not_found`、`workspace.invalid_path`、`workspace.protected`、`workspace.stale_cursor`、`workspace.already_exists`。
-- **测试**　在 `crates/app/tests/asset_library.rs` 中用临时素材目录（含仿 `master` 多层素材样本）覆盖：
-  - `list_assets` 三种排序（`Name`、`ModifiedNewest`、`Size`）、类型筛选、5000 项截断、有查询词分页与游标失效（`workspace.stale_cursor`）。
-  - `import_assets` 同名顺延 ` (1)`/` (2)`、超 100 MiB 单项失败不影响其余项、中途取消保留已导入项。
-  - `create_asset_directory`、`rename_asset` 移入自身子树返回 `app.asset_move_into_self`、根目录重命名/删除返回 `workspace.protected`、`delete_asset` 递归与非递归规则。
-  - `add_asset_to_canvas` 与 `import_files_to_canvas`：图像/音频/视频/文本四类节点类型与 `outputs`/`textSnapshot`、落盘 `assets/<节点 ID>/<UUID>.<扩展名>`、32 px 错开、单条撤销、单项失败清理已复制文件。
-  - `save_selection_to_assets`：单项指定文件名、多输出节点通过 `with_output_id` 精确保存指定输出、批量顺延命名、同名冲突不覆盖。
-- **完成条件**　`cargo test -p app --locked --test asset_library` 全部通过。
+- **Steps**
+  1. Encapsulate asset library root access: on first use, create `<data directory>/assets` through the data directory root's `Workspace::create_directory("assets")`, then call `Workspace::open_directory_root` to obtain an independent root; `AssetPath::parse` reuses `WorkspacePath::parse` (an empty string means the root; absolute paths, `..` and reserved names are rejected, and failures pass through `workspace.invalid_path`). Using the root directory for `rename_asset` or `delete_asset` returns `workspace.protected`.
+  2. Implement `list_assets`:
+     - With no query text, call `Workspace::list` to obtain the direct children, filter by `AssetTypeFilter` and sort by `AssetSort` (directories first; `Name` ascending by name, `ModifiedNewest` descending by modification time via `stat`, `Size` descending by file byte size via `stat` with directories having no size; ties break by ascending name), returning at most 5000 entries per directory and setting `truncated`.
+     - With query text, call `Workspace::list_page` for recursive search (at most 50 entries per page, at most 2000 entries scanned, at most 64 levels, case-insensitive substring matching), returning only files filtered by `AssetTypeFilter`, and passing through `workspace.stale_cursor` when the cursor has expired.
+  3. Implement `asset_file_source`: verify the target is a regular file and return the canonical absolute path, size, MIME type and modification time (milliseconds).
+  4. Implement `import_assets`: register a task and inside the async task import each of `sources` into `directory` through `Workspace::import_external` (single-file limit 100 MiB); on a target name collision, automatically append ` (1)`, ` (2)` and so on with exclusive creation, never overwriting; a single failure is recorded in `failed` without interrupting the rest; after cancellation the already imported files are kept, and progress is reported through `StageCode` `"app.asset_import"`.
+  5. Implement `create_asset_directory`, `rename_asset` (returning `app.asset_move_into_self` when the target is inside the source directory's own subtree, and passing through `workspace.already_exists` when the target exists) and `delete_asset` (a non-empty folder requires `recursive == true`, executed through `prepare_deletion` + `remove`).
+  6. Implement `add_asset_to_canvas` and `import_files_to_canvas`: require an open project and that `canvas` belongs to the current project; classify by extension and MIME into image/audio/video/text (others return `app.asset_unsupported_type`) and verify that the corresponding `remote-<kind>Node` is available (otherwise `app.node_type_unavailable`); copy media files to the project's `assets/<node ID>/<UUID>.<extension>` and build the `outputs` data, and read text files into an embedded `textSnapshot`; for several files, offset each item by 32 px in X and Y from `position`, and submit all successful items as a single `CanvasCommand::Batch` entering one undo step; if an item fails, clean up the files already copied for that item and record only the file name (not the full path) in `failed`, and when everything fails return the first error.
+  7. Implement `save_selection_to_assets`: read the output of the selected canvas nodes, copy media output to the asset library through `workspace`, and write text output as a file; when `request.output_id` is `Some(id)`, export only that output item of a multi-output node (a missing one is recorded in `failed`), and when it is `None`, export all usable outputs of the selected nodes; a single output uses `request.file_name`, and in batch mode names are taken from the node's `label` with ` (n)` appended on collision and exclusive creation (no overwriting), with conflicts reported as single-item failures.
+- **Caveats and pitfalls**
+  - No asset library read or write publishes `AppEvent` (the specification states that `ui` re-lists after an operation completes).
+  - When `rename_asset` decides subtree membership on a case-insensitive filesystem, it must compare path segments in a unified case, preventing a case change from bypassing `app.asset_move_into_self`.
+  - If the `CanvasCommand::Batch` submission of `add_asset_to_canvas` / `import_files_to_canvas` fails, it must make a best effort to clean up the media files already written into the project by this call, avoiding orphan files.
+- **Logging** The import task logs `logging::info!(task_id = %id, imported, failed, "assets imported")`; create/move/delete/put-onto-canvas/save-to-library log `logging::info!` (only counts and operation names, not full paths or file content); single-item failures log only `error.code` at `warn` level.
+- **i18n** Produces no UI copy. `StageCode`: `"app.asset_import"`. Codes localized by `ui`: `app.asset_move_into_self` (`en`: `"Cannot move a folder into itself."`, `zh-CN`: `"不能将文件夹移入其自身子目录。"`), `app.asset_unsupported_type` (`en`: `"Unsupported file type for canvas."`, `zh-CN`: `"该文件类型无法放入画布。"`), `app.node_type_unavailable` (`en`: `"Required node type is unavailable."`, `zh-CN`: `"画布缺少承载该文件的节点类型。"`), `app.no_project`, `app.not_found`, `workspace.invalid_path`, `workspace.protected`, `workspace.stale_cursor`, `workspace.already_exists`.
+- **Tests** In `crates/app/tests/asset_library.rs`, use a temporary asset directory (containing multi-level asset samples modeled on `master`) to cover:
+  - The three `list_assets` sorts (`Name`, `ModifiedNewest`, `Size`), type filtering, 5000-entry truncation, pagination with query text and cursor expiry (`workspace.stale_cursor`).
+  - `import_assets` name collision suffixing ` (1)`/` (2)`, a single item over 100 MiB failing without affecting others, and cancellation keeping already imported items.
+  - `create_asset_directory`, `rename_asset` moving into its own subtree returning `app.asset_move_into_self`, renaming/deleting the root directory returning `workspace.protected`, and the recursive and non-recursive rules of `delete_asset`.
+  - `add_asset_to_canvas` and `import_files_to_canvas`: the four node types and `outputs`/`textSnapshot` for image/audio/video/text, the on-disk path `assets/<node ID>/<UUID>.<extension>`, the 32 px offset, a single undo step, and cleanup of copied files when a single item fails.
+  - `save_selection_to_assets`: a single item with a given file name, precise saving of the selected output of a multi-output node through `with_output_id`, batch name suffixing, and no overwriting on name collision.
+- **Completion criteria** `cargo test -p app --locked --test asset_library` all pass.
 
-### U8 画布运行编排、报价与费用确认
+### U8 Canvas run orchestration, quoting and cost confirmation
 
-- **目的**　按连线拓扑顺序编排画布节点生成，提供媒体报价缓存与超额费用审批，并在打开画布时自动恢复未结束的 `data.mediaTask`。
-- **前置**　U1 完成。阅读 `master:packages/nodeShared/src/useNodeGeneration.ts`（`useNodeGeneration`）、`master:apps/web/src/lib/mediaCostReminder.ts`（`confirmMediaCost`）、`master:packages/nodes/textNode/src/index.vue`（`generateText`）、`master:apps/server/src/utils/ai/index.ts`、`master:apps/server/src/utils/media/generation.ts`；核对 `crates/providers/src/contracts.rs` 中的 `PriceRequest`、`PriceReference`、`ProviderPrice`、`quote_total`、`TextRequestLimits::node_generation()`、`MediaClient::price`。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/canvas_run.rs`。
-  - 创建：`crates/app/tests/canvas_run.rs`。
-- **接口**
+- **Purpose** Orchestrate canvas node generation in connection topological order, provide media quote caching and over-threshold cost approval, and automatically resume unfinished `data.mediaTask` entries when a canvas opens.
+- **Prerequisites** U1 complete. Read `master:packages/nodeShared/src/useNodeGeneration.ts` (`useNodeGeneration`), `master:apps/web/src/lib/mediaCostReminder.ts` (`confirmMediaCost`), `master:packages/nodes/textNode/src/index.vue` (`generateText`), `master:apps/server/src/utils/ai/index.ts` and `master:apps/server/src/utils/media/generation.ts`; check `PriceRequest`, `PriceReference`, `ProviderPrice`, `quote_total`, `TextRequestLimits::node_generation()` and `MediaClient::price` in `crates/providers/src/contracts.rs`.
+- **Files**
+  - Modify (fill the stub): `crates/app/src/canvas_run.rs`.
+  - Create: `crates/app/tests/canvas_run.rs`.
+- **Interfaces**
   - `AppHandle::run_canvas(&self, canvas: &CanvasId, scope: RunScope) -> Result<TaskHandle<CanvasRunOutput>, AppError>`
   - `AppHandle::node_run_states(&self, canvas: &CanvasId) -> Result<Vec<(NodeId, NodeRunState)>, AppError>`
   - `AppHandle::quote_generation(&self, request: GenerationRequest, fresh: bool) -> Result<TaskHandle<Option<ProviderPrice>>, AppError>`
-  - `pub(crate)` 内部协作函数：`cancel_for_canvas`、`cancel_all_for_project`、`resume_pending_node_tasks`。
-- **步骤**
-  1. 实现 `quote_generation`：从 `GenerationRequest` 构造只含元信息（`mime_type`、`size_bytes`、尺寸/时长等，绝不内联文件字节）的 `PriceRequest`；在 `Shared` 报价缓存（最多 500 项，键含 `provider_id`、`connection_revision`、`model`、`kind`、规范化参数与参考元信息）中检查命中（成功缓存 30 s，失败缓存 5 s，`fresh == true` 跳过缓存）；未命中时登记任务并以 8 s 超时调用 `MediaClient::price`（支持取消与 `#[cfg(feature = "test-support")]` 替身），取消不写入失败缓存。
-  2. 实现 `run_canvas` 同步预校验：确认画布属于当前项目；根据 `RunScope`（`Node`、`Downstream`、`All`）收集子图节点并做 Kahn 拓扑排序，检测到环在返回句柄前返回 `app.canvas_cycle`；`RunScope::Node(id)` 目标不可运行（如静态媒体节点、无 `prompt` 或无 `model` 的文本节点、分组/未装配插件节点）返回 `app.node_not_runnable`，已在运行中返回 `app.node_running`；多节点范围内已在运行的节点记为 `NodeRunState::Blocked`。
-  3. 实现拓扑执行器：每层至多 4 个节点并发在途（`tokio::sync::Semaphore::new(4)`）；对每个节点收集按 `data.referenceOrder.in` 排序的入边引用（未列入的接在后面，映射为 `{{ref N}}`），校验类型与内容非空（缺失或上游失败/无输出则直接记为 `Failed(app.node_input_missing)` 且阻断下游；上游为 `ResultUnknown` 时下游记为 `Blocked`）；只停止失败/未知节点的下游，其余独立分支继续。
-  4. 实现节点执行分支：
-     - `remote-textNode`：按 `model` 解析文本模型，校验 `TextRequestLimits::node_generation()`，调用 `TextClient::stream`（或测试替身），流式累积正文，至多每 250 ms 提交一次 `CanvasCommand::PatchNodeData` 更新预览，结束后经 `workspace` 写入 `assets/<节点 ID>/content.md` 并提交最终 `textPath` 后置 `Succeeded`。
-     - `remote-imageGenerationNode`、`remote-videoGenerationNode`、`remote-audioGenerationNode`：提交前按供应商串行执行费用确认——从 `SettingsStore` 读取 `["settings", "mediaCostReminders", <provider>]`（兼容顶层 `mediaCostReminders.<provider>` 回退，缺省 `enabled: true, amount: 30.0`），启用时调用 `quote_generation` 并取 `total_amount.or_else(|| providers::quote_total(&price.price, &price.tips))`，当总额严格大于提醒值时经 `register_generation_cost_approval` 登记 `ApprovalRequest::GenerationCost`（多段任务合并总额只问一次）；同一供应商的确认按序排队，每次进入确认前重读最新提醒值；批准后用 `GenerationRequest::with_target(canvas, node)` 调用 `generate`，更新 `data.mediaTask`，等产物落盘挂接并保存后置 `Succeeded`；拒绝或中止置 `Cancelled` 并阻断下游；报价失败或无法解析总额时直接提交不询问。
-     - 不可运行节点置 `Skipped`。
-  5. 实现状态同步与生命周期：每次节点状态变化更新画布会话内的 `node_run_states` 表并通过 `emit_node_run_progress` 发布 `NodeRunChanged`（仅进度变化走 50 ms 合并）；实现 O(1) `node_run_states`；实现 `cancel_for_canvas`、`cancel_all_for_project`（取消所有在途运行与节点任务）；实现 `resume_pending_node_tasks`（画布打开时扫描 `data.mediaTask` 中未终结或未挂接的任务 ID 并交 `resume_generation`）。
-- **注意事项与陷阱**
-  - 同一供应商的费用确认必须串行，且第二个确认进入前必须重读 `SettingsStore` 中的 `["settings", "mediaCostReminders", <provider>]`（含顶层回退），保证用户在第一个确认勾选「不再提醒」或修改阈值后立即生效。
-  - 取消 `TaskHandle<CanvasRunOutput>` 时必须取消全部未结束的子任务（文本流与媒体等待）与挂起的 `GenerationCost` 审批，并仍向调用方返回 `CanvasRunOutput` 记录各节点最终状态。
-  - `TextRequest` 的流式 `PatchNodeData` 节流（250 ms）必须在画布运行取消或流结束时立即冲刷最终写入并清理定时器。
-  - 参考媒体传给 `providers` 前必须校验大小 ≤ 100 MiB 且 MIME 与端口类型匹配。
-- **日志**　在 `run_canvas` 开启 `task_id` span，记录开始/结束/取消的 `logging::info!`（字段：`task_id`、`node_count`、`succeeded`、`failed`、`cancelled`、`blocked`）；节点失败与报价失败记 `logging::warn!`（字段：`task_id`、`node_id`、`error.code`，不记录提示词或正文）；`quote_generation` 记录缓存命中与耗时（`debug`）。
-- **i18n**　不产生 UI 文案。`StageCode`：`"app.canvas_run"`、`"app.media_quote"`。`ui` 本地化码：`app.canvas_cycle`（`en`: `"Canvas connections contain a cycle."`，`zh-CN`: `"画布连线存在环，无法按依赖顺序运行。"`）、`app.node_not_runnable`（`en`: `"This node cannot be run."`，`zh-CN`: `"该节点不可运行或缺少必要配置。"`）、`app.node_running`（`en`: `"This node is already running."`，`zh-CN`: `"该节点已在运行中。"`）、`app.node_input_missing`（`en`: `"Referenced upstream input is missing."`，`zh-CN`: `"引用的上游输入内容为空或不可用。"`）、`app.cancelled`、`app.not_found`。
-- **测试**　在 `crates/app/tests/canvas_run.rs` 中用假文本与假媒体供应商覆盖：
-  - `Node`/`Downstream`/`All` 三种范围的拓扑顺序、环被拒返回 `app.canvas_cycle`、不可运行与运行中单节点报错（`app.node_not_runnable`、`app.node_running`）、同层并发严格 ≤ 4。
-  - 失败与 `ResultUnknown` 只阻断下游不阻断独立分支、上游无输出返回 `app.node_input_missing`、双运行并发不重复提交同一节点、取消运行与关闭画布取消在途节点。
-  - `quote_generation` 30 s 成功缓存 / 5 s 失败缓存 / 500 项淘汰 / `fresh: true` 绕过 / 8 s 超时 / 取消不入缓存。
-  - `ApprovalRequest::GenerationCost`：低于阈值不询问、报价失败不询问、批准提交、拒绝/中止置 `Cancelled` 并阻断下游、同一供应商顺序确认并采用已更新的新阈值。
-  - 文本节点流式写入 `assets/<node>/content.md`、画布重开自动调用 `resume_generation` 恢复未结束 `data.mediaTask`、`node_run_states` 在重订阅后完整恢复。
-- **完成条件**　`cargo test -p app --locked --test canvas_run` 全部通过。
+  - `pub(crate)` internal coordination functions: `cancel_for_canvas`, `cancel_all_for_project`, `resume_pending_node_tasks`.
+- **Steps**
+  1. Implement `quote_generation`: build a `PriceRequest` from the `GenerationRequest` containing only metadata (`mime_type`, `size_bytes`, dimensions/duration, etc., never inlining file bytes); check the `Shared` quote cache (at most 500 entries, keyed by `provider_id`, `connection_revision`, `model`, `kind`, normalized arguments and reference metadata) for a hit (successes cached 30 s, failures 5 s, `fresh == true` skips the cache); on a miss, register a task and call `MediaClient::price` with an 8 s timeout (supporting cancellation and the `#[cfg(feature = "test-support")]` double); cancellation does not write the failure cache.
+  2. Implement `run_canvas` synchronous pre-validation: confirm the canvas belongs to the current project; collect the subgraph nodes according to `RunScope` (`Node`, `Downstream`, `All`) and run a Kahn topological sort, returning `app.canvas_cycle` before returning the handle if a cycle is detected; for `RunScope::Node(id)`, an unrunnable target (such as a static media node, a text node without `prompt` or `model`, or a group/unassembled plugin node) returns `app.node_not_runnable`, and one already running returns `app.node_running`; within a multi-node scope, already running nodes are recorded as `NodeRunState::Blocked`.
+  3. Implement the topological executor: at most 4 nodes in flight per layer (`tokio::sync::Semaphore::new(4)`); for each node collect incoming edge references ordered by `data.referenceOrder.in` (unlisted ones appended, mapped to `{{ref N}}`), verify the types and non-empty content (a missing input, or an upstream failure/no output, records `Failed(app.node_input_missing)` and blocks downstream; when the upstream is `ResultUnknown`, the downstream is recorded as `Blocked`); stop only the downstream of failed/unknown nodes while independent branches continue.
+  4. Implement the node execution branches:
+     - `remote-textNode`: resolve the text model by `model`, validate with `TextRequestLimits::node_generation()`, call `TextClient::stream` (or the test double), accumulate the body in a stream, submit at most one `CanvasCommand::PatchNodeData` every 250 ms to update the preview, and at the end write `assets/<node ID>/content.md` through `workspace` and submit the final `textPath`, then set `Succeeded`.
+     - `remote-imageGenerationNode`, `remote-videoGenerationNode`, `remote-audioGenerationNode`: before submission, run cost confirmation serially per provider — read `["settings", "mediaCostReminders", <provider>]` from `SettingsStore` (with a top-level `mediaCostReminders.<provider>` fallback, defaulting to `enabled: true, amount: 30.0`); when enabled, call `quote_generation` and take `total_amount.or_else(|| providers::quote_total(&price.price, &price.tips))`; when the total is strictly greater than the reminder value, register an `ApprovalRequest::GenerationCost` through `register_generation_cost_approval` (a multi-segment task merges its totals and asks only once); confirmations for the same provider queue in order, re-reading the latest reminder value before each confirmation; after approval call `generate` with `GenerationRequest::with_target(canvas, node)`, update `data.mediaTask`, and set `Succeeded` after the artifacts are written, attached and saved; deny or abort sets `Cancelled` and blocks downstream; when quoting fails or the total cannot be resolved, submit directly without asking.
+     - Unrunnable nodes are recorded as `Skipped`.
+  5. Implement state synchronization and lifecycle: on every node state change, update the `node_run_states` table in the canvas session and publish `NodeRunChanged` through `emit_node_run_progress` (progress-only changes go through 50 ms coalescing); implement the O(1) `node_run_states`; implement `cancel_for_canvas` and `cancel_all_for_project` (cancelling all in-flight runs and node tasks); implement `resume_pending_node_tasks` (when a canvas opens, scan `data.mediaTask` for task IDs that are not terminal or not attached and hand them to `resume_generation`).
+- **Caveats and pitfalls**
+  - Cost confirmations for the same provider must be serial, and the next confirmation must re-read `["settings", "mediaCostReminders", <provider>]` from `SettingsStore` (including the top-level fallback) before proceeding, ensuring that the user's "don't remind again" or modified threshold in the first confirmation takes effect immediately.
+  - Cancelling a `TaskHandle<CanvasRunOutput>` must cancel all unfinished subtasks (text streams and media waits) and pending `GenerationCost` approvals, and still return a `CanvasRunOutput` recording each node's final state to the caller.
+  - The streaming `PatchNodeData` throttle (250 ms) of `TextRequest` must flush the final write immediately and clear the timer when the canvas run is cancelled or the stream ends.
+  - Before passing reference media to `providers`, verify the size is ≤ 100 MiB and the MIME type matches the port type.
+- **Logging** Open a `task_id` span in `run_canvas` and log start/end/cancellation with `logging::info!` (fields: `task_id`, `node_count`, `succeeded`, `failed`, `cancelled`, `blocked`); node failures and quote failures log `logging::warn!` (fields: `task_id`, `node_id`, `error.code`, never prompts or bodies); `quote_generation` logs cache hits and duration (`debug`).
+- **i18n** Produces no UI copy. `StageCode`: `"app.canvas_run"`, `"app.media_quote"`. Codes localized by `ui`: `app.canvas_cycle` (`en`: `"Canvas connections contain a cycle."`, `zh-CN`: `"画布连线存在环，无法按依赖顺序运行。"`), `app.node_not_runnable` (`en`: `"This node cannot be run."`, `zh-CN`: `"该节点不可运行或缺少必要配置。"`), `app.node_running` (`en`: `"This node is already running."`, `zh-CN`: `"该节点已在运行中。"`), `app.node_input_missing` (`en`: `"Referenced upstream input is missing."`, `zh-CN`: `"引用的上游输入内容为空或不可用。"`), `app.cancelled`, `app.not_found`.
+- **Tests** In `crates/app/tests/canvas_run.rs`, use fake text and fake media providers to cover:
+  - Topological order for the three scopes `Node`/`Downstream`/`All`, cycle rejection returning `app.canvas_cycle`, errors for unrunnable and running single nodes (`app.node_not_runnable`, `app.node_running`), and same-layer concurrency strictly ≤ 4.
+  - Failures and `ResultUnknown` blocking only downstream without blocking independent branches, an upstream without output returning `app.node_input_missing`, two concurrent runs not submitting the same node twice, and cancelling a run or closing the canvas cancelling in-flight nodes.
+  - `quote_generation` 30 s success cache / 5 s failure cache / 500-entry eviction / `fresh: true` bypass / 8 s timeout / cancellation not entering the cache.
+  - `ApprovalRequest::GenerationCost`: below the threshold no question is asked, a failed quote means no question, approval submits, deny/abort sets `Cancelled` and blocks downstream, and confirmations for the same provider are ordered and use the updated new threshold.
+  - Text node streaming writes `assets/<node>/content.md`, reopening the canvas automatically calls `resume_generation` to recover an unfinished `data.mediaTask`, and `node_run_states` is fully restored after re-subscription.
+- **Completion criteria** `cargo test -p app --locked --test canvas_run` all pass.
 
-### U9 界面测试支撑
+### U9 UI test support
 
-- **目的**　在 `test-support` 特性下为 `ui` 集成测试提供无网络、可记录调用、自动隔离临时目录的应用测试支架与脚本化文本/媒体供应商。
-- **前置**　U1 完成。核对 [app 模块规格](../modules/app.md#对外提供) 中 `#[cfg(feature = "test-support")] pub mod test_support` 的全部签名，以及 [ui 模块规格](../modules/ui.md#对其他模块的要求) 对测试装配的说明。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/test_support.rs`。
-  - 创建：`crates/app/tests/test_support_smoke.rs`。
-- **接口**　`#[cfg(feature = "test-support")] pub mod test_support` 内的 `RecordingPlatformPorts`、`ScriptedTextStep`、`ScriptedTextProvider`、`ScriptedMediaProvider`、`TestAppHarness` 及重导出 `providers::{ProviderError, TextEvent, TextRequest}`（完整签名见 [app 规格](../modules/app.md#对外提供)）。
-- **步骤**
-  1. 实现 `RecordingPlatformPorts`：以内部 `Arc<Mutex<...>>` 保存预置的 `select_directory`/`select_file`/`select_save_file`/`confirm`/`clipboard` 应答队列或默认值，同时记录每次 `reveal`、`open_url`、`notify`、`confirm`、`clipboard.write_text` 调用参数；`ports(&self) -> PlatformPorts` 构造完整 `PlatformPorts`。
-  2. 实现 `ScriptedTextProvider` 与 `ScriptedTextStep`：维护 `VecDeque<ScriptedTextStep>` 响应队列、可配置的 `Vec<DiscoveredModel>` 与已收到 `TextRequest` 记录；供 U1 在 `adapters/model_stream.rs` 与 U4 在 `provider_settings.rs`（`#[cfg(feature = "test-support")]` 下）调用。
-  3. 实现 `ScriptedMediaProvider`：实现 `providers::MediaProviderPlugin` trait，按队列返回预置的生成结果/错误、可配置的报价与余额，并记录所有 `MediaRequest`；供 U1 在 `media_generation.rs` 与 U4/U8 的媒体客户端装配下注入。
-  4. 实现 `TestAppHarness`：创建独立临时 `data_directory` 与 `installation_directory`（持有 `tempfile::TempDir` 随 `Drop` 清理），构造测试用 `LogConfig` 与 `AppConfig`，启动真实 `App::start`，提供 `handle()`、`data_directory()`、`installation_directory()`、`ports()`、`install_text_provider()`、`install_media_provider()` 与 `shutdown()`。
-- **注意事项与陷阱**
-  - 整个 `crates/app/src/test_support.rs` 仅在 `#[cfg(feature = "test-support")]` 编译，默认特性编译不得引用其中任何符号或 `tempfile`。
-  - `TestAppHarness::start` 必须在有或无既有 Tokio 运行时下均可工作（若调用方已在 Tokio 运行时内，自动复用 `Handle::current()`；不可在 `Drop` 中阻塞 Tokio 工作线程）。
-  - 避免在 `test_support.rs` 内使用 `unwrap` 或 `expect`，哪怕它只用于测试支撑——仍作为 `app` 库代码接受 `--deny warnings` 与仓库代码规范检查。
-- **日志**　无新增业务日志（复用 `App::start`/`shutdown` 与业务模块既有日志，测试日志写入临时目录的隔离日志目录）。
-- **i18n**　无 i18n（测试替身不产出 UI 文本，错误直接返回 `AppError` 或 `ProviderError`）。
-- **测试**　在 `crates/app/tests/test_support_smoke.rs`（以 `#![cfg(feature = "test-support")]` 门控）中覆盖：
-  - `TestAppHarness::start` 与 `start_with_ports` 启动、创建项目、操作画布与干净 `shutdown`。
-  - `RecordingPlatformPorts` 记录 `open_url`、`reveal_project_entry`、`select_save_file` 并返回预置结果。
-  - `ScriptedTextProvider` 与 `ScriptedMediaProvider` 注入并记录请求（模型流步进、错误注入、生成/报价/余额脚本化响应）。
-- **完成条件**　`cargo test -p app --features test-support --locked --test test_support_smoke` 通过，且 `cargo build -p app --locked`（不启用 `test-support`）编译通过且不链接 `tempfile`。
+- **Purpose** Under the `test-support` feature, provide `ui` integration tests with an offline application test harness that records calls and automatically isolates temporary directories, plus scripted text/media providers.
+- **Prerequisites** U1 complete. Check all signatures of `#[cfg(feature = "test-support")] pub mod test_support` in the [app module specification](../modules/app.md#对外提供), and the test assembly notes in the [ui module specification](../modules/ui.md#对其他模块的要求).
+- **Files**
+  - Modify (fill the stub): `crates/app/src/test_support.rs`.
+  - Create: `crates/app/tests/test_support_smoke.rs`.
+- **Interfaces** `RecordingPlatformPorts`, `ScriptedTextStep`, `ScriptedTextProvider`, `ScriptedMediaProvider` and `TestAppHarness` inside `#[cfg(feature = "test-support")] pub mod test_support`, plus the re-export `providers::{ProviderError, TextEvent, TextRequest}` (full signatures in the [app specification](../modules/app.md#对外提供)).
+- **Steps**
+  1. Implement `RecordingPlatformPorts`: keep preset response queues or defaults for `select_directory`/`select_file`/`select_save_file`/`confirm`/`clipboard` in an internal `Arc<Mutex<...>>`, and record the arguments of every `reveal`, `open_url`, `notify`, `confirm` and `clipboard.write_text` call; `ports(&self) -> PlatformPorts` constructs the complete `PlatformPorts`.
+  2. Implement `ScriptedTextProvider` and `ScriptedTextStep`: maintain a `VecDeque<ScriptedTextStep>` response queue, a configurable `Vec<DiscoveredModel>` and a record of received `TextRequest`s; for U1 to call in `adapters/model_stream.rs` and U4 in `provider_settings.rs` (under `#[cfg(feature = "test-support")]`).
+  3. Implement `ScriptedMediaProvider`: implement the `providers::MediaProviderPlugin` trait, return preset generation results/errors and configurable quotes and balances from queues, and record all `MediaRequest`s; for U1 to inject in `media_generation.rs` and under the U4/U8 media client assembly.
+  4. Implement `TestAppHarness`: create isolated temporary `data_directory` and `installation_directory` (holding `tempfile::TempDir`, cleaned up on `Drop`), construct a test `LogConfig` and `AppConfig`, start the real `App::start`, and provide `handle()`, `data_directory()`, `installation_directory()`, `ports()`, `install_text_provider()`, `install_media_provider()` and `shutdown()`.
+- **Caveats and pitfalls**
+  - The whole of `crates/app/src/test_support.rs` compiles only under `#[cfg(feature = "test-support")]`; the default-feature build must not reference any symbol in it or `tempfile`.
+  - `TestAppHarness::start` must work with or without an existing Tokio runtime (if the caller is already inside a Tokio runtime, reuse `Handle::current()` automatically; never block a Tokio worker thread in `Drop`).
+  - Avoid `unwrap` or `expect` in `test_support.rs`, even if only used for test support — it is still `app` library code and subject to `--deny warnings` and the repository code conventions check.
+- **Logging** No new business logging (reusing the existing logging of `App::start`/`shutdown` and the business modules; test logs go to an isolated log directory inside the temporary directory).
+- **i18n** No i18n (test doubles produce no UI text; errors return `AppError` or `ProviderError` directly).
+- **Tests** In `crates/app/tests/test_support_smoke.rs` (gated with `#![cfg(feature = "test-support")]`) cover:
+  - `TestAppHarness::start` and `start_with_ports` starting up, creating a project, operating a canvas and shutting down cleanly.
+  - `RecordingPlatformPorts` recording `open_url`, `reveal_project_entry` and `select_save_file` and returning preset results.
+  - `ScriptedTextProvider` and `ScriptedMediaProvider` injection and request recording (model stream stepping, error injection, scripted generation/quote/balance responses).
+- **Completion criteria** `cargo test -p app --features test-support --locked --test test_support_smoke` passes, and `cargo build -p app --locked` (without `test-support`) compiles without linking `tempfile`.
 
-### U10 项目全文搜索与替换
+### U10 Project full-text search and replace
 
-- **目的**　为文档工作区提供当前项目磁盘文本的字面子串全文搜索（含跳过规则、四项硬上限与部分结果取消）与逐文件修订校验批量替换（含已打开文档会话的串行协调）。
-- **前置**　U5 已合入。复用 `documents.rs` 的编解码与文档串行锁接口。阅读 `master:apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue`（`findMatches`、`search`、`replaceSelected`、`isCanvasText`）与 `master:apps/web/src/pages/workspace/panels/document/index.vue`（`replaceSearchFile`）；核对 [app 规格项目全文搜索与替换](../modules/app.md#项目全文搜索与替换)。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/text_search.rs`。
-  - 创建：`crates/app/tests/text_search.rs`。
-- **接口**
+- **Purpose** Give the document workspace literal substring full-text search over the current project's on-disk text (with skip rules, four hard limits and partial results on cancellation) and per-file revision-validated batch replace (including serial coordination with open document sessions).
+- **Prerequisites** U5 merged. Reuse the codec and document serial lock interfaces of `documents.rs`. Read `master:apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue` (`findMatches`, `search`, `replaceSelected`, `isCanvasText`) and `master:apps/web/src/pages/workspace/panels/document/index.vue` (`replaceSearchFile`); check the [app specification project full-text search and replace](../modules/app.md#项目全文搜索与替换).
+- **Files**
+  - Modify (fill the stub): `crates/app/src/text_search.rs`.
+  - Create: `crates/app/tests/text_search.rs`.
+- **Interfaces**
   - `AppHandle::search_project_text(&self, request: TextSearchRequest) -> Result<TaskHandle<TextSearchReport>, AppError>`
   - `AppHandle::replace_project_text(&self, request: TextReplaceRequest) -> Result<TaskHandle<TextReplaceReport>, AppError>`
-- **步骤**
-  1. 在 `search_project_text` 返回句柄前校验应用可用、当前已打开项目（否则 `app.no_project`）及 `request.query` 非空（否则 `app.invalid_search_query`）；登记任务并绑定项目 ID，确保项目切换/关闭自动取消。
-  2. 实现广度优先搜索循环：队列初值为 `WorkspacePath::parse("")`，每层经 `Workspace::list` 获取条目并按路径字典序处理；跳过名为 `.agent` 的目录（ASCII 大小写不敏感）；按已知二进制扩展名清单跳过并递增 `skipped_binary`；调用 `Workspace::read_limited(path, 2 * 1024 * 1024, &cancel)`（超限递增 `skipped_large`），用 `documents::decode_text_bytes` 严格解码（含 `\0` 或不支持编码递增 `skipped_binary`）；对 `.json` 文件用 `canvas::is_canvas_header` 与顶层 JSON 检查跳过画布并递增 `skipped_canvas`。
-  3. 强制执行四项硬上限：最多列出 1000 目录（`TextSearchLimit::DirectoryCap`）、最多检查 1000 文件（`FileCap`）、累计读取解码文本 ≤ 20 MiB（`BytesCap`）、累计匹配 ≤ 500 处（`MatchCap`）；单文件触达剩余匹配上限时置该文件 `exceeded_cap = true`。
-  4. 实现字面子串匹配：区分大小写与 Unicode 大小写折叠两种模式，确保 `match_range` 精准落在原文 UTF-8 字符边界上，计算 1-based `line` 与 `column` 以及前后至多 60 / 100 字符的 `TextMatchSnippet`（不跨换行，去尾部 `\r`，截断处加 `…`）。单目录/单文件 I/O 失败递增 `read_failures` 并仅保留前 5 条 `TextSearchReadError`。取消时停止遍历，任务状态记为 `TaskState::Cancelled`，`TaskHandle::result()` 返回 `Ok(report)` 且 `report.cancelled() == true`。
-  5. 实现 `replace_project_text`：返回句柄前校验已打开项目（`app.no_project`）与非空 `query`（`app.invalid_search_query`）；登记任务并按请求顺序逐文件串行处理：
-     - 处理前检查取消与项目归属；若已停止，将该文件及剩余全部文件标为 `ReplaceFileOutcome::NotProcessed`、置 `stopped = true`、任务记 `TaskState::Cancelled` 并返回 `Ok(report)`（不回滚已写入文件）。
-     - 校验文件非画布 JSON、未标记 `exceeded_cap`、`expected_matches` 非空且区间严格递增不重叠（否则 `ReplaceFileOutcome::Failed(app.replace_mismatch)`）。
-     - 若路径匹配已打开文档会话，经 `documents::lock_document_for_replace` 在该文档串行锁内操作。
-     - 经 `Workspace::read_limited` 读磁盘快照：文件缺失或修订与 `expected_revision` 不等返回 `SkippedConflict { current_revision }`；解码并验证每个 `expected_match` 区间落在合法 UTF-8 边界且切片等于 `expected_text`（否则 `SkippedMismatch`）；按倒序或分段拼接替换文本，按原 `TextEncoding` 经 `documents::encode_text_bytes` 编码并调用 `Workspace::write_checked`（绑定 `expected_revision` 与 `WorkspaceEntryKey`）；写入冲突返回 `SkippedConflict`，成功返回 `Replaced { count, revision }`，并对匹配的已打开文档调用 `documents::notify_open_document_replaced` 发布 `ExternalChange`。
-- **注意事项与陷阱**
-  - 不区分大小写匹配时，某些 Unicode 字符（如 `İ`、`ß`）小写折叠后的字节长度与原文不同；必须按字符索引映射回原文精确的 UTF-8 字节区间，绝不能把折叠后字符串的字节偏移直接当原文偏移切片。
-  - 搜索单文件若在 20 MiB 累计阈值之后超限，停止遍历且不把该文件纳入 `scanned_files` 或结果列表。
-  - 替换单文件进入 `Workspace::write_checked` 后不得在写入中途取消半成品；等该次原子写入收尾后再检查取消标记停止后续文件。
-  - 使用 U5 的真实文档会话验证已打开文档的协调路径，U12 再与其他业务模块联调复核。
-- **日志**　搜索与替换在 `task_id` span 内记录开始、结束与取消的 `logging::info!`（仅计数、上限类型、耗时与 `stopped`/`cancelled`，绝不记录查询词、替换文本、匹配片段或文件名原文）；单文件读取/替换失败记 `logging::warn!` 仅带 `error.code`。
-- **i18n**　不产生 UI 文案。`StageCode`：`"app.text_search"`、`"app.text_replace"`。`ui` 本地化码：`app.no_project`、`app.invalid_search_query`（`en`: `"Search query cannot be empty."`，`zh-CN`: `"搜索文本不能为空。"`）、`app.replace_mismatch`（`en`: `"File cannot be replaced or match range is invalid."`，`zh-CN`: `"该文件不支持替换或匹配范围无效。"`）、`app.cancelled`。
-- **测试**　在 `crates/app/tests/text_search.rs` 中覆盖：
-  - 字面匹配（含正则元字符 `.*+?[]()` 不当正则解释）、大小写敏感/不敏感（含多字节 UTF-8 与 Unicode 大小写折叠的准确 `line`/`column`/`match_range`/`snippet`）。
-  - 跳过 `.agent/`、已知二进制后缀、含 `\0` 文件、非法 UTF-8、超 2 MiB 文件、画布 JSON，断言各类计数准确。
-  - 1000 目录 / 1000 文件 / 20 MiB 文本 / 500 匹配四项硬上限、`truncated`、`limit_reached` 与文件级 `exceeded_cap`；读取失败计数与最多保留前 5 条 `read_errors`；取消返回部分结果并置 `cancelled == true` 且任务终态为 `TaskState::Cancelled`。
-  - 替换成功保留 UTF-8 BOM、多文件串行替换、修订漂移返回 `SkippedConflict`、文本漂移返回 `SkippedMismatch`、画布 JSON / `exceeded_cap` / 重叠区间返回 `Failed(app.replace_mismatch)`、中途取消不回滚已写文件且剩余文件为 `NotProcessed`。
-- **完成条件**　`cargo test -p app --locked --test text_search` 全部通过。
+- **Steps**
+  1. Before `search_project_text` returns the handle, verify that the application is available, a project is currently open (otherwise `app.no_project`) and `request.query` is non-empty (otherwise `app.invalid_search_query`); register a task and bind the project ID, ensuring that switching/closing the project cancels it automatically.
+  2. Implement the breadth-first search loop: the queue starts with `WorkspacePath::parse("")`; each level obtains entries through `Workspace::list` and processes them in path lexicographic order; skip directories named `.agent` (ASCII case-insensitive); skip by the known binary extension list and increment `skipped_binary`; call `Workspace::read_limited(path, 2 * 1024 * 1024, &cancel)` (exceeding the limit increments `skipped_large`) and strictly decode with `documents::decode_text_bytes` (containing `\0` or an unsupported encoding increments `skipped_binary`); for `.json` files, skip canvases using `canvas::is_canvas_header` plus a top-level JSON check and increment `skipped_canvas`.
+  3. Enforce the four hard limits: list at most 1000 directories (`TextSearchLimit::DirectoryCap`), check at most 1000 files (`FileCap`), read at most 20 MiB of decoded text in total (`BytesCap`), and collect at most 500 matches in total (`MatchCap`); when a single file reaches the remaining match limit, set that file's `exceeded_cap = true`.
+  4. Implement literal substring matching: both case-sensitive and Unicode case-folding modes, ensuring that `match_range` falls precisely on UTF-8 character boundaries of the original text, computing 1-based `line` and `column` and a `TextMatchSnippet` with at most 60 / 100 characters before and after (not crossing line breaks, removing a trailing `\r`, adding `…` at truncation points). A single-directory/single-file I/O failure increments `read_failures` and keeps only the first 5 `TextSearchReadError`s. On cancellation, stop traversal, record the task state as `TaskState::Cancelled`, and have `TaskHandle::result()` return `Ok(report)` with `report.cancelled() == true`.
+  5. Implement `replace_project_text`: before returning the handle, verify an open project (`app.no_project`) and a non-empty `query` (`app.invalid_search_query`); register a task and process files serially in request order:
+     - Check cancellation and project ownership before processing; if already stopped, mark the file and all remaining files as `ReplaceFileOutcome::NotProcessed`, set `stopped = true`, record the task as `TaskState::Cancelled` and return `Ok(report)` (without rolling back already written files).
+     - Verify the file is not a canvas JSON, is not marked `exceeded_cap`, and that `expected_matches` is non-empty with strictly increasing, non-overlapping ranges (otherwise `ReplaceFileOutcome::Failed(app.replace_mismatch)`).
+     - If the path matches an open document session, operate inside that document's serial lock through `documents::lock_document_for_replace`.
+     - Read the disk snapshot through `Workspace::read_limited`: a missing file or a revision different from `expected_revision` returns `SkippedConflict { current_revision }`; decode and verify that every `expected_match` range falls on legal UTF-8 boundaries and that the slice equals `expected_text` (otherwise `SkippedMismatch`); splice the replacement text in reverse order or by segments, encode in the original `TextEncoding` through `documents::encode_text_bytes` and call `Workspace::write_checked` (binding `expected_revision` and `WorkspaceEntryKey`); a write conflict returns `SkippedConflict`, success returns `Replaced { count, revision }`, and for matching open documents call `documents::notify_open_document_replaced` to publish `ExternalChange`.
+- **Caveats and pitfalls**
+  - In case-insensitive matching, some Unicode characters (such as `İ`, `ß`) change byte length after case folding; you must map character indices back to the exact UTF-8 byte range in the original text, and must never slice the original text using byte offsets of the folded string.
+  - If a single file being searched exceeds the 20 MiB cumulative threshold, stop traversal and do not include that file in `scanned_files` or the result list.
+  - Once a single-file replace has entered `Workspace::write_checked`, it must not be cancelled mid-write leaving a half-written file; wait for that atomic write to finish before checking the cancellation flag to stop later files.
+  - Use U5's real document sessions to verify the coordination path with open documents; U12 will re-verify with other business modules in integration.
+- **Logging** Search and replace log start, end and cancellation with `logging::info!` inside a `task_id` span (only counts, limit kinds, duration and `stopped`/`cancelled`, never query text, replacement text, match snippets or raw file names); single-file read/replace failures log `logging::warn!` with only `error.code`.
+- **i18n** Produces no UI copy. `StageCode`: `"app.text_search"`, `"app.text_replace"`. Codes localized by `ui`: `app.no_project`, `app.invalid_search_query` (`en`: `"Search query cannot be empty."`, `zh-CN`: `"搜索文本不能为空。"`), `app.replace_mismatch` (`en`: `"File cannot be replaced or match range is invalid."`, `zh-CN`: `"该文件不支持替换或匹配范围无效。"`), `app.cancelled`.
+- **Tests** In `crates/app/tests/text_search.rs` cover:
+  - Literal matching (regular expression metacharacters `.*+?[]()` are not interpreted as a regular expression), case-sensitive/insensitive matching (accurate `line`/`column`/`match_range`/`snippet` with multibyte UTF-8 and Unicode case folding).
+  - Skipping `.agent/`, known binary extensions, files containing `\0`, illegal UTF-8, files over 2 MiB and canvas JSON, asserting that each count is accurate.
+  - The four hard limits of 1000 directories / 1000 files / 20 MiB of text / 500 matches, `truncated`, `limit_reached` and the per-file `exceeded_cap`; read failure counts and keeping at most the first 5 `read_errors`; cancellation returning partial results with `cancelled == true` and the task terminal state being `TaskState::Cancelled`.
+  - A successful replace preserves the UTF-8 BOM; multi-file serial replacement; revision drift returns `SkippedConflict`; text drift returns `SkippedMismatch`; canvas JSON / `exceeded_cap` / overlapping ranges return `Failed(app.replace_mismatch)`; cancellation mid-way does not roll back written files and the remaining files are `NotProcessed`.
+- **Completion criteria** `cargo test -p app --locked --test text_search` all pass.
 
-### U11 个性化文档、本地记忆与节点工具权限
+### U11 Personalization documents, local memory and node tool permissions
 
-- **目的**　实现数据目录下 `AGENTS.md` 与 `memories/memory.md` 的唯一安全读写与删除入口，把 `SkillCatalog` 统一到同一数据源与 `personalization.memoryEnabled` 开关，并在 `ToolProvider` 中按 `agentNodeTools` 过滤节点工具。
-- **前置**　U1 完成。阅读 `master:apps/server/src/utils/personalization.ts`（`readDocument`、`saveDocument`、`isMemoryEnabled`、`maxDocumentLength`）、`master:apps/server/src/routes/settings/personalization/{get,save}.ts`、`master:apps/server/src/agent/runtime/resources.ts`（`createAgentResources`）、`master:apps/web/src/components/settings/panels/personalization/index.vue`（`deleteMemory`）、`master:packages/tools/canvas/src/runtime.ts`（`nodeToolPermissionsSchema`、`isNodeToolAllowed`）与 `master:apps/web/src/stores/settings.ts`（`agentNodeTools`）；核对 `crates/app/src/adapters/skill_catalog.rs` 与 `crates/app/src/adapters/tool_provider.rs`。
-- **文件**
-  - 修改（填充桩）：`crates/app/src/personalization.rs`。
-  - 修改：`crates/app/src/adapters/skill_catalog.rs`（改为通过 `personalization` 读取 `<数据目录>/AGENTS.md` 填充 `PromptResources::global_instructions`，按设置路径 `["settings", "personalization", "memoryEnabled"]` 及顶层回退决定是否读取 `<数据目录>/memories/memory.md` 填充 `PromptResources::memory`）。
-  - 修改：`crates/app/src/adapters/tool_provider.rs`（基于 U1 注入的 `handle: Weak<Shared>`，实现 `["settings", "agentNodeTools"]` 及顶层回退的解析与节点工具过滤逻辑并接入 `AppToolProvider::tools`）。
-  - 创建：`crates/app/tests/personalization.rs`。
-- **接口**
+- **Purpose** Implement the sole safe read, write and delete entry points for `AGENTS.md` and `memories/memory.md` in the data directory, unify `SkillCatalog` onto the same data source and the `personalization.memoryEnabled` switch, and filter node tools in `ToolProvider` by `agentNodeTools`.
+- **Prerequisites** U1 complete. Read `master:apps/server/src/utils/personalization.ts` (`readDocument`, `saveDocument`, `isMemoryEnabled`, `maxDocumentLength`), `master:apps/server/src/routes/settings/personalization/{get,save}.ts`, `master:apps/server/src/agent/runtime/resources.ts` (`createAgentResources`), `master:apps/web/src/components/settings/panels/personalization/index.vue` (`deleteMemory`), `master:packages/tools/canvas/src/runtime.ts` (`nodeToolPermissionsSchema`, `isNodeToolAllowed`) and `master:apps/web/src/stores/settings.ts` (`agentNodeTools`); check `crates/app/src/adapters/skill_catalog.rs` and `crates/app/src/adapters/tool_provider.rs`.
+- **Files**
+  - Modify (fill the stub): `crates/app/src/personalization.rs`.
+  - Modify: `crates/app/src/adapters/skill_catalog.rs` (read `<data directory>/AGENTS.md` through `personalization` to populate `PromptResources::global_instructions`, and decide whether to read `<data directory>/memories/memory.md` into `PromptResources::memory` according to the settings path `["settings", "personalization", "memoryEnabled"]` with a top-level fallback).
+  - Modify: `crates/app/src/adapters/tool_provider.rs` (based on the `handle: Weak<Shared>` injected by U1, implement parsing of `["settings", "agentNodeTools"]` with a top-level fallback and the node tool filtering logic, and wire it into `AppToolProvider::tools`).
+  - Create: `crates/app/tests/personalization.rs`.
+- **Interfaces**
   - `AppHandle::personalization_document(&self, target: PersonalizationDocument) -> Result<PersonalizationSnapshot, AppError>`
   - `AppHandle::save_personalization_document(&self, target: PersonalizationDocument, expected: &PersonalizationRevision, text: String) -> Result<PersonalizationSnapshot, AppError>`
   - `AppHandle::delete_local_memory(&self) -> Result<(), AppError>`
-  - `pub(crate)` 辅助：`read_personalization_for_prompt`（供 `skill_catalog.rs` 复用）、`is_node_tool_allowed`（供 `tool_provider.rs` 过滤）。
-- **步骤**
-  1. 在 `crates/app/src/personalization.rs` 映射 `PersonalizationDocument::Agents` → `"AGENTS.md"`、`PersonalizationDocument::Memory` → `"memories/memory.md"`，全部经 `WorkspaceRoot::open(&self.0.data_directory)` 与 `Workspace::new(root)` 读写。
-  2. 实现 `personalization_document`：读取前经 `Workspace::read_limited(path, 20_000 * 4 + 3, &cancel)`，不存在时返回 `content = ""`、`exists = false`、`revision = PersonalizationRevision::missing()`；字节超限映射到 `app.document_too_large`，符号链接与非普通文件透传 `workspace.symlink_rejected`/`workspace.unsupported_entry`；严格 `String::from_utf8`（失败返回 `app.invalid_utf8`），剥离前导 `\u{feff}`，校验 `chars().count() <= 20_000`（超限返回 `app.document_too_large`）。
-  3. 实现 `save_personalization_document`：在 `Shared` 个性化写锁内串行；先剥离前导 `\u{feff}` 并校验 `chars().count() <= 20_000`（超限返回 `app.document_too_large`）；保存 `Memory` 前经 `Workspace::create_directory("memories")` 确保目录存在（遇符号链接透传 `workspace` 错误）；`expected.file()` 为 `None` 时用 `WriteMode::CreateNew`（已有文件映射为 `app.conflict`），为 `Some(rev)` 时用 `WriteMode::Overwrite { expected: Some(rev.clone()) }`（修订冲突或目标不存在映射为 `app.conflict`）；返回新 `PersonalizationSnapshot`。
-  4. 实现 `delete_local_memory`：在个性化写锁内检查 `<数据目录>/memories/memory.md`，不存在则幂等返回 `Ok(())`；存在则校验为普通文件后经 `Workspace::prepare_deletion` + `remove` 删除，`AGENTS.md` 原样保留。
-  5. 更新 `crates/app/src/adapters/skill_catalog.rs`：保留项目根 `.agent/AGENTS.md`/`AGENTS.md` → `PromptResources::instructions` 与技能扫描；全局说明统一调用 `personalization` 读取 `<数据目录>/AGENTS.md` → `global_instructions`；读取设置路径 `["settings", "personalization", "memoryEnabled"]`（兼容顶层 `personalization.memoryEnabled` 回退，缺省 `true`），为 `false` 时 `memory = None`，为 `true` 时调用 `personalization` 读取 `<数据目录>/memories/memory.md`（非空白时 `Some(text)`）；任一全局个性化文件校验失败时记录 `logging::warn!`（仅 `error.code`）并省略该项而不中断对话。
-  6. 更新 `crates/app/src/adapters/tool_provider.rs`：使用 U1 注入到 `AppToolProvider` 的 `self.handle: Weak<Shared>`（无需修改 `run_admission.rs`）在运行开始收集工具时从 `SettingsStore` 读取设置路径 `["settings", "agentNodeTools"]`（兼容顶层 `agentNodeTools` 回退；`allowImage`/`allowVideo`/`allowAudio` 缺省 `true`；`imageToolNames`/`videoToolNames`/`audioToolNames` 每类最多 100 项，逐项校验匹配 `^[a-z][a-zA-Z0-9]{0,63}$`，超限或非法条目忽略）；对每个候选工具名剥离可选前导 `node:`，按三类开关过滤内置 `generateImage`/`generateVideo`/`generateAudio` 及对应附加列表。
-- **注意事项与陷阱**
-  - 长度上限是 20 000 个 Unicode 标量值（`chars().count()`），不是字节数；BOM 不计入 20 000 字符上限且保存后不写回 BOM。
-  - `["settings", "personalization", "memoryEnabled"]` 设为 `false` 时绝不能删除 `memories/memory.md`，重新开启后原有记忆立即可用。
-  - 设置项路径必须是 `["settings", "agentNodeTools"]`（读取时兼容顶层 `agentNodeTools` 回退，与 `master:apps/web/src/stores/settings.ts` 中的存储键一致，不要误用该文件中的计算属性变量名）；若设置对象损坏或某字段类型错误，不得 panic，且已明确设为 `false` 的开关绝不能被放宽。
-- **日志**　读取/保存/删除记录 `logging::info!(target = ..., exists, "personalization document updated")`；保存冲突与 `SkillCatalog` 降级记录 `logging::warn!`（仅 `error.code` 与目标类别，绝不记录文档正文、记忆内容或绝对路径）。
-- **i18n**　不产生 UI 文案。`ui` 本地化码：`app.document_too_large`（`en`: `"Document exceeds the 20,000-character limit."`，`zh-CN`: `"个性化文档不能超过 20,000 个字符。"`）、`app.conflict`、`app.invalid_utf8`、`workspace.symlink_rejected`、`workspace.unsupported_entry`。
-- **测试**　在 `crates/app/tests/personalization.rs` 中覆盖：
-  - `AGENTS.md` 与 `memories/memory.md` 缺失视为空（`exists() == false`）、首次保存与二次保存、剥离 UTF-8 BOM、刚好 20 000 个多字节 Unicode 字符成功与 20 001 字符返回 `app.document_too_large`、非法 UTF-8 返回 `app.invalid_utf8`。
-  - Unix 下符号链接（`AGENTS.md`、`memories` 目录、`memories/memory.md`）及目录替代文件被拒；缺失哨兵遇外部新建返回 `app.conflict`、过期修订保存返回 `app.conflict` 且不覆盖磁盘内容。
-  - `delete_local_memory` 删除记忆后 `AGENTS.md` 完整保留、重复调用幂等返回 `Ok(())`。
-  - `SkillCatalog::load` 联动：`AGENTS.md` 填充 `global_instructions`、`memories/memory.md` 填充 `memory`、经 `SettingsPatch::default().with_path(vec!["settings".into(), "personalization".into(), "memoryEnabled".into()], Value::Bool(false))` 关闭后 `memory` 为 `None` 且磁盘文件仍在、损坏文件降级不阻塞。
-  - `ToolProvider` 联动：`["settings", "agentNodeTools"]` 缺省放行全部；经 `SettingsPatch::with_path` 关闭 `allowImage`/`allowVideo`/`allowAudio` 分别拦截 `generateImage`/`generateVideo`/`generateAudio`（带或不带 `node:` 前缀）及对应附加名称；兼容顶层 `agentNodeTools` 回退；忽略非法名称与超 100 项的冗余条目。
-- **完成条件**　`cargo test -p app --locked --test personalization` 全部通过。
+  - `pub(crate)` helpers: `read_personalization_for_prompt` (reused by `skill_catalog.rs`), `is_node_tool_allowed` (for filtering in `tool_provider.rs`).
+- **Steps**
+  1. In `crates/app/src/personalization.rs` map `PersonalizationDocument::Agents` → `"AGENTS.md"` and `PersonalizationDocument::Memory` → `"memories/memory.md"`, and perform all reads and writes through `WorkspaceRoot::open(&self.0.data_directory)` and `Workspace::new(root)`.
+  2. Implement `personalization_document`: before reading, call `Workspace::read_limited(path, 20_000 * 4 + 3, &cancel)`; when absent return `content = ""`, `exists = false`, `revision = PersonalizationRevision::missing()`; an oversized byte count maps to `app.document_too_large`, and symbolic links and non-regular files pass through `workspace.symlink_rejected`/`workspace.unsupported_entry`; strict `String::from_utf8` (failure returns `app.invalid_utf8`), strip the leading `\u{feff}`, and verify `chars().count() <= 20_000` (exceeding returns `app.document_too_large`).
+  3. Implement `save_personalization_document`: serialized inside the `Shared` personalization write lock; first strip a leading `\u{feff}` and verify `chars().count() <= 20_000` (exceeding returns `app.document_too_large`); before saving `Memory`, ensure the directory exists through `Workspace::create_directory("memories")` (passing through `workspace` errors on a symbolic link); when `expected.file()` is `None` use `WriteMode::CreateNew` (an existing file maps to `app.conflict`), and when it is `Some(rev)` use `WriteMode::Overwrite { expected: Some(rev.clone()) }` (a revision conflict or missing target maps to `app.conflict`); return the new `PersonalizationSnapshot`.
+  4. Implement `delete_local_memory`: inside the personalization write lock, check `<data directory>/memories/memory.md` and return `Ok(())` idempotently when it does not exist; when it exists, verify it is a regular file and delete it through `Workspace::prepare_deletion` + `remove`, leaving `AGENTS.md` untouched.
+  5. Update `crates/app/src/adapters/skill_catalog.rs`: keep the project root `.agent/AGENTS.md`/`AGENTS.md` → `PromptResources::instructions` and skill scanning; always call `personalization` to read `<data directory>/AGENTS.md` → `global_instructions`; read the settings path `["settings", "personalization", "memoryEnabled"]` (with a top-level `personalization.memoryEnabled` fallback, default `true`), setting `memory = None` when it is `false`, and calling `personalization` to read `<data directory>/memories/memory.md` when it is `true` (`Some(text)` when non-blank); when any global personalization file fails validation, log `logging::warn!` (only `error.code`) and omit that item without interrupting the conversation.
+  6. Update `crates/app/src/adapters/tool_provider.rs`: use the `self.handle: Weak<Shared>` injected into `AppToolProvider` by U1 (no change to `run_admission.rs` needed) to read the settings path `["settings", "agentNodeTools"]` from `SettingsStore` while collecting tools at run start (with a top-level `agentNodeTools` fallback; `allowImage`/`allowVideo`/`allowAudio` default to `true`; `imageToolNames`/`videoToolNames`/`audioToolNames` hold at most 100 items each, validating each item against `^[a-z][a-zA-Z0-9]{0,63}$`, ignoring over-limit or invalid entries); for each candidate tool name, strip the optional leading `node:` and filter the built-in `generateImage`/`generateVideo`/`generateAudio` and the corresponding additional lists according to the three switches.
+- **Caveats and pitfalls**
+  - The length limit is 20 000 Unicode scalar values (`chars().count()`), not bytes; the BOM does not count toward the 20 000 character limit and is not written back after saving.
+  - Setting `["settings", "personalization", "memoryEnabled"]` to `false` must never delete `memories/memory.md`; after turning it back on, the existing memory is immediately usable.
+  - The settings key path must be `["settings", "agentNodeTools"]` (with a top-level `agentNodeTools` fallback when reading, consistent with the storage key in `master:apps/web/src/stores/settings.ts`; do not mistakenly use the computed property variable name in that file); if the settings object is corrupt or a field has the wrong type, never panic, and a switch explicitly set to `false` must never be loosened.
+- **Logging** Read/save/delete log `logging::info!(target = ..., exists, "personalization document updated")`; save conflicts and `SkillCatalog` degradation log `logging::warn!` (only `error.code` and the target category; never document content, memory content or absolute paths).
+- **i18n** Produces no UI copy. Codes localized by `ui`: `app.document_too_large` (`en`: `"Document exceeds the 20,000-character limit."`, `zh-CN`: `"个性化文档不能超过 20,000 个字符。"`), `app.conflict`, `app.invalid_utf8`, `workspace.symlink_rejected`, `workspace.unsupported_entry`.
+- **Tests** In `crates/app/tests/personalization.rs` cover:
+  - `AGENTS.md` and `memories/memory.md` missing treated as empty (`exists() == false`), first and second saves, stripping the UTF-8 BOM, exactly 20 000 multibyte Unicode characters succeeding and 20 001 characters returning `app.document_too_large`, illegal UTF-8 returning `app.invalid_utf8`.
+  - On Unix, symbolic links (`AGENTS.md`, the `memories` directory, `memories/memory.md`) and directories replacing files are rejected; the missing sentinel returns `app.conflict` when a file was externally created, and a stale revision save returns `app.conflict` without overwriting the disk content.
+  - `delete_local_memory` deletes the memory while `AGENTS.md` is fully preserved, and repeated calls return `Ok(())` idempotently.
+  - `SkillCatalog::load` integration: `AGENTS.md` populates `global_instructions`, `memories/memory.md` populates `memory`, disabling through `SettingsPatch::default().with_path(vec!["settings".into(), "personalization".into(), "memoryEnabled".into()], Value::Bool(false))` makes `memory` `None` while the disk file remains, and a corrupt file degrades without blocking.
+  - `ToolProvider` integration: `["settings", "agentNodeTools"]` allows everything by default; through `SettingsPatch::with_path`, turning off `allowImage`/`allowVideo`/`allowAudio` blocks `generateImage`/`generateVideo`/`generateAudio` (with or without the `node:` prefix) and the corresponding additional names respectively; a top-level `agentNodeTools` fallback is honored; invalid names and redundant entries beyond 100 are ignored.
+- **Completion criteria** `cargo test -p app --locked --test personalization` all pass.
 
-### U12 合并复核与整体验收
+### U12 Merge review and overall acceptance
 
-- **目的**　将 U2–U11 的变更合并后验证跨模块协同、契约与文档 100% 一致性、依赖边界及无警告构建。
-- **前置**　U2–U11 全部完成并通过各自测试。
-- **文件**　核对整个 worktree diff，必要时在 `crates/app/tests/` 中补充跨任务联调断言（不修改任何公共契约，除非同步更新 `docs/migration/modules/app.md`）。
-- **接口**　无新增公开接口；逐项比对 `crates/app/src/contracts.rs` 与 [app 模块规格](../modules/app.md#契约contracts)。
-- **步骤**
-  1. 合并 U2–U11 变更，确认无文件冲突且 `crates/app/src/contracts.rs` 与 `docs/migration/modules/app.md` 中的全部重导出、方法签名、枚举变体、构建器、错误码与 `test-support` 模块逐字一致。
-  2. 验证跨任务联调场景：
-     - U3 + U7：`mention_candidates(MentionScope::Assets { .. })` 与 `resolve_mention(MentionCandidateRef::AssetFile { .. })` 端到端通过。
-     - U5 + U10：`replace_project_text` 替换已打开文档（含 UTF-8 BOM 与 UTF-16 LE/BE 编码保留）时走同一串行锁并发布 `ExternalChange`，保护未保存缓冲。
-     - U2 + U8：大规模画布运行的进度经 50 ms 合并且 `GenerationCost` 审批走 `pending_approval`/`answer_approval`。
-     - U4 + U8 + U9：`TestAppHarness` 注入 `ScriptedTextProvider`/`ScriptedMediaProvider` 端到端跑通 `discover_text_models`、`media_balance`、`quote_generation` 与 `run_canvas`。
-  3. 对完整 diff 运行 `code-review-skill` 复核，重点检查锁顺序、非 Tokio 线程调用安全、密钥脱敏、符号链接与路径越界、代码无注释及测试外无 `unwrap`/`panic!`/`unsafe`，修复所有发现项。
-  4. 按顺序运行下方**界面支撑整体验收**全部命令，并用 `cargo metadata` 核对 `app` 不含 `gpui`、`ui`、`library/*` 依赖，且默认特性不含 `tempfile`。
-- **注意事项与陷阱**
-  - 必须同时验证默认特性与 `--features test-support` 两种构建和测试配置，确保特性门控无遗漏。
-  - 若发现某项无法在当前变更内修复的能力缺陷，按 `issues/AGENTS.md` 登记到 `issues/`，不在代码或规格中留占位标记。
-- **日志**　抽查各新集成测试的日志输出，确认 `info` 及以上级别无密钥、无提示词、无文档正文、无工作区外完整路径。
-- **i18n**　核对 `app` 新增的全部 `app.*` 稳定码与 `StageCode` 均已登记在 [app 模块规格事件与错误](../modules/app.md#事件与错误)，并确认无任何硬编码 UI 文案。
-- **测试**　运行 `app` 全量单元与集成测试（默认特性与 `--features test-support`）。
-- **完成条件**　下方**界面支撑整体验收**全部命令退出码为 0。
+- **Purpose** After merging the changes from U2–U11, verify cross-module cooperation, 100% consistency between the contract and the documentation, dependency boundaries and a warning-free build.
+- **Prerequisites** U2–U11 all complete and passing their own tests.
+- **Files** Review the whole worktree diff and, where necessary, add cross-task integration assertions in `crates/app/tests/` (without modifying any public contract unless `docs/migration/modules/app.md` is updated in the same change).
+- **Interfaces** No new public interface; compare `crates/app/src/contracts.rs` with the [app module specification](../modules/app.md#契约contracts) item by item.
+- **Steps**
+  1. Merge the U2–U11 changes, confirm there are no file conflicts, and confirm that `crates/app/src/contracts.rs` and `docs/migration/modules/app.md` agree word for word on every re-export, method signature, enum variant, builder, error code and the `test-support` module.
+  2. Verify the cross-task integration scenarios:
+     - U3 + U7: `mention_candidates(MentionScope::Assets { .. })` and `resolve_mention(MentionCandidateRef::AssetFile { .. })` pass end to end.
+     - U5 + U10: `replace_project_text` replacing an open document (including preservation of UTF-8 BOM and UTF-16 LE/BE encodings) goes through the same serial lock and publishes `ExternalChange`, protecting unsaved buffers.
+     - U2 + U8: progress of a large canvas run is coalesced over 50 ms, and `GenerationCost` approvals go through `pending_approval`/`answer_approval`.
+     - U4 + U8 + U9: `TestAppHarness` injecting `ScriptedTextProvider`/`ScriptedMediaProvider` runs `discover_text_models`, `media_balance`, `quote_generation` and `run_canvas` end to end.
+  3. Run a code-review-skill review on the complete diff, focusing on lock ordering, safety of calls from non-Tokio threads, key redaction, symbolic links and path escapes, absence of comments in code, and absence of `unwrap`/`panic!`/`unsafe` outside tests, and fix every finding.
+  4. Run all commands under **UI support overall acceptance** below in order, and use `cargo metadata` to verify that `app` has no `gpui`, `ui` or `library/*` dependencies and that the default features exclude `tempfile`.
+- **Caveats and pitfalls**
+  - Both build and test configurations must be verified: default features and `--features test-support`, ensuring no feature gating is missed.
+  - If a capability defect is found that cannot be fixed within the current change, record it in `issues/` per `issues/AGENTS.md`; do not leave placeholder markers in code or specifications.
+- **Logging** Spot-check the log output of the new integration tests to confirm that `info` and above carry no keys, no prompts, no document content and no full paths outside the workspace.
+- **i18n** Verify that every new `app.*` stable code and `StageCode` in `app` is registered in the [app module specification events and errors](../modules/app.md#事件与错误), and confirm there is no hard-coded UI copy.
+- **Tests** Run all of `app`'s unit and integration tests (default features and `--features test-support`).
+- **Completion criteria** All commands under **UI support overall acceptance** below exit with code 0.
 
-### 界面支撑整体验收
+### UI support overall acceptance
 
 ```sh
 cargo fmt --check
@@ -656,100 +656,100 @@ cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ```
 
-全部命令退出码为 0。`app` 的直接工作区依赖仍仅限于业务 crate（`logging`、`types`、`canvas`、`workspace`、`agent`、`providers`、`connectors`），不含 `gpui`、`ui` 或 `library/*`，且默认特性下不引入 `tempfile`。本节验收通过后即可交付 `ui` 实施。
+Every command exits with 0. The direct workspace dependencies of `app` are still limited to business crates (`logging`, `types`, `canvas`, `workspace`, `agent`, `providers`, `connectors`), excluding `gpui`, `ui` and `library/*`, and the default features pull in no `tempfile`. Once this section's acceptance passes, the `ui` implementation can be delivered.
 
-## 10. 媒体与场景装配
+## 10. Media and scene assembly
 
-`ui` 只经 `AppHandle` 操作授权媒体、离屏场景与白模预演。 [app 模块规格](../modules/app.md) 的「播放器与媒体工具装配」「离屏场景预览与取景」「白模预演会话与画布装配」定义安全、任务与提交边界；类型签名见同一规格的「对外提供」。
+`ui` operates authorized media, offscreen scenes and white-model previews only through `AppHandle`. "Player and media tool assembly", "Offscreen scene preview and framing" and "White-model preview sessions and canvas assembly" in the [app module specification](../modules/app.md) define the security, task and submission boundaries; type signatures are in "Public API" of the same specification.
 
-| 顺序 | 任务 | 前置 |
+| Order | Task | Prerequisite |
 |---|---|---|
-| 1 | U13 媒体与场景装配脚手架 | U12 |
-| 2 | U14 播放器与媒体工具装配 | U13、[media 施工单](media.md) M1–M3 |
-| 2 | U15 离屏场景预览与取景 | U13、[scene 施工单](scene.md) S3 |
-| 3 | U16 白模预演会话与画布装配 | U13、U14 的媒体引擎配置、[media M4](media.md#m4-白模预演视频编码)、[trumanmap 施工单](trumanmap.md) T1–T4 |
+| 1 | U13 media and scene assembly scaffolding | U12 |
+| 2 | U14 player and media tool assembly | U13, [media work order](media.md) M1–M3 |
+| 2 | U15 offscreen scene preview and framing | U13, [scene work order](scene.md) S3 |
+| 3 | U16 white-model preview sessions and canvas assembly | U13, U14's media engine configuration, [media M4](media.md#m4-白模预演视频编码), [trumanmap work order](trumanmap.md) T1–T4 |
 
-U14 与 U15 各修改自己的文件，可独立合入。U16 无需等待 U15。U13 独占清单、锁文件和共享生命周期接线，按 [联动顺序](README.md#界面) 串行同步根 `Cargo.lock`。本节仅增媒体和场景业务依赖；代码无注释，禁用未列出的新依赖、生产 `unwrap`、`panic!` 与 `unsafe`，不绕过 `workspace` 持久化。UI 消费真实功能以前可通过本节测试装配验证取消和降级。
+U14 and U15 modify their own files and can be merged independently. U16 does not need to wait for U15. U13 owns the manifest, the lock file and shared lifecycle wiring, and syncs the root `Cargo.lock` serially per the [interlocking order](README.md#界面). This section adds only media and scene business dependencies; code carries no comments, and new dependencies not listed, production `unwrap`, `panic!` and `unsafe` are forbidden, as is bypassing `workspace` for persistence. Before the UI consumes real capabilities, cancellation and degradation can be verified through this section's test assembly.
 
-### U13 媒体与场景装配脚手架
+### U13 Media and scene assembly scaffolding
 
-- **目的**　固定已有模块与新的 AppHandle 方法各自的文件归属；集中处理项目、画布、应用关闭时的后台资源释放。
-- **前置**　U12 通过。阅读 `crates/app/src/{runtime,startup,project,canvas_slot}.rs` 和 `crates/workspace/src/{private_temporary,files}.rs`。
-- **文件**
-  - 修改：`crates/app/Cargo.toml`、`Cargo.lock`，声明 `media`、`scene`、`trumanmap` 的 workspace 依赖，以及文件转写装配所需的 `local-models` workspace 依赖。 `trumanmap` 使用不拉取 Bevy 编辑器的库目标。
-  - 修改：`crates/app/src/{app,contracts}.rs`，在 `app.rs` 声明装配文件，在 `contracts.rs` 声明白模会话标识、状态及 `AppEvent::TrumanStudioChanged`。其余公开类型由各装配模块提供。
-  - 修改：`crates/app/src/{runtime,startup,project,canvas_slot}.rs`，加入三个装配的惰性状态与统一关停接线；不在启动时创建 GPU、打开音频设备或启动编辑器。
-  - 创建：`crates/app/src/{media_view,scene_view,truman_studio}.rs`、`crates/app/src/media_scene_files.rs`。前三个文件由对应任务填充，最后一个只由 U13 编辑，复用已授权文件快照、暂存和批次发布，并在该文件内验证私有接口。
-- **接口**　U13 声明白模会话标识、状态和事件，U14–U16 负责实际功能与各装配模块的公开类型。U13 的共享函数只在 crate 内暴露。发布目标记录原项目、画布、节点及源文件修订；预览快照无需画布输出目标。
-- **步骤**
-  1. 声明三个装配为 `pub` 子模块，通过 AppHandle 现有入口调用。脚手架合入时三个模块无需对外导出业务类型；各执行者在自己文件中声明和重导出规格列出的公开类型，保持 `AppHandle` 在 crate 根。子模块最初只声明已存在的 `pub(crate)` 生命周期入口和最小惰性状态，不引用仍在实施的模块类型；不预定义空壳公开帧类型。
-  2. 在 `media_scene_files.rs` 通过 `workspace` 读取带目录项键和修订的授权快照。用 `PrivateTemporaryRoot::create_directory` 分配源和输出目录；单次最多一份输入快照在复制中，完成写入后释放读缓冲。分配输出前检查大小和并发预算。分组发布复用 U7 的媒体节点数据映射，驱动同一原画布会话队列；通过独占路径写入媒体后，以一条 `CanvasCommand::Batch` 提交节点。发布前检查权属和源修订，同一会话队列内复核目标身份。失败只回收本任务尚未引用的独占临时文件和产物。
-  3. 在画布关闭、重载、项目切换和应用关闭前通知受影响的装配状态，按模块释放会话。凡可能持有磁盘写入的会话，必须等待完成、取消或报告保存失败后再释放租约。取消后在租约与状态表中留下可核对的终态。
-- **注意事项与陷阱**　从启动作用域退出并不等于后台 IO 已确认结束。不要全局同步关闭依赖另一个未装配模块的任务。 `file_ops`、会话串行队列、全局状态锁沿用 §9 的顺序。
-- **日志**　调试记录授权、暂存和清理的状态与计数；清理失败记录错误码与阶段。禁止记录绝对路径、媒体内容和场景内容。
-- **i18n**　无新增文案。返回 `workspace.*`、`app.stale_edit`、`app.cancelled`。
-- **测试**　原始文件链接替换、无授权路径、私有暂存、关闭后迟到结果以及批次创建失败清理均在临时目录验证；项目源与全局素材源的关闭范围互不干扰。
-- **完成条件**　`cargo build -p app --locked`、`cargo test -p app --lib --locked media_scene_files` 与 `git diff --check` 退出码为 0。
+- **Purpose** Fix the file ownership of the existing modules and the new AppHandle methods; centrally handle the release of background resources when a project, canvas or the application closes.
+- **Prerequisites** U12 passed. Read `crates/app/src/{runtime,startup,project,canvas_slot}.rs` and `crates/workspace/src/{private_temporary,files}.rs`.
+- **Files**
+  - Modify: `crates/app/Cargo.toml`, `Cargo.lock`, declaring the workspace dependencies on `media`, `scene` and `trumanmap`, plus the `local-models` workspace dependency needed for file transcription assembly. `trumanmap` uses the library target that does not pull in the Bevy editor.
+  - Modify: `crates/app/src/{app,contracts}.rs`, declaring the assembly files in `app.rs` and the white-model session identifier, state and `AppEvent::TrumanStudioChanged` in `contracts.rs`. The other public types are provided by the individual assembly modules.
+  - Modify: `crates/app/src/{runtime,startup,project,canvas_slot}.rs`, adding lazy state for the three assemblies and unified shutdown wiring; do not create a GPU, open an audio device or start an editor at startup.
+  - Create: `crates/app/src/{media_view,scene_view,truman_studio}.rs` and `crates/app/src/media_scene_files.rs`. The first three files are filled by their corresponding tasks, and the last is edited only by U13, reusing authorized file snapshots, staging and batch publication, with its private interface verified inside that file.
+- **Interfaces** U13 declares the white-model session identifier, state and event; U14–U16 are responsible for the actual functionality and the public types of each assembly module. U13's shared functions are exposed only within the crate. A publication target records the original project, canvas, node and source file revision; a preview snapshot does not need a canvas output target.
+- **Steps**
+  1. Declare the three assemblies as `pub` submodules, invoked through the existing AppHandle entry points. When the scaffolding is merged the three modules need not export business types; each implementer declares and re-exports the public types listed in the specification in its own file, keeping `AppHandle` at the crate root. The submodules initially declare only the existing `pub(crate)` lifecycle entry points and minimal lazy state, do not reference module types still being implemented, and do not predefine empty shell public frame types.
+  2. In `media_scene_files.rs`, read authorized snapshots with directory entry keys and revisions through `workspace`. Allocate source and output directories with `PrivateTemporaryRoot::create_directory`; at most one input snapshot is being copied at a time, and the read buffer is released once writing completes. Check size and concurrency budget before allocating output. Grouped publication reuses U7's media node data mapping and drives the same original canvas session queue; after writing media through an exclusive path, submit the nodes as one `CanvasCommand::Batch`. Check ownership and source revisions before publishing, and re-check the target identity within the same session queue. Failure reclaims only the exclusive temporary files and artifacts of this task that are not yet referenced.
+  3. Notify the affected assembly state before a canvas closes or reloads, a project switches, or the application shuts down, and release sessions per module. Any session that might hold disk writes must wait for completion, cancel, or report a save failure before the lease is released. After cancellation, leave a verifiable terminal state in the lease and state tables.
+- **Caveats and pitfalls** Leaving the startup scope does not mean background IO has finished. Do not shut down tasks of another module that is not yet assembled as part of a global synchronous close. `file_ops`, the session serial queue and the global state lock follow the ordering of §9.
+- **Logging** Debug log the state and counts of authorization, staging and cleanup; cleanup failures log the error code and stage. Absolute paths, media content and scene content are forbidden.
+- **i18n** No new copy. Returns `workspace.*`, `app.stale_edit`, `app.cancelled`.
+- **Tests** Original file link replacement, unauthorized paths, private staging, late results after close and cleanup after a failed batch creation are all verified in temporary directories; the close scopes of project sources and global asset sources do not interfere with each other.
+- **Completion criteria** `cargo build -p app --locked`, `cargo test -p app --lib --locked media_scene_files` and `git diff --check` exit with code 0.
 
-### U14 播放器与媒体工具装配
+### U14 Player and media tool assembly
 
-- **目的**　给 C6 和媒体节点接入真实播放、探测、波形、处理、分析与导出；所有文件按原工作区授权，长任务经现有任务中心。
-- **前置**　U13、[media](media.md) M1–M3；复用 U7 的素材/画布映射、U8 的询价及生成、U9 的测试支架。阅读 `master:packages/nodes/frameAnalysisNode/src/resultNodes.ts` 的分组结果和 `master:packages/nodes/videoNode/src/index.vue` 的片段重拍、字幕和导出工具。核对 [播放器与媒体工具装配](../modules/app.md#播放器与媒体工具装配)。
-- **文件**
-  - 修改：`crates/app/src/media_view.rs`，实现本任务方法、播放器租约、领域类型重导出与仅 `test-support` 下的测试替身装配。
-  - 创建：`crates/app/tests/media_view.rs`，使用同一 AppHandle 真正走授权与提交。
-- **接口**　`open_media_player`、`media_probe`、`media_waveform`、`start_media_operation` 和对应 app 契约。测试替身由 `TestAppHarness::install_media_view_fake(&self, fake: Arc<MediaViewFake>)` 注入本实例；`MediaViewFake::new()` 创建独立假设备，`push_playback(&self, snapshot: PlayerSnapshot)` 和 `push_operation(&self, output: Result<MediaOperationOutput, AppError>)` 提供脚本样本，`take_calls(&self) -> Vec<MediaViewCall>` 核对实际控制、取消和释放。
-- **步骤**
-  1. 解析输入并调用 U13 暂存路径或经验证的 bytes；`MediaInput::NodeOutput` 用绑定的输出 ID 和同版本节点数据，禁止从 UI 接受原始 URL。按 [media 播放契约](../modules/media.md#播放) 校验播放器参数、状态与 FFmpeg 兼容路径。句柄持有暂存，关闭后撤销订阅与播放器控制，再释放暂存占用。
-  2. 复用 U13 当前会话检查，转发探测、波形和类型化操作。媒体工具结果文件名只接受相对单段，由 `workspace` 验证普通文件和格式；来源必须经 U13 授权，字幕是多源操作。长操作用分配的 `TaskId` 映射进度、取消与终态，将已经授权的输出批量发布到 `with_canvas_target` 的原画布。
-  3. 帧分析基于开始时选定的输出类型生成报告及所需产物，再按旧版每 12 场景分组发布。AI 辅助沿用已选文本供应商，失败时保留本地报告与错误状态。上限错误、来源失效与用户取消不触发模型调用。
-  4. 转写调用已装配的本地模型，保留语言参数与原节点，在目标画布生成文本节点。无模型的环境验证可恢复的不可用响应，有安装的环境须验收真实文件转写。重拍复用 `GenerationRequest::with_target`、询价、费用确认与结果未知链路；绑定用户确认的源和输出，不重放提交。
-  5. 让配置完成的 `MediaEngine` 由 `app` 持有，供 U16 复用 FFmpeg 发现与模式设置；预演视频编码接线归 U16。
-- **注意事项与陷阱**　切关注的播放器无需结束用户独立启动的媒体工具任务；项目或画布失效后不能再提交任何结果。系统 FFmpeg 已可用时，能力无需依赖 UI-24 的设置界面。
-- **日志**　用 `task_id`、操作种类、帧/产物计数、稳定码和阶段追踪；不记录源文件路径、字幕、文本提示或模型密钥。
-- **i18n**　稳定码与阶段由 [media](../modules/media.md#事件与错误)、[本地模型](../modules/local-models.md#事件与错误) 与既有生成状态定义；新增 app 语境走 `app.stale_edit`、`app.cancelled` 或 `app.capability_unavailable`。
-- **测试**　覆盖播放状态、慢消费者与迟到帧、快照临时文件释放、兼容预览后取消、字幕路径越界、源修订改变拒绝导出、按原节点一次提交、FFmpeg 缺失与可用、转写未就绪、重拍未经批准无提交。
-- **完成条件**　`cargo test -p app --features test-support --test media_view --locked` 和 `cargo build -p app --locked` 退出码为 0；真实模块入口另按 media 施工单跑受控 FFmpeg 和音频设备样本。
+- **Purpose** Wire C6 and media nodes to real playback, probing, waveform, processing, analysis and export; all files are authorized within the original workspace, and long tasks go through the existing task center.
+- **Prerequisites** U13, [media](media.md) M1–M3; reuse U7's asset/canvas mapping, U8's quoting and generation, and U9's test harness. Read the grouped results in `master:packages/nodes/frameAnalysisNode/src/resultNodes.ts` and the clip retake, subtitle and export tools in `master:packages/nodes/videoNode/src/index.vue`. Check [player and media tool assembly](../modules/app.md#播放器与媒体工具装配).
+- **Files**
+  - Modify: `crates/app/src/media_view.rs`, implementing this task's methods, the player lease, domain type re-exports and the test double assembly under `test-support` only.
+  - Create: `crates/app/tests/media_view.rs`, going through the same AppHandle for real authorization and submission.
+- **Interfaces** `open_media_player`, `media_probe`, `media_waveform`, `start_media_operation` and the corresponding app contracts. Test doubles are injected into this instance by `TestAppHarness::install_media_view_fake(&self, fake: Arc<MediaViewFake>)`; `MediaViewFake::new()` creates an independent fake device, `push_playback(&self, snapshot: PlayerSnapshot)` and `push_operation(&self, output: Result<MediaOperationOutput, AppError>)` provide scripted samples, and `take_calls(&self) -> Vec<MediaViewCall>` verifies actual control, cancellation and release.
+- **Steps**
+  1. Resolve the input and call U13's staging path or verified bytes; `MediaInput::NodeOutput` uses the bound output ID and the same version of node data, and raw URLs from the UI are forbidden. Validate player arguments, states and the FFmpeg compatibility path per the [media playback contract](../modules/media.md#播放). The handle holds the staging; on close, cancel the subscription and player control before releasing the staging.
+  2. Reuse U13's current session check and forward probing, waveform and typed operations. Media tool result file names accept only a single relative segment, and `workspace` verifies the regular file and format; sources must be authorized by U13, and subtitles are a multi-source operation. Map long operations to progress, cancellation and terminal states with the assigned `TaskId`, and batch-publish the already authorized output onto the original canvas of `with_canvas_target`.
+  3. Frame analysis generates the report and required artifacts from the output types selected at the start, then publishes per the old grouping of every 12 scenes. AI assistance uses the already selected text provider, and on failure keeps the local report and error state. Limit errors, source invalidation and user cancellation trigger no model call.
+  4. Transcription calls the already assembled local model, keeps the language argument and the original node, and creates a text node on the target canvas. Environments without a model verify a recoverable unavailable response; environments with an installation must accept real file transcription. Retake reuses `GenerationRequest::with_target`, quoting, cost confirmation and the result-unknown chain; bind the user-confirmed source and output, and never replay the submission.
+  5. Let `app` hold the configured `MediaEngine` so that U16 can reuse FFmpeg discovery and mode settings; the preview video encoding wiring belongs to U16.
+- **Caveats and pitfalls** A player losing focus does not need to end a media tool task the user started independently; no result may be submitted after the project or canvas becomes invalid. When system FFmpeg is already available, the capability must not depend on the settings interface of UI-24.
+- **Logging** Track with `task_id`, operation kind, frame/artifact counts, stable codes and stages; never log source file paths, subtitles, text prompts or model keys.
+- **i18n** Stable codes and stages are defined by [media](../modules/media.md#事件与错误), [local models](../modules/local-models.md#事件与错误) and the existing generation states; new app contexts use `app.stale_edit`, `app.cancelled` or `app.capability_unavailable`.
+- **Tests** Cover playback states, slow consumers and late frames, releasing staging files after snapshotting, cancellation after a compatible preview, subtitle path escapes, refusal to export after a source revision change, a single submission against the original node, FFmpeg missing and available, transcription not ready, and retake submitting nothing without approval.
+- **Completion criteria** `cargo test -p app --features test-support --test media_view --locked` and `cargo build -p app --locked` exit with code 0; real module entry points additionally run controlled FFmpeg and audio device samples per the media work order.
 
-### U15 离屏场景预览与取景
+### U15 Offscreen scene preview and framing
 
-- **目的**　桥接 `scene` 的 CPU RGBA 预览，并把真正取景结果写入原画布；不依赖白模预演窗口。
-- **前置**　U13、[scene](scene.md) S3；阅读 `master:packages/nodes/imageNode/src/usePanoramaCapture.ts` 的取景布局和 [app 槽位约定](../modules/app.md#运行时与画布槽位)。
-- **文件**
-  - 修改：`crates/app/src/scene_view.rs`，实现离屏设备惰性装配、带范围的请求、取景发布和测试替身。
-  - 创建：`crates/app/tests/scene_view.rs`，验证 GPU 可用性与真实提交边界。
-- **接口**　`render_scene_preview`、`start_scene_capture` 和对应 app 契约。测试替身由 `TestAppHarness::install_scene_view_fake(&self, fake: Arc<SceneViewFake>)` 注入；`SceneViewFake::new()`、`push_preview(&self, result: Result<PreviewFrame, AppError>)`、`push_capture(&self, result: Result<Vec<Vec<u8>>, AppError>)`、`take_calls(&self) -> Vec<SceneViewCall>`。
-- **步骤**
-  1. 在 `Shared` 的惰性场景状态中创建一次 `scene::SceneContext`。在 Tokio 上解析原画布、节点以及输入；全景图从该节点经白名单图像路径读取，再调用 `PanoramaRenderer::set_image`。使用 app 暂存边界限制文件读入，按 scene 模块限制解码尺寸。打光与多角度使用场景模块规范化参数。
-  2. 将真实渲染器输出的 `PreviewFrame` 直接返回给仍处于原画布的请求。提前取消和并发预算拒绝只产生稳定错误和相应事件；不把过期渲染放进下一项目。
-  3. 让取景任务调用 `scene` 的 `capture`，遵守布局、视角顺序和返回 PNG 数量。重新验证帧输出、原路径和修订，沿用 U13 的批量发布，将图片放在原节点附近并向下避让。返回创建的节点 ID。
-- **注意事项与陷阱**　像素数据不转进全局事件，避免广播占满。项目切换不能等待 GPU 读回完成才释放调用方；设备端恢复资源由 scene 管理。
-- **日志**　用请求尺寸、耗时、后台结果和稳定码；不记录文件名、图像内容、场景内容。
-- **i18n**　来自 [scene](../modules/scene.md#事件与错误) 及 `app.stale_edit`，由 UI 本地化。
-- **测试**　使用假帧验证有效结果、队列满、取消和切项目后迟到结果；验证真实 U13 发布不写错画布、输出 PNG 失败后只清理本任务文件。
-- **完成条件**　`cargo test -p app --features test-support --test scene_view --locked` 和 `cargo build -p app --locked` 退出码为 0。
+- **Purpose** Bridge `scene`'s CPU RGBA previews and write actual framing results into the original canvas, without depending on the white-model preview window.
+- **Prerequisites** U13, [scene](scene.md) S3; read the framing layout in `master:packages/nodes/imageNode/src/usePanoramaCapture.ts` and the [app slot conventions](../modules/app.md#运行时与画布槽位).
+- **Files**
+  - Modify: `crates/app/src/scene_view.rs`, implementing lazy assembly of the offscreen device, scoped requests, framing publication and test doubles.
+  - Create: `crates/app/tests/scene_view.rs`, verifying GPU availability and the real submission boundary.
+- **Interfaces** `render_scene_preview`, `start_scene_capture` and the corresponding app contracts. Test doubles are injected by `TestAppHarness::install_scene_view_fake(&self, fake: Arc<SceneViewFake>)`; `SceneViewFake::new()`, `push_preview(&self, result: Result<PreviewFrame, AppError>)`, `push_capture(&self, result: Result<Vec<Vec<u8>>, AppError>)`, `take_calls(&self) -> Vec<SceneViewCall>`.
+- **Steps**
+  1. Create a `scene::SceneContext` once in the lazy scene state of `Shared`. Resolve the original canvas, node and input on Tokio; the panorama image is read from that node through an allowlisted image path, then passed to `PanoramaRenderer::set_image`. Bound file reads with the app staging boundary and bound decoded sizes per the scene module. Lighting and multi-angle use the scene module's normalized arguments.
+  2. Return the `PreviewFrame` produced by the real renderer directly to the request still in the original canvas. Early cancellation and concurrency budget rejection produce only stable errors and the corresponding events; stale renders never enter the next project.
+  3. Have the framing task call `scene`'s `capture`, respecting the layout, view order and number of returned PNGs. Re-validate the frame output, original path and revision, reuse U13's batch publication, place the images near the original node and avoid existing nodes downward. Return the created node IDs.
+- **Caveats and pitfalls** Pixel data does not go into global events, avoiding filling the broadcast. A project switch must not wait for GPU readback to finish before releasing the caller; device-side resource recovery is managed by scene.
+- **Logging** Use the request size, duration, background result and stable code; never log file names, image content or scene content.
+- **i18n** From [scene](../modules/scene.md#事件与错误) and `app.stale_edit`, localized by the UI.
+- **Tests** Use fake frames to verify valid results, a full queue, cancellation and late results after a project switch; verify that real U13 publication does not write to the wrong canvas, and that after a PNG output failure only this task's files are cleaned up.
+- **Completion criteria** `cargo test -p app --features test-support --test scene_view --locked` and `cargo build -p app --locked` exit with code 0.
 
-### U16 白模预演会话与画布装配
+### U16 White-model preview sessions and canvas assembly
 
-- **目的**　围绕伴随 Bevy 编辑器交付首页入口、场景跟踪、保存、生成、关闭与导出。
-- **前置**　U13、U14 的媒体引擎配置、[media M4](media.md#m4-白模预演视频编码)、[trumanmap](trumanmap.md) T1–T4；阅读 `master:apps/web/src/pages/home/pages/trumanMap/index.vue` 的 `createScene`、`renameScene`、`generate` 及 `master:packages/nodes/trumanMap/src/index.vue` 的 `sceneFilePath`、`writeSceneText` 和 `exportCanvas`。
-- **文件**
-  - 修改：`crates/app/src/truman_studio.rs`，实现受限伴随进程配置、会话登记、保存/Agent/媒体编码端口、既有列表适配和测试替身。
-  - 创建：`crates/app/tests/truman_studio.rs`，用脚本化伴随进程与临时目录验收。
-- **接口**　`truman_scenes`、`truman_cover`、`create_truman_scene`、`rename_truman_scene`、`forget_truman_scene`、`open_truman_studio`、`close_truman_studio`、`truman_studio_state`、`start_truman_export` 及对应 app 契约。测试装配 `TestAppHarness::install_truman_studio_fake(&self, fake: Arc<TrumanStudioFake>)` 提供受控伴随进程；`TrumanStudioFake::new()`、`push_event(&self, event: TrumanStudioFakeEvent)`、`take_calls(&self) -> Vec<TrumanStudioCall>`。
-- **步骤**
-  1. 复用 `ProjectRegistry::scenes`、`register_scene`、`rename_scene`、`forget_scene` 管理登记。新建时获取已授权空目录的编辑租约，写入旧名 `白模预演.json` 并登记；打开既有则验证目录与文件，不建立伪新场景。重命名和移除不会改动源目录。经现有授权读取固定 320×180 PNG 封面；缺封面时返回 `None`。
-  2. 使用先验校验的安装根固定路径，调用 `trumanmap::Studio::run`。按编辑会话绑定 scope，提供 `SceneStorage`、`AssistantPort` 和 `VideoExporter`。输入文件、Agent 消息、临时媒体都先经 app 授权；管道消息不能选择工作区路径或程序。
-  3. 采用 `master` 场景路径、复制快照和恢复字段。先按修订写素材与场景，再通过原画布会话写入引用；处理退出和重试时重新校验目标修订。若关闭需要保存，等待同一会话保存结果；明确取消退出时不释放任何仍活动的编辑状态。
-  4. 接入生成的文案、比例、时长和附件校验，使用真实 Agent 端口；无供应商或失败时保留已创建的场景以供继续编辑。复用 U14 的媒体引擎配置，适配 `trumanmap::VideoExporter` 到 M4 的 `MediaEngine::encode_rgba_video`，按序转发共享帧。只有生产者明确成功时才向编码器结束输入，通过校验后保存到一次性 `SaveTarget` 或绑定原画布中，开启时筛除不存在的节点类型。导出画布时不使用当前焦点或当前活跃画布推断目标。
-  5. 提交会话状态后发出 `TrumanStudioChanged`，暴露按 ID 同步读取。伴随程序主动关闭、取消关闭和崩溃均进入相应终态或返回 `Ready`。缺失、GPU 不可用或崩溃按稳定能力码降级。由 app 关闭 stdin 和进程句柄并有界等待；相关项目退出前回收工作和暂存。
-- **注意事项与陷阱**　关闭/崩溃不同于删除；保存和导出都不得改动旧引用或跨项目写入。保证伴随程序生命周期与 workspace 原租约相交，拒绝“重新启动后重放之前写入”。
-- **日志**　记录会话 ID、任务 ID、生命周期阶段、结果数量和错误码；不记录对白、剧本、提示词、参考图片内容或绝对路径。
-- **i18n**　由 [trumanmap 稳定错误码](../modules/trumanmap.md#事件与错误) 及现有 app/Agent 码映射。
-- **测试**　覆盖空/非空/失效目录、打开旧场景与引用、移除登记保留文件、重复打开复用会话、取消关闭保留编辑、跨项目迟到事件拒绝、保存故障、进程崩溃回收、先提交状态再发事件、订阅恢复后读取会话终态、文件导出、预演编码进度与取消、批量原画布发布。
-- **完成条件**　`cargo test -p app --features test-support --test truman_studio --locked` 和 `cargo build -p app --locked` 退出码为 0；与 [TrumanMap T1](trumanmap.md) 的真实三平台记录核对窗口和回收。
+- **Purpose** Deliver the home page entry, scene tracking, saving, generation, closing and export around the companion Bevy editor.
+- **Prerequisites** U13, U14's media engine configuration, [media M4](media.md#m4-白模预演视频编码), [trumanmap](trumanmap.md) T1–T4; read `createScene`, `renameScene` and `generate` in `master:apps/web/src/pages/home/pages/trumanMap/index.vue` and `sceneFilePath`, `writeSceneText` and `exportCanvas` in `master:packages/nodes/trumanMap/src/index.vue`.
+- **Files**
+  - Modify: `crates/app/src/truman_studio.rs`, implementing restricted companion process configuration, session registration, the save/Agent/media encoding ports, adaptation to the existing list and test doubles.
+  - Create: `crates/app/tests/truman_studio.rs`, accepted with a scripted companion process and temporary directories.
+- **Interfaces** `truman_scenes`, `truman_cover`, `create_truman_scene`, `rename_truman_scene`, `forget_truman_scene`, `open_truman_studio`, `close_truman_studio`, `truman_studio_state`, `start_truman_export` and the corresponding app contracts. The test assembly `TestAppHarness::install_truman_studio_fake(&self, fake: Arc<TrumanStudioFake>)` provides a controlled companion process; `TrumanStudioFake::new()`, `push_event(&self, event: TrumanStudioFakeEvent)`, `take_calls(&self) -> Vec<TrumanStudioCall>`.
+- **Steps**
+  1. Reuse `ProjectRegistry::scenes`, `register_scene`, `rename_scene` and `forget_scene` to manage registration. When creating, acquire the edit lease of the authorized empty directory, write the legacy name `白模预演.json` (white-model preview.json) and register it; when opening an existing one, validate the directory and file without fabricating a new scene. Renaming and removal do not modify the source directory. Read the fixed 320×180 PNG cover through existing authorization; when the cover is missing return `None`.
+  2. Use the fixed path of the pre-validated installation root and call `trumanmap::Studio::run`. Bind the scope to the editing session and provide `SceneStorage`, `AssistantPort` and `VideoExporter`. Input files, Agent messages and temporary media are all authorized by app first; pipe messages cannot select a workspace path or program.
+  3. Adopt the `master` scene path, copy snapshots and recovery fields. Write assets and the scene by revision first, then write references through the original canvas session; re-validate the target revision when handling exit and retry. If closing requires saving, wait for the same session's save result; an explicit cancel of the exit releases no still-active editing state.
+  4. Wire in validation of the generated copy, aspect, duration and attachments using the real Agent ports; when there is no provider or it fails, keep the created scene so editing can continue. Reuse U14's media engine configuration, adapt `trumanmap::VideoExporter` to M4's `MediaEngine::encode_rgba_video`, and forward shared frames in order. End encoder input only when the producer explicitly succeeds, and after verification save to the one-time `SaveTarget` or bind to the original canvas, filtering out nonexistent node types at open time. When exporting to a canvas, never infer the target from the current focus or the currently active canvas.
+  5. Publish `TrumanStudioChanged` after committing the session state, and expose a synchronous read by ID. Companion-initiated close, cancelled close and a crash all enter the corresponding terminal state or return `Ready`. Missing components, an unavailable GPU or a crash degrade with stable capability codes. App closes stdin and the process handle and waits within bounds; work and staging are reclaimed before the associated project exits.
+- **Caveats and pitfalls** Close/crash is different from delete; neither saving nor exporting may modify old references or write across projects. Ensure that the companion process lifecycle overlaps the workspace's original lease, rejecting "replay previously written content after a restart".
+- **Logging** Log session IDs, task IDs, lifecycle stages, result counts and error codes; never log dialogue, scripts, prompts, reference image content or absolute paths.
+- **i18n** Mapped from [trumanmap stable error codes](../modules/trumanmap.md#事件与错误) and the existing app/Agent codes.
+- **Tests** Cover empty/non-empty/invalid directories, opening old scenes and references, removal of a registration keeping files, re-opening reusing a session, cancelled close keeping edits, rejection of late cross-project events, save faults, crash recovery of the process, committing state before emitting the event, reading the session terminal state after subscription recovery, file export, preview encoding progress and cancellation, and batch publication to the original canvas.
+- **Completion criteria** `cargo test -p app --features test-support --test truman_studio --locked` and `cargo build -p app --locked` exit with code 0; check windows and reclamation against the real three-platform records of [TrumanMap T1](trumanmap.md).
 
-### 媒体与场景装配验收
+### Media and scene assembly acceptance
 
 ```sh
 cargo build -p app --locked
@@ -761,4 +761,4 @@ cargo fmt --check
 git diff --check
 ```
 
-命令返回 0。默认和测试特性保持独立，`app` 只引入列出的业务依赖。没有白模预演伴随程序的安装仍可播放媒体与显示离屏场景；没有 GPU 的环境可以继续播放或处理媒体。真实环境验收分别见对应模块的施工单。
+Commands return 0. Default and test features stay independent, and `app` pulls in only the listed business dependencies. An installation without the white-model preview companion can still play media and show offscreen scenes; an environment without a GPU can continue to play or process media. Real-environment acceptance is described in the work order of each corresponding module.
