@@ -272,14 +272,41 @@ fn menu_action_context(entries: &[MenuEntry]) -> Option<FocusHandle> {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
     use super::{AppMenu, AppMenuItem, MAX_MENU_COMMANDS};
     use gpui_kit::component::Disableable as _;
-    use gpui_kit::component::menu::PopupMenuItem;
+    use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+    use gpui_kit::component::{IconName, v_flex};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, Context, Entity, IntoElement, ParentElement as _, Render, TestAppContext, Window,
+        point, px,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use theme::{ThemePreference, ThemeRegistry};
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
 
     fn menu_with_items(count: usize) -> AppMenu {
         (0..count).fold(AppMenu::new(), |menu, index| {
             menu.item(AppMenuItem::new(format!("command-{index}")))
         })
+    }
+
+    struct MenuHost(Entity<PopupMenu>);
+
+    impl Render for MenuHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex().size_full().child(self.0.clone())
+        }
     }
 
     #[test]
@@ -314,5 +341,62 @@ mod tests {
     fn disabled_menu_command_cannot_dispatch() {
         let item = AppMenuItem::new("Delete").disabled(true).into_popup_item();
         assert!(matches!(item, PopupMenuItem::Item { disabled: true, .. }));
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_activates_a_checked_command_with_an_icon(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let clicks = Rc::new(Cell::new(0));
+        let build_clicks = clicks.clone();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            MenuHost(PopupMenu::build(window, cx, move |menu, window, cx| {
+                AppMenu::new()
+                    .item(
+                        AppMenuItem::new("Checked")
+                            .icon(IconName::Check)
+                            .checked(true)
+                            .on_select(move |_, _, _| build_clicks.set(build_clicks.get() + 1)),
+                    )
+                    .build_in(menu, window, cx)
+            }))
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click_at("popup-menu", point(px(2.), px(2.)), cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_opens_a_submenu_and_focuses_its_first_command(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let nested_clicks = Rc::new(Cell::new(0));
+        let build_clicks = nested_clicks.clone();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            MenuHost(PopupMenu::build(window, cx, move |menu, window, cx| {
+                AppMenu::new()
+                    .item(AppMenuItem::new("Checked").checked(true))
+                    .submenu(
+                        "More",
+                        AppMenu::new()
+                            .item(AppMenuItem::new("Nested").on_select(move |_, _, _| {
+                                build_clicks.set(build_clicks.get() + 1)
+                            })),
+                    )
+                    .build_in(menu, window, cx)
+            }))
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click_at("popup-menu", point(px(2.), px(2.)), cx);
+            window.press("down", cx);
+            window.press("down", cx);
+            window.press("right", cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(nested_clicks.get(), 1);
     }
 }

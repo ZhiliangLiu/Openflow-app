@@ -6,8 +6,8 @@ use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEn
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, ParentElement as _,
-    Pixels, SharedString, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window, div, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -35,6 +35,7 @@ pub enum DialogSize {
     Large,
 }
 
+#[derive(Default)]
 pub struct DialogActions {
     cancel: Option<SharedString>,
     primary: Option<SharedString>,
@@ -130,17 +131,6 @@ impl DialogActions {
                     .child(cancel)
                     .when_some(primary, |actions, primary| actions.child(primary)),
             )
-    }
-}
-
-impl Default for DialogActions {
-    fn default() -> Self {
-        Self {
-            cancel: None,
-            primary: None,
-            leading: None,
-            primary_disabled: false,
-        }
     }
 }
 
@@ -508,14 +498,37 @@ fn cancel_outcome(dirty: bool, discard_pending: bool) -> CancelOutcome {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
     use super::{
-        CancelOutcome, DialogSize, cancel_outcome, clamp_dialog_width, short_dialog_capacity,
+        AppDialog, AppDialogWindowExt, CancelOutcome, DialogActions, DialogSize, cancel_outcome,
+        clamp_dialog_width, short_dialog_capacity,
     };
-    use gpui_kit::px;
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render,
+        TestAppContext, Window, div, point, px,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(theme(), cx);
+    }
+
+    struct DialogHost;
+
+    impl Render for DialogHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
     }
 
     #[test]
@@ -560,5 +573,148 @@ mod tests {
             );
         }
         assert_eq!(cancel_outcome(false, false), CancelOutcome::Close);
+    }
+
+    #[gpui_kit::test]
+    fn dirty_cancel_vetoes_until_affirmative_discard(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let cancelled = Rc::new(Cell::new(0));
+        let confirmed = Rc::new(Cell::new(0));
+        let cancel_build = cancelled.clone();
+        let confirm_build = confirmed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("dirty-form")
+                    .title("Edit")
+                    .dirty(true)
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .child(div().child("body"))
+                    .on_confirm({
+                        let confirmed = confirm_build.clone();
+                        move |_, _, _| {
+                            confirmed.set(confirmed.get() + 1);
+                            true
+                        }
+                    })
+                    .on_cancel({
+                        let cancelled = cancel_build.clone();
+                        move |_, _, _| cancelled.set(cancelled.get() + 1)
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(cancelled.get(), 1);
+        assert_eq!(confirmed.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn clean_cancel_dispatches_once_and_closes(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let cancelled = Rc::new(Cell::new(0));
+        let cancelled_build = cancelled.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("clean-form")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel"))
+                    .on_cancel({
+                        let cancelled = cancelled_build.clone();
+                        move |_, _, _| cancelled.set(cancelled.get() + 1)
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(cancelled.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn clean_scrim_click_closes_once(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let cancelled = Rc::new(Cell::new(0));
+        let cancelled_build = cancelled.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("scrim-form")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel"))
+                    .on_cancel({
+                        let cancelled = cancelled_build.clone();
+                        move |_, _, _| cancelled.set(cancelled.get() + 1)
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_click(point(px(4.), px(300.)), Modifiers::default());
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(cancelled.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn confirm_runs_once_and_closes(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let confirmed = Rc::new(Cell::new(0));
+        let confirmed_build = confirmed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("confirm-form")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .on_confirm({
+                        let confirmed = confirmed_build.clone();
+                        move |_, _, _| {
+                            confirmed.set(confirmed.get() + 1);
+                            true
+                        }
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(confirmed.get(), 1);
     }
 }

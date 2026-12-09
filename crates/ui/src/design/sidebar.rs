@@ -2,11 +2,14 @@ use std::rc::Rc;
 
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Collapsible, Disableable, Icon, IconName, Selectable, Size, v_flex};
+use gpui_kit::component::{
+    Collapsible, Disableable, Icon, IconName, Selectable, Sizable, Size, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, Role, SharedString, Styled as _, Window, div, px,
+    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -290,7 +293,7 @@ impl NavItem {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let label = self.label.clone();
-        let count = self.count;
+        let count = self.count.filter(|_| self.status.is_none());
         let on_click = self.on_click;
         let leading = match self.status {
             Some(tone) => StatusDot::new(tone).into_any_element(),
@@ -298,34 +301,34 @@ impl NavItem {
                 .with_size(Size::Medium)
                 .into_any_element(),
         };
-        let leading = if rail {
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(leading)
-                .into_any_element()
-        } else {
-            leading
-        };
         let row = Row::new(self.id.clone())
             .selected(self.selected)
             .disabled(self.disabled)
             .region_focused(region_focused)
             .focus_handle(&handle)
             .label(label.clone())
-            .when(rail, |row| row.hide_label())
-            .leading(leading)
-            .when(!rail, |row| {
-                row.when_some(count, |row, count| row.trailing(CountBadge::new(count)))
-            })
-            .when_some(on_click, |row, handler| {
-                row.on_click(move |event, window, cx| (handler.as_ref())(event, window, cx))
-            });
+            .when(rail, |row| row.hide_label());
+        let row = if rail {
+            row.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(leading),
+            )
+        } else {
+            row.leading(leading)
+                .when_some(count, |row, count| row.trailing(CountBadge::new(count)))
+        };
+        let row = row.when_some(on_click, |row, handler| {
+            row.on_click(move |event, window, cx| (handler.as_ref())(event, window, cx))
+        });
         let rendered = row.render_profile(navigation_profile(&theme, rail), window, cx);
         if rail {
             div()
                 .id(ElementId::Name(format!("{}-rail", self.id).into()))
+                .w_full()
                 .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                 .child(rendered)
                 .into_any_element()
@@ -368,9 +371,10 @@ impl RenderOnce for NavItem {
 }
 
 fn sidebar_width(theme: &AppTheme, collapsed: bool) -> Pixels {
-    match collapsed {
-        true => theme.style.layout.rail_width,
-        false => theme.style.layout.sidebar_width,
+    if collapsed {
+        theme.style.layout.rail_width
+    } else {
+        theme.style.layout.sidebar_width
     }
 }
 
@@ -407,6 +411,7 @@ impl RenderOnce for AppSidebar {
         div()
             .id(ElementId::Name(format!("{}-clip", self.id).into()))
             .h_full()
+            .flex_shrink_0()
             .overflow_hidden()
             .w(px(animated))
             .child(sidebar)
@@ -415,12 +420,33 @@ impl RenderOnce for AppSidebar {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
     use super::{AppSidebar, NavItem, NavSection, sidebar_width};
     use gpui_kit::component::{IconName, Selectable as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{App, Context, IntoElement, Render, Role, TestAppContext, Window};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    struct SidebarHost;
+
+    impl Render for SidebarHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            AppSidebar::new("sidebar")
+                .collapsed(true)
+                .region_focused(false)
+                .section(
+                    NavSection::new("main").item(
+                        NavItem::new("home", IconName::House, "Home")
+                            .selected(true)
+                            .on_click(|_, _, _| {}),
+                    ),
+                )
+        }
     }
 
     #[test]
@@ -454,10 +480,22 @@ mod tests {
         let item = NavItem::new("settings", IconName::Settings, "Settings");
         assert!(!item.selected);
         assert!(item.selected(true).is_selected());
-        let _ = AppSidebar::new("sidebar").section(NavSection::new("main").item(NavItem::new(
-            "home",
-            IconName::Folder,
-            "Home",
-        )));
+    }
+
+    #[gpui_kit::test]
+    fn rail_rows_keep_their_accessible_label(cx: &mut TestAppContext) {
+        cx.update(|cx: &mut App| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| SidebarHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let row = window.update(|window, _| window.find("home"));
+        assert_eq!(row.role(), Some(Role::Button));
+        assert_eq!(row.label(), Some("Home"));
+        assert_eq!(row.selected(), Some(true));
+        assert!(row.visible());
     }
 }

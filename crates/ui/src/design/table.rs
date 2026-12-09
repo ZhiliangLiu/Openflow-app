@@ -415,10 +415,57 @@ impl RenderOnce for SimpleTable {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
     use super::ColumnWidth;
     use super::reserves_chevron_gutter;
-    use super::{SIMPLE_TABLE_ROW_LIMIT, TableRow, exceeds_simple_table_limit};
+    use super::{
+        ColumnAlign, SIMPLE_TABLE_ROW_LIMIT, SimpleTable, TableColumn, TableRow,
+        exceeds_simple_table_limit,
+    };
+    use gpui_kit::component::v_flex;
     use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, TestAppContext, Window};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    struct TableHost {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for TableHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            v_flex().size_full().child(
+                SimpleTable::new("table")
+                    .column(TableColumn::new("name", "Name"))
+                    .column(TableColumn::new("kind", "Kind").align(ColumnAlign::End))
+                    .row(
+                        TableRow::new("alpha")
+                            .cell("Alpha")
+                            .cell("one")
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+                    .row(TableRow::new("middle").cell("Middle").empty_cell())
+                    .row(
+                        TableRow::new("beta")
+                            .cell("Beta")
+                            .cell("two")
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    ),
+            )
+        }
+    }
 
     #[test]
     fn column_widths_normalize_invalid_flex() {
@@ -472,5 +519,29 @@ mod tests {
     fn large_collections_select_virtual_table_at_call_site() {
         assert!(!exceeds_simple_table_limit(SIMPLE_TABLE_ROW_LIMIT));
         assert!(exceeds_simple_table_limit(SIMPLE_TABLE_ROW_LIMIT + 1));
+    }
+
+    #[gpui_kit::test]
+    fn table_arrows_skip_passive_rows(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| TableHost {
+            clicks: clicks.clone(),
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("alpha").focused(), Some(true));
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("beta").focused(), Some(true));
+            assert_ne!(window.find("middle").focused(), Some(true));
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("alpha").focused(), Some(true));
+            window.press("enter", cx);
+        });
+        assert_eq!(clicks.get(), 1);
     }
 }
