@@ -1,0 +1,147 @@
+{
+  "entities/linxiao": {
+    "id": "linxiao",
+    "kind": "character",
+    "name": "林霄",
+    "summary": "左眉有浅疤。",
+    "variants": [
+      {
+        "id": "young",
+        "name": "少年",
+        "desc": "黑发微乱，穿青色布衣。",
+        "media": [
+          {
+            "id": "front",
+            "src": "media/imports/young.svg"
+          },
+          {
+            "id": "side",
+            "src": "media/imports/young-side.svg"
+          }
+        ]
+      },
+      {
+        "id": "elder",
+        "name": "老年",
+        "desc": "须发花白。",
+        "media": [
+          {
+            "id": "front",
+            "src": "media/imports/elder.svg"
+          }
+        ]
+      }
+    ],
+    "default-variant": "young"
+  },
+  "entities/lantern": {
+    "id": "lantern",
+    "kind": "prop",
+    "name": "纸灯",
+    "summary": "客栈的纸灯。",
+    "variants": [
+      {
+        "id": "lit",
+        "name": "点亮",
+        "desc": "暖红光。",
+        "media": [
+          {
+            "id": "front",
+            "src": "media/imports/lantern.svg"
+          }
+        ]
+      },
+      {
+        "id": "unlit",
+        "name": "熄灭",
+        "desc": "暗红纸罩。",
+        "media": []
+      }
+    ],
+    "default-variant": "lit"
+  },
+  "nodes/shot01": {
+    "id": "shot01",
+    "kind": "video-gen",
+    "name": "入门",
+    "locked": false,
+    "params": {
+      "duration": 4
+    },
+    "prompt": "门匾写着 \"R&D < 5: #夜\"。\n@{linxiao/young} 推开木门，门旁有 @{lantern/lit}。",
+    "inputs": [
+      {
+        "role": "first-frame",
+        "target": "media:imports/door.svg"
+      }
+    ],
+    "markers": [
+      {
+        "id": "look-back",
+        "t": "2.4s",
+        "label": "回头"
+      }
+    ]
+  },
+  "nodes/shot02": {
+    "id": "shot02",
+    "kind": "video-gen",
+    "name": "转身",
+    "locked": false,
+    "params": {
+      "duration": 5,
+      "model": "video-preview",
+      "provider": "studio"
+    },
+    "prompt": "延续 @{script/s02}：@{linxiao/young} 缓缓转身。\n参考 @{shot01/look-back} 的光线。",
+    "inputs": [
+      {
+        "role": "first-frame",
+        "target": "shot01/look-back"
+      },
+      {
+        "role": "last-frame",
+        "target": "media:imports/elder.svg"
+      }
+    ],
+    "markers": [
+      {
+        "id": "turn-end",
+        "t": "3.8s",
+        "label": "转身定格"
+      },
+      {
+        "id": "turn",
+        "start": "1s",
+        "end": "3s",
+        "label": "转身片段"
+      }
+    ]
+  },
+  "nodes/poster": {
+    "id": "poster",
+    "kind": "image-gen",
+    "name": "客栈海报",
+    "locked": false,
+    "params": {
+      "seed": 17,
+      "model": "poster-preview",
+      "provider": "studio"
+    },
+    "prompt": "夜色里，@{lantern/lit} 照亮 @{linxiao}。",
+    "inputs": [
+      {
+        "role": "reference",
+        "target": "lantern/lit/front"
+      }
+    ],
+    "markers": []
+  },
+  "docs/script": {
+    "id": "script",
+    "kind": "script",
+    "name": "客栈",
+    "summary": "第一集",
+    "body": "## 客栈初遇 {#s01}\n\n@{linxiao} 推开木门。\n\n## 转身 {#s02}\n\n@{linxiao/young} 循声回头。\n"
+  }
+}

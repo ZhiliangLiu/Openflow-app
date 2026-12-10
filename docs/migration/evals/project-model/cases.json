@@ -1,0 +1,496 @@
+[
+  {
+    "id": "create-entity",
+    "task": "新建道具 qingshan，显示名青衫，摘要「林霄的外衣。」；唯一变体 base，显示名常服，描述「青色长衫。」；绑定已有媒体 media/imports/cloak.svg，媒体 ID front。",
+    "changes": {
+      "entities/qingshan": {
+        "id": "qingshan",
+        "kind": "prop",
+        "name": "青衫",
+        "summary": "林霄的外衣。",
+        "variants": [
+          {
+            "id": "base",
+            "name": "常服",
+            "desc": "青色长衫。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/cloak.svg"
+              }
+            ]
+          }
+        ],
+        "default-variant": "base"
+      }
+    }
+  },
+  {
+    "id": "create-node",
+    "task": "新建图片生成节点 cover，显示名封面，provider 为 studio、model 为 poster-preview，seed 为 21。提示词为「夜幕中的 @{lantern/lit}。」；没有结构输入。",
+    "changes": {
+      "nodes/cover": {
+        "id": "cover",
+        "kind": "image-gen",
+        "name": "封面",
+        "locked": false,
+        "params": {
+          "seed": 21,
+          "model": "poster-preview",
+          "provider": "studio"
+        },
+        "prompt": "夜幕中的 @{lantern/lit}。",
+        "inputs": [],
+        "markers": []
+      }
+    }
+  },
+  {
+    "id": "prompt-ampersand",
+    "task": "把 poster 的完整提示词改为「招牌写着 A & B。」。",
+    "changes": {
+      "nodes/poster": {
+        "prompt": "招牌写着 A & B。"
+      }
+    }
+  },
+  {
+    "id": "prompt-less-than",
+    "task": "把 poster 的完整提示词改为「招牌写着 x < y。」。",
+    "changes": {
+      "nodes/poster": {
+        "prompt": "招牌写着 x < y。"
+      }
+    }
+  },
+  {
+    "id": "prompt-punctuation",
+    "task": "把 poster 的完整提示词改为「门匾写着 \"R&D < 5: #夜\"。」。",
+    "changes": {
+      "nodes/poster": {
+        "prompt": "门匾写着 \"R&D < 5: #夜\"。"
+      }
+    }
+  },
+  {
+    "id": "prompt-multiline",
+    "task": "把 poster 的提示词改成准确的三行，中间保留空行。\n\n@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。",
+    "changes": {
+      "nodes/poster": {
+        "prompt": "@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。"
+      }
+    }
+  },
+  {
+    "id": "replace-description",
+    "task": "把 linxiao 的 elder 变体描述改成「须发花白，系浅灰围巾。」。",
+    "changes": {
+      "entities/linxiao": {
+        "variants": [
+          {
+            "id": "young",
+            "name": "少年",
+            "desc": "黑发微乱，穿青色布衣。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/young.svg"
+              },
+              {
+                "id": "side",
+                "src": "media/imports/young-side.svg"
+              }
+            ]
+          },
+          {
+            "id": "elder",
+            "name": "老年",
+            "desc": "须发花白，系浅灰围巾。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/elder.svg"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "add-media",
+    "task": "给 linxiao 的 young 变体末尾加一条媒体，ID cloak，使用已有的 media/imports/cloak.svg。",
+    "changes": {
+      "entities/linxiao": {
+        "variants": [
+          {
+            "id": "young",
+            "name": "少年",
+            "desc": "黑发微乱，穿青色布衣。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/young.svg"
+              },
+              {
+                "id": "side",
+                "src": "media/imports/young-side.svg"
+              },
+              {
+                "id": "cloak",
+                "src": "media/imports/cloak.svg"
+              }
+            ]
+          },
+          {
+            "id": "elder",
+            "name": "老年",
+            "desc": "须发花白。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/elder.svg"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "remove-media",
+    "task": "移除 linxiao 的 young 变体中 ID 为 side 的媒体绑定，保留媒体文件。",
+    "changes": {
+      "entities/linxiao": {
+        "variants": [
+          {
+            "id": "young",
+            "name": "少年",
+            "desc": "黑发微乱，穿青色布衣。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/young.svg"
+              }
+            ]
+          },
+          {
+            "id": "elder",
+            "name": "老年",
+            "desc": "须发花白。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/elder.svg"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "switch-default",
+    "task": "把 linxiao 的默认变体改为 elder，保持变体顺序。",
+    "changes": {
+      "entities/linxiao": {
+        "default-variant": "elder"
+      }
+    }
+  },
+  {
+    "id": "change-model",
+    "task": "把 shot02 的 provider 改为 studio-next，model 改为 video-pro，duration 改为 7。",
+    "changes": {
+      "nodes/shot02": {
+        "params": {
+          "duration": 7,
+          "model": "video-pro",
+          "provider": "studio-next"
+        }
+      }
+    }
+  },
+  {
+    "id": "add-param",
+    "task": "为 shot02 新增模型参数 seed，整数值 42。",
+    "changes": {
+      "nodes/shot02": {
+        "params": {
+          "seed": 42
+        }
+      }
+    }
+  },
+  {
+    "id": "inherit-model",
+    "task": "让 shot02 从项目清单继承 provider 和 model，保留其他参数。",
+    "changes": {
+      "nodes/shot02": {
+        "params": {
+          "model": null,
+          "provider": null
+        }
+      }
+    }
+  },
+  {
+    "id": "cross-doc-reference",
+    "task": "把 shot02 提示词里对剧本文档章节 s02 的引用换成对同一文档章节 s01 的引用，保留其余内容。",
+    "changes": {
+      "nodes/shot02": {
+        "prompt": "延续 @{script/s01}：@{linxiao/young} 缓缓转身。\n参考 @{shot01/look-back} 的光线。"
+      }
+    }
+  },
+  {
+    "id": "duplicate-node",
+    "task": "复制 shot02 到同一目录，新节点 ID 为 shot02-alt，显示名转身备选，保留原节点和其余配方内容。",
+    "changes": {
+      "nodes/shot02-alt": {
+        "id": "shot02-alt",
+        "kind": "video-gen",
+        "name": "转身备选",
+        "locked": false,
+        "params": {
+          "duration": 5,
+          "model": "video-preview",
+          "provider": "studio"
+        },
+        "prompt": "延续 @{script/s02}：@{linxiao/young} 缓缓转身。\n参考 @{shot01/look-back} 的光线。",
+        "inputs": [
+          {
+            "role": "first-frame",
+            "target": "shot01/look-back"
+          },
+          {
+            "role": "last-frame",
+            "target": "media:imports/elder.svg"
+          }
+        ],
+        "markers": [
+          {
+            "id": "turn-end",
+            "t": "3.8s",
+            "label": "转身定格"
+          },
+          {
+            "id": "turn",
+            "start": "1s",
+            "end": "3s",
+            "label": "转身片段"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "add-input",
+    "task": "在 shot01 的结构输入末尾追加 role 为 last-frame、目标为 media:imports/elder.svg 的输入。",
+    "changes": {
+      "nodes/shot01": {
+        "inputs": [
+          {
+            "role": "first-frame",
+            "target": "media:imports/door.svg"
+          },
+          {
+            "role": "last-frame",
+            "target": "media:imports/elder.svg"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "replace-input",
+    "task": "把 shot02 的 first-frame 输入换成 media:imports/door.svg，保留这个输入的位置。",
+    "changes": {
+      "nodes/shot02": {
+        "inputs": [
+          {
+            "role": "first-frame",
+            "target": "media:imports/door.svg"
+          },
+          {
+            "role": "last-frame",
+            "target": "media:imports/elder.svg"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "remove-input",
+    "task": "删除 shot02 中 role 为 last-frame 的结构输入。",
+    "changes": {
+      "nodes/shot02": {
+        "inputs": [
+          {
+            "role": "first-frame",
+            "target": "shot01/look-back"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "add-marker",
+    "task": "在 shot01 的时间标记末尾添加停顿，ID pause，时间点 3s，标签「停顿」。",
+    "changes": {
+      "nodes/shot01": {
+        "markers": [
+          {
+            "id": "look-back",
+            "t": "2.4s",
+            "label": "回头"
+          },
+          {
+            "id": "pause",
+            "t": "3s",
+            "label": "停顿"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "edit-interval",
+    "task": "把 shot02 的区间标记 turn 改成从 1.2s 到 3.4s，保持标签和顺序。",
+    "changes": {
+      "nodes/shot02": {
+        "markers": [
+          {
+            "id": "turn-end",
+            "t": "3.8s",
+            "label": "转身定格"
+          },
+          {
+            "id": "turn",
+            "start": "1.2s",
+            "end": "3.4s",
+            "label": "转身片段"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "lock-node",
+    "task": "锁定 poster，使级联运行跳过它。",
+    "changes": {
+      "nodes/poster": {
+        "locked": true
+      }
+    }
+  },
+  {
+    "id": "append-variant",
+    "task": "在 lantern 的变体列表末尾加一个变体 moonlit，显示名月下，描述「月光下的纸灯。」；无媒体，保留默认变体。",
+    "changes": {
+      "entities/lantern": {
+        "variants": [
+          {
+            "id": "lit",
+            "name": "点亮",
+            "desc": "暖红光。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/lantern.svg"
+              }
+            ]
+          },
+          {
+            "id": "unlit",
+            "name": "熄灭",
+            "desc": "暗红纸罩。",
+            "media": []
+          },
+          {
+            "id": "moonlit",
+            "name": "月下",
+            "desc": "月光下的纸灯。",
+            "media": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "rename-variant-references",
+    "task": "把 lantern 的变体 ID lit 改为 warm。同步更新默认变体和项目内所有指向该变体或其媒体的引用，保持显示名及其他内容。",
+    "changes": {
+      "entities/lantern": {
+        "default-variant": "warm",
+        "variants": [
+          {
+            "id": "warm",
+            "name": "点亮",
+            "desc": "暖红光。",
+            "media": [
+              {
+                "id": "front",
+                "src": "media/imports/lantern.svg"
+              }
+            ]
+          },
+          {
+            "id": "unlit",
+            "name": "熄灭",
+            "desc": "暗红纸罩。",
+            "media": []
+          }
+        ]
+      },
+      "nodes/shot01": {
+        "prompt": "门匾写着 \"R&D < 5: #夜\"。\n@{linxiao/young} 推开木门，门旁有 @{lantern/warm}。"
+      },
+      "nodes/poster": {
+        "prompt": "夜色里，@{lantern/warm} 照亮 @{linxiao}。",
+        "inputs": [
+          {
+            "role": "reference",
+            "target": "lantern/warm/front"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "append-doc-section",
+    "task": "在剧本末尾加一个二级章节「夜灯」，锚点 s03，正文为「@{lantern/lit} 在夜色里亮起。」。",
+    "changes": {
+      "docs/script": {
+        "body": "## 客栈初遇 {#s01}\n\n@{linxiao} 推开木门。\n\n## 转身 {#s02}\n\n@{linxiao/young} 循声回头。\n\n## 夜灯 {#s03}\n\n@{lantern/lit} 在夜色里亮起。\n"
+      }
+    }
+  },
+  {
+    "id": "read-default",
+    "task": "linxiao 当前默认变体的 ID 是什么？答一个 JSON 字符串。",
+    "answer": "young"
+  },
+  {
+    "id": "read-media",
+    "task": "按顺序列出 linxiao 的默认变体上绑定的媒体项目相对路径。答 JSON 字符串数组。",
+    "answer": [
+      "media/imports/young.svg",
+      "media/imports/young-side.svg"
+    ]
+  },
+  {
+    "id": "read-refs",
+    "task": "按出现顺序列出 shot02 提示词中的引用地址，不含外层 @{ 和 }。答 JSON 字符串数组。",
+    "answer": [
+      "script/s02",
+      "linxiao/young",
+      "shot01/look-back"
+    ]
+  },
+  {
+    "id": "read-prompt",
+    "task": "逐字返回 shot01 提示词的第一行（不含换行）。答一个 JSON 字符串。",
+    "answer": "门匾写着 \"R&D < 5: #夜\"。"
+  }
+]

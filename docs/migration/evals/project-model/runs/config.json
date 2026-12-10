@@ -1,0 +1,9 @@
+{
+  "model": "vibe-agent/deepseek-v4-1-flash-1017",
+  "opencode": "opencode v2.5.1",
+  "date": "2026-12-10",
+  "trials": 3,
+  "retries": 3,
+  "plugin": "opencode-vibe-agent@0.4.2",
+  "fixtures_sha256": "615b7b5f4be1986c5716dad9c0a4d483ce69ce3eda79c72855984a5137788890"
+}

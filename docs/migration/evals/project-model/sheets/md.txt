@@ -1,0 +1,4 @@
+文件：entities/、nodes/ 各对象一份 .md，按 ID 命名。docs/ 保持原格式。
+实体：YAML 前置元数据含 id、kind、name、default-variant、summary；variants 列表项含 id、name、desc、media(id,src) 列表。
+生成：元数据含 kind、id、name、locked、params 映射、inputs(role,target) 列表、markers(id,label,t 或 start/end) 列表。
+正文：生成提示词直接写在第二个 --- 之后；YAML 字符串可加引号或用块标量。引用用 @{地址}。

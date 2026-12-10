@@ -1,0 +1,17 @@
+[package]
+name = "project-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/project_model.rs"
+
+[dev-dependencies]
+roxmltree = "=0.21.2"
+serde.workspace = true
+serde_json.workspace = true
+similar = "=2.7.0"
+toml.workspace = true
+yaml-rust2 = "0.11"

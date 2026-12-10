@@ -1,0 +1,10 @@
+<entity id="lantern" kind="prop" name="纸灯" default-variant="lit">
+  <summary>客栈的纸灯。</summary>
+  <variant id="lit" name="点亮">
+    <desc>暖红光。</desc>
+    <media id="front" src="media/imports/lantern.svg" />
+  </variant>
+  <variant id="unlit" name="熄灭">
+    <desc>暗红纸罩。</desc>
+  </variant>
+</entity>

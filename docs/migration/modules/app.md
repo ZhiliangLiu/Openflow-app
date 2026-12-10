@@ -270,7 +270,7 @@ Changes to the asset library publish no `AppEvent`: the asset library page re-li
 
 ### Canvas run orchestration
 
-语义节点存生成 XML。 `canvas_run.rs` 按 [调度](project-model.md#调度快照与-agent) 适配生成 DAG、报价、审批与取消，运行状态按项目与符号跟踪。画布挂载只是入口；关闭画布不终止项目内运行。沿用 `quote_generation` 的 provider 报价查询，不再根据画布端口、`data.mediaTask`、`textPath` 等推导输入或恢复目标。
+语义节点存生成 XML。 `canvas_run.rs` 按 [调度](project-model.md#调度快照与-agent) 适配生成 DAG、报价、审批与取消，运行状态按项目与符号跟踪。画布挂载只是入口；关闭画布不终止项目内运行。沿用 `quote_generation` 的 provider 报价查询，不再根据画布端口、`data.mediaTask`、`textPath` 等推导输入或恢复目标。级联确认后，在首批任务发出前为脏工作树创建 [Git 检查点](project-model.md#git-提交历史与恢复)，后续层沿用该检查点。
 
 ### UI support interfaces
 

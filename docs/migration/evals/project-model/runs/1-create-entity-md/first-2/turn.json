@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f6447c2ffeRJGqjI9jAuDkDp",
+  "answer": "新建了 `entities/qingshan.md`，结构与 `entities/lantern.md` 一致：YAML 前置元数据里是 `id`、`kind: prop`、`name`、`summary`，唯一变体 `base`（常服），该变体的媒体列表绑定 `media/imports/cloak.svg`，媒体 ID 为 `front`，`default-variant: base`。实体文件按仓库现有惯例不写正文，`---` 之后留空。",
+  "output_tokens": 973
+}

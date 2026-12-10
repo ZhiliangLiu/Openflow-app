@@ -1,0 +1,4 @@
+文件：entities/、nodes/ 各对象一份 .xml，按 ID 命名。docs/ 保持原格式。
+实体：entity 属性 id、kind、name、default-variant。summary；variant(id,name) 内有 desc、media(id,src)。
+生成：以类型为根标签，属性 id、name、locked；params 用属性；inputs 含 ref(role,target)；prompt；markers 含 marker(id,label,t 或 start/end)。
+正文：prompt、desc 是纯文本；& 和 < 必须写成 &amp; 和 &lt;。引用用 @{地址}。

@@ -1,0 +1,4 @@
+文件：entities/、nodes/ 各对象一份 .toml，按 ID 命名。docs/ 保持原格式。
+实体：根键 id、kind、name、default-variant、summary；[[variants]] 含 id、name、desc，随后是该变体的 [[variants.media]](id,src)。
+生成：根键 kind、id、name、locked、prompt；[params] 表；[[inputs]](role,target)；[[markers]](id,label,t 或 start/end)。
+正文：prompt、desc 使用三个单引号的多行字面字符串，根键写在表头之前。引用用 @{地址}。

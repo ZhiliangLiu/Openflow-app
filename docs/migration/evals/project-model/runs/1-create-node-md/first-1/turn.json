@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f5bb6ecffeCIOJPJDxI878yP",
+  "answer": "已新建 `nodes/cover.md`：\n\n```markdown\n---\nid: \"cover\"\nkind: \"image-gen\"\nname: \"封面\"\nparams:\n  model: \"poster-preview\"\n  provider: \"studio\"\n  seed: 21\n---\n\n夜幕中的 @{lantern/lit}。\n```\n\n该文件结构与既有节点一致：提示词紧接第二个 `---` 之后，引用 `@{lantern/lit}` 指向点亮的纸灯；因为题目要求没有结构输入，所以省略了 `inputs` 字段，也没有添加 `markers`。文档和其他节点均未改动。",
+  "output_tokens": 1278
+}

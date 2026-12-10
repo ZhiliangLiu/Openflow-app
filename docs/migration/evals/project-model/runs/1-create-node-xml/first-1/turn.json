@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f5bb76bffeRqZ7cO804fkSnW",
+  "answer": "I created `nodes/cover.xml` as an image-generation node, following the existing convention in `nodes/poster.xml`:\n\n```xml\n<image-gen id=\"cover\" name=\"封面\">\n  <params model=\"poster-preview\" provider=\"studio\" seed=\"21\" />\n  <prompt>夜幕中的 @{lantern/lit}。</prompt>\n</image-gen>\n```\n\nBecause there are no structural inputs, `<inputs>` is omitted. The `locked` attribute was also left out, since the existing node files (`poster.xml`, `shot01.xml`, `shot02.xml`) do not carry it. I confirmed the file is well-formed XML and parses to the expected root, params, and prompt. No other files were touched.",
+  "output_tokens": 1310
+}

@@ -692,6 +692,8 @@ Video and offscreen scenes obtain immutable, tightly packed CPU RGBA8 frames fro
 
 ### 3D and plugin views
 
+语义项目的全景、布光和多角度预览入口为 image-gen Inspector；采纳的取景图显示在该节点的结构输入中。见[项目模型决策 17](project-model.md#关键决策)。
+
 - [scene](scene.md) owns its device and provides bounded-readback `PreviewFrame`s, displayed per the [frame composition spec](#frame-composition-for-video-and-offscreen-previews). Offscreen previews and captures for panorama, lighting and multi-angle are delivered separately. The home page and canvas entries of TrumanMap start a separate Bevy editor window through `app`, and process and release verification are in the [TrumanMap spec](trumanmap.md#process-and-window). The two paths are accepted separately.
 - Plugin `UiTree`: mapped to a fixed component set and theme tokens; plugins may not specify arbitrary styles or scripts; tree nodes and depth are limited; events are returned as `UiEvent`.
 

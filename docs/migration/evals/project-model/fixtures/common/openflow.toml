@@ -1,0 +1,6 @@
+schema_version = 2
+name = "客栈"
+
+[defaults]
+video_provider = "studio"
+video_model = "video-preview"

@@ -1,0 +1,3 @@
+{
+  "nodes/poster.xml": "<image-gen id=\"poster\" name=\"客栈海报\">\n  <prompt>A & B</prompt>\n</image-gen>\n"
+}

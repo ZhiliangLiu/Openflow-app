@@ -2,6 +2,10 @@
 
 > Priority: P3 (preview part of track C)　Owner agent: unassigned　Type: business crate　Location: `crates/scene/`
 
+## 语义项目中的入口
+
+全景、布光和多角度预览由 image-gen Inspector 提供。采纳取景图时，`app` 将图像写入 `media/imports/`，并将对应地址添加到生成节点的结构输入。见[项目模型决策 17](project-model.md#关键决策)。
+
 ## Responsibilities
 
 The **3D auxiliary preview** inside image nodes: it provides wgpu rendering and parameter models for the "panorama", "lighting" and "multi-angle" nodes, and outputs preview frames and framing images. It does not include TrumanMap (the separate `trumanmap` module).

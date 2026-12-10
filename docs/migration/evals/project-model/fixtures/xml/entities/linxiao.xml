@@ -1,0 +1,12 @@
+<entity id="linxiao" kind="character" name="林霄" default-variant="young">
+  <summary>左眉有浅疤。</summary>
+  <variant id="young" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+    <media id="front" src="media/imports/young.svg" />
+    <media id="side" src="media/imports/young-side.svg" />
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>须发花白。</desc>
+    <media id="front" src="media/imports/elder.svg" />
+  </variant>
+</entity>

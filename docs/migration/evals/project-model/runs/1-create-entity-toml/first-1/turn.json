@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f63b8acffejxU0R0FUVEWBCJ",
+  "answer": "新建 `entities/qingshan.toml`：道具 `qingshan`，`kind = \"prop\"`，显示名青衫，summary 为「林霄的外衣。」，默认变体 `base`（常服，「青色长衫。」），绑定 `media/imports/cloak.svg`，媒体 ID `front`。多行字面字符串和键序沿用现有实体文件的写法，已用 `tomllib` 校验解析结果。",
+  "output_tokens": 1076
+}

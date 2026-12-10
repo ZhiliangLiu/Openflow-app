@@ -1,0 +1,30 @@
+id = "linxiao"
+kind = "character"
+name = "林霄"
+summary = '''
+左眉有浅疤。'''
+default-variant = "young"
+
+[[variants]]
+id = "young"
+name = "少年"
+desc = '''
+黑发微乱，穿青色布衣。'''
+
+[[variants.media]]
+id = "front"
+src = "media/imports/young.svg"
+
+[[variants.media]]
+id = "side"
+src = "media/imports/young-side.svg"
+
+[[variants]]
+id = "elder"
+name = "老年"
+desc = '''
+须发花白。'''
+
+[[variants.media]]
+id = "front"
+src = "media/imports/elder.svg"
