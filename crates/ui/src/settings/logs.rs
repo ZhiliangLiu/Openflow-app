@@ -1,9 +1,10 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -30,6 +31,7 @@ use crate::state::{AppState, ErrorCenter};
 
 const PAGE_SIZE: u32 = 200;
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(200);
+const EXPORT_PROGRESS_TICK: Duration = Duration::from_millis(120);
 const VISIBLE_LOG_ROWS: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -745,7 +747,8 @@ impl LogsDiagnosticsPage {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
-        let Some(log_handle) = handle.logs().handle().cloned() else {
+        let logs = handle.logs();
+        let Some(log_handle) = logs.handle().cloned() else {
             self.unavailable = true;
             self.export_state = ActionState::Failed;
             ErrorCenter::report("settings.logs", logging_unavailable(), cx);
@@ -760,13 +763,49 @@ impl LogsDiagnosticsPage {
         let cancel = self.cancel.clone();
         cancel.store(false, Ordering::Relaxed);
         self.exporting = true;
-        self.export_state = ActionState::Running { progress: None };
+        self.export_state = ActionState::Running { progress: Some(0.) };
         cx.notify();
+        let progress = Arc::new(AtomicU32::new(0f32.to_bits()));
+        let ticker_progress = progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EXPORT_PROGRESS_TICK).await;
+                let Some(this) = this.upgrade() else {
+                    break;
+                };
+                let bits = ticker_progress.load(Ordering::Relaxed);
+                let running = match this.update(cx, |page, cx| {
+                    if !page.exporting {
+                        return false;
+                    }
+                    page.export_state = ActionState::Running {
+                        progress: Some(f32::from_bits(bits)),
+                    };
+                    cx.notify();
+                    true
+                }) {
+                    Ok(running) => running,
+                    Err(error) => {
+                        logging::warn!(reason = ?error, "logs export progress update failed");
+                        false
+                    }
+                };
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
         let reveal_handle = handle.clone();
         cx.spawn(async move |this, cx| {
+            let progress = progress.clone();
             let result = cx
                 .background_spawn(async move {
-                    log_handle.export_diagnostics(export_range, &|| cancel.load(Ordering::Relaxed))
+                    logs.export_diagnostics(
+                        export_range,
+                        &|| cancel.load(Ordering::Relaxed),
+                        &|value| progress.store(value.to_bits(), Ordering::Relaxed),
+                    )
                 })
                 .await;
             if let Some(this) = this.upgrade() {
@@ -892,25 +931,40 @@ impl LogsDiagnosticsPage {
 impl Render for LogsDiagnosticsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let export_action = h_flex().gap_2().child(
-            MultiStateButton::new("logs-export", self.export_state)
-                .variant(ButtonVariant::Primary)
-                .label(ActionState::Idle, t!("logs.export.button"))
-                .label(
-                    ActionState::Running { progress: None },
-                    t!("logs.export.running"),
+        let export_action = h_flex()
+            .gap_2()
+            .items_center()
+            .when(self.exporting, |row| {
+                row.child(caption(t!("logs.export.in_progress"), cx))
+            })
+            .child(
+                MultiStateButton::new("logs-export", self.export_state)
+                    .variant(ButtonVariant::Primary)
+                    .disabled(self.exporting)
+                    .label(ActionState::Idle, t!("logs.export.button"))
+                    .label(
+                        ActionState::Running { progress: None },
+                        t!("logs.export.running"),
+                    )
+                    .label(ActionState::Done, t!("logs.export.done"))
+                    .label(ActionState::Failed, t!("logs.export.retry"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if !this.exporting {
+                            this.open_export_dialog(window, cx);
+                        }
+                    })),
+            )
+            .when(self.exporting, |row| {
+                row.child(
+                    action_button("logs-export-cancel", true, cx)
+                        .outline()
+                        .label(t!("shell.action.cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel.store(true, Ordering::Relaxed);
+                            cx.notify();
+                        })),
                 )
-                .label(ActionState::Done, t!("logs.export.done"))
-                .label(ActionState::Failed, t!("logs.export.retry"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.exporting {
-                        this.cancel.store(true, Ordering::Relaxed);
-                        cx.notify();
-                    } else {
-                        this.open_export_dialog(window, cx);
-                    }
-                })),
-        );
+            });
         let row_count = self.table.read(cx).delegate().rows.len();
         let metrics = theme.style.size_metrics(theme.style.default_size);
         let body_height = metrics.table_row_height

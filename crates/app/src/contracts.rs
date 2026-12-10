@@ -1668,6 +1668,18 @@ impl LogsHandle {
     pub fn handle(&self) -> Option<&LogHandle> {
         self.handle.as_ref()
     }
+
+    pub fn export_diagnostics(
+        &self,
+        range: logging::ExportRange,
+        should_cancel: &dyn Fn() -> bool,
+        on_progress: &dyn Fn(f32),
+    ) -> Result<logging::DiagnosticsReport, logging::LogError> {
+        self.handle
+            .as_ref()
+            .ok_or(logging::LogError::Directory)?
+            .export_diagnostics_with_progress(range, should_cancel, on_progress)
+    }
 }
 
 #[derive(Clone, Debug)]
