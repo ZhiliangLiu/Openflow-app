@@ -751,7 +751,7 @@ impl UiPreferences {
         cx.spawn(async move |this, cx| {
             let pending = pending;
             let mut revision = revision;
-            for attempt in 0..3 {
+            for attempt in 0..6 {
                 let mut patch = SettingsPatch::default();
                 for (path, value) in &pending {
                     patch = patch.with_path(path.clone(), value.clone());
@@ -766,14 +766,15 @@ impl UiPreferences {
                         }
                         return;
                     }
-                    Err(error) if error.code().as_str() == "app.conflict" && attempt < 2 => {
+                    Err(error)
+                        if (error.code().as_str() == "app.conflict" || error.retryable())
+                            && attempt < 5 =>
+                    {
                         if let Ok(settings) = handle.settings().await {
                             revision = settings.revision().clone();
                             if let Some(this) = this.upgrade() {
                                 this.update(cx, |preferences, cx| {
-                                    let local_pending = std::mem::take(&mut preferences.pending);
-                                    preferences.apply_settings(settings);
-                                    preferences.pending.extend(local_pending);
+                                    preferences.revision = Some(revision.clone());
                                     cx.notify();
                                 });
                             }
@@ -787,7 +788,9 @@ impl UiPreferences {
                         );
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |preferences, cx| {
-                                preferences.pending.extend(pending);
+                                for (path, value) in pending {
+                                    preferences.queue(path, value, cx);
+                                }
                                 cx.notify();
                             });
                         }

@@ -13,6 +13,7 @@ impl AppHandle {
     ) -> Result<PersonalizationSnapshot, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
+            let _guard = handle.0.personalization_lock.lock().await;
             read_personalization(&handle, target, &CancellationToken::new()).await
         })
         .await
@@ -117,6 +118,7 @@ pub(crate) async fn read_personalization_for_prompt(
     handle: &AppHandle,
     target: PersonalizationDocument,
 ) -> Result<Option<String>, AppError> {
+    let _guard = handle.0.personalization_lock.lock().await;
     let snapshot = read_personalization(handle, target, &CancellationToken::new()).await?;
     if snapshot.exists() && !snapshot.content().trim().is_empty() {
         Ok(Some(snapshot.content().to_owned()))
@@ -131,7 +133,7 @@ async fn read_personalization(
     cancel: &CancellationToken,
 ) -> Result<PersonalizationSnapshot, AppError> {
     let (workspace, path) = personalization_workspace(handle, target).await?;
-    let content = match workspace.read_limited(&path, MAX_BYTES, cancel).await {
+    let content = match read_limited_retrying_busy(&workspace, &path, cancel).await {
         Ok(content) => content,
         Err(WorkspaceError::NotFound) => {
             return Ok(PersonalizationSnapshot {
@@ -160,6 +162,26 @@ async fn read_personalization(
         },
         exists: true,
     })
+}
+
+const BUSY_RETRY_LIMIT: usize = 12;
+const BUSY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
+
+async fn read_limited_retrying_busy(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<workspace::FileContent, WorkspaceError> {
+    let mut attempt = 0;
+    loop {
+        match workspace.read_limited(path, MAX_BYTES, cancel).await {
+            Err(WorkspaceError::Busy) if attempt < BUSY_RETRY_LIMIT => {
+                attempt += 1;
+                tokio::time::sleep(BUSY_RETRY_DELAY).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 async fn personalization_workspace(
