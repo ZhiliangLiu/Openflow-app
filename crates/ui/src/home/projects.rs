@@ -736,12 +736,10 @@ impl ProjectsView {
             submitting: false,
             _input_subscription: Some(input_subscription),
         });
-        window.defer(cx, {
-            let rename = rename.clone();
-            move |window, cx| {
-                let handle = rename.read(cx).input.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
-            }
+        let focus_input = rename.clone();
+        window.on_next_frame(move |window, cx| {
+            let handle = focus_input.read(cx).input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
         });
         let directory = project.directory().to_path_buf();
         let original = project.name().to_owned();
