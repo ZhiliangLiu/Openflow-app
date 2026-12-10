@@ -1,28 +1,38 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(target_os = "macos")]
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent::{AgentError, ExecutionHost};
-#[cfg(target_os = "macos")]
 use agent::{
-    ExecutionEnvironment, ExecutionRequest, WorkspaceDirectoryEntry, WorkspaceFileMetadata,
-    WorkspaceFiles, WorkspaceId,
+    AgentError, ExecutionEnvironment, ExecutionHost, ExecutionRequest, ToolContext, ToolError,
+    ToolOutput, WorkspaceFileEdit, WorkspaceFiles, WorkspaceId,
 };
+#[cfg(target_os = "macos")]
+use agent::{WorkspaceDirectoryEntry, WorkspaceFileMetadata};
 use canvas::CanvasDocument;
+use project_model::{Diagnostic, Severity};
+use serde_json::{Value, json};
 use types::{CancellationToken, RunId};
-use workspace::{EntryType, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath};
+use workspace::{
+    EntryType, FileRevision, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath,
+    WorkspaceRoot,
+};
 #[cfg(target_os = "macos")]
-use workspace::{PrivateTemporaryRoot, WorkspaceRoot, WriteMode, WriteOptions};
+use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
 
-#[cfg(target_os = "macos")]
 use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
-use crate::{AppHandle, CanvasId, Shared, StateMutex};
+use crate::project_transaction::{
+    AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
+};
+use crate::{AppError, AppHandle, CanvasId, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
+const MAXIMUM_AGENT_DIAGNOSTICS: usize = 20;
+const MAXIMUM_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
+const MAXIMUM_FIX_TEXT_BYTES: usize = 1_000;
 
 #[derive(Default)]
 pub(crate) struct ExecutionTemporaries {
@@ -64,22 +74,511 @@ impl ExecutionTemporaries {
     }
 }
 
-#[cfg(target_os = "macos")]
+impl AppHandle {
+    pub(crate) async fn apply_agent_file_batch(
+        &self,
+        epoch: ProjectEpoch,
+        turn: AgentTurnKey,
+        edits: Vec<WorkspaceFileEdit>,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let patches = agent_file_patches(edits)?;
+        if patches.is_empty() {
+            let snapshot = self
+                .semantic_snapshot()
+                .map_err(|error| agent_tool_error(&error))?;
+            return Ok(agent_unchanged_output(&snapshot));
+        }
+        let workspace = self
+            .semantic_workspace()
+            .map(|(workspace, _)| workspace)
+            .map_err(|error| agent_tool_error(&error))?;
+        let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+        match self.commit_agent_edit(turn, transaction, cancel).await {
+            Ok((receipt, snapshot)) => {
+                self.agent_batch_output(&workspace, &receipt, &snapshot)
+                    .await
+            }
+            Err(AgentEditError::Conflict(conflict)) => Ok(agent_conflict_output(&conflict)),
+            Err(AgentEditError::Manifest(diagnostics)) => Ok(agent_manifest_output(&diagnostics)),
+            Err(AgentEditError::Error(error)) => {
+                if error.code().as_str().ends_with("cancelled") {
+                    Err(ToolError::Cancelled)
+                } else {
+                    Ok(agent_failure_output(&error))
+                }
+            }
+        }
+    }
+
+    async fn agent_batch_output(
+        &self,
+        workspace: &Workspace,
+        receipt: &crate::project_transaction::TransactionReceipt,
+        snapshot: &Arc<crate::semantic::SemanticSnapshot>,
+    ) -> Result<ToolOutput, ToolError> {
+        if receipt.paths().is_empty() {
+            return Ok(agent_unchanged_output(snapshot));
+        }
+        let cancel = CancellationToken::new();
+        let changed: BTreeSet<String> = receipt
+            .paths()
+            .iter()
+            .map(|path| path.as_str().to_owned())
+            .collect();
+        let mut files = Vec::with_capacity(receipt.paths().len());
+        let mut text = Vec::new();
+        for path in receipt.paths() {
+            let content = match workspace.read(path, &cancel).await {
+                Ok(content) => Some(content),
+                Err(WorkspaceError::NotFound) => None,
+                Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
+                Err(error) => return Err(agent_workspace_tool_error(error)),
+            };
+            match content {
+                Some(content) => {
+                    let (_, revision) = content.into_parts();
+                    files.push(json!({
+                        "path": path.as_str(),
+                        "revision": revision.as_str(),
+                        "deleted": false,
+                    }));
+                    text.push(format!("{} {}", path.as_str(), revision.as_str()));
+                }
+                None => {
+                    files.push(json!({
+                        "path": path.as_str(),
+                        "revision": Value::Null,
+                        "deleted": true,
+                    }));
+                    text.push(format!("{} deleted", path.as_str()));
+                }
+            }
+        }
+        let entries = collect_agent_diagnostics(snapshot, &changed);
+        let omitted = entries.len().saturating_sub(MAXIMUM_AGENT_DIAGNOSTICS);
+        let selected = &entries[..entries.len().min(MAXIMUM_AGENT_DIAGNOSTICS)];
+        let mut diagnostic_bytes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        for entry in selected {
+            if !diagnostic_bytes.contains_key(&entry.path) {
+                let bytes = read_agent_file(workspace, &entry.path, &cancel).await?;
+                diagnostic_bytes.insert(entry.path.clone(), bytes);
+            }
+        }
+        let mut diagnostics = Vec::with_capacity(selected.len());
+        for entry in selected {
+            let bytes = diagnostic_bytes.get(&entry.path).and_then(Option::as_deref);
+            diagnostics.push(agent_diagnostic_value(
+                &entry.path,
+                &entry.diagnostic,
+                bytes,
+            ));
+            text.push(agent_diagnostic_line(&entry.path, &entry.diagnostic, bytes));
+        }
+        if omitted > 0 {
+            text.push(format!(
+                "{omitted} more diagnostics; run semantic_query with diagnosticsPath to list them"
+            ));
+        }
+        let details = json!({
+            "status": "committed",
+            "transaction": receipt.transaction().as_str(),
+            "version": receipt.version(),
+            "snapshotVersion": receipt.snapshot_version(),
+            "files": files,
+            "diagnostics": diagnostics,
+            "diagnosticsOmitted": omitted,
+        });
+        let mut summary = format!(
+            "Wrote {} file(s) at snapshot {}.",
+            receipt.paths().len(),
+            snapshot.version()
+        );
+        if !text.is_empty() {
+            summary.push('\n');
+            summary.push_str(&text.join("\n"));
+        }
+        Ok(ToolOutput::text(summary).with_details(details))
+    }
+}
+
+fn agent_file_patches(edits: Vec<WorkspaceFileEdit>) -> Result<Vec<ProjectPatch>, ToolError> {
+    let mut patches = Vec::with_capacity(edits.len());
+    for edit in edits {
+        match edit {
+            WorkspaceFileEdit::Create { path, bytes } => {
+                patches.push(ProjectPatch::agent_create(
+                    agent_workspace_path(&path)?,
+                    bytes,
+                ));
+            }
+            WorkspaceFileEdit::Replace {
+                path,
+                base,
+                observed_revision,
+                bytes,
+            } => {
+                let revision = agent_revision(&base, &observed_revision)?;
+                patches.push(ProjectPatch::agent_replace(
+                    agent_workspace_path(&path)?,
+                    base,
+                    revision,
+                    None,
+                    bytes,
+                ));
+            }
+            WorkspaceFileEdit::Delete {
+                path,
+                base,
+                observed_revision,
+            } => {
+                let revision = agent_revision(&base, &observed_revision)?;
+                patches.push(ProjectPatch::agent_delete(
+                    agent_workspace_path(&path)?,
+                    base,
+                    revision,
+                    None,
+                ));
+            }
+            WorkspaceFileEdit::Move {
+                from,
+                to,
+                base,
+                observed_revision,
+                bytes,
+            } => {
+                let revision = agent_revision(&base, &observed_revision)?;
+                patches.push(ProjectPatch::agent_move(
+                    agent_workspace_path(&from)?,
+                    agent_workspace_path(&to)?,
+                    base,
+                    revision,
+                    None,
+                    bytes,
+                ));
+            }
+            _ => return Err(ToolError::InvalidArguments("edit".to_owned())),
+        }
+    }
+    Ok(patches)
+}
+
+fn agent_workspace_path(text: &str) -> Result<WorkspacePath, ToolError> {
+    WorkspacePath::parse(text).map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+}
+
+fn agent_revision(base: &[u8], observed: &str) -> Result<FileRevision, ToolError> {
+    let revision = FileRevision::from_bytes(base);
+    if revision.as_str() != observed {
+        return Err(ToolError::InvalidArguments("observedRevision".to_owned()));
+    }
+    Ok(revision)
+}
+
+fn agent_tool_error(error: &AppError) -> ToolError {
+    if error.code().as_str().ends_with("cancelled") {
+        ToolError::Cancelled
+    } else {
+        ToolError::Failed(error.code().as_str().to_owned())
+    }
+}
+
+fn agent_workspace_tool_error(error: WorkspaceError) -> ToolError {
+    match error {
+        WorkspaceError::Cancelled => ToolError::Cancelled,
+        other => ToolError::Failed(other.code().as_str().to_owned()),
+    }
+}
+
+fn agent_unchanged_output(snapshot: &crate::semantic::SemanticSnapshot) -> ToolOutput {
+    ToolOutput::text("No changes.").with_details(json!({
+        "status": "unchanged",
+        "snapshotVersion": snapshot.version(),
+        "files": [],
+        "diagnostics": [],
+        "diagnosticsOmitted": 0,
+    }))
+}
+
+fn agent_failure_output(error: &AppError) -> ToolOutput {
+    let code = error.code().as_str().to_owned();
+    ToolOutput::failure(format!("Write rejected: {code}.")).with_details(json!({
+        "status": "failed",
+        "code": code,
+    }))
+}
+
+fn agent_manifest_output(diagnostics: &[Diagnostic]) -> ToolOutput {
+    let values: Vec<Value> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            agent_diagnostic_value(crate::semantic::MANIFEST_PATH_TEXT, diagnostic, None)
+        })
+        .collect();
+    let lines: Vec<String> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            agent_diagnostic_line(crate::semantic::MANIFEST_PATH_TEXT, diagnostic, None)
+        })
+        .collect();
+    let mut summary = String::from("Manifest write rejected.");
+    if !lines.is_empty() {
+        summary.push('\n');
+        summary.push_str(&lines.join("\n"));
+    }
+    ToolOutput::failure(summary).with_details(json!({
+        "status": "failed",
+        "code": "project_model.invalid_manifest",
+        "diagnostics": values,
+        "diagnosticsOmitted": 0,
+    }))
+}
+
+fn agent_conflict_output(conflict: &AgentEditConflict) -> ToolOutput {
+    let latest = conflict.latest();
+    let mut ranges = Vec::with_capacity(conflict.ranges().len());
+    let mut text_ranges = Vec::with_capacity(conflict.ranges().len());
+    for range in conflict.ranges() {
+        let (line, column) = latest
+            .map(|bytes| agent_text_position(bytes, range.start))
+            .unwrap_or((1, 1));
+        let (end_line, end_column) = latest
+            .map(|bytes| agent_text_position(bytes, range.end))
+            .unwrap_or((1, 1));
+        ranges.push(json!({
+            "start": range.start,
+            "end": range.end,
+            "line": line,
+            "column": column,
+            "endLine": end_line,
+            "endColumn": end_column,
+        }));
+        text_ranges.push(format!("{line}:{column}-{end_line}:{end_column}"));
+    }
+    let (fragment, truncated) =
+        bound_agent_text(conflict.fragment(), MAXIMUM_CONFLICT_FRAGMENT_BYTES);
+    let path = conflict.path().as_str().to_owned();
+    let revision = conflict
+        .revision()
+        .map(|revision| revision.as_str().to_owned());
+    let mut summary = format!("Revision conflict for {path}.");
+    if let Some(revision) = &revision {
+        summary.push_str(&format!(" Current revision {revision}."));
+    }
+    summary.push_str(" Re-read the file before retrying.");
+    if !text_ranges.is_empty() {
+        summary.push_str(&format!(" Conflicting ranges: {}.", text_ranges.join(", ")));
+    }
+    if !fragment.is_empty() {
+        summary.push_str("\nCurrent content near the conflict:\n");
+        summary.push_str(&fragment);
+    }
+    ToolOutput::failure(summary).with_details(json!({
+        "status": "conflict",
+        "code": "project_model.revision_conflict",
+        "path": path,
+        "revision": revision,
+        "ranges": ranges,
+        "fragment": {
+            "text": fragment,
+            "truncated": truncated,
+        },
+        "readHint": format!("Read {path} again before retrying."),
+    }))
+}
+
+struct AgentDiagnosticEntry {
+    path: String,
+    diagnostic: Diagnostic,
+}
+
+fn collect_agent_diagnostics(
+    snapshot: &crate::semantic::SemanticSnapshot,
+    changed: &BTreeSet<String>,
+) -> Vec<AgentDiagnosticEntry> {
+    let mut candidates: BTreeSet<String> = changed.clone();
+    for row in snapshot.symbols() {
+        candidates.insert(row.file().to_owned());
+    }
+    for path in changed {
+        for diagnostic in snapshot.diagnostics(path) {
+            for related in diagnostic.related() {
+                if let Some(related_path) = related.path() {
+                    candidates.insert(related_path.to_owned());
+                }
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    for path in candidates {
+        for diagnostic in snapshot.diagnostics(&path) {
+            entries.push(AgentDiagnosticEntry {
+                path: path.clone(),
+                diagnostic: diagnostic.clone(),
+            });
+        }
+    }
+    entries.sort_by(|left, right| {
+        let left_primary = changed.contains(&left.path);
+        let right_primary = changed.contains(&right.path);
+        right_primary
+            .cmp(&left_primary)
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| {
+                left.diagnostic
+                    .range()
+                    .start
+                    .cmp(&right.diagnostic.range().start)
+            })
+            .then_with(|| {
+                left.diagnostic
+                    .range()
+                    .end
+                    .cmp(&right.diagnostic.range().end)
+            })
+            .then_with(|| {
+                left.diagnostic
+                    .code()
+                    .as_str()
+                    .cmp(right.diagnostic.code().as_str())
+            })
+    });
+    entries
+}
+
+fn agent_diagnostic_value(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8]>) -> Value {
+    let (line, column) = bytes
+        .map(|bytes| agent_text_position(bytes, diagnostic.range().start))
+        .unwrap_or((1, 1));
+    let mut value = json!({
+        "path": path,
+        "revision": diagnostic.revision(),
+        "line": line,
+        "column": column,
+        "code": diagnostic.code().as_str(),
+        "message": agent_diagnostic_message(diagnostic),
+        "severity": diagnostic.severity().as_str(),
+        "pending": false,
+        "range": {
+            "start": diagnostic.range().start,
+            "end": diagnostic.range().end,
+        },
+    });
+    if let Some(fix) = diagnostic.fix() {
+        let (replacement, truncated) = bound_agent_text(fix.replacement(), MAXIMUM_FIX_TEXT_BYTES);
+        value["fix"] = json!({
+            "range": {
+                "start": fix.range().start,
+                "end": fix.range().end,
+            },
+            "replacement": replacement,
+            "truncated": truncated,
+        });
+    }
+    if !diagnostic.related().is_empty() {
+        let related: Vec<Value> = diagnostic
+            .related()
+            .iter()
+            .map(|location| {
+                json!({
+                    "path": location.path(),
+                    "revision": location.revision(),
+                    "range": {
+                        "start": location.range().start,
+                        "end": location.range().end,
+                    },
+                })
+            })
+            .collect();
+        value["related"] = Value::Array(related);
+    }
+    value
+}
+
+fn agent_diagnostic_line(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8]>) -> String {
+    let (line, column) = bytes
+        .map(|bytes| agent_text_position(bytes, diagnostic.range().start))
+        .unwrap_or((1, 1));
+    format!(
+        "{path}:{line}:{column} [{}] {}",
+        diagnostic.code().as_str(),
+        agent_diagnostic_message(diagnostic)
+    )
+}
+
+fn agent_diagnostic_message(diagnostic: &Diagnostic) -> String {
+    match (diagnostic.field(), diagnostic.expected()) {
+        (Some(field), Some(expected)) => format!("{field} expects {expected}"),
+        (Some(field), None) => format!("field {field}"),
+        (None, Some(expected)) => format!("expected {expected}"),
+        (None, None) => match diagnostic.severity() {
+            Severity::Error => "invalid value".to_owned(),
+            Severity::Warning => "warning".to_owned(),
+            Severity::Info => "information".to_owned(),
+            _ => "diagnostic".to_owned(),
+        },
+    }
+}
+
+fn agent_text_position(bytes: &[u8], offset: usize) -> (usize, usize) {
+    let offset = offset.min(bytes.len());
+    let line_start = bytes[..offset]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let line = bytes[..line_start]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+        + 1;
+    let column = String::from_utf8_lossy(&bytes[line_start..offset])
+        .chars()
+        .count()
+        + 1;
+    (line, column)
+}
+
+fn bound_agent_text(text: &str, maximum: usize) -> (String, bool) {
+    if text.len() <= maximum {
+        return (text.to_owned(), false);
+    }
+    let mut end = maximum;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
+}
+
+async fn read_agent_file(
+    workspace: &Workspace,
+    path: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<u8>>, ToolError> {
+    let Ok(path) = WorkspacePath::parse(path) else {
+        return Ok(None);
+    };
+    match workspace.read(&path, cancel).await {
+        Ok(content) => Ok(Some(content.into_parts().0)),
+        Err(WorkspaceError::NotFound) => Ok(None),
+        Err(WorkspaceError::Cancelled) => Err(ToolError::Cancelled),
+        Err(error) => Err(agent_workspace_tool_error(error)),
+    }
+}
+
 pub(crate) fn build_execution_host(
     handle: Weak<Shared>,
     runs: Arc<RunRegistry>,
     temporaries: Arc<ExecutionTemporaries>,
 ) -> Option<Arc<dyn ExecutionHost>> {
-    Some(Arc::new(MacExecutionHost::new(handle, runs, temporaries)))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn build_execution_host(
-    _handle: Weak<Shared>,
-    _runs: Arc<RunRegistry>,
-    _temporaries: Arc<ExecutionTemporaries>,
-) -> Option<Arc<dyn ExecutionHost>> {
-    None
+    Some(Arc::new(ProjectExecutionHost::new(
+        handle,
+        runs,
+        temporaries,
+    )))
 }
 
 pub(crate) async fn refresh_open_canvases_after_command(handle: &AppHandle, project_id: u64) {
@@ -95,15 +594,17 @@ pub(crate) async fn refresh_open_canvases_after_command(handle: &AppHandle, proj
     }
 }
 
-#[cfg(target_os = "macos")]
-struct MacExecutionHost {
+struct ProjectExecutionHost {
     handle: Weak<Shared>,
     runs: Arc<RunRegistry>,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "sandbox execution is macOS only")
+    )]
     temporaries: Arc<ExecutionTemporaries>,
 }
 
-#[cfg(target_os = "macos")]
-impl MacExecutionHost {
+impl ProjectExecutionHost {
     fn new(
         handle: Weak<Shared>,
         runs: Arc<RunRegistry>,
@@ -166,52 +667,13 @@ impl MacExecutionHost {
     }
 }
 
-#[cfg(target_os = "macos")]
-impl ExecutionHost for MacExecutionHost {
+impl ExecutionHost for ProjectExecutionHost {
     fn environment<'a>(
         &'a self,
         request: ExecutionRequest,
         cancel: CancellationToken,
     ) -> PortFuture<'a, Result<ExecutionEnvironment, AgentError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            self.runs
-                .record_execution(request.run_id.clone(), request.scope);
-            let (handle, root, _, workspace, open_canvases) =
-                self.resolve_project(&request.workspace)?;
-            let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
-            for path in &open_canvases {
-                protected_relative.insert(path.as_str().to_ascii_lowercase());
-            }
-            let mut protected_paths = vec![root.path().join(".agent")];
-            for relative in protected_relative {
-                protected_paths.push(root.path().join(relative));
-            }
-            for path in open_canvases {
-                protected_paths.push(root.path().join(path.as_str()));
-            }
-            protected_paths.sort();
-            protected_paths.dedup();
-            let data_root = WorkspaceRoot::open(&handle.0.data_directory)
-                .await
-                .map_err(|_| AgentError::SandboxUnavailable)?;
-            let temp_root = PrivateTemporaryRoot::open(&data_root)
-                .await
-                .map_err(|_| AgentError::SandboxUnavailable)?;
-            let temp_dir = temp_root
-                .create_directory("agent-exec")
-                .await
-                .map_err(|_| AgentError::SandboxUnavailable)?;
-            let temp_path = temp_dir.path().to_path_buf();
-            self.temporaries.insert(request.run_id, temp_dir);
-            Ok(ExecutionEnvironment::new(
-                root.path().to_path_buf(),
-                protected_paths,
-                temp_path,
-            ))
-        })
+        Box::pin(self.sandbox_environment(request, cancel))
     }
 
     fn files<'a>(
@@ -219,23 +681,191 @@ impl ExecutionHost for MacExecutionHost {
         workspace_id: WorkspaceId,
         cancel: CancellationToken,
     ) -> PortFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>> {
+        Box::pin(self.workspace_files(workspace_id, cancel))
+    }
+
+    fn supports_managed_patch(&self) -> bool {
+        self.handle
+            .upgrade()
+            .map(AppHandle)
+            .is_some_and(|handle| project_is_semantic(&handle))
+    }
+
+    fn read_managed<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        paths: Vec<String>,
+        cancel: CancellationToken,
+    ) -> PortFuture<'a, Result<Option<Vec<agent::ManagedFileSnapshot>>, AgentError>> {
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            let (_, root, case_insensitive_root, workspace, open_canvases) =
-                self.resolve_project(&workspace_id)?;
-            let mut protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
-            for path in open_canvases {
-                protected_canvases.insert(path.as_str().to_ascii_lowercase());
+            let (handle, _, _, workspace, _) = self.resolve_project(&request.workspace)?;
+            if !project_is_semantic(&handle) {
+                return Ok(None);
             }
-            Ok(Arc::new(AppWorkspaceFiles {
-                root,
-                case_insensitive_root,
-                workspace,
-                protected_canvases,
-            }) as Arc<dyn WorkspaceFiles>)
+            let mut snapshots = Vec::with_capacity(paths.len());
+            for text in paths {
+                let path = WorkspacePath::parse(&text)
+                    .map_err(|_| AgentError::InvalidCommand("path".to_owned()))?;
+                match workspace.read(&path, &cancel).await {
+                    Ok(content) => {
+                        let (bytes, revision) = content.into_parts();
+                        snapshots.push(agent::ManagedFileSnapshot::new(
+                            text,
+                            bytes,
+                            revision.as_str(),
+                        ));
+                    }
+                    Err(WorkspaceError::NotFound) => {}
+                    Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
+                    Err(_) => return Err(AgentError::ToolFailed),
+                }
+            }
+            Ok(Some(snapshots))
         })
+    }
+
+    fn apply_managed_patch<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        context: ToolContext,
+        call_id: String,
+        changes: Vec<WorkspaceFileEdit>,
+    ) -> PortFuture<'a, Result<Option<ToolOutput>, ToolError>> {
+        Box::pin(async move {
+            if context.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            let (handle, _, _, _, _) = self
+                .resolve_project(&request.workspace)
+                .map_err(ToolError::from)?;
+            let epoch = {
+                let state = handle.state();
+                let project = state
+                    .project()
+                    .map_err(|_| ToolError::Failed("app.no_project".to_owned()))?;
+                let semantic = project.semantic.as_ref().ok_or_else(|| {
+                    ToolError::Failed("project_model.semantic_project_unavailable".to_owned())
+                })?;
+                semantic.epoch().clone()
+            };
+            if context.session.workspace() != &request.workspace {
+                return Err(ToolError::Failed("agent.workspace_mismatch".to_owned()));
+            }
+            let binding = self
+                .runs
+                .get(&request.run_id)
+                .ok_or_else(|| ToolError::Failed("agent.run_not_active".to_owned()))?;
+            if binding.scope != request.scope {
+                return Err(ToolError::Failed("agent.scope_mismatch".to_owned()));
+            }
+            if context.plan_active() {
+                return Err(ToolError::Failed("agent.plan_mode_read_only".to_owned()));
+            }
+            let message = context.turn_id().unwrap_or(call_id.as_str()).to_owned();
+            let turn = AgentTurnKey::new(request.run_id.clone(), message);
+            handle
+                .apply_agent_file_batch(epoch, turn, changes, context.cancel.clone())
+                .await
+                .map(Some)
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl ProjectExecutionHost {
+    async fn sandbox_environment(
+        &self,
+        request: ExecutionRequest,
+        cancel: CancellationToken,
+    ) -> Result<ExecutionEnvironment, AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        self.runs
+            .record_execution(request.run_id.clone(), request.scope);
+        let (handle, root, _, workspace, open_canvases) =
+            self.resolve_project(&request.workspace)?;
+        let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
+        for path in &open_canvases {
+            protected_relative.insert(path.as_str().to_ascii_lowercase());
+        }
+        let mut protected_paths = vec![root.path().join(".agent")];
+        if project_is_semantic(&handle) {
+            for reserved in [".git", ".openflow", "results"] {
+                protected_paths.push(root.path().join(reserved));
+            }
+            protected_paths.push(root.path().join(crate::semantic::MANIFEST_PATH_TEXT));
+        }
+        for relative in protected_relative {
+            protected_paths.push(root.path().join(relative));
+        }
+        for path in open_canvases {
+            protected_paths.push(root.path().join(path.as_str()));
+        }
+        protected_paths.sort();
+        protected_paths.dedup();
+        let data_root = WorkspaceRoot::open(&handle.0.data_directory)
+            .await
+            .map_err(|_| AgentError::SandboxUnavailable)?;
+        let temp_root = PrivateTemporaryRoot::open(&data_root)
+            .await
+            .map_err(|_| AgentError::SandboxUnavailable)?;
+        let temp_dir = temp_root
+            .create_directory("agent-exec")
+            .await
+            .map_err(|_| AgentError::SandboxUnavailable)?;
+        let temp_path = temp_dir.path().to_path_buf();
+        self.temporaries.insert(request.run_id, temp_dir);
+        Ok(ExecutionEnvironment::new(
+            root.path().to_path_buf(),
+            protected_paths,
+            temp_path,
+        ))
+    }
+
+    async fn workspace_files(
+        &self,
+        workspace_id: WorkspaceId,
+        cancel: CancellationToken,
+    ) -> Result<Arc<dyn WorkspaceFiles>, AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let (handle, root, case_insensitive_root, workspace, open_canvases) =
+            self.resolve_project(&workspace_id)?;
+        let mut protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
+        for path in open_canvases {
+            protected_canvases.insert(path.as_str().to_ascii_lowercase());
+        }
+        Ok(Arc::new(AppWorkspaceFiles {
+            root,
+            case_insensitive_root,
+            workspace,
+            protected_canvases,
+            semantic: project_is_semantic(&handle),
+        }) as Arc<dyn WorkspaceFiles>)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl ProjectExecutionHost {
+    async fn sandbox_environment(
+        &self,
+        _request: ExecutionRequest,
+        _cancel: CancellationToken,
+    ) -> Result<ExecutionEnvironment, AgentError> {
+        Err(AgentError::SandboxUnavailable)
+    }
+
+    async fn workspace_files(
+        &self,
+        _workspace_id: WorkspaceId,
+        _cancel: CancellationToken,
+    ) -> Result<Arc<dyn WorkspaceFiles>, AgentError> {
+        Err(AgentError::SandboxUnavailable)
     }
 }
 
@@ -311,6 +941,27 @@ pub(crate) fn is_protected_write_path(
 }
 
 #[cfg(target_os = "macos")]
+fn is_managed_protected_path(relative: &str) -> bool {
+    if relative.eq_ignore_ascii_case(crate::semantic::MANIFEST_PATH_TEXT) {
+        return true;
+    }
+    relative.split('/').next().is_some_and(|segment| {
+        matches!(
+            segment.to_ascii_lowercase().as_str(),
+            ".git" | ".agent" | ".openflow" | "results"
+        )
+    })
+}
+
+fn project_is_semantic(handle: &AppHandle) -> bool {
+    let state = handle.state();
+    state
+        .project
+        .as_ref()
+        .is_some_and(|project| project.semantic.is_some())
+}
+
+#[cfg(target_os = "macos")]
 fn is_protected_delete_target(relative: &str, protected_canvases: &HashSet<String>) -> bool {
     if relative.is_empty() {
         return true;
@@ -334,6 +985,7 @@ struct AppWorkspaceFiles {
     case_insensitive_root: bool,
     workspace: Workspace,
     protected_canvases: HashSet<String>,
+    semantic: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -367,10 +1019,18 @@ impl AppWorkspaceFiles {
         let joined = segments.join("/");
         let workspace_path = WorkspacePath::parse(&joined)
             .map_err(|_| AgentError::InvalidCommand("invalid_path".to_owned()))?;
-        if for_write && is_protected_write_path(workspace_path.as_str(), &self.protected_canvases) {
+        if for_write
+            && (is_protected_write_path(workspace_path.as_str(), &self.protected_canvases)
+                || (self.semantic && is_managed_protected_path(workspace_path.as_str())))
+        {
             return Err(AgentError::InvalidCommand("protected_path".to_owned()));
         }
         Ok(workspace_path)
+    }
+
+    fn is_protected_delete(&self, relative: &str) -> bool {
+        is_protected_delete_target(relative, &self.protected_canvases)
+            || (self.semantic && is_managed_protected_path(relative))
     }
 
     async fn write_atomic(&self, target: &WorkspacePath, bytes: &[u8]) -> Result<(), AgentError> {
@@ -426,7 +1086,7 @@ impl AppWorkspaceFiles {
             };
             for entry in entries {
                 let relative = entry.path().as_str();
-                if is_protected_delete_target(relative, &self.protected_canvases)
+                if self.is_protected_delete(relative)
                     || relative
                         .split('/')
                         .any(|segment| segment.eq_ignore_ascii_case(".agent"))
@@ -557,7 +1217,7 @@ impl WorkspaceFiles for AppWorkspaceFiles {
             if relative.as_str().is_empty() {
                 return Err(AgentError::InvalidCommand("invalid_path".to_owned()));
             }
-            if is_protected_delete_target(relative.as_str(), &self.protected_canvases) {
+            if self.is_protected_delete(relative.as_str()) {
                 return Err(AgentError::InvalidCommand("protected_path".to_owned()));
             }
             if relative.as_str().to_ascii_lowercase().ends_with(".json")
@@ -584,7 +1244,7 @@ impl WorkspaceFiles for AppWorkspaceFiles {
             if relative.as_str().is_empty() {
                 return Err(AgentError::InvalidCommand("invalid_path".to_owned()));
             }
-            if is_protected_delete_target(relative.as_str(), &self.protected_canvases)
+            if self.is_protected_delete(relative.as_str())
                 || self.directory_contains_protected_entries(&relative).await?
             {
                 return Err(AgentError::InvalidCommand("protected_path".to_owned()));
@@ -665,4 +1325,229 @@ fn system_time_ms(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use agent::ToolScope;
+    use types::RunId;
+
+    use super::*;
+    use crate::{App, AppConfig, CreativeDefaults, NewSemanticProject, PlatformPorts};
+    use logging::LogConfig;
+
+    async fn create_file(handle: &AppHandle, epoch: &ProjectEpoch, path: &str, bytes: &[u8]) {
+        handle
+            .commit_project_edit(
+                ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::write(
+                    WorkspacePath::parse(path).expect("path"),
+                    bytes.to_vec(),
+                    None,
+                )),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create file");
+    }
+
+    #[tokio::test]
+    async fn agent_batch_writer_publishes_and_rejects_atomically() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        std::fs::create_dir_all(&data).expect("data directory");
+        std::fs::create_dir_all(&installation).expect("installation directory");
+        let config = AppConfig::new(
+            data,
+            installation,
+            LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = App::start(config, PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        let directory = temp.path().join("batch-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(
+                NewSemanticProject::new(directory.clone(), "Batch")
+                    .with_creative_defaults(CreativeDefaults::default()),
+            )
+            .await
+            .expect("create project");
+        let epoch = handle.project_epoch().expect("epoch");
+        let hero = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>".to_vec();
+        let other = b"<entity id=\"other\" kind=\"character\" name=\"Other\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>".to_vec();
+        create_file(&handle, &epoch, "entities/hero.xml", &hero).await;
+        create_file(&handle, &epoch, "entities/other.xml", &other).await;
+        let revision = FileRevision::from_bytes(&hero);
+        let updated = String::from_utf8(hero.clone())
+            .expect("utf8")
+            .replace("calm", "bold")
+            .into_bytes();
+        let turn = AgentTurnKey::new(RunId::new(), "batch-turn");
+        let output = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn.clone(),
+                vec![WorkspaceFileEdit::Replace {
+                    path: "entities/hero.xml".to_owned(),
+                    base: hero.clone(),
+                    observed_revision: revision.as_str().to_owned(),
+                    bytes: updated.clone(),
+                }],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("batch");
+        assert!(!output.failed);
+        let details = output.details.as_ref().expect("details");
+        assert_eq!(details["status"], json!("committed"));
+        assert_eq!(details["diagnosticsOmitted"], json!(0));
+        assert_eq!(
+            std::fs::read(directory.join("entities/hero.xml")).expect("read"),
+            updated
+        );
+
+        let unchanged = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn.clone(),
+                vec![WorkspaceFileEdit::Replace {
+                    path: "entities/hero.xml".to_owned(),
+                    base: updated.clone(),
+                    observed_revision: FileRevision::from_bytes(&updated).as_str().to_owned(),
+                    bytes: updated.clone(),
+                }],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("no-op batch");
+        assert!(!unchanged.failed);
+        assert_eq!(
+            unchanged.details.as_ref().expect("details")["status"],
+            json!("unchanged")
+        );
+
+        let stale = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn.clone(),
+                vec![WorkspaceFileEdit::Replace {
+                    path: "entities/hero.xml".to_owned(),
+                    base: hero.clone(),
+                    observed_revision: revision.as_str().to_owned(),
+                    bytes: String::from_utf8(hero.clone())
+                        .expect("utf8")
+                        .replace("calm", "angry")
+                        .into_bytes(),
+                }],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("stale batch");
+        assert!(stale.failed);
+        let stale_details = stale.details.as_ref().expect("details");
+        assert_eq!(stale_details["status"], json!("conflict"));
+        assert_eq!(stale_details["path"], json!("entities/hero.xml"));
+        assert_eq!(
+            std::fs::read(directory.join("entities/hero.xml")).expect("read"),
+            updated
+        );
+
+        let mixed = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn,
+                vec![
+                    WorkspaceFileEdit::Replace {
+                        path: "entities/other.xml".to_owned(),
+                        base: other.clone(),
+                        observed_revision: FileRevision::from_bytes(&other).as_str().to_owned(),
+                        bytes: String::from_utf8(other.clone())
+                            .expect("utf8")
+                            .replace("calm", "quiet")
+                            .into_bytes(),
+                    },
+                    WorkspaceFileEdit::Replace {
+                        path: "entities/hero.xml".to_owned(),
+                        base: hero.clone(),
+                        observed_revision: revision.as_str().to_owned(),
+                        bytes: String::from_utf8(hero)
+                            .expect("utf8")
+                            .replace("calm", "wild")
+                            .into_bytes(),
+                    },
+                ],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("mixed batch");
+        assert!(mixed.failed);
+        assert_eq!(
+            std::fs::read(directory.join("entities/other.xml")).expect("read"),
+            other
+        );
+        assert_eq!(
+            std::fs::read(directory.join("entities/hero.xml")).expect("read"),
+            updated
+        );
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn managed_patch_host_is_available_on_every_platform() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        std::fs::create_dir_all(&data).expect("data directory");
+        std::fs::create_dir_all(&installation).expect("installation directory");
+        let config = AppConfig::new(
+            data,
+            installation,
+            LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = App::start(config, PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        let directory = temp.path().join("managed-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(
+                NewSemanticProject::new(directory.clone(), "Managed")
+                    .with_creative_defaults(CreativeDefaults::default()),
+            )
+            .await
+            .expect("create project");
+        let epoch = handle.project_epoch().expect("epoch");
+        let hero = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>".to_vec();
+        create_file(&handle, &epoch, "entities/hero.xml", &hero).await;
+        let host = build_execution_host(
+            Arc::downgrade(&handle.0),
+            Arc::new(RunRegistry::default()),
+            Arc::new(ExecutionTemporaries::new()),
+        )
+        .expect("managed host");
+        assert!(host.supports_managed_patch());
+        let workspace_id = WorkspaceId::parse(&format!(
+            "project-{}",
+            handle.state().project().expect("project").id
+        ))
+        .expect("workspace id");
+        let snapshots = host
+            .read_managed(
+                ExecutionRequest::new(workspace_id, RunId::new(), ToolScope::Main),
+                vec!["entities/hero.xml".to_owned()],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read managed")
+            .expect("managed snapshots");
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].bytes(), hero.as_slice());
+        app.shutdown().await.expect("shutdown");
+    }
 }
