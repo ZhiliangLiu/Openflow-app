@@ -2351,24 +2351,42 @@ struct MeasuredColumn(Option<Pixels>);
 mod tests {
     extern crate gpui_kit as gpui;
 
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::ops::Range;
     use std::path::Path;
     use std::rc::Rc;
 
+    use app::test_support::TestAppHarness;
     use gpui_kit::assets::IconName;
-    use gpui_kit::component::Icon;
+    use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
+    use gpui_kit::component::input::InputState;
     use gpui_kit::component::menu::DropdownMenu;
+    use gpui_kit::component::{Icon, Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div};
+    use gpui_kit::{
+        AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Render,
+        ScrollStrategy, Styled as _, TestAppContext, Window, div, point, px, size,
+    };
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        FeatureConditions, ProjectFilter, ProjectSort, arranged_project_indices, feature_active,
-        feature_groups, project_card_surface, rename_stem_selection, virtual_rows,
-        visible_project_indices,
+        FeatureConditions, GridEntry, ProjectFilter, ProjectSort, ProjectsView, RenameState,
+        arranged_project_indices, feature_active, feature_groups, grid_entries,
+        project_card_surface, rename_stem_selection, virtual_rows, visible_project_indices,
     };
     use crate::design::action_button;
     use crate::design::menu_item;
+    use crate::state::{AppState, UiPreferences};
+
+    fn install_test_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
 
     #[derive(Default)]
     struct ProjectCardActions {
@@ -2403,13 +2421,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn project_card_and_more_handle_keyboard_activation_independently(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::install(
-                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
-                cx,
-            );
-        });
+        install_test_theme(cx);
         let actions = ProjectCardActions::default();
         let card_opens = actions.card_opens.clone();
         let menus_opened = actions.menus_opened.clone();
@@ -2429,6 +2441,234 @@ mod tests {
             assert_eq!(menus_opened.get(), index + 1);
             window.update(|window, cx| window.press("escape", cx));
         }
+    }
+
+    #[gpui_kit::test]
+    fn projects_virtual_list_builds_only_the_requested_rows(cx: &mut TestAppContext) {
+        struct PagingHost {
+            entries: Rc<Vec<GridEntry>>,
+            requested: Rc<RefCell<Vec<Range<usize>>>>,
+            scroll: VirtualListScrollHandle,
+        }
+
+        impl Render for PagingHost {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let row_count = self.entries.len();
+                let requested = self.requested.clone();
+                let scroll = self.scroll.clone();
+                let sizes = Rc::new(
+                    (0..row_count)
+                        .map(|_| size(px(0.), px(40.)))
+                        .collect::<Vec<_>>(),
+                );
+                v_virtual_list(
+                    cx.entity(),
+                    "projects-paging-list",
+                    sizes,
+                    move |_host, range, _window, _cx| {
+                        requested.borrow_mut().push(range.clone());
+                        range
+                            .map(|index| {
+                                div()
+                                    .h(px(40.))
+                                    .child(format!("row {index}"))
+                                    .into_any_element()
+                            })
+                            .collect::<Vec<AnyElement>>()
+                    },
+                )
+                .track_scroll(&scroll)
+                .w(px(400.))
+                .h(px(200.))
+            }
+        }
+
+        install_test_theme(cx);
+        let indices = Rc::new((0..257).collect::<Vec<_>>());
+        let entries = Rc::new(grid_entries(&indices, false, 3));
+        let row_count = entries.len();
+        assert!(matches!(
+            entries.last(),
+            Some(GridEntry::Row(indices)) if indices.len() == 2
+        ));
+        let requested = Rc::new(RefCell::new(Vec::new()));
+        let (host, window) = cx.add_window_view(|_, _| PagingHost {
+            entries: entries.clone(),
+            requested: requested.clone(),
+            scroll: VirtualListScrollHandle::new(),
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        {
+            let ranges = requested.borrow();
+            let visible = ranges.last().expect("virtual list rendered a range");
+            assert_eq!(visible.start, 0);
+            assert!(visible.len() < row_count, "built every row: {visible:?}");
+        }
+        window.update(|_, cx| {
+            host.update(cx, |host, cx| {
+                host.scroll
+                    .scroll_to_item(row_count - 1, ScrollStrategy::Top);
+                cx.notify();
+            });
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        {
+            let ranges = requested.borrow();
+            assert!(
+                ranges.iter().any(|range| range.end == row_count),
+                "scrolled range never reached the last row: {ranges:?}"
+            );
+        }
+        let replacement = Rc::new((0..10).collect::<Vec<_>>());
+        let replacement_rows = Rc::new(grid_entries(&replacement, false, 2));
+        let replacement_count = replacement_rows.len();
+        window.update(|_, cx| {
+            host.update(cx, |host, cx| {
+                host.entries = replacement_rows.clone();
+                cx.notify();
+            });
+        });
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        {
+            let ranges = requested.borrow();
+            let visible = ranges
+                .last()
+                .expect("virtual list rendered after replacement");
+            assert_eq!(visible.start, 0);
+            assert_eq!(visible.end, replacement_count);
+        }
+        assert!(indices.len() > replacement_count);
+    }
+
+    #[gpui_kit::test]
+    fn projects_preserves_scroll_and_view_choice_across_renders(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let handle = harness.handle();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, None, cx)));
+        let (projects, window) = cx
+            .add_window_view(|window, cx| ProjectsView::new(app_state, prefs.clone(), window, cx));
+        let grid_offset = point(px(0.), px(140.));
+        let list_offset = point(px(0.), px(70.));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            projects.update(cx, |view, cx| {
+                view.set_sort(ProjectSort::Name, cx);
+                view.set_filter(ProjectFilter::Current, cx);
+            });
+            window.render_frame(cx);
+            projects.update(cx, |view, _cx| {
+                view.grid_scroll.set_offset(grid_offset);
+                view.list_scroll.set_offset(list_offset);
+            });
+            window.render_frame(cx);
+            window.render_frame(cx);
+            projects.update(cx, |view, _cx| {
+                assert_eq!(view.grid_scroll.offset(), grid_offset);
+                assert_eq!(view.list_scroll.offset(), list_offset);
+            });
+            prefs.update(cx, |prefs, cx| prefs.set_projects_view("list", cx));
+            window.render_frame(cx);
+            projects.update(cx, |view, _cx| {
+                assert_eq!(view.grid_scroll.offset(), grid_offset);
+                assert_eq!(view.list_scroll.offset(), list_offset);
+                assert_eq!(view.sort, ProjectSort::Name);
+                assert_eq!(view.filter, ProjectFilter::Current);
+            });
+            projects.update(cx, |view, cx| view.clear_filters(window, cx));
+            window.render_frame(cx);
+            projects.update(cx, |view, _cx| {
+                assert_eq!(view.grid_scroll.offset(), point(px(0.), px(0.)));
+                assert_eq!(view.list_scroll.offset(), point(px(0.), px(0.)));
+                assert_eq!(view.filter, ProjectFilter::All);
+                assert_eq!(view.sort, ProjectSort::Name);
+                assert_eq!(view.total, 0);
+                assert!(!view.is_filtering());
+            });
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_project_removal_makes_no_app_call(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let handle = harness.handle();
+        let directory = harness.data_directory().join("remove-cancel-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        let project = runtime
+            .block_on(handle.create_project(app::NewProject::new(directory)))
+            .expect("create project");
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+        let (root, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ProjectsView::new(app_state, prefs, window, cx));
+            Root::new(view, window, cx)
+        });
+        let projects = window
+            .update(|_, cx| root.read(cx).view().clone().downcast::<ProjectsView>().ok())
+            .expect("projects view");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            projects.update(cx, |view, cx| {
+                view.confirm_remove(project.clone(), window, cx)
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        let remaining = runtime
+            .block_on(handle.list_projects())
+            .expect("list projects");
+        assert_eq!(remaining.len(), 1);
+        let listed = remaining.first().expect("registered project");
+        assert_eq!(listed.directory(), project.directory());
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn rename_failure_keeps_the_entered_name(cx: &mut TestAppContext) {
+        install_test_theme(cx);
+        let typed = "分镜.v2.openflow";
+        let (rename, window) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(typed));
+            RenameState {
+                input,
+                error: None,
+                submitting: false,
+                _input_subscription: None,
+            }
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            rename.update(cx, |state, cx| {
+                state.error = Some(app::AppError::new(app::ErrorCode::from_static("app.io")));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            let state = rename.read(cx);
+            assert_eq!(state.input.read(cx).value().to_string(), typed);
+            assert!(state.error.is_some());
+            assert!(window.try_find("rename-error").is_some());
+        });
     }
 
     #[test]

@@ -545,7 +545,138 @@ impl Render for NewProjectDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{SubmissionAction, submission_action};
+    use std::path::PathBuf;
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{NewProjectDialog, SubmissionAction, show_new_project_dialog, submission_action};
+    use crate::state::AppState;
+
+    fn install_test_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn folder_picker_cancel_keeps_the_validated_folder(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let handle = harness.handle();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle, cx)));
+        let (dialog, window) =
+            cx.add_window_view(|window, cx| NewProjectDialog::new(None, app_state, window, cx));
+        let previous = PathBuf::from("/previous/project");
+        window.update(|_, cx| {
+            dialog.update(cx, |dialog, _| {
+                dialog.directory = Some(previous.clone());
+                dialog.status = Some(app::ProjectDirectoryStatus::new(true, true, true));
+            });
+        });
+        window
+            .update(|window, cx| dialog.update(cx, |dialog, cx| dialog.select_folder(window, cx)));
+        window.run_until_parked();
+        assert!(window.did_prompt_for_paths());
+        window.simulate_path_prompt_response(|_| None);
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let dialog = dialog.read(cx);
+            assert_eq!(dialog.directory.as_deref(), Some(previous.as_path()));
+            assert_eq!(dialog.status.map(|status| status.exists()), Some(true));
+            assert_eq!(dialog.status.map(|status| status.is_empty()), Some(true));
+            assert!(!dialog.checking);
+            assert!(dialog.error.is_none());
+            assert!(!dialog.picker_failed);
+        });
+        assert!(!window.did_prompt_for_paths());
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_an_unvalidated_new_project_creates_nothing(cx: &mut TestAppContext) {
+        struct DialogHost;
+
+        impl Render for DialogHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let handle = harness.handle();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            show_new_project_dialog(None, app_state, window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_active_dialog(cx));
+            assert!(window.try_find("new-project-disabled-reason").is_some());
+        });
+        let projects = runtime
+            .block_on(handle.list_projects())
+            .expect("list projects");
+        assert!(projects.is_empty());
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn submit_ignores_repeated_and_unvalidated_calls(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let handle = harness.handle();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (dialog, window) =
+            cx.add_window_view(|window, cx| NewProjectDialog::new(None, app_state, window, cx));
+        window.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.submit(window, cx);
+                assert!(!dialog.submitting);
+                assert!(dialog.error.is_none());
+                dialog.submitting = true;
+                dialog.submit(window, cx);
+                assert!(dialog.submitting);
+                dialog.submitting = false;
+            });
+        });
+        let projects = runtime
+            .block_on(handle.list_projects())
+            .expect("list projects");
+        assert!(projects.is_empty());
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
 
     #[test]
     fn submission_action_matches_validated_directory_and_prompt() {
