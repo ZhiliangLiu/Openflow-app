@@ -1962,6 +1962,15 @@ impl AppHandle {
             }
             self.verify_planned_patches_current(&workspace, &patches, &cancel)
                 .await?;
+            let directory_rechecked = workspace
+                .directory_manifest(&cancel)
+                .await
+                .map_err(AgentEditError::from)?;
+            if directory_rechecked.digest() != directory_before.digest()
+                || generation != semantic.watch_generation()
+            {
+                return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+            }
         }
         let history = if turn.is_some() {
             crate::project_transaction::HistoryOutcome::Agent
