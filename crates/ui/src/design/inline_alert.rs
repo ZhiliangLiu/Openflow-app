@@ -3,7 +3,7 @@ use gpui_kit::component::{Icon, Sizable as _, alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled, Window, div, px,
+    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -116,6 +116,7 @@ impl RenderOnce for InlineAlert {
             });
         h_flex()
             .id(self.id)
+            .test_support()
             .w_full()
             .min_w_0()
             .items_start()

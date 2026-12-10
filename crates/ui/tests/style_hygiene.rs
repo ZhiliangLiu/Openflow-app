@@ -106,11 +106,6 @@ const ALLOW: &[Exception] = &[
     },
     Exception {
         check: CHECK_DURATION_CONST,
-        path: "src/home/home.rs",
-        reason: "The rotating home placeholder interval is a named content constant.",
-    },
-    Exception {
-        check: CHECK_DURATION_CONST,
         path: "src/agent/transcript.rs",
         reason: "The transcript stream flush interval is a named batching constant.",
     },

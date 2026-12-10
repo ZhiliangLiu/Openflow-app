@@ -243,7 +243,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                             cx.stop_propagation();
                         });
                 }
-                segment
+                segment.test_support()
             })
             .collect();
         track.children(segments).when(disabled, |track| {

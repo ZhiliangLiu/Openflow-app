@@ -1,22 +1,35 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme};
+use app::{AppHandle, AssetType, WorkspacePath};
+use gpui_kit::Size as GeometrySize;
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use theme::AppTheme;
-
-use crate::design::{action_button, icon_button};
+use crate::agent::transcript::TranscriptModel;
+use crate::design::icons::{Concept, concept, status};
+use crate::design::media::attachment::AttachmentChip;
+use crate::design::media::cache::{
+    DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
+};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
+use crate::design::{
+    Disclosure, IconButton, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
+    typography,
+};
 use crate::i18n::localize_count;
 
 pub const TOOL_JSON_LIMIT_BYTES: usize = 4 * 1024;
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
+pub const MESSAGE_IMAGE_MAX_WIDTH: f32 = 320.;
+pub const MESSAGE_IMAGE_MAX_HEIGHT: f32 = 240.;
+const MESSAGE_IMAGE_FALLBACK_ASPECT: f32 = 4. / 3.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonToken {
@@ -114,12 +127,75 @@ pub fn visible_tail<T>(lines: &[T], limit: usize) -> &[T] {
     &lines[start..]
 }
 
+fn attachment_asset_type(mime_type: &str) -> AssetType {
+    if mime_type.starts_with("image/") {
+        AssetType::Image
+    } else if mime_type.starts_with("video/") {
+        AssetType::Video
+    } else if mime_type.starts_with("audio/") {
+        AssetType::Audio
+    } else if mime_type.starts_with("text/")
+        || mime_type.contains("json")
+        || mime_type.contains("xml")
+    {
+        AssetType::Document
+    } else {
+        AssetType::Other
+    }
+}
+
+pub(crate) fn attachment_item(id: impl Into<ElementId>, attachment: &app::Attachment) -> MediaItem {
+    let asset_type = attachment_asset_type(attachment.mime_type());
+    let source = WorkspacePath::parse(attachment.path())
+        .map(MediaSource::ProjectFile)
+        .unwrap_or(MediaSource::Placeholder(MediaState::Missing));
+    MediaItem::new(id, attachment.name().to_owned(), asset_type, source)
+}
+
+pub(crate) fn message_image_request(item: &MediaItem, scale: f32) -> ThumbnailRequest {
+    ThumbnailRequest::new(
+        item.clone(),
+        GeometrySize {
+            width: px(MESSAGE_IMAGE_MAX_WIDTH),
+            height: px(MESSAGE_IMAGE_MAX_HEIGHT),
+        },
+        scale,
+        MediaFit::Contain,
+        DecodeTier::Thumbnail,
+    )
+}
+
+fn fitted_frame(width: u32, height: u32) -> (f32, f32) {
+    let width = width.max(1) as f32;
+    let height = height.max(1) as f32;
+    let scale = (MESSAGE_IMAGE_MAX_WIDTH / width)
+        .min(MESSAGE_IMAGE_MAX_HEIGHT / height)
+        .min(1.);
+    (width * scale, height * scale)
+}
+
+pub(crate) fn message_images(view: &app::UserMessageView) -> Vec<(ElementId, MediaItem)> {
+    view.attachments
+        .iter()
+        .filter(|attachment| attachment_asset_type(attachment.mime_type()) == AssetType::Image)
+        .enumerate()
+        .map(|(index, attachment)| {
+            let id = ElementId::Name(format!("agent-image-{}-{index}", view.id).into());
+            (id.clone(), attachment_item(id, attachment))
+        })
+        .collect()
+}
+
 fn mono_text_style(cx: &App) -> TextStyle {
-    let theme = cx.theme();
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let metrics = theme.style.typography(TypographyRole::Code, size);
     TextStyle {
-        color: theme.foreground,
-        font_family: theme.mono_font_family.clone(),
-        font_size: theme.mono_font_size.into(),
+        color: theme.colors.text.primary,
+        font_family: metrics.family.into(),
+        font_size: metrics.size.into(),
+        line_height: metrics.line_height.into(),
+        font_weight: metrics.weight,
         ..Default::default()
     }
 }
@@ -131,75 +207,28 @@ fn highlighted_text(
 ) -> impl IntoElement {
     div()
         .w_full()
+        .min_w_0()
         .child(StyledText::new(text).with_default_highlights(style, highlights))
 }
 
-pub(super) fn status_card(theme: &AppTheme) -> Div {
-    v_flex()
-        .min_w_0()
-        .gap_1p5()
-        .p_2p5()
-        .rounded(theme.style.radius.md)
-        .bg(theme.colors.surface.sunken)
-        .border(theme.style.border.width)
-        .border_color(theme.colors.border.default)
-}
-
-pub fn render_user_message(view: &app::UserMessageView, cx: &mut App) -> AnyElement {
-    let content = view.content.clone();
-    let copy_label = SharedString::from(t!("agent.message.copy").into_owned());
+fn surface_inset(cx: &App) -> Surface {
     let theme = cx.global::<AppTheme>();
-    h_flex()
-        .w_full()
-        .justify_end()
-        .child(
-            v_flex()
-                .max_w(relative(0.85))
-                .gap_1()
-                .p_2()
-                .rounded(theme.style.radius.md)
-                .bg(theme.colors.surface.panel.blend(theme.colors.accent.subtle))
-                .child(Label::new(SharedString::from(view.content.clone())).text_sm())
-                .child(
-                    h_flex().justify_end().child(
-                        icon_button(
-                            format!("agent-copy-{}", view.id),
-                            IconName::Copy,
-                            copy_label,
-                            true,
-                            cx,
-                        )
-                        .xsmall()
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
-                        }),
-                    ),
-                ),
-        )
-        .into_any_element()
+    Surface::new()
+        .variant(SurfaceVariant::Inset)
+        .padding(theme.style.space.panel_padding)
 }
 
-pub fn render_tool_call(tool: &app::ToolCallView, expanded: bool, cx: &mut App) -> AnyElement {
-    let (icon, status_label) = match tool.status {
-        app::ToolStatus::Running => (
-            IconName::LoaderCircle,
-            t!("agent.tool.running").into_owned(),
-        ),
-        app::ToolStatus::Success => (IconName::CircleCheck, t!("agent.tool.success").into_owned()),
-        app::ToolStatus::Error => (IconName::CircleAlert, t!("agent.tool.error").into_owned()),
-        app::ToolStatus::Interrupted => (IconName::Ban, t!("agent.tool.interrupted").into_owned()),
-    };
-    let (json, truncated) = pretty_json(&tool.arguments, TOOL_JSON_LIMIT_BYTES);
+fn json_body(json: &str, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
     let style = mono_text_style(cx);
-    let theme = cx.theme();
-    let highlights = json_highlights(&json)
+    let highlights = json_highlights(json)
         .into_iter()
         .map(|(range, token)| {
             let color = match token {
-                JsonToken::Key => theme.info,
-                JsonToken::String => theme.success,
-                JsonToken::Number => theme.warning,
-                JsonToken::Keyword => theme.danger,
+                JsonToken::Key => theme.colors.status.info,
+                JsonToken::String => theme.colors.status.success,
+                JsonToken::Number => theme.colors.status.warning,
+                JsonToken::Keyword => theme.colors.status.danger,
             };
             (
                 range,
@@ -210,41 +239,292 @@ pub fn render_tool_call(tool: &app::ToolCallView, expanded: bool, cx: &mut App) 
             )
         })
         .collect::<Vec<_>>();
-    status_card(cx.global::<AppTheme>())
+    highlighted_text(json.to_owned(), highlights, &style).into_any_element()
+}
+
+pub(crate) fn copy_action(id: impl Into<ElementId>, text: SharedString) -> IconButton {
+    IconButton::new(
+        id,
+        concept(Concept::Copy),
+        t!("agent.message.copy").into_owned(),
+    )
+    .with_size(Size::XSmall)
+    .confirming(concept(Concept::Copied))
+    .on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+    })
+}
+
+fn attachment_frame(
+    id: ElementId,
+    item: MediaItem,
+    presentation: Option<ThumbnailPresentation>,
+    images: Rc<Vec<MediaItem>>,
+    index: usize,
+    app: &AppHandle,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
+    let (width, height) = presentation
+        .as_ref()
+        .and_then(|presentation| presentation.image_metadata())
+        .map(|metadata| {
+            let (width, height) = metadata.dimensions();
+            fitted_frame(width, height)
+        })
+        .unwrap_or((
+            MESSAGE_IMAGE_MAX_WIDTH,
+            MESSAGE_IMAGE_MAX_WIDTH / MESSAGE_IMAGE_FALLBACK_ASPECT,
+        ));
+    let mut frame = MediaFrame::new(id.clone(), item.source().clone())
+        .asset_type(item.asset_type())
+        .fit(MediaFit::Contain)
+        .paint_size(Some(GeometrySize {
+            width: px(width),
+            height: px(height),
+        }));
+    if let Some(presentation) = presentation {
+        frame = frame.presentation(presentation);
+    }
+    let label = item.label().clone();
+    let app = app.clone();
+    div()
+        .id(ElementId::NamedChild(
+            std::sync::Arc::new(id),
+            "open-viewer".into(),
+        ))
+        .max_w(px(MESSAGE_IMAGE_MAX_WIDTH))
+        .max_h(px(MESSAGE_IMAGE_MAX_HEIGHT))
+        .overflow_hidden()
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(label)
+        .focus_visible(move |style| style.shadow(focus_ring))
+        .cursor_default()
+        .on_click(move |_, window, cx| {
+            let outcome = MediaViewer::open(
+                app.clone(),
+                images.as_ref().clone(),
+                index,
+                None,
+                window,
+                cx,
+            );
+            if !matches!(outcome, ViewerOpenResult::Opened) {
+                logging::debug!(outcome = ?outcome, "message image viewer did not open");
+            }
+        })
+        .child(frame)
+        .into_any_element()
+}
+
+fn render_attachments(
+    view: &app::UserMessageView,
+    thumbnails: &Entity<ThumbnailCache>,
+    app: &AppHandle,
+    scale: f32,
+    cx: &App,
+) -> Option<AnyElement> {
+    if view.attachments.is_empty() {
+        return None;
+    }
+    let images = Rc::new(
+        message_images(view)
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect::<Vec<_>>(),
+    );
+    let mut image_index = 0;
+    let children = view
+        .attachments
+        .iter()
+        .enumerate()
+        .map(|(position, attachment)| {
+            let asset_type = attachment_asset_type(attachment.mime_type());
+            if asset_type == AssetType::Image {
+                let index = image_index;
+                image_index += 1;
+                let id = ElementId::Name(format!("agent-image-{}-{index}", view.id).into());
+                let item = attachment_item(id.clone(), attachment);
+                let request = message_image_request(&item, scale);
+                let presentation = thumbnails.read(cx).presentation(&request);
+                attachment_frame(id, item, Some(presentation), images.clone(), index, app, cx)
+            } else {
+                let id = ElementId::Name(format!("agent-attachment-{}-{position}", view.id).into());
+                AttachmentChip::new(id.clone(), attachment_item(id, attachment))
+                    .with_size(Size::Small)
+                    .into_any_element()
+            }
+        })
+        .collect::<Vec<_>>();
+    Some(
+        h_flex()
+            .flex_wrap()
+            .gap_2()
+            .children(children)
+            .into_any_element(),
+    )
+}
+
+fn render_mentions(mentions: &[app::AgentMention], cx: &App) -> Option<AnyElement> {
+    if mentions.is_empty() {
+        return None;
+    }
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    Some(
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(mentions.iter().map(|mention| {
+                let icon = match &mention.source {
+                    app::MentionSource::Canvas { .. } => concept(Concept::Canvas),
+                    app::MentionSource::Asset { .. } => concept(Concept::AssetLibrary),
+                };
+                Tag::new()
+                    .outline()
+                    .with_size(Size::Small)
+                    .child(Icon::new(icon).with_size(Size::XSmall))
+                    .child(
+                        typography(div(), TypographyRole::Metadata, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(mention.label.clone()),
+                    )
+                    .into_any_element()
+            }))
+            .into_any_element(),
+    )
+}
+
+pub fn render_user_message(
+    view: &app::UserMessageView,
+    thumbnails: &Entity<ThumbnailCache>,
+    app: &AppHandle,
+    scale: f32,
+    cx: &App,
+) -> AnyElement {
+    let content = view.content.clone();
+    let theme = cx.global::<AppTheme>();
+    let attachments = render_attachments(view, thumbnails, app, scale, cx);
+    let mentions = render_mentions(&view.mentions, cx);
+    h_flex()
+        .w_full()
+        .justify_end()
         .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(Icon::new(icon).xsmall().text_color(theme.muted_foreground))
-                .child(Label::new(SharedString::from(tool.name.clone())).text_xs())
+            v_flex()
+                .max_w(relative(0.85))
+                .min_w_0()
+                .gap_1()
+                .p_2()
+                .rounded(theme.style.radius.md)
+                .bg(theme.colors.surface.panel.blend(theme.colors.accent.subtle))
+                .children(mentions)
                 .child(
-                    Label::new(SharedString::from(status_label))
-                        .text_xs()
-                        .text_color(theme.muted_foreground),
-                ),
-        )
-        .child(highlighted_text(json, highlights, &style))
-        .when(truncated, |card| {
-            card.child(
-                Label::new(t!("agent.tool.truncated").into_owned())
-                    .text_xs()
-                    .text_color(theme.muted_foreground),
-            )
-        })
-        .when(expanded, |card| {
-            card.when_some(tool.result.as_ref(), |card, result| {
-                card.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            Label::new(t!("agent.tool.result").into_owned())
-                                .text_xs()
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(highlighted_text(result.clone(), Vec::new(), &style)),
+                    typography(
+                        div().min_w_0().whitespace_normal(),
+                        TypographyRole::Body,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .child(SharedString::from(content.clone())),
                 )
-            })
-        })
+                .children(attachments)
+                .child(h_flex().justify_end().child(copy_action(
+                    format!("agent-copy-{}", view.id),
+                    content.into(),
+                ))),
+        )
+        .into_any_element()
+}
+
+fn tool_tone(status: app::ToolStatus) -> (StatusTone, SharedString) {
+    match status {
+        app::ToolStatus::Running => (
+            StatusTone::Running,
+            SharedString::from(t!("agent.tool.running").into_owned()),
+        ),
+        app::ToolStatus::Success => (
+            StatusTone::Success,
+            SharedString::from(t!("agent.tool.success").into_owned()),
+        ),
+        app::ToolStatus::Error => (
+            StatusTone::Danger,
+            SharedString::from(t!("agent.tool.error").into_owned()),
+        ),
+        app::ToolStatus::Interrupted => (
+            StatusTone::Neutral,
+            SharedString::from(t!("agent.tool.interrupted").into_owned()),
+        ),
+    }
+}
+
+pub fn render_tool_call(
+    tool: &app::ToolCallView,
+    expanded: bool,
+    transcript: &WeakEntity<TranscriptModel>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let (tone, status_label) = tool_tone(tool.status);
+    let (json, truncated) = pretty_json(&tool.arguments, TOOL_JSON_LIMIT_BYTES);
+    let toggle_id = SharedString::from(tool.id.clone());
+    let toggle_transcript = transcript.clone();
+    let summary = h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .child(StatusDot::new(tone))
+        .child(
+            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
+                .truncate()
+                .child(SharedString::from(tool.name.clone())),
+        )
+        .child(
+            typography(div().flex_shrink_0(), TypographyRole::Metadata, size, cx)
+                .text_color(theme.colors.text.secondary)
+                .child(status_label),
+        );
+    let mut body = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .pt_2()
+        .child(json_body(&json, cx));
+    if truncated {
+        body = body.child(
+            typography(div(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(t!("agent.tool.truncated").into_owned()),
+        );
+    }
+    if let Some(result) = tool.result.as_ref() {
+        body = body
+            .child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("agent.tool.result").into_owned()),
+            )
+            .child(json_body(result, cx));
+    }
+    surface_inset(cx)
+        .gap_1()
+        .child(
+            Disclosure::new(ElementId::Name(format!("agent-tool-{}", tool.id).into()))
+                .with_size(Size::Small)
+                .expanded(expanded)
+                .on_change(move |_, _, cx| {
+                    if let Err(error) = toggle_transcript.update(cx, |model, cx| {
+                        model.toggle_tool(toggle_id.as_ref(), cx);
+                    }) {
+                        logging::warn!(reason = ?error, "transcript released before tool toggle");
+                    }
+                })
+                .summary(summary)
+                .child(body),
+        )
         .into_any_element()
 }
 
@@ -254,8 +534,10 @@ pub fn render_command_output(
     unsandboxed: bool,
     tail_lines: &[SharedString],
     total_lines: usize,
-    cx: &mut App,
+    cx: &App,
 ) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
     let shown = visible_tail(tail_lines, COMMAND_OUTPUT_MAX_LINES);
     let body = shown
         .iter()
@@ -263,46 +545,50 @@ pub fn render_command_output(
         .collect::<Vec<_>>()
         .join("\n");
     let style = mono_text_style(cx);
-    let theme = cx.theme();
-    status_card(cx.global::<AppTheme>())
+    surface_inset(cx)
+        .gap_1()
         .child(
             h_flex()
                 .gap_2()
                 .items_center()
                 .child(
-                    Icon::new(IconName::SquareTerminal)
+                    Icon::new(concept(Concept::Terminal))
                         .xsmall()
-                        .text_color(theme.muted_foreground),
+                        .text_color(theme.colors.text.secondary),
                 )
-                .child(Label::new(SharedString::from(command.to_owned())).text_xs())
+                .child(
+                    typography(div().min_w_0(), TypographyRole::Code, size, cx)
+                        .truncate()
+                        .child(SharedString::from(command.to_owned())),
+                )
                 .when(unsandboxed, |row| {
                     row.child(
-                        Icon::new(IconName::TriangleAlert)
+                        Icon::new(status(StatusTone::Warning))
                             .xsmall()
-                            .text_color(theme.warning),
+                            .text_color(theme.colors.status.warning),
                     )
                 }),
         )
         .child(
-            Label::new(SharedString::from(working_directory.to_owned()))
-                .text_xs()
-                .text_color(theme.muted_foreground),
+            typography(div(), TypographyRole::Metadata, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(SharedString::from(working_directory.to_owned())),
         )
         .when(!body.is_empty(), |card| {
             card.child(highlighted_text(body, Vec::new(), &style))
         })
         .when(total_lines > shown.len(), |card| {
             card.child(
-                Label::new(
-                    t!(
-                        "agent.command.more",
-                        shown = shown.len(),
-                        total = total_lines
-                    )
-                    .into_owned(),
-                )
-                .text_xs()
-                .text_color(theme.muted_foreground),
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(
+                        t!(
+                            "agent.command.more",
+                            shown = shown.len(),
+                            total = total_lines
+                        )
+                        .into_owned(),
+                    ),
             )
         })
         .into_any_element()
@@ -311,11 +597,12 @@ pub fn render_command_output(
 pub fn render_approval(
     approval: &app::PendingApproval,
     expired: bool,
-    cx: &mut App,
+    cx: &App,
     on_decision: impl Fn(app::ApprovalDecision, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let on_decision = Rc::new(on_decision);
-    let theme = cx.theme();
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
     let (title, detail) = match approval.request() {
         app::ApprovalRequest::AgentCommand { approval } => {
             let unsandboxed = approval.unsandboxed;
@@ -323,14 +610,13 @@ pub fn render_approval(
             let detail = v_flex()
                 .gap_1()
                 .child(
-                    Label::new(SharedString::from(approval.command.join(" ")))
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs(),
+                    typography(div(), TypographyRole::Code, size, cx)
+                        .child(SharedString::from(approval.command.join(" "))),
                 )
                 .child(field_row(
                     t!("agent.approval.directory").into_owned(),
                     approval.working_directory.clone(),
-                    theme,
+                    cx,
                 ))
                 .when(unsandboxed, |detail| {
                     detail.child(
@@ -338,14 +624,14 @@ pub fn render_approval(
                             .gap_1()
                             .items_center()
                             .child(
-                                Icon::new(IconName::TriangleAlert)
+                                Icon::new(status(StatusTone::Warning))
                                     .xsmall()
-                                    .text_color(theme.warning),
+                                    .text_color(theme.colors.status.warning),
                             )
                             .child(
-                                Label::new(t!("agent.approval.unsandboxed").into_owned())
-                                    .text_xs()
-                                    .text_color(theme.warning),
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.status.warning)
+                                    .child(t!("agent.approval.unsandboxed").into_owned()),
                             ),
                     )
                 })
@@ -353,7 +639,7 @@ pub fn render_approval(
                     detail.child(field_row(
                         t!("agent.approval.reason").into_owned(),
                         reason,
-                        theme,
+                        cx,
                     ))
                 })
                 .into_any_element();
@@ -366,22 +652,23 @@ pub fn render_approval(
                     .gap_2()
                     .justify_between()
                     .child(
-                        Label::new(SharedString::from(file.path))
-                            .font_family(theme.mono_font_family.clone())
-                            .text_xs(),
+                        typography(div().min_w_0(), TypographyRole::Code, size, cx)
+                            .truncate()
+                            .child(SharedString::from(file.path)),
                     )
                     .child(
                         h_flex()
                             .gap_1()
+                            .flex_shrink_0()
                             .child(
-                                Label::new(SharedString::from(format!("+{}", file.additions)))
-                                    .text_xs()
-                                    .text_color(theme.success),
+                                typography(div(), TypographyRole::Metadata, size, cx)
+                                    .text_color(theme.colors.status.success)
+                                    .child(SharedString::from(format!("+{}", file.additions))),
                             )
                             .child(
-                                Label::new(SharedString::from(format!("−{}", file.deletions)))
-                                    .text_xs()
-                                    .text_color(theme.danger),
+                                typography(div(), TypographyRole::Metadata, size, cx)
+                                    .text_color(theme.colors.status.danger)
+                                    .child(SharedString::from(format!("−{}", file.deletions))),
                             ),
                     )
                     .into_any_element()
@@ -412,24 +699,26 @@ pub fn render_approval(
         }
     };
     let id = approval.id();
-    status_card(cx.global::<AppTheme>())
-        .when(!expired, |card| card.border_color(theme.warning))
+    surface_inset(cx)
         .gap_2()
         .child(
             h_flex()
                 .gap_2()
                 .items_center()
                 .child(
-                    Icon::new(IconName::TriangleAlert)
+                    Icon::new(status(StatusTone::Warning))
                         .xsmall()
-                        .text_color(theme.warning),
+                        .text_color(theme.colors.status.warning),
                 )
-                .child(Label::new(SharedString::from(title)).text_sm())
+                .child(
+                    typography(div().min_w_0(), TypographyRole::Body, size, cx)
+                        .child(SharedString::from(title)),
+                )
                 .when(expired, |row| {
                     row.child(
-                        Label::new(t!("agent.approval.expired").into_owned())
-                            .text_xs()
-                            .text_color(theme.danger),
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("agent.approval.expired").into_owned()),
                     )
                 }),
         )
@@ -461,23 +750,22 @@ pub fn render_approval(
         .into_any_element()
 }
 
-fn field_row(label: String, value: String, theme: &Theme) -> AnyElement {
+fn field_row(label: String, value: String, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
     h_flex()
         .gap_2()
         .items_center()
         .child(
-            Label::new(SharedString::from(label))
-                .text_xs()
-                .text_color(theme.muted_foreground),
+            typography(div(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(SharedString::from(label)),
         )
-        .child(Label::new(SharedString::from(value)).text_xs())
-        .into_any_element()
-}
-
-pub fn render_fallback(_cx: &mut App) -> AnyElement {
-    div()
-        .p_2()
-        .child(gpui_kit::component::label::Label::new(""))
+        .child(
+            typography(div().min_w_0(), TypographyRole::Metadata, size, cx)
+                .truncate()
+                .child(SharedString::from(value)),
+        )
         .into_any_element()
 }
 
@@ -486,9 +774,48 @@ mod tests {
     use gpui_kit::SharedString;
 
     use super::{
-        COMMAND_OUTPUT_MAX_LINES, JsonToken, TOOL_JSON_LIMIT_BYTES, json_highlights, pretty_json,
+        COMMAND_OUTPUT_MAX_LINES, JsonToken, MESSAGE_IMAGE_MAX_HEIGHT, MESSAGE_IMAGE_MAX_WIDTH,
+        TOOL_JSON_LIMIT_BYTES, attachment_asset_type, fitted_frame, json_highlights, pretty_json,
         visible_tail,
     };
+
+    #[test]
+    fn message_images_keep_their_ratio_within_the_frame_bounds() {
+        for ((width, height), expected) in [
+            ((1920u32, 1080u32), (320., 180.)),
+            ((400, 800), (120., 240.)),
+            ((64, 64), (64., 64.)),
+        ] {
+            let (fitted_width, fitted_height) = fitted_frame(width, height);
+            assert!(
+                (fitted_width - expected.0).abs() < 0.001,
+                "{width}x{height}"
+            );
+            assert!(
+                (fitted_height - expected.1).abs() < 0.001,
+                "{width}x{height}"
+            );
+        }
+        for (width, height) in [(3, 7), (5000, 3000), (1, 1), (0, 0)] {
+            let (fitted_width, fitted_height) = fitted_frame(width, height);
+            assert!(fitted_width <= MESSAGE_IMAGE_MAX_WIDTH);
+            assert!(fitted_height <= MESSAGE_IMAGE_MAX_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn attachment_types_follow_the_mime_prefix() {
+        for (mime, expected) in [
+            ("image/png", app::AssetType::Image),
+            ("video/mp4", app::AssetType::Video),
+            ("audio/wav", app::AssetType::Audio),
+            ("text/markdown", app::AssetType::Document),
+            ("application/json", app::AssetType::Document),
+            ("application/pdf", app::AssetType::Other),
+        ] {
+            assert_eq!(attachment_asset_type(mime), expected, "{mime}");
+        }
+    }
 
     #[test]
     fn tool_arguments_are_pretty_printed_and_truncated() {

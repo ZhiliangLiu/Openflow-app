@@ -1,1 +1,4033 @@
+extern crate gpui_kit as gpui;
 
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use app::{AppHandle, AssetType};
+use gpui::assets::IconName;
+use gpui::base::{
+    FocusTrapElement as _, Root, RootPlugin, VirtualListScrollHandle, h_virtual_list,
+};
+use gpui::component::button::ButtonVariants as _;
+use gpui::component::tooltip::Tooltip;
+use gpui::component::{
+    Disableable as _, Icon, Selectable as _, Sizable as _, Size as ControlSize, WindowExt as _,
+};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render,
+    RenderImage, Role, ScrollEvent, ScrollStrategy, SharedString, Size as GeometrySize,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    TestSupportExt as _, WeakFocusHandle, Window, div, img, px,
+};
+use rust_i18n::t;
+use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
+
+use super::cache::{
+    DecodeTier, ImageMetadata, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
+};
+use super::compare::{CompareMode, CompareState, CompareView};
+use super::frame::{MediaFit, MediaFrame, MediaItem, RevealTarget};
+use super::info::MediaInfo;
+use crate::design::icons::{Concept, concept, status};
+use crate::design::{
+    IconButton, IconButtonVariant, InlineAlert, ScrollRegion, SegmentedControl, SegmentedItem,
+    StatusTone, action_button, typography,
+};
+use crate::format;
+use crate::layout::{HeightClass, WindowClass};
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+
+const TOP_BAND_HEIGHT: f32 = 48.;
+const FILMSTRIP_HEIGHT: f32 = 72.;
+const INFO_WIDTH: f32 = 300.;
+const FILMSTRIP_FRAME_HEIGHT: f32 = 56.;
+const FILMSTRIP_MIN_WIDTH: f32 = 40.;
+const FILMSTRIP_MAX_WIDTH: f32 = 100.;
+const NAV_HIT_SIZE: f32 = 40.;
+const MIN_ZOOM: f32 = 0.25;
+const MAX_ZOOM: f32 = 8.;
+const ZOOM_STEP: f32 = 1.25;
+const DRAG_THRESHOLD: f32 = 4.;
+const VIEWER_CACHE_BYTES: usize = 192 << 20;
+const CHROME_TIMEOUT: Duration = Duration::new(2, 0);
+const OPACITY_EPSILON: f32 = 0.001;
+
+type BoundsResolver = dyn Fn(&Window, &App) -> Option<Bounds<Pixels>>;
+type RestoreHook = dyn Fn(&mut Window, &mut App);
+
+#[derive(Clone)]
+pub struct ViewerOrigin {
+    item: ElementId,
+    bounds: Bounds<Pixels>,
+    focus: FocusHandle,
+    presentation: Option<ThumbnailPresentation>,
+    current_bounds: Option<Rc<BoundsResolver>>,
+    restore: Option<Rc<RestoreHook>>,
+}
+
+impl ViewerOrigin {
+    pub fn new(item: ElementId, bounds: Bounds<Pixels>, focus: FocusHandle) -> Self {
+        Self {
+            item,
+            bounds,
+            focus,
+            presentation: None,
+            current_bounds: None,
+            restore: None,
+        }
+    }
+
+    pub fn thumbnail(mut self, presentation: ThumbnailPresentation) -> Self {
+        self.presentation = Some(presentation);
+        self
+    }
+
+    pub fn current_bounds(
+        mut self,
+        resolver: impl Fn(&Window, &App) -> Option<Bounds<Pixels>> + 'static,
+    ) -> Self {
+        self.current_bounds = Some(Rc::new(resolver));
+        self
+    }
+
+    pub fn on_restore_focus(mut self, hook: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.restore = Some(Rc::new(hook));
+        self
+    }
+
+    fn resolve(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        match &self.current_bounds {
+            Some(resolver) => resolver(window, cx),
+            None => Some(self.bounds),
+        }
+    }
+
+    fn item_id(&self) -> &ElementId {
+        &self.item
+    }
+
+    fn restore_focus(&self, window: &mut Window, cx: &mut App) {
+        match &self.restore {
+            Some(hook) => hook(window, cx),
+            None => self.focus.focus(window, cx),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewerOpenResult {
+    Opened,
+    Empty,
+    OverlayActive,
+    HostUnavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewerPhase {
+    OpenPriming,
+    Opening,
+    Open,
+    ClosePriming,
+    Closing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Zoom {
+    #[default]
+    Fit,
+    Manual(f32),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ViewerTransform {
+    zoom: Zoom,
+    center: Point<f32>,
+}
+
+impl ViewerTransform {
+    fn fit() -> Self {
+        Self::default()
+    }
+
+    fn zoom_value(&self, native: GeometrySize<f32>, viewport: GeometrySize<f32>) -> Option<f32> {
+        match self.zoom {
+            Zoom::Fit => fit_zoom(native, viewport),
+            Zoom::Manual(value) => {
+                if value.is_finite() && value > 0. {
+                    Some(value)
+                } else {
+                    fit_zoom(native, viewport)
+                }
+            }
+        }
+    }
+
+    fn displayed(
+        &self,
+        native: GeometrySize<f32>,
+        viewport: GeometrySize<f32>,
+    ) -> Option<(GeometrySize<f32>, f32)> {
+        let zoom = self.zoom_value(native, viewport)?;
+        let size = GeometrySize {
+            width: native.width * zoom,
+            height: native.height * zoom,
+        };
+        (size.width.is_finite() && size.height.is_finite() && size.width > 0. && size.height > 0.)
+            .then_some((size, zoom))
+    }
+
+    fn clamp_center(&mut self, displayed: GeometrySize<f32>) {
+        self.center = Point {
+            x: self
+                .center
+                .x
+                .clamp(-displayed.width / 2., displayed.width / 2.),
+            y: self
+                .center
+                .y
+                .clamp(-displayed.height / 2., displayed.height / 2.),
+        };
+    }
+
+    fn pan_allowed(&self, native: GeometrySize<f32>, viewport: GeometrySize<f32>) -> bool {
+        let (Some(fit), Zoom::Manual(value)) = (fit_zoom(native, viewport), self.zoom) else {
+            return false;
+        };
+        value > fit
+    }
+
+    fn zoom_by(
+        &mut self,
+        factor: f32,
+        anchor: Point<f32>,
+        native: GeometrySize<f32>,
+        viewport: GeometrySize<f32>,
+    ) -> bool {
+        if !factor.is_finite() || factor <= 0. {
+            return false;
+        }
+        let Some((displayed, current)) = self.displayed(native, viewport) else {
+            return false;
+        };
+        if matches!(self.zoom, Zoom::Fit) && factor <= 1. {
+            return false;
+        }
+        let Some(target) = clamp_manual(current * factor) else {
+            return false;
+        };
+        if target == current {
+            return false;
+        }
+        let ratio = target / current;
+        self.zoom = Zoom::Manual(target);
+        self.center = anchored_center(self.center, anchor, ratio, displayed);
+        if let Some(next) = self.displayed(native, viewport) {
+            self.clamp_center(next.0);
+        }
+        true
+    }
+
+    fn zoom_to(
+        &mut self,
+        target: f32,
+        anchor: Point<f32>,
+        native: GeometrySize<f32>,
+        viewport: GeometrySize<f32>,
+    ) -> bool {
+        let Some(target) = clamp_manual(target) else {
+            return false;
+        };
+        let Some((displayed, current)) = self.displayed(native, viewport) else {
+            return false;
+        };
+        if (target - current).abs() < f32::EPSILON {
+            if self.zoom != Zoom::Manual(target) {
+                self.zoom = Zoom::Manual(target);
+                return true;
+            }
+            return false;
+        }
+        let ratio = target / current;
+        self.zoom = Zoom::Manual(target);
+        self.center = anchored_center(self.center, anchor, ratio, displayed);
+        if let Some(next) = self.displayed(native, viewport) {
+            self.clamp_center(next.0);
+        }
+        true
+    }
+
+    fn toggle_native(
+        &mut self,
+        anchor: Point<f32>,
+        native: GeometrySize<f32>,
+        viewport: GeometrySize<f32>,
+        measurable: bool,
+    ) -> bool {
+        if !measurable {
+            return false;
+        }
+        if matches!(self.zoom, Zoom::Manual(_)) {
+            *self = Self::fit();
+            return true;
+        }
+        self.zoom_to(1., anchor, native, viewport)
+    }
+
+    fn pan_by(
+        &mut self,
+        delta: Point<f32>,
+        native: GeometrySize<f32>,
+        viewport: GeometrySize<f32>,
+    ) -> bool {
+        if !self.pan_allowed(native, viewport) {
+            return false;
+        }
+        let Some((displayed, _)) = self.displayed(native, viewport) else {
+            return false;
+        };
+        let before = self.center;
+        self.center = Point {
+            x: self.center.x + delta.x,
+            y: self.center.y + delta.y,
+        };
+        self.clamp_center(displayed);
+        self.center != before
+    }
+}
+
+fn fit_zoom(native: GeometrySize<f32>, viewport: GeometrySize<f32>) -> Option<f32> {
+    if !native.width.is_finite()
+        || !native.height.is_finite()
+        || native.width <= 0.
+        || native.height <= 0.
+        || !viewport.width.is_finite()
+        || !viewport.height.is_finite()
+        || viewport.width <= 0.
+        || viewport.height <= 0.
+    {
+        return None;
+    }
+    let fit = (viewport.width / native.width)
+        .min(viewport.height / native.height)
+        .min(1.);
+    (fit.is_finite() && fit > 0.).then_some(fit)
+}
+
+fn clamp_manual(value: f32) -> Option<f32> {
+    if !value.is_finite() || value <= 0. {
+        return None;
+    }
+    Some(value.clamp(MIN_ZOOM, MAX_ZOOM))
+}
+
+fn anchored_center(
+    center: Point<f32>,
+    anchor: Point<f32>,
+    ratio: f32,
+    displayed: GeometrySize<f32>,
+) -> Point<f32> {
+    let clamped = Point {
+        x: anchor.x.clamp(
+            center.x - displayed.width / 2.,
+            center.x + displayed.width / 2.,
+        ),
+        y: anchor.y.clamp(
+            center.y - displayed.height / 2.,
+            center.y + displayed.height / 2.,
+        ),
+    };
+    Point {
+        x: clamped.x + (center.x - clamped.x) * ratio,
+        y: clamped.y + (center.y - clamped.y) * ratio,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WheelAction {
+    Ignore,
+    Pan(Point<f32>),
+    Zoom { factor: f32, anchor: Point<f32> },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WheelInput {
+    delta: Point<f32>,
+    zoom_modifier: bool,
+    modified: bool,
+    line_height: f32,
+    pointer: Point<f32>,
+}
+
+fn wheel_action(
+    transform: &ViewerTransform,
+    input: WheelInput,
+    native: GeometrySize<f32>,
+    viewport: GeometrySize<f32>,
+) -> WheelAction {
+    if input.zoom_modifier {
+        if !input.line_height.is_finite() || input.line_height <= 0. {
+            return WheelAction::Ignore;
+        }
+        let exponent = (input.delta.y / input.line_height).clamp(-4., 4.);
+        return WheelAction::Zoom {
+            factor: ZOOM_STEP.powf(exponent),
+            anchor: input.pointer,
+        };
+    }
+    if input.modified || !transform.pan_allowed(native, viewport) {
+        return WheelAction::Ignore;
+    }
+    WheelAction::Pan(Point {
+        x: -input.delta.x,
+        y: -input.delta.y,
+    })
+}
+
+fn clamp_index(index: usize, len: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(index.min(len - 1))
+}
+
+#[derive(Default)]
+struct RasterFade {
+    session_generation: u64,
+    item: Option<ElementId>,
+    last: Option<Arc<RenderImage>>,
+    previous: Option<Arc<RenderImage>>,
+    fade_generation: u64,
+    primed: bool,
+}
+
+fn raster_fade(
+    session_generation: u64,
+    item: &MediaItem,
+    image: Option<&Arc<RenderImage>>,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Option<Arc<RenderImage>>, f32) {
+    if !enabled || cx.reduce_motion() {
+        return (None, 1.);
+    }
+    let Some(image) = image else {
+        return (None, 1.);
+    };
+    let fade = window.use_keyed_state(
+        ElementId::Name("media-viewer-raster-fade".into()),
+        cx,
+        |_, _| RasterFade::default(),
+    );
+    let (reset, unchanged, generation) = {
+        let state = fade.read(cx);
+        (
+            state.session_generation != session_generation
+                || state.item.as_ref() != Some(item.id()),
+            state
+                .last
+                .as_ref()
+                .is_some_and(|last| Arc::ptr_eq(last, image)),
+            state.fade_generation,
+        )
+    };
+    if reset {
+        fade.update(cx, |state, _| {
+            state.session_generation = session_generation;
+            state.item = Some(item.id().clone());
+            state.last = Some(image.clone());
+            state.previous = None;
+            state.fade_generation = generation.wrapping_add(1);
+            state.primed = false;
+        });
+        return (None, 1.);
+    }
+    if !unchanged {
+        fade.update(cx, |state, _| {
+            state.previous = state.last.take();
+            state.last = Some(image.clone());
+            state.fade_generation = state.fade_generation.wrapping_add(1);
+            state.primed = false;
+        });
+    }
+    let (previous, generation, primed) = {
+        let state = fade.read(cx);
+        (state.previous.clone(), state.fade_generation, state.primed)
+    };
+    let Some(previous) = previous else {
+        return (None, 1.);
+    };
+    let transition =
+        ElementId::NamedInteger("media-viewer-raster-fade-transition".into(), generation);
+    if !primed {
+        motion::transition(
+            transition.clone(),
+            0.,
+            MotionDuration::Instant,
+            MotionEasing::Enter,
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
+        fade.update(cx, |state, _| state.primed = true);
+    }
+    let progress = motion::transition(
+        transition,
+        1.,
+        MotionDuration::Fast,
+        MotionEasing::Enter,
+        MotionChannel::Opacity,
+        window,
+        cx,
+    );
+    if progress >= 1. {
+        fade.update(cx, |state, _| state.previous = None);
+    }
+    (Some(previous), progress)
+}
+
+fn target_index(len: usize, index: usize, delta: isize) -> Option<usize> {
+    if len <= 1 {
+        return None;
+    }
+    let next = index as isize + delta;
+    if next < 0 || next >= len as isize {
+        return None;
+    }
+    Some(next as usize)
+}
+
+fn compare_pair_indices(len: usize, index: usize) -> Option<(usize, usize)> {
+    if len < 2 {
+        return None;
+    }
+    if index + 1 < len {
+        Some((index, index + 1))
+    } else if index > 0 {
+        Some((index, index - 1))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InterestPlan {
+    visible: Vec<usize>,
+    prefetch: Vec<usize>,
+}
+
+fn single_interest(len: usize, index: usize, strip: Option<Range<usize>>) -> InterestPlan {
+    if len == 0 || index >= len {
+        return InterestPlan::default();
+    }
+    let mut visible = vec![index];
+    if index > 0 {
+        visible.push(index - 1);
+    }
+    if index + 1 < len {
+        visible.push(index + 1);
+    }
+    let mut prefetch = Vec::new();
+    if let Some(strip) = strip {
+        for candidate in strip {
+            if candidate < len && !visible.contains(&candidate) {
+                prefetch.push(candidate);
+            }
+        }
+    }
+    InterestPlan { visible, prefetch }
+}
+
+fn compare_interest(before: usize, after: usize) -> InterestPlan {
+    let mut visible = vec![before];
+    if after != before {
+        visible.push(after);
+    }
+    InterestPlan {
+        visible,
+        prefetch: Vec::new(),
+    }
+}
+
+fn strip_range(widths: &[f32], viewport: f32, offset: f32) -> Range<usize> {
+    if widths.is_empty() || !viewport.is_finite() || viewport <= 0. || !offset.is_finite() {
+        return 0..0;
+    }
+    let start = (offset - viewport).max(0.);
+    let end = offset + viewport * 2.;
+    let mut first = widths.len();
+    let mut last = 0;
+    let mut cursor = 0.;
+    for (index, width) in widths.iter().enumerate() {
+        if width.is_finite() && *width > 0. {
+            if cursor + width > start && index < first {
+                first = index;
+            }
+            if cursor < end {
+                last = index + 1;
+            }
+            cursor += width;
+        }
+    }
+    if first >= widths.len() {
+        return 0..0;
+    }
+    first..last.max(first)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReverseCheck {
+    item_unchanged: bool,
+    origin_visible: bool,
+    raster_available: bool,
+    single_mode: bool,
+    raster_intersects: bool,
+}
+
+fn reversed_transition_allowed(check: ReverseCheck) -> bool {
+    check.item_unchanged
+        && check.origin_visible
+        && check.raster_available
+        && check.single_mode
+        && check.raster_intersects
+}
+
+fn chrome_should_hide(
+    active: bool,
+    open: bool,
+    visible: bool,
+    dragging: bool,
+    hovered: bool,
+    control_focused: bool,
+) -> bool {
+    active && open && visible && !dragging && !hovered && !control_focused
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NativeExtent {
+    size: GeometrySize<f32>,
+    measurable: bool,
+}
+
+fn viewer_native(
+    item: &MediaItem,
+    presentation: Option<&ThumbnailPresentation>,
+    scale: f32,
+) -> Option<NativeExtent> {
+    let scale = if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
+    };
+    let dimensions = presentation
+        .and_then(|presentation| presentation.image_metadata())
+        .map(ImageMetadata::dimensions)
+        .or_else(|| {
+            item.metadata_ref()
+                .image
+                .as_ref()
+                .map(ImageMetadata::dimensions)
+        })
+        .or_else(|| item.metadata_ref().dimensions);
+    let (width, height) = dimensions?;
+    if width == 0 || height == 0 {
+        return Some(NativeExtent {
+            size: GeometrySize {
+                width: 1000.,
+                height: 1000.,
+            },
+            measurable: false,
+        });
+    }
+    Some(NativeExtent {
+        size: GeometrySize {
+            width: width as f32 / scale,
+            height: height as f32 / scale,
+        },
+        measurable: true,
+    })
+}
+
+fn aspect_of(native: Option<NativeExtent>, presentation: Option<&ThumbnailPresentation>) -> f32 {
+    if let Some(native) = native
+        && native.size.height > 0.
+    {
+        return native.size.width / native.size.height;
+    }
+    presentation
+        .and_then(|presentation| presentation.image_metadata())
+        .map(|metadata| {
+            let (width, height) = metadata.dimensions();
+            width as f32 / height.max(1) as f32
+        })
+        .filter(|aspect| aspect.is_finite() && *aspect > 0.)
+        .unwrap_or(1.)
+}
+
+fn frame_bounds(
+    native: Option<NativeExtent>,
+    center: Bounds<Pixels>,
+    transform: ViewerTransform,
+) -> Bounds<Pixels> {
+    let viewport = GeometrySize {
+        width: center.size.width.as_f32(),
+        height: center.size.height.as_f32(),
+    };
+    let Some(native) = native else {
+        return center;
+    };
+    let Some((displayed, _)) = transform.displayed(native.size, viewport) else {
+        return center;
+    };
+    let origin = Point {
+        x: center.origin.x.as_f32() + viewport.width / 2. - displayed.width / 2.
+            + transform.center.x,
+        y: center.origin.y.as_f32() + viewport.height / 2. - displayed.height / 2.
+            + transform.center.y,
+    };
+    Bounds::new(
+        Point {
+            x: px(origin.x),
+            y: px(origin.y),
+        },
+        GeometrySize {
+            width: px(displayed.width),
+            height: px(displayed.height),
+        },
+    )
+}
+
+fn lerp_bounds(from: Bounds<Pixels>, to: Bounds<Pixels>, progress: f32) -> Bounds<Pixels> {
+    let progress = progress.clamp(0., 1.);
+    let lerp = |start: f32, end: f32| start + (end - start) * progress;
+    Bounds::new(
+        Point {
+            x: px(lerp(from.origin.x.as_f32(), to.origin.x.as_f32())),
+            y: px(lerp(from.origin.y.as_f32(), to.origin.y.as_f32())),
+        },
+        GeometrySize {
+            width: px(lerp(from.size.width.as_f32(), to.size.width.as_f32())),
+            height: px(lerp(from.size.height.as_f32(), to.size.height.as_f32())),
+        },
+    )
+}
+
+fn merge_info_item(item: &MediaItem, presentation: Option<&ThumbnailPresentation>) -> MediaItem {
+    if item.metadata_ref().image.is_some() {
+        return item.clone();
+    }
+    let Some(metadata) = presentation.and_then(|presentation| presentation.image_metadata()) else {
+        return item.clone();
+    };
+    item.clone()
+        .metadata(item.metadata_ref().clone().image(metadata.clone()))
+}
+
+fn backdrop_label(backdrop: MediaBackdrop) -> SharedString {
+    match backdrop {
+        MediaBackdrop::Dark => t!("media.viewer.dark").into_owned().into(),
+        MediaBackdrop::Light => t!("media.viewer.light").into_owned().into(),
+        MediaBackdrop::Gray => t!("media.viewer.gray").into_owned().into(),
+        MediaBackdrop::Checker => t!("media.viewer.checker").into_owned().into(),
+    }
+}
+
+fn next_backdrop(backdrop: MediaBackdrop) -> MediaBackdrop {
+    match backdrop {
+        MediaBackdrop::Dark => MediaBackdrop::Light,
+        MediaBackdrop::Light => MediaBackdrop::Gray,
+        MediaBackdrop::Gray => MediaBackdrop::Checker,
+        MediaBackdrop::Checker => MediaBackdrop::Dark,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ViewerLayout {
+    viewport: GeometrySize<Pixels>,
+    center: Bounds<Pixels>,
+    filmstrip: Option<Bounds<Pixels>>,
+    info: Option<Bounds<Pixels>>,
+}
+
+fn layout_for(viewport: GeometrySize<Pixels>, info_open: bool, filmstrip: bool) -> ViewerLayout {
+    let top = px(TOP_BAND_HEIGHT);
+    let info_width = if info_open { px(INFO_WIDTH) } else { px(0.) };
+    let strip_height = if filmstrip {
+        px(FILMSTRIP_HEIGHT)
+    } else {
+        px(0.)
+    };
+    let center = Bounds::new(
+        Point { x: px(0.), y: top },
+        GeometrySize {
+            width: (viewport.width - info_width).max(px(0.)),
+            height: (viewport.height - top - strip_height).max(px(0.)),
+        },
+    );
+    let filmstrip = filmstrip.then(|| {
+        Bounds::new(
+            Point {
+                x: px(0.),
+                y: (viewport.height - px(FILMSTRIP_HEIGHT)).max(top),
+            },
+            GeometrySize {
+                width: (viewport.width - info_width).max(px(0.)),
+                height: px(FILMSTRIP_HEIGHT),
+            },
+        )
+    });
+    let info = info_open.then(|| {
+        Bounds::new(
+            Point {
+                x: (viewport.width - info_width).max(px(0.)),
+                y: top,
+            },
+            GeometrySize {
+                width: info_width,
+                height: (viewport.height - top - strip_height).max(px(0.)),
+            },
+        )
+    });
+    ViewerLayout {
+        viewport,
+        center,
+        filmstrip,
+        info,
+    }
+}
+
+fn filmstrip_allowed_for(viewport: GeometrySize<Pixels>, comparing: bool) -> bool {
+    !comparing
+        && matches!(
+            WindowClass::from_width(viewport.width),
+            WindowClass::Wide | WindowClass::Ultra
+        )
+        && matches!(
+            HeightClass::from_height(viewport.height),
+            HeightClass::Regular
+        )
+}
+
+fn strip_widths(items: &[MediaItem], gap: Pixels) -> Vec<GeometrySize<Pixels>> {
+    items
+        .iter()
+        .map(|item| {
+            let aspect = item
+                .metadata_ref()
+                .image
+                .as_ref()
+                .map(|metadata| {
+                    let (width, height) = metadata.dimensions();
+                    width as f32 / height.max(1) as f32
+                })
+                .or_else(|| {
+                    item.metadata_ref()
+                        .dimensions
+                        .map(|(width, height)| width as f32 / height.max(1) as f32)
+                })
+                .filter(|aspect| aspect.is_finite() && *aspect > 0.)
+                .unwrap_or(1.);
+            let width =
+                (FILMSTRIP_FRAME_HEIGHT * aspect).clamp(FILMSTRIP_MIN_WIDTH, FILMSTRIP_MAX_WIDTH);
+            GeometrySize {
+                width: px(width) + gap,
+                height: px(FILMSTRIP_FRAME_HEIGHT),
+            }
+        })
+        .collect()
+}
+
+fn request_for(
+    item: &MediaItem,
+    frame: GeometrySize<Pixels>,
+    scale: f32,
+    tier: DecodeTier,
+) -> ThumbnailRequest {
+    ThumbnailRequest::new(item.clone(), frame, scale, MediaFit::Contain, tier)
+}
+
+#[derive(Clone, Debug)]
+struct ComparePair {
+    before: MediaItem,
+    after: MediaItem,
+}
+
+struct SessionRequest {
+    app: Option<AppHandle>,
+    items: Vec<MediaItem>,
+    index: usize,
+    origin: Option<ViewerOrigin>,
+    compare: Option<ComparePair>,
+}
+
+struct CenterGeometry {
+    layout: ViewerLayout,
+    item: MediaItem,
+    native: Option<NativeExtent>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DragState {
+    start: Point<Pixels>,
+    last: Point<Pixels>,
+    moved: bool,
+    pannable: bool,
+}
+
+struct ViewerSession {
+    items: Vec<MediaItem>,
+    index: usize,
+    generation: u64,
+    phase: ViewerPhase,
+    origin: Option<ViewerOrigin>,
+    restore_focus: Option<WeakFocusHandle>,
+    transform: ViewerTransform,
+    info_open: bool,
+    info_expanded: bool,
+    compare: Option<ComparePair>,
+    compare_mode: CompareMode,
+    compare_from_viewer: bool,
+    sprite: Option<Arc<RenderImage>>,
+    origin_rect: Option<Bounds<Pixels>>,
+    close_from: Option<Bounds<Pixels>>,
+    close_to: Option<Bounds<Pixels>>,
+    reverse_close: bool,
+    chrome_visible: bool,
+    window_viewport: GeometrySize<Pixels>,
+    strip_offset: Pixels,
+    strip_viewport: Option<Pixels>,
+    filmstrip_centered: Option<usize>,
+    reveal_error: Option<SharedString>,
+    drag: Option<DragState>,
+}
+
+pub struct MediaViewer {
+    app: Option<AppHandle>,
+    focus: FocusHandle,
+    cache: Option<Entity<ThumbnailCache>>,
+    _cache_observation: Option<Subscription>,
+    _activation: Option<Subscription>,
+    compare_state: Option<Entity<CompareState>>,
+    session: Option<ViewerSession>,
+    backdrop: Option<MediaBackdrop>,
+    info_preference: bool,
+    chrome_hovered: bool,
+    chrome_task: Option<Task<()>>,
+    filmstrip_scroll: VirtualListScrollHandle,
+    generation: u64,
+}
+
+impl MediaViewer {
+    pub fn register(cx: &mut App) {
+        Root::register_plugin::<MediaViewer>(cx, Self::new);
+    }
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if let Some(session) = this.session.as_mut() {
+                session.drag = None;
+            }
+            if let Some(state) = this.compare_state.clone() {
+                state.update(cx, |state, cx| state.end_drag(cx));
+            }
+            if window.is_window_active() {
+                this.arm_chrome_timer(window, cx);
+            } else {
+                this.cancel_chrome_timer();
+            }
+        });
+        Self {
+            app: None,
+            focus: cx.focus_handle(),
+            cache: None,
+            _cache_observation: None,
+            _activation: Some(activation),
+            compare_state: None,
+            session: None,
+            backdrop: None,
+            info_preference: false,
+            chrome_hovered: false,
+            chrome_task: None,
+            filmstrip_scroll: VirtualListScrollHandle::new(),
+            generation: 0,
+        }
+    }
+
+    pub fn open(
+        app: AppHandle,
+        items: Vec<MediaItem>,
+        index: usize,
+        origin: Option<ViewerOrigin>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ViewerOpenResult {
+        if items.is_empty() {
+            return ViewerOpenResult::Empty;
+        }
+        let Some(root) = window.root::<Root>().flatten() else {
+            return ViewerOpenResult::HostUnavailable;
+        };
+        let Some(viewer) = root.read(cx).plugin::<MediaViewer>() else {
+            return ViewerOpenResult::HostUnavailable;
+        };
+        if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+            return ViewerOpenResult::OverlayActive;
+        }
+        viewer.update(cx, |viewer, cx| {
+            if viewer.session.is_some() {
+                return ViewerOpenResult::OverlayActive;
+            }
+            viewer.start_session(
+                SessionRequest {
+                    app: Some(app),
+                    items,
+                    index,
+                    origin,
+                    compare: None,
+                },
+                window,
+                cx,
+            );
+            ViewerOpenResult::Opened
+        })
+    }
+
+    pub fn open_compare(
+        app: AppHandle,
+        before: MediaItem,
+        after: MediaItem,
+        origin: Option<ViewerOrigin>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> ViewerOpenResult {
+        if before.id() == after.id() {
+            return ViewerOpenResult::Empty;
+        }
+        if before.asset_type() != AssetType::Image || after.asset_type() != AssetType::Image {
+            return ViewerOpenResult::Empty;
+        }
+        let Some(root) = window.root::<Root>().flatten() else {
+            return ViewerOpenResult::HostUnavailable;
+        };
+        let Some(viewer) = root.read(cx).plugin::<MediaViewer>() else {
+            return ViewerOpenResult::HostUnavailable;
+        };
+        if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+            return ViewerOpenResult::OverlayActive;
+        }
+        let pair = ComparePair {
+            before: before.clone(),
+            after: after.clone(),
+        };
+        viewer.update(cx, |viewer, cx| {
+            if viewer.session.is_some() {
+                return ViewerOpenResult::OverlayActive;
+            }
+            viewer.start_session(
+                SessionRequest {
+                    app: Some(app),
+                    items: vec![before, after],
+                    index: 0,
+                    origin,
+                    compare: Some(pair),
+                },
+                window,
+                cx,
+            );
+            ViewerOpenResult::Opened
+        })
+    }
+
+    pub fn close(window: &mut Window, cx: &mut App) {
+        let Some(root) = window.root::<Root>().flatten() else {
+            return;
+        };
+        let Some(viewer) = root.read(cx).plugin::<MediaViewer>() else {
+            return;
+        };
+        viewer.update(cx, |viewer, cx| viewer.request_close(window, cx));
+    }
+
+    fn start_session(
+        &mut self,
+        request: SessionRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SessionRequest {
+            app,
+            items,
+            index,
+            origin,
+            compare,
+        } = request;
+        let Some(index) = clamp_index(index, items.len()) else {
+            return;
+        };
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        if let Some(app) = app {
+            self.app = Some(app.clone());
+            if self.cache.is_none() {
+                let cache = cx.new(|_| ThumbnailCache::new(app, VIEWER_CACHE_BYTES));
+                let observation = cx.observe(&cache, |this, _, cx| {
+                    if this.session.is_some() {
+                        cx.notify();
+                    }
+                });
+                self.cache = Some(cache);
+                self._cache_observation = Some(observation);
+            }
+        }
+        if self.backdrop.is_none() {
+            self.backdrop = Some(match cx.global::<AppTheme>().mode {
+                ResolvedMode::Light => MediaBackdrop::Light,
+                ResolvedMode::Dark => MediaBackdrop::Dark,
+            });
+        }
+        if self.compare_state.is_none() {
+            self.compare_state = Some(cx.new(CompareState::new));
+        }
+        let restore_focus = window.focused(cx).map(|focus| focus.downgrade());
+        let item = items.get(index).cloned();
+        let sprite = item.as_ref().and_then(|item| {
+            origin
+                .as_ref()
+                .filter(|origin| origin.item_id() == item.id())
+                .and_then(|origin| origin.presentation.as_ref())
+                .and_then(|presentation| presentation.image().cloned())
+                .or_else(|| {
+                    self.cache
+                        .as_ref()
+                        .and_then(|cache| cache.read(cx).best_contained(item))
+                        .and_then(|presentation| presentation.image().cloned())
+                })
+        });
+        let origin_rect = origin
+            .as_ref()
+            .filter(|origin| {
+                item.as_ref()
+                    .is_some_and(|item| origin.item_id() == item.id())
+            })
+            .map(|origin| origin.bounds);
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.reset(cx));
+        }
+        self.session = Some(ViewerSession {
+            items,
+            index,
+            generation,
+            phase: ViewerPhase::OpenPriming,
+            origin,
+            restore_focus,
+            transform: ViewerTransform::fit(),
+            info_open: self.info_preference,
+            info_expanded: false,
+            compare,
+            compare_mode: CompareMode::SideBySide,
+            compare_from_viewer: false,
+            sprite,
+            origin_rect,
+            close_from: None,
+            close_to: None,
+            reverse_close: false,
+            chrome_visible: false,
+            window_viewport: window.viewport_size(),
+            strip_offset: px(0.),
+            strip_viewport: None,
+            filmstrip_centered: None,
+            reveal_error: None,
+            drag: None,
+        });
+        self.chrome_hovered = false;
+        self.update_interest(window, cx);
+        cx.notify();
+    }
+
+    fn pair_indices(&self) -> Option<(usize, usize)> {
+        let session = self.session.as_ref()?;
+        let (before, after) = compare_pair_indices(session.items.len(), session.index)?;
+        let before_item = session.items.get(before)?;
+        let after_item = session.items.get(after)?;
+        if before_item.asset_type() != AssetType::Image
+            || after_item.asset_type() != AssetType::Image
+        {
+            return None;
+        }
+        Some((before, after))
+    }
+
+    fn enter_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((before, after)) = self.pair_indices() else {
+            return;
+        };
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.compare.is_some() {
+            return;
+        }
+        let (Some(before_item), Some(after_item)) = (
+            session.items.get(before).cloned(),
+            session.items.get(after).cloned(),
+        ) else {
+            return;
+        };
+        session.compare = Some(ComparePair {
+            before: before_item,
+            after: after_item,
+        });
+        session.compare_mode = CompareMode::SideBySide;
+        session.compare_from_viewer = true;
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.reset(cx));
+        }
+        self.update_interest(window, cx);
+        cx.notify();
+    }
+
+    fn exit_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.compare.is_none() {
+            return;
+        }
+        session.compare = None;
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.end_drag(cx));
+        }
+        self.update_interest(window, cx);
+        cx.notify();
+    }
+
+    fn set_compare_mode(
+        &mut self,
+        mode: CompareMode,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.compare_mode == mode {
+            return;
+        }
+        session.compare_mode = mode;
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.clear_viewports(cx));
+        }
+        cx.notify();
+    }
+
+    fn navigate(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let Some(next) = target_index(session.items.len(), session.index, delta) else {
+            return;
+        };
+        self.navigate_to_index(next, window, cx);
+    }
+
+    fn navigate_to_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            if index >= session.items.len() {
+                return;
+            }
+            session.index = index;
+            session.transform = ViewerTransform::fit();
+            session.info_expanded = false;
+            session.filmstrip_centered = None;
+            session.drag = None;
+            session.reveal_error = None;
+            true
+        };
+        if changed {
+            self.update_interest(window, cx);
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        session.info_open = !session.info_open;
+        self.info_preference = session.info_open;
+        self.update_interest(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let compare_open = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.compare.is_some());
+        if compare_open {
+            self.exit_compare(window, cx);
+        } else {
+            self.enter_compare(window, cx);
+        }
+    }
+
+    fn cycle_backdrop(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(backdrop) = self.backdrop else {
+            return;
+        };
+        self.backdrop = Some(next_backdrop(backdrop));
+        cx.notify();
+    }
+
+    fn adjust_zoom(&mut self, factor: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        if session.compare.is_some() {
+            return;
+        }
+        let scale = window.scale_factor();
+        let layout = layout_for(
+            session.window_viewport,
+            session.info_open && session.compare.is_none(),
+            self.filmstrip_allowed(session),
+        );
+        let Some(item) = session.items.get(session.index) else {
+            return;
+        };
+        let presentation = self.current_presentation(session, &layout, scale, cx);
+        let Some(native) = viewer_native(item, presentation.as_ref(), scale) else {
+            return;
+        };
+        if !native.measurable || item.asset_type() != AssetType::Image {
+            return;
+        }
+        let viewport = GeometrySize {
+            width: layout.center.size.width.as_f32(),
+            height: layout.center.size.height.as_f32(),
+        };
+        let changed = self.session.as_mut().is_some_and(|session| {
+            session
+                .transform
+                .zoom_by(factor, Point::default(), native.size, viewport)
+        });
+        if changed {
+            self.update_interest(window, cx);
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.compare.is_some())
+        {
+            return;
+        }
+        let changed = self.session.as_mut().is_some_and(|session| {
+            if session.transform == ViewerTransform::fit() {
+                return false;
+            }
+            session.transform = ViewerTransform::fit();
+            true
+        });
+        if changed {
+            self.update_interest(window, cx);
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn current_presentation(
+        &self,
+        session: &ViewerSession,
+        layout: &ViewerLayout,
+        scale: f32,
+        cx: &App,
+    ) -> Option<ThumbnailPresentation> {
+        let cache = self.cache.as_ref()?.read(cx);
+        let item = session.items.get(session.index)?;
+        let native = viewer_native(item, None, scale);
+        let frame = match native {
+            Some(native) => session
+                .transform
+                .displayed(
+                    native.size,
+                    GeometrySize {
+                        width: layout.center.size.width.as_f32(),
+                        height: layout.center.size.height.as_f32(),
+                    },
+                )
+                .map(|(size, _)| GeometrySize {
+                    width: px(size.width),
+                    height: px(size.height),
+                })
+                .unwrap_or(layout.center.size),
+            None => layout.center.size,
+        };
+        Some(cache.presentation(&request_for(item, frame, scale, DecodeTier::Viewer)))
+    }
+
+    fn requests(
+        &self,
+        session: &ViewerSession,
+        scale: f32,
+        cx: &App,
+    ) -> (Vec<ThumbnailRequest>, Vec<ThumbnailRequest>) {
+        let info_open = session.info_open && session.compare.is_none();
+        let filmstrip = self.filmstrip_allowed(session);
+        let layout = layout_for(session.window_viewport, info_open, filmstrip);
+        if let Some(pair) = session.compare.as_ref() {
+            let gap = cx.global::<AppTheme>().style.space.control_gap.as_f32();
+            let plane = GeometrySize {
+                width: px(((layout.center.size.width.as_f32() - gap) / 2.).max(1.)),
+                height: layout.center.size.height,
+            };
+            let before = request_for(&pair.before, plane, scale, DecodeTier::Viewer);
+            let after = request_for(&pair.after, plane, scale, DecodeTier::Viewer);
+            let plan = compare_interest(0, 1);
+            let visible = plan
+                .visible
+                .into_iter()
+                .filter_map(|index| match index {
+                    0 => Some(before.clone()),
+                    1 => Some(after.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            return (visible, Vec::new());
+        }
+        let Some(current) = session.items.get(session.index) else {
+            return (Vec::new(), Vec::new());
+        };
+        let native = viewer_native(current, None, scale);
+        let displayed = native
+            .and_then(|native| {
+                session.transform.displayed(
+                    native.size,
+                    GeometrySize {
+                        width: layout.center.size.width.as_f32(),
+                        height: layout.center.size.height.as_f32(),
+                    },
+                )
+            })
+            .map(|(size, _)| GeometrySize {
+                width: px(size.width.max(1.)),
+                height: px(size.height.max(1.)),
+            })
+            .unwrap_or(layout.center.size);
+        let gap = cx.global::<AppTheme>().style.space.control_gap;
+        let sizes = strip_widths(&session.items, gap);
+        let strip = if filmstrip {
+            let viewport = session.strip_viewport.map(Pixels::as_f32).unwrap_or(
+                layout
+                    .filmstrip
+                    .map(|strip| strip.size.width.as_f32())
+                    .unwrap_or(0.),
+            );
+            let widths: Vec<f32> = sizes.iter().map(|size| size.width.as_f32()).collect();
+            Some(strip_range(
+                &widths,
+                viewport,
+                session.strip_offset.as_f32(),
+            ))
+        } else {
+            None
+        };
+        let plan = single_interest(session.items.len(), session.index, strip.clone());
+        let visible = plan
+            .visible
+            .iter()
+            .filter_map(|index| {
+                let item = session.items.get(*index)?;
+                let frame = if *index == session.index {
+                    displayed
+                } else {
+                    layout.center.size
+                };
+                Some(request_for(item, frame, scale, DecodeTier::Viewer))
+            })
+            .collect();
+        let prefetch = plan
+            .prefetch
+            .iter()
+            .filter_map(|index| {
+                let item = session.items.get(*index)?;
+                let size = sizes
+                    .get(*index)
+                    .map(|size| GeometrySize {
+                        width: (size.width - gap).max(px(FILMSTRIP_MIN_WIDTH)),
+                        height: size.height,
+                    })
+                    .unwrap_or(GeometrySize {
+                        width: px(FILMSTRIP_MIN_WIDTH),
+                        height: px(FILMSTRIP_FRAME_HEIGHT),
+                    });
+                Some(request_for(item, size, scale, DecodeTier::Thumbnail))
+            })
+            .collect();
+        (visible, prefetch)
+    }
+
+    fn filmstrip_allowed(&self, session: &ViewerSession) -> bool {
+        filmstrip_allowed_for(session.window_viewport, session.compare.is_some())
+    }
+
+    fn update_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let Some(cache) = self.cache.clone() else {
+            return;
+        };
+        let scale = window.scale_factor();
+        let (visible, prefetch) = self.requests(session, scale, cx);
+        cache.update(cx, |cache, cx| {
+            cache.replace_interest(visible, prefetch, window, cx);
+        });
+    }
+
+    fn clear_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cache) = self.cache.clone() else {
+            return;
+        };
+        cache.update(cx, |cache, cx| {
+            cache.replace_interest(Vec::new(), Vec::new(), window, cx);
+        });
+    }
+
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let phase = session.phase;
+        if matches!(phase, ViewerPhase::ClosePriming | ViewerPhase::Closing) {
+            return;
+        }
+        let item = session.items.get(session.index);
+        let item_unchanged = session
+            .origin
+            .as_ref()
+            .zip(item)
+            .is_some_and(|(origin, item)| origin.item_id() == item.id());
+        let single_mode = session.compare.is_none();
+        let cached = item.and_then(|item| {
+            self.cache
+                .as_ref()
+                .and_then(|cache| cache.read(cx).best_contained(item))
+        });
+        let close_sprite = session.sprite.clone().or_else(|| {
+            cached
+                .as_ref()
+                .and_then(|presentation| presentation.image().cloned())
+        });
+        let raster_available = close_sprite.is_some();
+        let resolved = session
+            .origin
+            .as_ref()
+            .filter(|_| item_unchanged)
+            .and_then(|origin| origin.resolve(window, cx));
+        let layout = layout_for(
+            session.window_viewport,
+            session.info_open && single_mode,
+            self.filmstrip_allowed(session),
+        );
+        let scale = window.scale_factor();
+        let native = item.and_then(|item| viewer_native(item, cached.as_ref(), scale));
+        let current_rect = frame_bounds(native, layout.center, session.transform);
+        let origin_visible = resolved
+            .is_some_and(|bounds| bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        let raster_intersects = current_rect.intersects(&Bounds::new(
+            Point {
+                x: px(0.),
+                y: px(0.),
+            },
+            session.window_viewport,
+        ));
+        let reverse = reversed_transition_allowed(ReverseCheck {
+            item_unchanged,
+            origin_visible,
+            raster_available,
+            single_mode,
+            raster_intersects,
+        }) && matches!(phase, ViewerPhase::Open);
+        {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            session.reverse_close = reverse;
+            session.close_from = Some(current_rect);
+            session.close_to = resolved;
+            session.sprite = close_sprite;
+            session.phase = ViewerPhase::ClosePriming;
+            session.chrome_visible = false;
+            session.drag = None;
+        }
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.end_drag(cx));
+        }
+        self.cancel_chrome_timer();
+        cx.notify();
+    }
+
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        self.cancel_chrome_timer();
+        self.clear_interest(window, cx);
+        self.chrome_hovered = false;
+        if let Some(origin) = session.origin {
+            origin.restore_focus(window, cx);
+        } else if let Some(focus) = session.restore_focus.and_then(|focus| focus.upgrade()) {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_close_for(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let closing = self.session.as_ref().is_some_and(|session| {
+            session.generation == generation && session.phase == ViewerPhase::Closing
+        });
+        if closing {
+            self.finish_close(window, cx);
+        }
+    }
+
+    fn advance_phase(
+        &mut self,
+        generation: u64,
+        expected: ViewerPhase,
+        next: ViewerPhase,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut opened = false;
+        {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            if session.generation != generation || session.phase != expected {
+                return;
+            }
+            session.phase = next;
+            match next {
+                ViewerPhase::Opening => {
+                    self.focus.focus(window, cx);
+                }
+                ViewerPhase::Open => {
+                    session.sprite = None;
+                    session.chrome_visible = true;
+                    self.focus.focus(window, cx);
+                    opened = true;
+                }
+                ViewerPhase::OpenPriming | ViewerPhase::ClosePriming | ViewerPhase::Closing => {}
+            }
+        }
+        if opened {
+            self.arm_chrome_timer(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn observe_viewport(
+        &mut self,
+        generation: u64,
+        viewport: GeometrySize<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let phase = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            if session.generation != generation {
+                return;
+            }
+            if session.window_viewport == viewport {
+                return;
+            }
+            session.window_viewport = viewport;
+            session.filmstrip_centered = None;
+            session.phase
+        };
+        match phase {
+            ViewerPhase::OpenPriming | ViewerPhase::Opening => {
+                self.advance_phase(generation, phase, ViewerPhase::Open, window, cx);
+            }
+            ViewerPhase::ClosePriming | ViewerPhase::Closing => self.finish_close(window, cx),
+            ViewerPhase::Open => {
+                self.update_interest(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn observe_strip(
+        &mut self,
+        generation: u64,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let offset = -self.filmstrip_scroll.offset().x;
+        let viewport = bounds.size.width;
+        let changed = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            if session.generation != generation {
+                return;
+            }
+            let changed =
+                session.strip_offset != offset || session.strip_viewport != Some(viewport);
+            session.strip_offset = offset;
+            session.strip_viewport = Some(viewport);
+            if session.filmstrip_centered != Some(session.index) {
+                session.filmstrip_centered = Some(session.index);
+                self.filmstrip_scroll
+                    .scroll_to_item(session.index, ScrollStrategy::Center);
+            }
+            changed
+        };
+        if changed {
+            self.update_interest(window, cx);
+        }
+    }
+
+    fn arm_chrome_timer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_chrome_timer();
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        if session.phase != ViewerPhase::Open
+            || !session.chrome_visible
+            || !window.is_window_active()
+        {
+            return;
+        }
+        let control_focused = window
+            .focused(cx)
+            .is_some_and(|focused| focused != self.focus);
+        let compare_dragging = self
+            .compare_state
+            .as_ref()
+            .is_some_and(|state| state.read(cx).is_dragging());
+        if self.chrome_hovered || session.drag.is_some() || compare_dragging || control_focused {
+            return;
+        }
+        self.chrome_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(CHROME_TIMEOUT).await;
+            if let Err(error) = this.update_in(cx, |viewer, window, cx| {
+                viewer.chrome_timeout(window, cx);
+            }) {
+                logging::debug!(reason = %error, "media viewer chrome timer dropped");
+            }
+        }));
+    }
+
+    fn cancel_chrome_timer(&mut self) {
+        self.chrome_task = None;
+    }
+
+    fn chrome_timeout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            if let Some(session) = self.session.as_mut() {
+                session.chrome_visible = false;
+            }
+            cx.notify();
+            return;
+        }
+        let control_focused = window
+            .focused(cx)
+            .is_some_and(|focused| focused != self.focus);
+        let dragging = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.drag.is_some())
+            || self
+                .compare_state
+                .as_ref()
+                .is_some_and(|state| state.read(cx).is_dragging());
+        let phase_open = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase == ViewerPhase::Open);
+        let visible = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.chrome_visible);
+        if !chrome_should_hide(
+            window.is_window_active(),
+            phase_open,
+            visible,
+            dragging,
+            self.chrome_hovered,
+            control_focused,
+        ) {
+            return;
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.chrome_visible = false;
+        }
+        cx.notify();
+    }
+
+    fn set_chrome_hovered(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chrome_hovered == hovered {
+            return;
+        }
+        self.chrome_hovered = hovered;
+        if hovered {
+            self.reveal_chrome(window, cx);
+            self.cancel_chrome_timer();
+        } else {
+            self.arm_chrome_timer(window, cx);
+        }
+    }
+
+    fn reveal_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|session| session.phase != ViewerPhase::Open)
+        {
+            return;
+        }
+        let changed = self.session.as_mut().is_some_and(|session| {
+            if session.chrome_visible {
+                return false;
+            }
+            session.chrome_visible = true;
+            true
+        });
+        if changed {
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        } else {
+            self.arm_chrome_timer(window, cx);
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(phase) = self.session.as_ref().map(|session| session.phase) else {
+            return;
+        };
+        if matches!(phase, ViewerPhase::Closing | ViewerPhase::ClosePriming) {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let chrome_was_hidden = !self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.chrome_visible);
+        self.reveal_chrome(window, cx);
+        let key = event.keystroke.key.as_str();
+        if key == "tab" {
+            if chrome_was_hidden {
+                let focus = self.focus.clone();
+                window.defer(cx, move |window, cx| focus.focus(window, cx));
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let compare_open = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.compare.is_some());
+        let compare_from_viewer = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.compare_from_viewer);
+        let compare_dragging = self
+            .compare_state
+            .as_ref()
+            .is_some_and(|state| state.read(cx).is_dragging());
+        let dragging = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.drag.is_some());
+        match key {
+            "escape" => {
+                if dragging {
+                    if let Some(session) = self.session.as_mut() {
+                        session.drag = None;
+                    }
+                    self.arm_chrome_timer(window, cx);
+                    cx.notify();
+                } else if compare_dragging {
+                    if let Some(state) = self.compare_state.clone() {
+                        state.update(cx, |state, cx| state.end_drag(cx));
+                    }
+                    self.arm_chrome_timer(window, cx);
+                    cx.notify();
+                } else if compare_open && compare_from_viewer {
+                    self.exit_compare(window, cx);
+                } else {
+                    self.request_close(window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "left" | "right" => {
+                if !compare_open && phase == ViewerPhase::Open {
+                    let delta = if key == "left" { -1 } else { 1 };
+                    self.navigate(delta, window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "=" | "+" => {
+                self.adjust_zoom(ZOOM_STEP, window, cx);
+                cx.stop_propagation();
+            }
+            "-" => {
+                self.adjust_zoom(1. / ZOOM_STEP, window, cx);
+                cx.stop_propagation();
+            }
+            "0" => {
+                self.reset_zoom(window, cx);
+                cx.stop_propagation();
+            }
+            "1" => {
+                self.zoom_native(window, cx);
+                cx.stop_propagation();
+            }
+            "i" => {
+                if !compare_open {
+                    self.toggle_info(window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "c" => {
+                self.toggle_compare(window, cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
+    fn zoom_native(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        if session.compare.is_some() {
+            return;
+        }
+        let scale = window.scale_factor();
+        let layout = layout_for(
+            session.window_viewport,
+            session.info_open && session.compare.is_none(),
+            self.filmstrip_allowed(session),
+        );
+        let Some(item) = session.items.get(session.index) else {
+            return;
+        };
+        let presentation = self.current_presentation(session, &layout, scale, cx);
+        let Some(native) = viewer_native(item, presentation.as_ref(), scale) else {
+            return;
+        };
+        if !native.measurable || item.asset_type() != AssetType::Image {
+            return;
+        }
+        let viewport = GeometrySize {
+            width: layout.center.size.width.as_f32(),
+            height: layout.center.size.height.as_f32(),
+        };
+        let changed = self.session.as_mut().is_some_and(|session| {
+            session
+                .transform
+                .zoom_to(1., Point::default(), native.size, viewport)
+        });
+        if changed {
+            self.update_interest(window, cx);
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn center_geometry(&self, window: &Window, cx: &App) -> Option<CenterGeometry> {
+        let session = self.session.as_ref()?;
+        let info_open = session.info_open && session.compare.is_none();
+        let layout = layout_for(
+            session.window_viewport,
+            info_open,
+            self.filmstrip_allowed(session),
+        );
+        let item = session.items.get(session.index)?.clone();
+        let presentation = self.current_presentation(session, &layout, window.scale_factor(), cx);
+        let native = viewer_native(&item, presentation.as_ref(), window.scale_factor());
+        Some(CenterGeometry {
+            layout,
+            item,
+            native,
+        })
+    }
+
+    fn on_center_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(CenterGeometry {
+            layout,
+            item,
+            native,
+            ..
+        }) = self.center_geometry(window, cx)
+        else {
+            return;
+        };
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase != ViewerPhase::Open || session.compare.is_some())
+        {
+            return;
+        }
+        let Some(native) = native else {
+            return;
+        };
+        if !native.measurable || item.asset_type() != AssetType::Image {
+            return;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let line_height = theme
+            .style
+            .typography(TypographyRole::Body, theme.style.default_size)
+            .line_height;
+        let delta = event.delta.pixel_delta(line_height);
+        let viewport = GeometrySize {
+            width: layout.center.size.width.as_f32(),
+            height: layout.center.size.height.as_f32(),
+        };
+        let pointer = Point {
+            x: event.position.x.as_f32() - layout.center.origin.x.as_f32(),
+            y: event.position.y.as_f32() - layout.center.origin.y.as_f32(),
+        };
+        let anchor = Point {
+            x: pointer.x - viewport.width / 2.,
+            y: pointer.y - viewport.height / 2.,
+        };
+        let transform = self
+            .session
+            .as_ref()
+            .map(|session| session.transform)
+            .unwrap_or_default();
+        let action = wheel_action(
+            &transform,
+            WheelInput {
+                delta: Point {
+                    x: delta.x.as_f32(),
+                    y: delta.y.as_f32(),
+                },
+                zoom_modifier: event.modifiers.secondary(cx),
+                modified: event.modifiers.modified(),
+                line_height: line_height.as_f32(),
+                pointer: anchor,
+            },
+            native.size,
+            viewport,
+        );
+        let changed = match action {
+            WheelAction::Ignore => false,
+            WheelAction::Pan(pan) => self
+                .session
+                .as_mut()
+                .is_some_and(|session| session.transform.pan_by(pan, native.size, viewport)),
+            WheelAction::Zoom { factor, anchor } => self.session.as_mut().is_some_and(|session| {
+                session
+                    .transform
+                    .zoom_by(factor, anchor, native.size, viewport)
+            }),
+        };
+        if changed {
+            self.update_interest(window, cx);
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        }
+        if !matches!(action, WheelAction::Ignore) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_center_pinch(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.phase != ViewerPhase::Open || session.compare.is_some())
+        {
+            return;
+        }
+        let Some(CenterGeometry {
+            layout,
+            item,
+            native,
+            ..
+        }) = self.center_geometry(window, cx)
+        else {
+            return;
+        };
+        let Some(native) = native else {
+            return;
+        };
+        if !native.measurable || item.asset_type() != AssetType::Image {
+            return;
+        }
+        let factor = 1. + event.delta;
+        let viewport = GeometrySize {
+            width: layout.center.size.width.as_f32(),
+            height: layout.center.size.height.as_f32(),
+        };
+        let anchor = Point {
+            x: event.position.x.as_f32() - layout.center.origin.x.as_f32() - viewport.width / 2.,
+            y: event.position.y.as_f32() - layout.center.origin.y.as_f32() - viewport.height / 2.,
+        };
+        let changed = self.session.as_mut().is_some_and(|session| {
+            session
+                .transform
+                .zoom_by(factor, anchor, native.size, viewport)
+        });
+        if changed {
+            self.update_interest(window, cx);
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
+    fn on_center_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(CenterGeometry {
+            layout,
+            item,
+            native,
+            ..
+        }) = self.center_geometry(window, cx)
+        else {
+            return;
+        };
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.phase != ViewerPhase::Open || session.compare.is_some() {
+            return;
+        }
+        let Some(native) = native else {
+            return;
+        };
+        let viewport = GeometrySize {
+            width: layout.center.size.width.as_f32(),
+            height: layout.center.size.height.as_f32(),
+        };
+        let pannable = item.asset_type() == AssetType::Image
+            && native.measurable
+            && session.transform.pan_allowed(native.size, viewport);
+        session.drag = Some(DragState {
+            start: event.position,
+            last: event.position,
+            moved: false,
+            pannable,
+        });
+        window.focus(&self.focus, cx);
+    }
+
+    fn on_center_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_chrome(window, cx);
+        let Some(CenterGeometry {
+            layout,
+            item,
+            native,
+            ..
+        }) = self.center_geometry(window, cx)
+        else {
+            return;
+        };
+        let Some(native) = native else {
+            return;
+        };
+        let viewport = GeometrySize {
+            width: layout.center.size.width.as_f32(),
+            height: layout.center.size.height.as_f32(),
+        };
+        let changed = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            let Some(mut drag) = session.drag else {
+                return;
+            };
+            if event.pressed_button != Some(MouseButton::Left) {
+                session.drag = None;
+                return;
+            }
+            if !drag.pannable {
+                return;
+            }
+            let delta = Point {
+                x: event.position.x - drag.last.x,
+                y: event.position.y - drag.last.y,
+            };
+            let moved = drag.moved
+                || (event.position.x - drag.start.x).as_f32().abs() >= DRAG_THRESHOLD
+                || (event.position.y - drag.start.y).as_f32().abs() >= DRAG_THRESHOLD;
+            if !moved {
+                return;
+            }
+            drag.moved = true;
+            drag.last = event.position;
+            session.drag = Some(drag);
+            if item.asset_type() != AssetType::Image {
+                return;
+            }
+            session.transform.pan_by(
+                Point {
+                    x: delta.x.as_f32(),
+                    y: delta.y.as_f32(),
+                },
+                native.size,
+                viewport,
+            )
+        };
+        if changed {
+            self.update_interest(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_center_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(CenterGeometry {
+            layout,
+            item,
+            native,
+            ..
+        }) = self.center_geometry(window, cx)
+        else {
+            return;
+        };
+        let (Some(native), Some(drag)) = (
+            native,
+            self.session.as_ref().and_then(|session| session.drag),
+        ) else {
+            if let Some(session) = self.session.as_mut() {
+                session.drag = None;
+            }
+            self.arm_chrome_timer(window, cx);
+            return;
+        };
+        if let Some(session) = self.session.as_mut() {
+            session.drag = None;
+        }
+        self.arm_chrome_timer(window, cx);
+        if item.asset_type() != AssetType::Image
+            || !native.measurable
+            || event.click_count < 2
+            || drag.moved
+        {
+            return;
+        }
+        let viewport = GeometrySize {
+            width: layout.center.size.width.as_f32(),
+            height: layout.center.size.height.as_f32(),
+        };
+        let anchor = Point {
+            x: event.position.x.as_f32() - layout.center.origin.x.as_f32() - viewport.width / 2.,
+            y: event.position.y.as_f32() - layout.center.origin.y.as_f32() - viewport.height / 2.,
+        };
+        let changed = self.session.as_mut().is_some_and(|session| {
+            session
+                .transform
+                .toggle_native(anchor, native.size, viewport, native.measurable)
+        });
+        if changed {
+            self.update_interest(window, cx);
+            self.arm_chrome_timer(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_center_up_out(
+        &mut self,
+        _event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.session.as_mut() {
+            session.drag = None;
+        }
+        self.arm_chrome_timer(window, cx);
+    }
+
+    fn reveal_current(&mut self, cx: &mut Context<Self>) {
+        let Some(app) = self.app.clone() else {
+            return;
+        };
+        let Some(target) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.items.get(session.index))
+            .and_then(|item| item.reveal().cloned())
+        else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = match target {
+                RevealTarget::Asset(path) => match app.asset_file_source(&path).await {
+                    Ok(source) => {
+                        let absolute = source.absolute_path().to_path_buf();
+                        app.reveal_storage_path(absolute).await
+                    }
+                    Err(error) => Err(error),
+                },
+                RevealTarget::ProjectFile(path) => app.reveal_project_entry(&path).await,
+            };
+            let code = result
+                .err()
+                .map(|error| SharedString::from(error.code().as_str().to_owned()));
+            if let Err(error) = this.update(cx, |viewer, cx| {
+                if let Some(session) = viewer.session.as_mut() {
+                    session.reveal_error = code;
+                }
+                cx.notify();
+            }) {
+                logging::debug!(reason = %error, "media viewer reveal result dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn backdrop_layer(
+        &self,
+        theme: &AppTheme,
+        backdrop: MediaBackdrop,
+        opacity: f32,
+    ) -> AnyElement {
+        let base = match backdrop {
+            MediaBackdrop::Checker => theme.media_checker_base(),
+            MediaBackdrop::Dark | MediaBackdrop::Light | MediaBackdrop::Gray => {
+                theme.media_backdrop(backdrop)
+            }
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .bg(base)
+            .opacity(opacity)
+            .when(backdrop == MediaBackdrop::Checker, |layer| {
+                layer.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(theme.media_backdrop(MediaBackdrop::Checker)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn sprite_element(
+        &self,
+        sprite: &Arc<RenderImage>,
+        bounds: Bounds<Pixels>,
+        aspect: f32,
+        opacity: f32,
+    ) -> AnyElement {
+        let height = bounds.size.height.as_f32();
+        let width = if aspect.is_finite() && aspect > 0. {
+            height * aspect
+        } else {
+            bounds.size.width.as_f32()
+        };
+        div()
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .overflow_hidden()
+            .opacity(opacity)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(((bounds.size.width.as_f32() - width) / 2.).max(0.)))
+                    .top(px(0.))
+                    .w(px(width.min(bounds.size.width.as_f32())))
+                    .h(px(height))
+                    .child(img(sprite.clone()).size_full().object_fit(ObjectFit::Fill)),
+            )
+            .into_any_element()
+    }
+
+    fn merged_item(
+        &self,
+        item: &MediaItem,
+        presentation: Option<&ThumbnailPresentation>,
+    ) -> MediaItem {
+        merge_info_item(item, presentation)
+    }
+
+    #[cfg(test)]
+    fn start_for_test(
+        &mut self,
+        items: Vec<MediaItem>,
+        index: usize,
+        origin: Option<ViewerOrigin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_session(
+            SessionRequest {
+                app: None,
+                items,
+                index,
+                origin,
+                compare: None,
+            },
+            window,
+            cx,
+        );
+    }
+}
+
+impl RootPlugin for MediaViewer {
+    fn has_open_layers(&self, _cx: &App) -> bool {
+        self.session.is_some()
+    }
+}
+
+impl Render for MediaViewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(session) = self.session.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.global::<AppTheme>().clone();
+        let scale = window.scale_factor();
+        let generation = session.generation;
+        let phase = session.phase;
+        let compare = session.compare.clone();
+        let info_open = session.info_open && compare.is_none();
+        let filmstrip = self.filmstrip_allowed(session);
+        let layout = layout_for(session.window_viewport, info_open, filmstrip);
+        let Some(item) = session.items.get(session.index).cloned() else {
+            return div().into_any_element();
+        };
+        let presentation = self.current_presentation(session, &layout, scale, cx);
+        let native = viewer_native(&item, presentation.as_ref(), scale);
+        let aspect = aspect_of(native, presentation.as_ref());
+        let transform = session.transform;
+        let frame = frame_bounds(native, layout.center, transform);
+        let center_relative = Bounds::new(
+            Point {
+                x: px(frame.origin.x.as_f32() - layout.center.origin.x.as_f32()),
+                y: px(frame.origin.y.as_f32() - layout.center.origin.y.as_f32()),
+            },
+            frame.size,
+        );
+        let backdrop = self.backdrop.unwrap_or(MediaBackdrop::Light);
+        let opened = phase == ViewerPhase::Open;
+        let chrome_visible = session.chrome_visible;
+        let active = window.is_window_active();
+        let spatial_duration = if active {
+            MotionDuration::Slow
+        } else {
+            MotionDuration::Instant
+        };
+        let backdrop_duration = if active {
+            MotionDuration::Normal
+        } else {
+            MotionDuration::Instant
+        };
+        let close_fade_duration = if active {
+            MotionDuration::Fast
+        } else {
+            MotionDuration::Instant
+        };
+        let chrome_duration = if !active || (cx.reduce_motion() && !chrome_visible) {
+            MotionDuration::Instant
+        } else if chrome_visible {
+            MotionDuration::Fast
+        } else {
+            MotionDuration::Normal
+        };
+        let chrome_opacity = motion::transition(
+            ElementId::NamedInteger("media-viewer-chrome".into(), generation),
+            if chrome_visible { 1. } else { 0. },
+            chrome_duration,
+            if chrome_visible {
+                MotionEasing::Enter
+            } else {
+                MotionEasing::Exit
+            },
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
+        let backdrop_opacity = match phase {
+            ViewerPhase::OpenPriming => motion::transition(
+                ElementId::NamedInteger("media-viewer-backdrop".into(), generation),
+                0.,
+                MotionDuration::Instant,
+                MotionEasing::Enter,
+                MotionChannel::Opacity,
+                window,
+                cx,
+            ),
+            ViewerPhase::Opening | ViewerPhase::Open => motion::transition(
+                ElementId::NamedInteger("media-viewer-backdrop".into(), generation),
+                1.,
+                backdrop_duration,
+                MotionEasing::Enter,
+                MotionChannel::Opacity,
+                window,
+                cx,
+            ),
+            ViewerPhase::ClosePriming | ViewerPhase::Closing => 1.,
+        };
+        let spatial = match phase {
+            ViewerPhase::OpenPriming => motion::transition(
+                ElementId::NamedInteger("media-viewer-spatial".into(), generation),
+                0.,
+                MotionDuration::Instant,
+                MotionEasing::Move,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            ),
+            ViewerPhase::Opening => motion::transition(
+                ElementId::NamedInteger("media-viewer-spatial".into(), generation),
+                1.,
+                spatial_duration,
+                MotionEasing::Move,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            ),
+            ViewerPhase::Open | ViewerPhase::ClosePriming | ViewerPhase::Closing => 1.,
+        };
+        let (close_progress, close_fade) = match phase {
+            ViewerPhase::ClosePriming => (
+                motion::transition(
+                    ElementId::NamedInteger("media-viewer-close".into(), generation),
+                    0.,
+                    MotionDuration::Instant,
+                    MotionEasing::Move,
+                    MotionChannel::Spatial,
+                    window,
+                    cx,
+                ),
+                motion::transition(
+                    ElementId::NamedInteger("media-viewer-close-fade".into(), generation),
+                    1.,
+                    MotionDuration::Instant,
+                    MotionEasing::Exit,
+                    MotionChannel::Opacity,
+                    window,
+                    cx,
+                ),
+            ),
+            ViewerPhase::Closing => (
+                motion::transition(
+                    ElementId::NamedInteger("media-viewer-close".into(), generation),
+                    1.,
+                    spatial_duration,
+                    MotionEasing::Move,
+                    MotionChannel::Spatial,
+                    window,
+                    cx,
+                ),
+                motion::transition(
+                    ElementId::NamedInteger("media-viewer-close-fade".into(), generation),
+                    0.,
+                    close_fade_duration,
+                    MotionEasing::Exit,
+                    MotionChannel::Opacity,
+                    window,
+                    cx,
+                ),
+            ),
+            ViewerPhase::OpenPriming | ViewerPhase::Opening | ViewerPhase::Open => (0., 1.),
+        };
+        let reverse = session.reverse_close && !cx.reduce_motion();
+        let sprite_bounds = match phase {
+            ViewerPhase::OpenPriming | ViewerPhase::Opening => session
+                .origin_rect
+                .map(|origin| lerp_bounds(origin, frame, spatial)),
+            ViewerPhase::ClosePriming | ViewerPhase::Closing if reverse => session
+                .close_from
+                .zip(session.close_to)
+                .map(|(from, to)| lerp_bounds(from, to, close_progress)),
+            ViewerPhase::Open | ViewerPhase::Closing | ViewerPhase::ClosePriming => None,
+        };
+        let sprite = session.sprite.clone().filter(|_| sprite_bounds.is_some());
+        let frame_opacity = match phase {
+            ViewerPhase::OpenPriming | ViewerPhase::Opening => {
+                if sprite.is_some() {
+                    0.
+                } else {
+                    1.
+                }
+            }
+            ViewerPhase::ClosePriming | ViewerPhase::Closing => {
+                if reverse {
+                    0.
+                } else {
+                    1.
+                }
+            }
+            ViewerPhase::Open => 1.,
+        };
+        let commit = match phase {
+            ViewerPhase::OpenPriming => Some((ViewerPhase::OpenPriming, ViewerPhase::Opening)),
+            ViewerPhase::Opening if spatial >= 1. => {
+                Some((ViewerPhase::Opening, ViewerPhase::Open))
+            }
+            ViewerPhase::ClosePriming => Some((ViewerPhase::ClosePriming, ViewerPhase::Closing)),
+            ViewerPhase::Closing if reverse && close_progress >= 1. => {
+                Some((ViewerPhase::Closing, ViewerPhase::Closing))
+            }
+            ViewerPhase::Closing if !reverse && close_fade <= OPACITY_EPSILON => {
+                Some((ViewerPhase::Closing, ViewerPhase::Closing))
+            }
+            ViewerPhase::Open | ViewerPhase::Opening | ViewerPhase::Closing => None,
+        };
+        let finish = matches!(commit, Some((ViewerPhase::Closing, ViewerPhase::Closing)));
+        let viewport_now = window.viewport_size();
+        let resized = viewport_now != session.window_viewport;
+        let weak = cx.entity().downgrade();
+
+        let title: SharedString = t!("media.viewer.title").into_owned().into();
+        let zoom_visible = compare.is_none()
+            && item.asset_type() == AssetType::Image
+            && native.is_some_and(|native| native.measurable);
+        let zoom_value = native
+            .and_then(|native| {
+                transform.zoom_value(
+                    native.size,
+                    GeometrySize {
+                        width: layout.center.size.width.as_f32(),
+                        height: layout.center.size.height.as_f32(),
+                    },
+                )
+            })
+            .unwrap_or(1.);
+        let zoom_label: SharedString =
+            format::percentage((zoom_value * 100.).round().clamp(0., 80000.) as u32).into();
+        let counter_label: SharedString = t!(
+            "media.viewer.counter",
+            index = format::integer((session.index + 1) as i64),
+            total = format::integer(session.items.len() as i64)
+        )
+        .into_owned()
+        .into();
+        let can_compare = self.pair_indices().is_some();
+        let (fade_previous, fade_progress) = raster_fade(
+            session.generation,
+            &item,
+            presentation
+                .as_ref()
+                .and_then(|presentation| presentation.image()),
+            phase == ViewerPhase::Open && compare.is_none() && active,
+            window,
+            cx,
+        );
+
+        let interactive = opened && chrome_visible;
+        let mut actions: Vec<AnyElement> = Vec::new();
+        if compare.is_some() {
+            let mode = session.compare_mode;
+            actions.push(
+                SegmentedControl::new("media-viewer-mode", mode)
+                    .item(SegmentedItem::text(
+                        CompareMode::SideBySide,
+                        t!("media.viewer.side_by_side").into_owned(),
+                    ))
+                    .item(SegmentedItem::text(
+                        CompareMode::Slider,
+                        t!("media.viewer.slider").into_owned(),
+                    ))
+                    .on_change(cx.listener(|this, mode: &CompareMode, window, cx| {
+                        this.set_compare_mode(*mode, window, cx);
+                    }))
+                    .disabled(!interactive)
+                    .into_any_element(),
+            );
+            actions.push(
+                action_button("media-viewer-exit-compare", interactive, cx)
+                    .ghost()
+                    .tab_stop(interactive)
+                    .label(t!("media.viewer.exit_compare").into_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.exit_compare(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        } else {
+            let compare_tooltip = if can_compare {
+                t!("media.viewer.compare").into_owned()
+            } else {
+                t!("media.viewer.compare_unavailable").into_owned()
+            };
+            let compare_button = action_button("media-viewer-compare", can_compare, cx)
+                .ghost()
+                .label(t!("media.viewer.compare").into_owned())
+                .tooltip(compare_tooltip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.enter_compare(window, cx);
+                }));
+            actions.push(if interactive {
+                compare_button.into_any_element()
+            } else {
+                static_label(t!("media.viewer.compare").into_owned().into(), &theme, cx)
+            });
+            actions.push(if interactive {
+                IconButton::new(
+                    "media-viewer-info",
+                    Icon::new(status(StatusTone::Info)),
+                    t!("media.viewer.info").into_owned(),
+                )
+                .selected(session.info_open)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_info(window, cx);
+                }))
+                .into_any_element()
+            } else {
+                static_icon(Icon::new(status(StatusTone::Info)), &theme)
+            });
+        }
+        let backdrop_control_label: SharedString =
+            t!("media.viewer.backdrop", mode = backdrop_label(backdrop))
+                .into_owned()
+                .into();
+        actions.push(if interactive {
+            IconButton::new(
+                "media-viewer-backdrop",
+                Icon::new(concept(Concept::Appearance)),
+                backdrop_control_label,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.cycle_backdrop(window, cx);
+            }))
+            .into_any_element()
+        } else {
+            static_icon(Icon::new(concept(Concept::Appearance)), &theme)
+        });
+        let reveal_available = item.reveal().is_some() && self.app.is_some() && compare.is_none();
+        let reveal_label: SharedString = if reveal_available {
+            t!("media.viewer.reveal").into_owned().into()
+        } else {
+            t!("media.viewer.reveal_unavailable").into_owned().into()
+        };
+        if compare.is_none() {
+            let reveal_tooltip = reveal_label.clone();
+            actions.push(if interactive {
+                div()
+                    .id("media-viewer-reveal-tooltip")
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(reveal_tooltip.clone()).build(window, cx)
+                    })
+                    .child(
+                        IconButton::new(
+                            "media-viewer-reveal",
+                            Icon::new(concept(Concept::Reveal)),
+                            reveal_label,
+                        )
+                        .disabled(!reveal_available)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.reveal_current(cx);
+                        })),
+                    )
+                    .into_any_element()
+            } else {
+                static_icon(Icon::new(concept(Concept::Reveal)), &theme)
+            });
+        }
+        let close_label: SharedString = t!("media.viewer.close").into_owned().into();
+        actions.push(if interactive {
+            IconButton::new(
+                "media-viewer-close",
+                Icon::new(concept(Concept::Close)),
+                close_label,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request_close(window, cx);
+            }))
+            .into_any_element()
+        } else {
+            static_icon(Icon::new(concept(Concept::Close)), &theme)
+        });
+
+        let filename: SharedString = item.label().clone();
+        let filename_tooltip = filename.clone();
+        let top_band = div()
+            .id("media-viewer-top")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(layout.viewport.width)
+            .h(px(TOP_BAND_HEIGHT))
+            .px(theme.style.space.panel_padding)
+            .flex()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .bg(theme.colors.surface.raised)
+            .border_b(theme.style.border.width)
+            .border_color(theme.colors.border.default)
+            .opacity(chrome_opacity)
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.set_chrome_hovered(*hovered, window, cx);
+            }))
+            .child(
+                div()
+                    .id("media-viewer-filename")
+                    .flex_1()
+                    .min_w_0()
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(filename_tooltip.clone()).build(window, cx)
+                    })
+                    .child(
+                        typography(div(), TypographyRole::Body, theme.style.default_size, cx)
+                            .text_color(theme.colors.text.primary)
+                            .truncate()
+                            .child(filename),
+                    ),
+            )
+            .child(
+                typography(
+                    div(),
+                    TypographyRole::Metadata,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.text.secondary)
+                .child(counter_label),
+            )
+            .when(zoom_visible, |band| {
+                band.child(
+                    typography(
+                        div(),
+                        TypographyRole::Metadata,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(zoom_label),
+                )
+            })
+            .children(actions);
+
+        let prev_enabled = session.index > 0 && compare.is_none();
+        let next_enabled = session.index + 1 < session.items.len() && compare.is_none();
+        let prev_label: SharedString = if prev_enabled {
+            t!("media.viewer.previous").into_owned().into()
+        } else {
+            t!("media.viewer.first").into_owned().into()
+        };
+        let next_label: SharedString = if next_enabled {
+            t!("media.viewer.next").into_owned().into()
+        } else {
+            t!("media.viewer.last").into_owned().into()
+        };
+        let nav_visible = opened && compare.is_none() && session.items.len() > 1;
+        let nav_center = layout.center.origin.y.as_f32() + layout.center.size.height.as_f32() / 2.
+            - NAV_HIT_SIZE / 2.;
+        let prev_tooltip = prev_label.clone();
+        let next_tooltip = next_label.clone();
+        let prev = div()
+            .id("media-viewer-prev-hover")
+            .absolute()
+            .left(theme.style.layout.canvas_edge_margin)
+            .top(px(nav_center))
+            .opacity(chrome_opacity)
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.set_chrome_hovered(*hovered, window, cx);
+            }))
+            .when(nav_visible, |slot| {
+                slot.child(
+                    div()
+                        .id("media-viewer-prev-tooltip")
+                        .test_support()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(prev_tooltip.clone()).build(window, cx)
+                        })
+                        .child(
+                            IconButton::new(
+                                "media-viewer-prev",
+                                Icon::new(IconName::ChevronLeft),
+                                prev_label,
+                            )
+                            .variant(IconButtonVariant::Outline)
+                            .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
+                            .disabled(!prev_enabled || !chrome_visible)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.navigate(-1, window, cx);
+                                },
+                            )),
+                        ),
+                )
+            });
+        let next = div()
+            .id("media-viewer-next-hover")
+            .absolute()
+            .left(px(layout.center.size.width.as_f32()
+                - NAV_HIT_SIZE
+                - theme.style.layout.canvas_edge_margin.as_f32()))
+            .top(px(nav_center))
+            .opacity(chrome_opacity)
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.set_chrome_hovered(*hovered, window, cx);
+            }))
+            .when(nav_visible, |slot| {
+                slot.child(
+                    div()
+                        .id("media-viewer-next-tooltip")
+                        .test_support()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(next_tooltip.clone()).build(window, cx)
+                        })
+                        .child(
+                            IconButton::new(
+                                "media-viewer-next",
+                                Icon::new(IconName::ChevronRight),
+                                next_label,
+                            )
+                            .variant(IconButtonVariant::Outline)
+                            .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
+                            .disabled(!next_enabled || !chrome_visible)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.navigate(1, window, cx);
+                                },
+                            )),
+                        ),
+                )
+            });
+
+        let no_playback =
+            matches!(item.asset_type(), AssetType::Video | AssetType::Audio).then(|| {
+                let reveal = if reveal_available {
+                    Some(
+                        action_button("media-viewer-no-playback-reveal", true, cx)
+                            .label(t!("media.viewer.reveal").into_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reveal_current(cx);
+                            })),
+                    )
+                } else {
+                    None
+                };
+                let alert = InlineAlert::new(
+                    "media-viewer-no-playback",
+                    t!("media.viewer.no_playback").into_owned(),
+                )
+                .tone(StatusTone::Info);
+                let alert = match reveal {
+                    Some(button) => alert.action(button),
+                    None => alert,
+                };
+                div()
+                    .absolute()
+                    .bottom(theme.style.space.panel_padding)
+                    .left(theme.style.space.panel_padding)
+                    .w(px(420.))
+                    .child(alert)
+                    .into_any_element()
+            });
+
+        let center_surface = div()
+            .id("media-viewer-center")
+            .absolute()
+            .left(layout.center.origin.x)
+            .top(layout.center.origin.y)
+            .w(layout.center.size.width)
+            .h(layout.center.size.height)
+            .overflow_hidden()
+            .on_scroll(cx.listener(|this, event, window, cx| {
+                this.on_center_scroll(event, window, cx);
+            }))
+            .on_pinch(cx.listener(|this, event, window, cx| {
+                this.on_center_pinch(event, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    this.on_center_down(event, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event, window, cx| {
+                this.on_center_move(event, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    this.on_center_up(event, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    this.on_center_up_out(event, window, cx);
+                }),
+            )
+            .when_some(compare.clone(), |surface, pair| {
+                let (before_presentation, after_presentation) =
+                    self.compare_presentations(&pair, &layout, scale, cx);
+                let Some(state) = self.compare_state.clone() else {
+                    return surface;
+                };
+                surface.child(
+                    CompareView::new("media-viewer-compare", pair.before, pair.after, state)
+                        .mode(session.compare_mode)
+                        .when_some(before_presentation.zip(after_presentation), |view, pair| {
+                            view.presentations(pair.0, pair.1)
+                        }),
+                )
+            })
+            .when(compare.is_none(), |surface| {
+                let fading = fade_previous.is_some();
+                let surface = surface.when_some(fade_previous, |surface, previous| {
+                    surface.child(self.sprite_element(
+                        &previous,
+                        center_relative,
+                        aspect,
+                        1. - fade_progress,
+                    ))
+                });
+                let frame_opacity = frame_opacity * if fading { fade_progress } else { 1. };
+                surface.child(
+                    div()
+                        .absolute()
+                        .left(center_relative.origin.x)
+                        .top(center_relative.origin.y)
+                        .w(center_relative.size.width)
+                        .h(center_relative.size.height)
+                        .opacity(frame_opacity)
+                        .child(
+                            MediaFrame::new(
+                                ElementId::NamedChild(Arc::new(item.id().clone()), "viewer".into()),
+                                item.source().clone(),
+                            )
+                            .asset_type(item.asset_type())
+                            .fit(MediaFit::Contain)
+                            .viewer(true)
+                            .backdrop(backdrop)
+                            .when_some(presentation.clone(), |frame, presentation| {
+                                frame.presentation(presentation.instant())
+                            })
+                            .paint_size(Some(center_relative.size)),
+                        )
+                        .when_some(no_playback, |surface, alert| surface.child(alert)),
+                )
+            });
+
+        let alert = session.reveal_error.clone().map(|code| {
+            InlineAlert::new(
+                "media-viewer-reveal-error",
+                t!("media.viewer.reveal_failed").into_owned(),
+            )
+            .tone(StatusTone::Danger)
+            .detail(code)
+            .into_any_element()
+        });
+
+        let strip = layout.filmstrip.map(|strip_bounds| {
+            let gap = theme.style.space.control_gap;
+            let sizes = strip_widths(&session.items, gap);
+            let entity = cx.entity();
+            let strip_opacity = chrome_opacity;
+            let observe = weak.clone();
+            div()
+                .absolute()
+                .left(strip_bounds.origin.x)
+                .top(strip_bounds.origin.y)
+                .w(strip_bounds.size.width)
+                .h(strip_bounds.size.height)
+                .overflow_hidden()
+                .opacity(strip_opacity)
+                .on_children_prepainted(move |bounds, window, cx| {
+                    let Some(list) = bounds.first().copied() else {
+                        return;
+                    };
+                    let observe = observe.clone();
+                    window.defer(cx, move |window, cx| {
+                        if let Err(error) = observe.update(cx, |viewer, cx| {
+                            viewer.observe_strip(generation, list, window, cx);
+                        }) {
+                            logging::debug!(reason = %error, "media viewer strip measurement dropped");
+                        }
+                    });
+                })
+                .id("media-viewer-strip")
+                .on_hover(cx.listener(|this, hovered, window, cx| {
+                    this.set_chrome_hovered(*hovered, window, cx);
+                }))
+                .child(
+                    h_virtual_list(
+                        entity.clone(),
+                        "media-viewer-filmstrip",
+                        Rc::new(sizes),
+                        move |viewer, range, window, cx| -> Vec<AnyElement> {
+                            let Some(session) = viewer.session.as_ref() else {
+                                return Vec::new();
+                            };
+                            let Some(cache) = viewer.cache.as_ref() else {
+                                return Vec::new();
+                            };
+                            let cache = cache.read(cx);
+                            let theme = cx.global::<AppTheme>().clone();
+                            let scale = window.scale_factor();
+                            let interactive = session.chrome_visible;
+                            let gap = theme.style.space.control_gap;
+                            range
+                                .filter_map(|index| {
+                                    let item = session.items.get(index)?;
+                                    let aspect = item
+                                        .metadata_ref()
+                                        .image
+                                        .as_ref()
+                                        .map(|metadata| {
+                                            let (width, height) = metadata.dimensions();
+                                            width as f32 / height.max(1) as f32
+                                        })
+                                        .unwrap_or(1.);
+                                    let width = (FILMSTRIP_FRAME_HEIGHT * aspect).clamp(
+                                        FILMSTRIP_MIN_WIDTH,
+                                        FILMSTRIP_MAX_WIDTH,
+                                    );
+                                    let frame = GeometrySize {
+                                        width: px(width),
+                                        height: px(FILMSTRIP_FRAME_HEIGHT),
+                                    };
+                                    let presentation = cache.presentation(&request_for(
+                                        item,
+                                        frame,
+                                        scale,
+                                        DecodeTier::Thumbnail,
+                                    ));
+                                    let current = index == session.index;
+                                    let weak = entity.downgrade();
+                                    let item_id = item.id().clone();
+                                    let click_id = item_id.clone();
+                                    Some(
+                                        div()
+                                            .id(ElementId::NamedChild(
+                                                Arc::new(item_id.clone()),
+                                                "filmstrip".into(),
+                                            ))
+                                            .w(px(width + gap.as_f32()))
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .when(interactive, |entry| {
+                                                entry.on_click(move |_, window, cx| {
+                                                    if let Err(error) = weak.update(cx, |viewer, cx| {
+                                                        viewer.navigate_to_index_in_viewport(
+                                                            &click_id, window, cx,
+                                                        );
+                                                    }) {
+                                                        logging::debug!(reason = %error, "media viewer filmstrip click dropped");
+                                                    }
+                                                })
+                                            })
+                                            .child(
+                                                div()
+                                                    .w(px(width))
+                                                    .h(px(FILMSTRIP_FRAME_HEIGHT))
+                                                    .p(px(2.))
+                                                    .rounded(theme.style.radius.xs)
+                                                    .border(px(2.))
+                                                    .border_color(if current {
+                                                        theme.colors.accent.default
+                                                    } else {
+                                                        theme.colors.surface.raised
+                                                    })
+                                                    .bg(theme.colors.surface.raised)
+                                                    .child(
+                                                        MediaFrame::new(
+                                                            ElementId::NamedChild(
+                                                                Arc::new(item_id),
+                                                                "frame".into(),
+                                                            ),
+                                                            item.source().clone(),
+                                                        )
+                                                        .asset_type(item.asset_type())
+                                                        .fit(MediaFit::Contain)
+                                                        .filmstrip(true)
+                                                        .presentation(presentation.instant())
+                                                            .paint_size(Some(GeometrySize {
+                                                                width: px((width - 8.).max(1.)),
+                                                                height: px(FILMSTRIP_FRAME_HEIGHT - 8.),
+                                                            })),
+                                                        ),
+                                                )
+                                                .into_any_element(),
+                                    )
+                                })
+                                .collect()
+                        },
+                    )
+                    .track_scroll(&self.filmstrip_scroll)
+                    .w(strip_bounds.size.width),
+                )
+        });
+
+        let info = layout.info.map(|info_bounds| {
+            let entry = self.merged_item(&item, presentation.as_ref());
+            div()
+                .id("media-viewer-info-pane")
+                .absolute()
+                .left(info_bounds.origin.x)
+                .top(info_bounds.origin.y)
+                .w(info_bounds.size.width)
+                .h(info_bounds.size.height)
+                .p(theme.style.space.panel_padding)
+                .bg(theme.colors.surface.panel)
+                .rounded(theme.style.radius.panel)
+                .border_l(theme.style.border.width)
+                .border_color(theme.colors.border.default)
+                .on_mouse_move(cx.listener(|this, _event, window, cx| {
+                    this.reveal_chrome(window, cx);
+                }))
+                .child(
+                    ScrollRegion::new("media-viewer-info").child(
+                        MediaInfo::new(entry)
+                            .expanded(session.info_expanded)
+                            .on_change(cx.listener(|this, expanded, _window, cx| {
+                                if let Some(session) = this.session.as_mut() {
+                                    session.info_expanded = *expanded;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                )
+        });
+
+        let sprite_element = match (sprite, sprite_bounds) {
+            (Some(sprite), Some(bounds)) => Some(self.sprite_element(&sprite, bounds, aspect, 1.)),
+            _ => None,
+        };
+
+        let root_opacity = if phase == ViewerPhase::Closing && !reverse {
+            close_fade
+        } else {
+            1.
+        };
+        div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .opacity(root_opacity)
+            .on_children_prepainted(move |_, window, cx| {
+                let viewport = window.viewport_size();
+                let observer = weak.clone();
+                window.defer(cx, move |window, cx| {
+                    if resized
+                        && let Err(error) = observer.update(cx, |viewer, cx| {
+                            viewer.observe_viewport(generation, viewport, window, cx);
+                        })
+                    {
+                        logging::debug!(
+                            reason = %error,
+                            "media viewer viewport observation dropped"
+                        );
+                    }
+                });
+                if let Some((expected, next)) = commit {
+                    let updater = weak.clone();
+                    window.defer(cx, move |window, cx| {
+                        let applied = if finish {
+                            updater.update(cx, |viewer, cx| {
+                                viewer.finish_close_for(generation, window, cx)
+                            })
+                        } else {
+                            updater.update(cx, |viewer, cx| {
+                                viewer.advance_phase(generation, expected, next, window, cx);
+                            })
+                        };
+                        if let Err(error) = applied {
+                            logging::debug!(reason = %error, "media viewer phase commit dropped");
+                        }
+                    });
+                }
+            })
+            .id("media-viewer")
+            .track_focus(&self.focus)
+            .role(Role::Dialog)
+            .aria_label(title)
+            .a11y_synthetic_children(|builder| builder.parent_node().set_modal())
+            .occlude()
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.on_key_down(event, window, cx);
+            }))
+            .child(self.backdrop_layer(
+                &theme,
+                backdrop,
+                if phase == ViewerPhase::OpenPriming {
+                    0.
+                } else {
+                    backdrop_opacity
+                },
+            ))
+            .children(sprite_element)
+            .child(top_band)
+            .child(center_surface)
+            .children(nav_visible.then_some(prev))
+            .children(nav_visible.then_some(next))
+            .children(strip)
+            .children(info)
+            .when_some(alert, |root, alert| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left(theme.style.space.panel_padding)
+                        .top(px(TOP_BAND_HEIGHT) + theme.style.space.control_gap)
+                        .right(px(INFO_WIDTH) + theme.style.space.panel_padding)
+                        .child(alert),
+                )
+            })
+            .focus_trap("media-viewer-focus-trap", &self.focus)
+            .into_any_element()
+    }
+}
+
+impl MediaViewer {
+    fn navigate_to_index_in_viewport(
+        &mut self,
+        id: &ElementId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = self
+            .session
+            .as_ref()
+            .and_then(|session| session.items.iter().position(|item| item.id() == id));
+        if let Some(index) = index {
+            self.navigate_to_index(index, window, cx);
+        }
+    }
+
+    fn compare_presentations(
+        &self,
+        pair: &ComparePair,
+        layout: &ViewerLayout,
+        scale: f32,
+        cx: &App,
+    ) -> (Option<ThumbnailPresentation>, Option<ThumbnailPresentation>) {
+        let Some(cache) = self.cache.as_ref() else {
+            return (None, None);
+        };
+        let cache = cache.read(cx);
+        let gap = cx.global::<AppTheme>().style.space.control_gap;
+        let plane = GeometrySize {
+            width: px(((layout.center.size.width.as_f32() - gap.as_f32()) / 2.).max(1.)),
+            height: layout.center.size.height,
+        };
+        (
+            Some(cache.presentation(&request_for(&pair.before, plane, scale, DecodeTier::Viewer))),
+            Some(cache.presentation(&request_for(&pair.after, plane, scale, DecodeTier::Viewer))),
+        )
+    }
+}
+
+fn static_icon(icon: Icon, theme: &AppTheme) -> AnyElement {
+    div()
+        .size(
+            theme
+                .style
+                .size_metrics(theme.style.default_size)
+                .button_height,
+        )
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            icon.with_size(ControlSize::Size(
+                theme.style.size_metrics(theme.style.default_size).icon,
+            ))
+            .text_color(theme.colors.text.secondary),
+        )
+        .into_any_element()
+}
+
+fn static_label(label: SharedString, theme: &AppTheme, cx: &App) -> AnyElement {
+    div()
+        .px(theme.style.space.control_padding_x)
+        .h(theme
+            .style
+            .size_metrics(theme.style.default_size)
+            .button_height)
+        .flex()
+        .items_center()
+        .child(
+            typography(div(), TypographyRole::Control, theme.style.default_size, cx)
+                .text_color(theme.colors.text.secondary)
+                .child(label),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::super::frame::{MediaSource, MediaState};
+    use super::*;
+    use gpui::TestAppContext;
+    use gpui::test::TestWindowExt as _;
+    use gpui::{Modifiers, point};
+    use theme::{ThemePreference, ThemeRegistry};
+
+    fn install_theme(cx: &mut App) {
+        gpui::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    fn extent(width: f32, height: f32) -> GeometrySize<f32> {
+        GeometrySize { width, height }
+    }
+
+    fn position(x: f32, y: f32) -> Point<f32> {
+        Point { x, y }
+    }
+
+    fn image_item(id: &'static str) -> MediaItem {
+        MediaItem::new(
+            id,
+            id,
+            AssetType::Image,
+            MediaSource::Placeholder(MediaState::Loading),
+        )
+    }
+
+    fn displayed_pixels(native: GeometrySize<f32>, zoom: f32, scale: f32) -> GeometrySize<f32> {
+        GeometrySize {
+            width: native.width * zoom * scale,
+            height: native.height * zoom * scale,
+        }
+    }
+
+    #[test]
+    fn manual_zoom_clamps_and_fit_can_be_smaller() {
+        let huge = extent(20_000., 10_000.);
+        let viewport = extent(1000., 600.);
+        let fit = fit_zoom(huge, viewport).expect("fit");
+        assert!(fit < MIN_ZOOM);
+        let small = extent(200., 100.);
+        let small_fit = fit_zoom(small, viewport).expect("fit");
+        assert_eq!(small_fit, 1.);
+        let mut transform = ViewerTransform::fit();
+        transform.zoom_by(100., Point::default(), small, viewport);
+        assert_eq!(transform.zoom, Zoom::Manual(MAX_ZOOM));
+        transform.zoom_by(0.00001, Point::default(), small, viewport);
+        assert_eq!(transform.zoom, Zoom::Manual(MIN_ZOOM));
+        let before = transform;
+        assert!(!transform.zoom_by(f32::NAN, Point::default(), small, viewport));
+        assert_eq!(transform, before);
+        assert!(clamp_manual(f32::NAN).is_none());
+        assert!(clamp_manual(-1.).is_none());
+        assert_eq!(clamp_manual(0.1), Some(MIN_ZOOM));
+        assert_eq!(clamp_manual(100.), Some(MAX_ZOOM));
+    }
+
+    #[test]
+    fn pointer_anchor_keeps_image_coordinate() {
+        let native = extent(2000., 1000.);
+        let viewport = extent(1000., 1000.);
+        let mut transform = ViewerTransform::fit();
+        transform.zoom_by(1., Point::default(), native, viewport);
+        let anchor = position(120., -40.);
+        let (displayed, zoom) = transform.displayed(native, viewport).expect("displayed");
+        let point_before = image_coordinate(transform.center, displayed, anchor);
+        assert!(transform.zoom_by(2., anchor, native, viewport));
+        let (displayed_after, zoom_after) =
+            transform.displayed(native, viewport).expect("displayed");
+        let point_after = image_coordinate(transform.center, displayed_after, anchor);
+        assert!((point_before.x - point_after.x).abs() < 1e-3);
+        assert!((point_before.y - point_after.y).abs() < 1e-3);
+        assert!(zoom_after > zoom);
+        let finite = transform.zoom_by(1.5, anchor, extent(0., 0.), viewport);
+        assert!(!finite);
+        assert!(transform.center.x.is_finite() && transform.center.y.is_finite());
+    }
+
+    #[test]
+    fn pan_allows_image_edge_to_touch_viewport_center() {
+        let viewport = extent(1000., 800.);
+        for native in [extent(200., 100.), extent(4000., 3000.)] {
+            let mut transform = ViewerTransform::fit();
+            transform.zoom_by(2., Point::default(), native, viewport);
+            let (displayed, _) = transform.displayed(native, viewport).expect("displayed");
+            assert!(transform.pan_by(position(100_000., 100_000.), native, viewport));
+            assert_eq!(transform.center.x, displayed.width / 2.);
+            assert_eq!(transform.center.y, displayed.height / 2.);
+            assert!(transform.pan_by(position(-200_000., -200_000.), native, viewport));
+            assert_eq!(transform.center.x, -displayed.width / 2.);
+            assert_eq!(transform.center.y, -displayed.height / 2.);
+        }
+    }
+
+    #[test]
+    fn unmodified_wheel_pans_only_when_zoomed_in() {
+        let native = extent(2000., 1000.);
+        let viewport = extent(1000., 1000.);
+        let fit = fit_zoom(native, viewport).expect("fit");
+        let delta = position(10., 30.);
+        let fit_transform = ViewerTransform::fit();
+        assert_eq!(
+            wheel_action(
+                &fit_transform,
+                WheelInput {
+                    delta,
+                    zoom_modifier: false,
+                    modified: false,
+                    line_height: 20.,
+                    pointer: Point::default(),
+                },
+                native,
+                viewport
+            ),
+            WheelAction::Ignore
+        );
+        let manual_fit = ViewerTransform {
+            zoom: Zoom::Manual(fit),
+            center: Point::default(),
+        };
+        assert_eq!(
+            wheel_action(
+                &manual_fit,
+                WheelInput {
+                    delta,
+                    zoom_modifier: false,
+                    modified: false,
+                    line_height: 20.,
+                    pointer: Point::default(),
+                },
+                native,
+                viewport
+            ),
+            WheelAction::Ignore
+        );
+        let zoomed = ViewerTransform {
+            zoom: Zoom::Manual(fit * 2.),
+            center: Point::default(),
+        };
+        assert_eq!(
+            wheel_action(
+                &zoomed,
+                WheelInput {
+                    delta,
+                    zoom_modifier: false,
+                    modified: false,
+                    line_height: 20.,
+                    pointer: Point::default(),
+                },
+                native,
+                viewport
+            ),
+            WheelAction::Pan(position(-10., -30.))
+        );
+        assert!(matches!(
+            wheel_action(
+                &zoomed,
+                WheelInput {
+                    delta,
+                    zoom_modifier: true,
+                    modified: true,
+                    line_height: 20.,
+                    pointer: Point::default(),
+                },
+                native,
+                viewport
+            ),
+            WheelAction::Zoom { factor, .. } if factor > 1.
+        ));
+        assert_eq!(
+            wheel_action(
+                &zoomed,
+                WheelInput {
+                    delta,
+                    zoom_modifier: false,
+                    modified: true,
+                    line_height: 20.,
+                    pointer: Point::default(),
+                },
+                native,
+                viewport
+            ),
+            WheelAction::Ignore
+        );
+    }
+
+    #[test]
+    fn double_click_toggles_fit_and_native() {
+        let scale = 2.;
+        let native = extent(2000., 1000.);
+        let viewport = extent(1000., 600.);
+        let mut transform = ViewerTransform::fit();
+        let anchor = position(80., -20.);
+        let (fitted, _) = transform.displayed(native, viewport).expect("displayed");
+        let point_before = image_coordinate(transform.center, fitted, anchor);
+        assert!(transform.toggle_native(anchor, native, viewport, true));
+        let (displayed, zoom) = transform.displayed(native, viewport).expect("displayed");
+        assert!((zoom - 1.).abs() < 1e-6);
+        let point_after = image_coordinate(transform.center, displayed, anchor);
+        assert!((point_before.x - point_after.x).abs() < 1e-3);
+        assert!((point_before.y - point_after.y).abs() < 1e-3);
+        let destination = displayed_pixels(native, zoom, scale);
+        assert!((destination.width - native.width * scale).abs() < 1e-3);
+        assert!((destination.height - native.height * scale).abs() < 1e-3);
+        assert!(transform.toggle_native(anchor, native, viewport, true));
+        assert_eq!(transform, ViewerTransform::fit());
+        assert_eq!(transform.center, Point::default());
+        assert!(!transform.toggle_native(anchor, native, viewport, false));
+    }
+
+    #[test]
+    fn navigation_stops_at_ends_and_resets_transform() {
+        assert_eq!(clamp_index(0, 0), None);
+        assert_eq!(clamp_index(10, 4), Some(3));
+        assert_eq!(target_index(0, 0, 1), None);
+        assert_eq!(target_index(1, 0, 1), None);
+        assert_eq!(target_index(4, 0, -1), None);
+        assert_eq!(target_index(4, 3, 1), None);
+        assert_eq!(target_index(4, 1, 1), Some(2));
+        assert_eq!(compare_pair_indices(1, 0), None);
+        assert_eq!(compare_pair_indices(4, 2), Some((2, 3)));
+        assert_eq!(compare_pair_indices(4, 3), Some((3, 2)));
+        let transform = ViewerTransform::fit();
+        assert_eq!(transform, ViewerTransform::fit());
+        assert_eq!(transform.center, Point::default());
+    }
+
+    #[test]
+    fn viewer_interest_follows_current_pair_and_filmstrip() {
+        let no_strip = single_interest(24, 10, None);
+        assert_eq!(no_strip.visible, vec![10, 9, 11]);
+        assert!(no_strip.prefetch.is_empty());
+        let with_strip = single_interest(24, 10, Some(8..13));
+        assert_eq!(with_strip.visible, vec![10, 9, 11]);
+        assert_eq!(with_strip.prefetch, vec![8, 12]);
+        let compare = compare_interest(3, 4);
+        assert_eq!(compare.visible, vec![3, 4]);
+        assert_eq!(compare.visible.len(), 2);
+        assert!(compare.prefetch.is_empty());
+        assert_eq!(single_interest(0, 0, None), InterestPlan::default());
+        assert_eq!(single_interest(24, 0, None).visible, vec![0, 1]);
+        assert_eq!(single_interest(24, 23, None).visible, vec![23, 22]);
+        assert_eq!(strip_range(&[56.; 12], 200., 0.), 0..8);
+        assert_eq!(strip_range(&[56.; 12], 0., 0.), 0..0);
+        assert_eq!(strip_range(&[], 200., 0.), 0..0);
+        assert_eq!(strip_range(&[100.; 4], 100., 400.), 3..4);
+    }
+
+    #[test]
+    fn reversed_transition_requires_current_visible_origin() {
+        let allowed = ReverseCheck {
+            item_unchanged: true,
+            origin_visible: true,
+            raster_available: true,
+            single_mode: true,
+            raster_intersects: true,
+        };
+        assert!(reversed_transition_allowed(allowed));
+        assert!(!reversed_transition_allowed(ReverseCheck {
+            item_unchanged: false,
+            ..allowed
+        }));
+        assert!(!reversed_transition_allowed(ReverseCheck {
+            origin_visible: false,
+            ..allowed
+        }));
+        assert!(!reversed_transition_allowed(ReverseCheck {
+            raster_available: false,
+            ..allowed
+        }));
+        assert!(!reversed_transition_allowed(ReverseCheck {
+            single_mode: false,
+            ..allowed
+        }));
+        assert!(!reversed_transition_allowed(ReverseCheck {
+            raster_intersects: false,
+            ..allowed
+        }));
+    }
+
+    #[test]
+    fn chrome_timeout_hides_only_an_idle_open_viewer() {
+        assert!(chrome_should_hide(true, true, true, false, false, false));
+        assert!(!chrome_should_hide(false, true, true, false, false, false));
+        assert!(!chrome_should_hide(true, false, true, false, false, false));
+        assert!(!chrome_should_hide(true, true, false, false, false, false));
+        assert!(!chrome_should_hide(true, true, true, true, false, false));
+        assert!(!chrome_should_hide(true, true, true, false, true, false));
+        assert!(!chrome_should_hide(true, true, true, false, false, true));
+    }
+
+    fn image_coordinate(
+        center: Point<f32>,
+        displayed: GeometrySize<f32>,
+        offset: Point<f32>,
+    ) -> Point<f32> {
+        Point {
+            x: (offset.x - (center.x - displayed.width / 2.)) / displayed.width,
+            y: (offset.y - (center.y - displayed.height / 2.)) / displayed.height,
+        }
+    }
+
+    #[test]
+    fn info_is_merged_with_cached_metadata() {
+        let item = image_item("merged");
+        assert!(item.metadata_ref().image.is_none());
+        let merged = merge_info_item(&item, None);
+        assert!(merged.metadata_ref().image.is_none());
+    }
+
+    #[gpui_kit::test]
+    fn viewer_close_restores_source_focus_or_reveals_virtual_row(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let restored = Rc::new(Cell::new(0));
+        let source = cx.update(|cx| cx.focus_handle());
+        let (_, window) = cx.add_window_view({
+            let restored = restored.clone();
+            let source = source.clone();
+            move |window, cx: &mut Context<MediaViewer>| {
+                let source_for_restore = source.clone();
+                let mut viewer = MediaViewer::new(window, cx);
+                let origin = ViewerOrigin::new(
+                    ElementId::Name("viewer-source".into()),
+                    Bounds::new(
+                        Point {
+                            x: px(16.),
+                            y: px(16.),
+                        },
+                        GeometrySize {
+                            width: px(120.),
+                            height: px(90.),
+                        },
+                    ),
+                    source,
+                )
+                .on_restore_focus(move |window, cx| {
+                    restored.set(restored.get() + 1);
+                    source_for_restore.focus(window, cx);
+                });
+                viewer.start_for_test(
+                    vec![image_item("viewer-source")],
+                    0,
+                    Some(origin),
+                    window,
+                    cx,
+                );
+                viewer
+            }
+        });
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(600));
+            window.run_until_parked();
+        }
+        window.update(|window, cx| window.press("escape", cx));
+        window.run_until_parked();
+        for _ in 0..6 {
+            window.update(|window, cx| window.render_frame(cx));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(600));
+            window.run_until_parked();
+        }
+        assert_eq!(restored.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn chrome_timeout_stops_after_hiding(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let app = cx.clone();
+        let (viewer, window) = cx.add_window_view(|window, cx| {
+            let mut viewer = MediaViewer::new(window, cx);
+            viewer.start_for_test(vec![image_item("chrome")], 0, None, window, cx);
+            viewer
+        });
+        for _ in 0..8 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(100));
+            window.run_until_parked();
+        }
+        let visible = || {
+            app.update(|cx| {
+                viewer
+                    .read(cx)
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.chrome_visible)
+            })
+        };
+        assert!(visible());
+        window.update(|window, cx| {
+            window.simulate_mouse_move(point(px(640.), px(400.)), cx);
+            window.render_frame(cx);
+        });
+        app.run_until_parked();
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(3000));
+        app.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(!visible());
+        window.update(|window, cx| window.press("i", cx));
+        assert!(visible());
+    }
+
+    struct ViewerBackground {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for ViewerBackground {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .id("viewer-background")
+                .test_support()
+                .size_full()
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+        }
+    }
+
+    fn localized_label(label: Option<&str>, en: &str, zh: &str) -> bool {
+        label == Some(en) || label == Some(zh)
+    }
+
+    #[gpui_kit::test]
+    fn viewer_blocks_background_pointer_until_closed(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let restored = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
+        });
+        let source = cx.update(|cx| cx.focus_handle());
+        let (root, window) = {
+            let clicks = clicks.clone();
+            cx.add_window_view(move |window, cx| {
+                let background = cx.new(|_| ViewerBackground { clicks });
+                Root::new(background, window, cx)
+            })
+        };
+        let viewer = window.update(|_, cx| {
+            root.read(cx)
+                .plugin::<MediaViewer>()
+                .expect("media viewer plugin")
+        });
+        let source_for_restore = source.clone();
+        let restored_for_restore = restored.clone();
+        let origin = ViewerOrigin::new(
+            ElementId::Name("viewer-background".into()),
+            Bounds::new(
+                Point {
+                    x: px(0.),
+                    y: px(0.),
+                },
+                GeometrySize {
+                    width: px(48.),
+                    height: px(48.),
+                },
+            ),
+            source,
+        )
+        .on_restore_focus(move |window, cx| {
+            restored_for_restore.set(restored_for_restore.get() + 1);
+            source_for_restore.focus(window, cx);
+        });
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test(
+                    vec![image_item("viewer-background")],
+                    0,
+                    Some(origin),
+                    window,
+                    cx,
+                );
+            });
+        });
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+        }
+        let center = window
+            .update(|window, _| window.find("viewer-background"))
+            .bounds()
+            .center();
+        window.simulate_click(center, Modifiers::default());
+        assert_eq!(clicks.get(), 0);
+        window.update(|window, cx| window.click("media-viewer-close", cx));
+        for _ in 0..6 {
+            window.update(|window, cx| window.render_frame(cx));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(200));
+            window.run_until_parked();
+        }
+        assert!(
+            window.update(|_, cx| viewer.read(cx).session.is_none()),
+            "viewer did not close"
+        );
+        assert_eq!(restored.get(), 1);
+        window.simulate_click(center, Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn viewer_navigation_disables_at_ends_with_reason(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
+        });
+        let (root, window) = cx.add_window_view(|window, cx| {
+            let background = cx.new(|_| ViewerBackground {
+                clicks: Rc::new(Cell::new(0)),
+            });
+            Root::new(background, window, cx)
+        });
+        let viewer = window.update(|_, cx| {
+            root.read(cx)
+                .plugin::<MediaViewer>()
+                .expect("media viewer plugin")
+        });
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test(
+                    vec![
+                        image_item("viewer-first"),
+                        image_item("viewer-second"),
+                        image_item("viewer-third"),
+                    ],
+                    0,
+                    None,
+                    window,
+                    cx,
+                );
+            });
+        });
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+        }
+        let prev = window.update(|window, _| window.find("media-viewer-prev"));
+        assert_eq!(prev.disabled(), Some(true));
+        assert!(localized_label(
+            prev.label(),
+            "This is the first item",
+            "已是第一项"
+        ));
+        assert!(
+            window
+                .update(|window, _| window.try_find("media-viewer-prev-tooltip"))
+                .is_some()
+        );
+        let next = window.update(|window, _| window.find("media-viewer-next"));
+        assert!(localized_label(next.label(), "Next item", "下一项"));
+        assert_ne!(next.disabled(), Some(true));
+        window.update(|window, cx| window.click("media-viewer-prev", cx));
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|_, cx| viewer
+                .read(cx)
+                .session
+                .as_ref()
+                .map(|session| session.index)),
+            Some(0)
+        );
+        for _ in 0..2 {
+            window.update(|window, cx| window.click("media-viewer-next", cx));
+            window.update(|window, cx| window.render_frame(cx));
+        }
+        assert_eq!(
+            window.update(|_, cx| viewer
+                .read(cx)
+                .session
+                .as_ref()
+                .map(|session| session.index)),
+            Some(2)
+        );
+        let next = window.update(|window, _| window.find("media-viewer-next"));
+        assert_eq!(next.disabled(), Some(true));
+        assert!(localized_label(
+            next.label(),
+            "This is the last item",
+            "已是最后一项"
+        ));
+        let prev = window.update(|window, _| window.find("media-viewer-prev"));
+        assert!(localized_label(prev.label(), "Previous item", "上一项"));
+        assert_ne!(prev.disabled(), Some(true));
+        window.update(|window, cx| window.click("media-viewer-next", cx));
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|_, cx| viewer
+                .read(cx)
+                .session
+                .as_ref()
+                .map(|session| session.index)),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn filmstrip_is_only_mounted_for_wide_regular_windows() {
+        let size = |width: f32, height: f32| GeometrySize {
+            width: px(width),
+            height: px(height),
+        };
+        assert!(filmstrip_allowed_for(size(1600., 900.), false));
+        assert!(filmstrip_allowed_for(size(2400., 1000.), false));
+        assert!(!filmstrip_allowed_for(size(1280., 800.), false));
+        assert!(!filmstrip_allowed_for(size(1599., 900.), false));
+        assert!(!filmstrip_allowed_for(size(1600., 700.), false));
+        assert!(!filmstrip_allowed_for(size(1600., 900.), true));
+        let wide = layout_for(size(1600., 900.), false, true);
+        assert_eq!(
+            wide.filmstrip.map(|strip| strip.size.height),
+            Some(px(FILMSTRIP_HEIGHT))
+        );
+    }
+}

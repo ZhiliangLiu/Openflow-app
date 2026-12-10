@@ -1,63 +1,66 @@
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use app::{AppError, ErrorCode, TaskProgress, TaskSnapshot, TaskState};
-use chrono::{Datelike, Timelike};
+use app::{TaskProgress, TaskSnapshot, TaskState};
+use chrono::Timelike;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt as _;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::motion::MotionStatus;
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{Icon, Selectable, Sizable};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, Category, TypographyRole};
 
-use crate::design::check_menu_item;
+use crate::design::icons::{Concept, concept};
+use crate::design::media::attachment::AttachmentChip;
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::toast::Toast;
 use crate::design::{
-    action_button, button_state, clickable, icon_button, link_button, textarea_style, typography,
-    wrap_text,
+    AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
+    HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, Row, ScrollRegion,
+    SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface,
+    action_button, typography,
 };
-use crate::home::new_project::show_new_project_dialog;
-use crate::home::projects::{
-    ProjectCardLayout, ProjectDetails, load_project_details, project_card,
-};
+use crate::format;
+use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
+use crate::home::projects::{ProjectDetails, load_project_details};
 use crate::i18n::{localize_error, localize_stage};
-use crate::motion::MotionPolicy;
+use crate::layout::{HeightClass, WindowClass};
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::menu_and_window::OpenCommandPalette;
 use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_ATTACHMENTS: usize = 20;
-const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024 * 1024;
-const ATTACHMENT_LIMIT_CODE: &str = "home.attachment_limit";
-const ATTACHMENT_TOO_LARGE_CODE: &str = "home.attachment_too_large";
+const ATTACHMENT_LIMIT_CODE: &str = "error.home.attachment_limit";
 const ACTIVITY_LIMIT: usize = 20;
-const PLACEHOLDER_INTERVAL: Duration = Duration::from_secs(4);
-const TIP_KEYS: [&str; 4] = [
-    "home.tips.command_palette",
-    "home.tips.quick_open",
-    "home.tips.toggle_files",
-    "home.tips.toggle_agent",
-];
-const PLACEHOLDER_KEYS: [&str; 10] = [
-    "home.composer.placeholder_1",
-    "home.composer.placeholder_2",
-    "home.composer.placeholder_3",
-    "home.composer.placeholder_4",
-    "home.composer.placeholder_5",
-    "home.composer.placeholder_6",
-    "home.composer.placeholder_7",
-    "home.composer.placeholder_8",
-    "home.composer.placeholder_9",
-    "home.composer.placeholder_10",
-];
+const MENU_COMMAND_LIMIT: usize = 10;
+const RECENT_LIMIT: usize = 4;
+const THUMBNAIL_BUDGET: usize = 16_777_216;
+
+type QuickStartTemplate = (
+    &'static str,
+    &'static str,
+    &'static str,
+    IconName,
+    Category,
+    Option<&'static str>,
+);
+
+thread_local! {
+    static REVEAL_CONSUMED: Cell<bool> = const { Cell::new(false) };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActivityFilter {
@@ -65,43 +68,77 @@ enum ActivityFilter {
     NeedsAttention,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevealState {
+    Unseen,
+    Priming,
+    Revealing,
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevealStart {
+    Prime,
+    Finish,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartBlock {
+    Busy,
+    ProjectSwitching,
+    Loading,
+    NoModel,
+    EmptyDraft,
+}
+
 struct ActivityEntry {
+    id: String,
     title: String,
     detail: String,
-    icon: IconName,
+    tone: StatusTone,
     needs_attention: bool,
+}
+
+struct StartInput {
+    draft_empty: bool,
+    attachments_empty: bool,
+    new_project: bool,
+    busy: bool,
+    project_switching: bool,
+    models_loading: bool,
+    has_model: bool,
 }
 
 pub struct HomeView {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
     composer: Entity<TextareaState>,
+    region_focus: FocusHandle,
     attachments: Vec<app::Attachment>,
+    pending_attachment_paths: Vec<PathBuf>,
+    attachment_importing: bool,
+    project_generation: u64,
+    thumbnail_cache: Entity<ThumbnailCache>,
+    thumbnail_key: Vec<(ElementId, u64)>,
+    thumbnail_scale: f32,
     text_models: Vec<app::TextModelChoice>,
     text_models_loaded: bool,
-    selected_model: Option<usize>,
+    text_models_failed: bool,
+    text_models_generation: u64,
+    selected_model: Option<app::ModelSelection>,
     create_new_project: bool,
+    project_switching: bool,
     starting: bool,
     activity_filter: ActivityFilter,
     recent_details: HashMap<PathBuf, ProjectDetails>,
-    placeholder_key: &'static str,
-    placeholder_width: Option<Pixels>,
-    _placeholder_rotation: Task<()>,
+    recent_generation: u64,
+    reveal: RevealState,
+    reveal_started: Option<Instant>,
+    new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl HomeView {
-    fn open_new_project(
-        &mut self,
-        initial_prompt: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let dialog = show_new_project_dialog(initial_prompt, self.app_state.clone(), window, cx);
-        cx.subscribe(&dialog, |_, _, event: &Navigate, cx| cx.emit(event.clone()))
-            .detach();
-    }
-
     pub fn new(
         app_state: Entity<AppState>,
         prefs: Entity<UiPreferences>,
@@ -111,39 +148,36 @@ impl HomeView {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder(t!(placeholder_key(0, false)).into_owned())
+                .placeholder(t!("home.composer.placeholder_1").into_owned())
         });
-        let placeholder_rotation = cx.spawn_in(window, async move |this, cx| {
-            let mut index = 0;
-            let mut shown = placeholder_key(0, false);
-            loop {
-                cx.background_executor().timer(PLACEHOLDER_INTERVAL).await;
-                index += 1;
-                let updated = this.update_in(cx, |view, window, cx| {
-                    let ambient = MotionPolicy::from_app(cx).allows_ambient();
-                    let key = placeholder_key(index, ambient);
-                    if key != shown {
-                        shown = key;
-                        view.placeholder_key = key;
-                        view.apply_placeholder(window, cx);
-                    }
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        });
-        let subscription = cx.subscribe(
+        let composer_focus = composer.read(cx).focus_handle(cx);
+        let handle = app_state.read(cx).handle().clone();
+        let thumbnail_cache = cx.new(|_| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET));
+        let region_focus = cx.focus_handle();
+        let mut subscriptions = vec![cx.subscribe(
             &app_state,
             |this, _, event: &AppStateEvent, cx| match event {
-                AppStateEvent::SnapshotReplaced | AppStateEvent::ProjectsListChanged => {
+                AppStateEvent::SnapshotReplaced => {
+                    this.load_recent_details(cx);
+                    this.load_text_models(cx);
+                    cx.notify();
+                }
+                AppStateEvent::ProjectsListChanged => {
                     this.load_recent_details(cx);
                     cx.notify();
                 }
-                AppStateEvent::ProjectChanged
-                | AppStateEvent::TasksUpdated
-                | AppStateEvent::PendingInteractionsUpdated => cx.notify(),
+                AppStateEvent::ProjectChanged => {
+                    this.project_generation = this.project_generation.wrapping_add(1);
+                    this.project_switching = false;
+                    this.create_new_project = false;
+                    this.attachments.clear();
+                    this.load_recent_details(cx);
+                    cx.notify();
+                }
                 AppStateEvent::SettingsChanged => this.load_text_models(cx),
+                AppStateEvent::TasksUpdated | AppStateEvent::PendingInteractionsUpdated => {
+                    cx.notify()
+                }
                 AppStateEvent::CanvasChanged { .. }
                 | AppStateEvent::CanvasSaveStateChanged { .. }
                 | AppStateEvent::DocumentChanged
@@ -153,63 +187,66 @@ impl HomeView {
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::UpdateChanged => {}
             },
-        );
+        )];
+        subscriptions.push(cx.on_focus(&composer_focus, window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.on_blur(&composer_focus, window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&thumbnail_cache, |_, _, cx| cx.notify()));
         let mut view = Self {
             app_state,
             prefs,
             composer,
+            region_focus,
             attachments: Vec::new(),
+            pending_attachment_paths: Vec::new(),
+            attachment_importing: false,
+            project_generation: 0,
+            thumbnail_cache,
+            thumbnail_key: Vec::new(),
+            thumbnail_scale: 0.,
             text_models: Vec::new(),
             text_models_loaded: false,
+            text_models_failed: false,
+            text_models_generation: 0,
             selected_model: None,
             create_new_project: false,
+            project_switching: false,
             starting: false,
             activity_filter: ActivityFilter::All,
             recent_details: HashMap::new(),
-            placeholder_key: placeholder_key(0, false),
-            placeholder_width: None,
-            _placeholder_rotation: placeholder_rotation,
-            _subscriptions: vec![subscription],
+            recent_generation: 0,
+            reveal: RevealState::Unseen,
+            reveal_started: None,
+            new_project_dialog: None,
+            _subscriptions: subscriptions,
         };
         view.load_text_models(cx);
         view.load_recent_details(cx);
         view
     }
 
-    fn apply_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let width = self.placeholder_width;
-        let placeholder = t!(self.placeholder_key);
-        let size = cx.global::<AppTheme>().style.default_size;
-        let placeholder = match width {
-            Some(width) => wrap_text(&placeholder, TypographyRole::Multiline, size, width, cx),
-            None => placeholder.into_owned(),
-        };
-        self.composer.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx);
-        });
+    fn current_directory(&self, cx: &App) -> Option<PathBuf> {
+        self.app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf())
     }
 
-    fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let width = self
-            .composer
-            .read(cx)
-            .text_bounds()
-            .map(|bounds| bounds.size.width);
-        if width.is_some() && width != self.placeholder_width {
-            self.placeholder_width = width;
-            self.apply_placeholder(window, cx);
-        }
+    fn composer_focused(&self, window: &Window, cx: &App) -> bool {
+        self.composer.read(cx).focus_handle(cx).is_focused(window) && window.is_window_active()
     }
 
     fn load_recent_details(&mut self, cx: &mut Context<Self>) {
+        self.recent_generation = self.recent_generation.wrapping_add(1);
         self.recent_details.clear();
+        let generation = self.recent_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let directories = self
             .app_state
             .read(cx)
             .projects()
             .iter()
-            .take(3)
+            .take(RECENT_LIMIT)
             .map(|project| project.directory().to_path_buf())
             .collect::<Vec<_>>();
         for directory in directories {
@@ -218,11 +255,13 @@ impl HomeView {
             let handle = handle.clone();
             cx.spawn(async move |this, cx| {
                 let details = load_project_details(&handle, &directory).await;
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |view, cx| {
+                if let Err(error) = this.update(cx, |view, cx| {
+                    if view.recent_generation == generation {
                         view.recent_details.insert(directory, details);
                         cx.notify();
-                    });
+                    }
+                }) {
+                    logging::debug!(reason = ?error, "recent project overview dropped");
                 }
             })
             .detach();
@@ -230,60 +269,72 @@ impl HomeView {
     }
 
     fn load_text_models(&mut self, cx: &mut Context<Self>) {
+        self.text_models_generation = self.text_models_generation.wrapping_add(1);
+        let generation = self.text_models_generation;
+        self.text_models_loaded = false;
+        self.text_models_failed = false;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let models = handle.text_model_choices().await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    view.text_models_loaded = true;
-                    match models {
-                        Ok(models) => {
-                            let selected = view
-                                .selected_model
-                                .and_then(|index| view.text_models.get(index))
-                                .map(|choice| {
-                                    (
-                                        choice.selection().provider_id.clone(),
-                                        choice.selection().model_id.clone(),
-                                    )
-                                });
-                            view.selected_model = selected.and_then(|(provider, model)| {
-                                models.iter().position(|choice| {
-                                    choice.selection().provider_id == provider
-                                        && choice.selection().model_id == model
-                                })
-                            });
-                            view.text_models = models;
-                        }
-                        Err(error) => ErrorCenter::report("home.text_models", error, cx),
+            if let Err(error) = this.update(cx, |view, cx| {
+                if view.text_models_generation != generation {
+                    return;
+                }
+                view.text_models_loaded = true;
+                match models {
+                    Ok(models) => {
+                        let previous = view.selected_model.take();
+                        view.selected_model = previous.and_then(|selection| {
+                            models
+                                .iter()
+                                .find(|choice| choice.selection() == &selection)
+                                .map(|choice| choice.selection().clone())
+                        });
+                        view.text_models = models;
                     }
-                    cx.notify();
-                });
+                    Err(error) => {
+                        view.text_models_failed = true;
+                        ErrorCenter::report("home.text_models", error, cx);
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "home model list dropped");
             }
         })
         .detach();
     }
 
     fn selected_selection(&self) -> Option<app::ModelSelection> {
-        let index = self.selected_model.or(if self.text_models.is_empty() {
-            None
-        } else {
-            Some(0)
-        })?;
-        self.text_models
-            .get(index)
-            .map(|choice| choice.selection().clone())
+        self.selected_model.clone().or_else(|| {
+            self.text_models
+                .first()
+                .map(|choice| choice.selection().clone())
+        })
+    }
+
+    fn start_input(&self, cx: &App) -> StartInput {
+        StartInput {
+            draft_empty: self.composer.read(cx).value().trim().is_empty(),
+            attachments_empty: self.attachments.is_empty(),
+            new_project: self.create_new_project || self.current_directory(cx).is_none(),
+            busy: self.starting,
+            project_switching: self.project_switching,
+            models_loading: !self.text_models_loaded && !self.text_models_failed,
+            has_model: !self.text_models.is_empty(),
+        }
+    }
+
+    fn start_block(&self, cx: &App) -> Option<StartBlock> {
+        start_block_reason(&self.start_input(cx))
     }
 
     fn start_creation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.starting {
+        if self.start_block(cx).is_some() {
             return;
         }
         let text = self.composer.read(cx).value().to_string();
-        if text.trim().is_empty() && self.attachments.is_empty() {
-            return;
-        }
-        if self.create_new_project || self.app_state.read(cx).project().is_none() {
+        if self.start_input(cx).new_project {
             self.open_new_project(Some(text), window, cx);
             return;
         }
@@ -294,21 +345,13 @@ impl HomeView {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let session = handle.open_agent_session(None).await;
-            let session = match this.update_in(cx, |view, window, cx| {
-                view.starting = false;
-                match session {
-                    Ok(session) => {
-                        view.attachments.clear();
-                        view.composer
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                        cx.emit(Navigate(Route::Workspace));
-                        Some(session)
-                    }
-                    Err(error) => {
-                        ErrorCenter::report("home.start", error, cx);
-                        cx.notify();
-                        None
-                    }
+            let session = match this.update_in(cx, |view, _, cx| match session {
+                Ok(session) => Some(session),
+                Err(error) => {
+                    view.starting = false;
+                    ErrorCenter::report("home.start", error, cx);
+                    cx.notify();
+                    None
                 }
             }) {
                 Ok(Some(session)) => session,
@@ -326,128 +369,278 @@ impl HomeView {
                     selection,
                 },
             );
-            if let Err(error) = handle.send_agent_message(request).await
-                && let Err(update_error) =
-                    cx.update(|_, cx| ErrorCenter::report("home.start", error, cx))
-            {
-                logging::warn!(reason = ?update_error, "home start error not reported");
-            }
-        })
-        .detach();
-    }
-
-    fn pick_attachments(&mut self, cx: &mut Context<Self>) {
-        if !self.ensure_project(cx) {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let Some(files) = rfd::AsyncFileDialog::new().pick_files().await else {
-                return;
-            };
-            let paths = files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect::<Vec<_>>();
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| view.add_attachment_paths(paths, cx));
-            }
-        })
-        .detach();
-    }
-
-    fn ensure_project(&self, cx: &mut Context<Self>) -> bool {
-        let has_project = self.app_state.read(cx).project().is_some();
-        if !has_project {
-            ErrorCenter::report(
-                "home.attach",
-                AppError::new(ErrorCode::from_static("app.no_project")),
-                cx,
-            );
-        }
-        has_project
-    }
-
-    fn add_attachment_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if paths.is_empty() || !self.ensure_project(cx) {
-            return;
-        }
-        let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |this, cx| {
-            for path in paths {
-                let Some(view) = this.upgrade() else {
-                    return;
-                };
-                let existing = view.read_with(cx, |view, _| view.attachments.len());
-                let size = path.metadata().map(|metadata| metadata.len()).ok();
-                if let Some(code) = attachment_rejection(existing, size) {
-                    view.update(cx, |_, cx| {
-                        ErrorCenter::report(
-                            "home.attach",
-                            AppError::new(ErrorCode::from_static(code)),
-                            cx,
-                        );
-                    });
-                    if code == ATTACHMENT_LIMIT_CODE {
-                        return;
+            let sent = handle.send_agent_message(request).await;
+            let updated = this.update_in(cx, |view, window, cx| {
+                view.starting = false;
+                match sent {
+                    Ok(_) => {
+                        view.attachments.clear();
+                        view.composer
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        cx.emit(Navigate(Route::Workspace));
                     }
-                    continue;
+                    Err(error) => ErrorCenter::report("home.start", error, cx),
                 }
-                let imported = handle.import_attachment(path).await;
-                let Some(view) = this.upgrade() else {
-                    return;
-                };
-                view.update(cx, |view, cx| match imported {
-                    Ok(attachment) => {
-                        view.attachments.push(attachment);
-                        cx.notify();
-                    }
-                    Err(error) => ErrorCenter::report("home.attach", error, cx),
-                });
+                cx.notify();
+            });
+            if let Err(error) = updated {
+                logging::warn!(reason = ?error, "home view released before sending");
             }
         })
         .detach();
+    }
+
+    fn open_new_project(
+        &mut self,
+        initial_prompt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = show_new_project_dialog(initial_prompt, self.app_state.clone(), window, cx);
+        self.new_project_dialog =
+            Some(cx.subscribe(&dialog, |_, _, event: &Navigate, cx| cx.emit(event.clone())));
+    }
+
+    fn choose_new_project(&mut self, cx: &mut Context<Self>) {
+        self.project_generation = self.project_generation.wrapping_add(1);
+        self.create_new_project = true;
+        self.attachments.clear();
+        cx.notify();
     }
 
     fn select_project(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        if self.starting || self.project_switching {
+            return;
+        }
+        self.project_generation = self.project_generation.wrapping_add(1);
         self.create_new_project = false;
-        cx.notify();
-        let is_current = self
-            .app_state
-            .read(cx)
-            .project()
-            .is_some_and(|project| project.directory() == directory);
-        if is_current {
+        if self.current_directory(cx).as_deref() == Some(directory.as_path()) {
+            cx.notify();
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.project_generation;
+        self.project_switching = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = handle
+            let opened = handle
                 .open_project(app::ProjectLocation::new(directory))
-                .await
-                && let Some(this) = this.upgrade()
-            {
-                this.update(cx, |_, cx| {
-                    ErrorCenter::report("home.open_project", error, cx);
-                });
+                .await;
+            if let Err(error) = this.update(cx, |view, cx| {
+                view.project_switching = false;
+                if view.project_generation == generation {
+                    match opened {
+                        Ok(_) => {
+                            view.attachments.clear();
+                            view.thumbs_cleared();
+                        }
+                        Err(error) => ErrorCenter::report("home.open_project", error, cx),
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "home project switch dropped");
             }
         })
         .detach();
     }
 
     fn open_recent_project(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        if self.project_switching || self.starting {
+            return;
+        }
+        self.project_generation = self.project_generation.wrapping_add(1);
         let handle = self.app_state.read(cx).handle().clone();
+        self.project_switching = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let opened = handle
                 .open_project(app::ProjectLocation::new(directory))
                 .await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |_, cx| match opened {
+            if let Err(error) = this.update(cx, |view, cx| {
+                view.project_switching = false;
+                match opened {
                     Ok(_) => cx.emit(Navigate(Route::Workspace)),
                     Err(error) => ErrorCenter::report("home.open_project", error, cx),
-                });
+                }
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "home recent project open dropped");
             }
         })
         .detach();
+    }
+
+    fn thumbs_cleared(&mut self) {
+        self.thumbnail_key.clear();
+        self.thumbnail_scale = 0.;
+    }
+
+    fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attachment_block(cx).is_some() {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(t!("home.composer.attach").into_owned().into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = receiver.await;
+            match picked {
+                Ok(Ok(Some(paths))) => {
+                    if let Err(error) = this.update(cx, |view, cx| {
+                        view.add_attachment_paths(paths, cx);
+                    }) {
+                        logging::warn!(reason = ?error, "home view released before attachments");
+                    }
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(_)) | Err(_) => {
+                    if let Err(error) = this.update_in(cx, |_, window, cx| {
+                        Toast::error(t!("home.composer.attach_picker_failed").into_owned())
+                            .push(window, cx);
+                    }) {
+                        logging::warn!(reason = ?error, "home picker toast failed");
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn attachment_block(&self, cx: &App) -> Option<&'static str> {
+        if self.starting {
+            return Some("home.composer.starting");
+        }
+        if self.project_switching {
+            return Some("home.composer.project_switching");
+        }
+        attachment_rejection(
+            self.attachments.len(),
+            self.create_new_project || self.current_directory(cx).is_none(),
+        )
+    }
+
+    fn add_attachment_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.attachment_block(cx).is_some() {
+            return;
+        }
+        self.pending_attachment_paths.extend(paths);
+        self.start_attachment_import(cx);
+    }
+
+    fn start_attachment_import(&mut self, cx: &mut Context<Self>) {
+        if self.attachment_importing || self.pending_attachment_paths.is_empty() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.pending_attachment_paths);
+        self.attachment_importing = true;
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.project_generation;
+        let project = self.current_directory(cx);
+        cx.spawn(async move |this, cx| {
+            let mut stale = false;
+            for path in paths {
+                let imported = handle.import_attachment(path).await;
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                let applied = this.update(cx, |view, cx| {
+                    if view.project_generation != generation
+                        || view.current_directory(cx) != project
+                    {
+                        view.attachment_importing = false;
+                        return false;
+                    }
+                    match imported {
+                        Ok(attachment) => {
+                            if app::WorkspacePath::parse(attachment.path()).is_err() {
+                                ErrorCenter::report(
+                                    "home.attach",
+                                    app::AppError::new(app::ErrorCode::from_static(
+                                        "agent.attachment_invalid",
+                                    )),
+                                    cx,
+                                );
+                            } else if view.attachments.len() < MAX_ATTACHMENTS {
+                                view.attachments.push(attachment);
+                            }
+                            cx.notify();
+                        }
+                        Err(error) => ErrorCenter::report("home.attach", error, cx),
+                    }
+                    true
+                });
+                if !applied {
+                    stale = true;
+                    break;
+                }
+            }
+            if let Err(error) = this.update(cx, |view, cx| {
+                if stale {
+                    return;
+                }
+                view.attachment_importing = false;
+                if view.project_generation == generation {
+                    view.start_attachment_import(cx);
+                }
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "home attachment import dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn restore_text_attachment(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(workspace_path) = app::WorkspacePath::parse(&path) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.project_generation;
+        let project = self.current_directory(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let read = handle.read_project_file(&workspace_path).await;
+            let text = match read {
+                Ok(bytes) => String::from_utf8(bytes).ok(),
+                Err(_) => None,
+            };
+            if let Err(error) = this.update_in(cx, |view, window, cx| {
+                if view.project_generation != generation || view.current_directory(cx) != project {
+                    return;
+                }
+                match text {
+                    Some(text) => {
+                        view.composer.update(cx, |input, cx| {
+                            input.set_value(text, window, cx);
+                        });
+                        view.attachments
+                            .retain(|attachment| attachment.path() != path);
+                        cx.notify();
+                    }
+                    None => {
+                        Toast::error(t!("home.composer.restore_failed").into_owned())
+                            .push(window, cx);
+                    }
+                }
+            }) {
+                logging::warn!(reason = ?error, "home restore dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn remove_attachment(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.attachments
+            .retain(|attachment| attachment.path() != path);
+        cx.notify();
     }
 
     fn fill_template(&mut self, prompt_key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,107 +651,344 @@ impl HomeView {
         });
     }
 
-    fn restore_text_attachment(
-        &mut self,
+    fn cancel_task(&mut self, id: app::TaskId, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.cancel(&id) {
+            ErrorCenter::report("home.task_cancel", error, cx);
+        }
+    }
+
+    fn dismiss_checklist(&mut self, cx: &mut Context<Self>) {
+        self.prefs.update(cx, |prefs, cx| {
+            prefs.set_tips_dismissed(true, cx);
+        });
+        cx.notify();
+    }
+
+    fn refresh_attachment_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scale = window.scale_factor();
+        let items = self.image_attachments(cx);
+        let key = items
+            .iter()
+            .map(|item| (item.id().clone(), item.revision_tag()))
+            .collect::<Vec<_>>();
+        if key == self.thumbnail_key && scale == self.thumbnail_scale {
+            return;
+        }
+        self.thumbnail_key = key;
+        self.thumbnail_scale = scale;
+        let requests = items
+            .into_iter()
+            .map(|item| attachment_request(item, scale))
+            .collect::<Vec<_>>();
+        self.thumbnail_cache.update(cx, |cache, cx| {
+            cache.replace_interest(requests, Vec::new(), window, cx);
+        });
+    }
+
+    fn image_attachments(&self, _cx: &App) -> Vec<MediaItem> {
+        self.attachments
+            .iter()
+            .filter_map(image_attachment_item)
+            .collect()
+    }
+
+    fn after_paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_attachment_interest(window, cx);
+        match self.reveal {
+            RevealState::Unseen => {
+                let consumed = REVEAL_CONSUMED.with(|latch| latch.replace(true));
+                let start = reveal_start(
+                    consumed,
+                    window.is_window_active(),
+                    cx.reduce_motion(),
+                    self.composer_focused(window, cx),
+                );
+                self.reveal = match start {
+                    RevealStart::Prime => RevealState::Priming,
+                    RevealStart::Finish => RevealState::Finished,
+                };
+                if self.reveal == RevealState::Priming {
+                    cx.notify();
+                }
+            }
+            RevealState::Priming => {
+                if reveal_cancelled(
+                    window.is_window_active(),
+                    cx.reduce_motion(),
+                    self.composer_focused(window, cx),
+                ) {
+                    self.reveal = RevealState::Finished;
+                } else {
+                    self.reveal = RevealState::Revealing;
+                    self.reveal_started = Some(cx.background_executor().now());
+                }
+                cx.notify();
+            }
+            RevealState::Revealing => {
+                let cancelled = reveal_cancelled(
+                    window.is_window_active(),
+                    cx.reduce_motion(),
+                    self.composer_focused(window, cx),
+                );
+                let elapsed = self.reveal_started.is_some_and(|started| {
+                    cx.background_executor()
+                        .now()
+                        .saturating_duration_since(started)
+                        >= self.reveal_total(cx)
+                });
+                if cancelled || elapsed {
+                    self.reveal = RevealState::Finished;
+                    cx.notify();
+                }
+            }
+            RevealState::Finished => {}
+        }
+    }
+
+    fn reveal_blocks(&self, cx: &App) -> usize {
+        let has_recent = !self.app_state.read(cx).projects().is_empty();
+        if has_recent { 4 } else { 3 }
+    }
+
+    fn reveal_total(&self, cx: &App) -> std::time::Duration {
+        let motion = cx.global::<AppTheme>().style.motion;
+        motion.normal + motion::stagger_delay(self.reveal_blocks(cx).saturating_sub(1), cx)
+    }
+
+    fn block_progress(&self, index: usize, window: &mut Window, cx: &mut App) -> f32 {
+        if self.reveal == RevealState::Finished {
+            return 1.;
+        }
+        let policy = motion::transition_policy(
+            MotionDuration::Normal,
+            MotionEasing::Enter,
+            MotionChannel::Spatial,
+            cx,
+        )
+        .delay(motion::stagger_delay(index, cx));
+        let target = match self.reveal {
+            RevealState::Unseen => {
+                if reveal_start(
+                    REVEAL_CONSUMED.with(Cell::get),
+                    window.is_window_active(),
+                    cx.reduce_motion(),
+                    self.composer_focused(window, cx),
+                ) == RevealStart::Prime
+                {
+                    0.
+                } else {
+                    1.
+                }
+            }
+            RevealState::Priming => 0.,
+            RevealState::Revealing | RevealState::Finished => 1.,
+        };
+        let sample = gpui_kit::base::motion::transition_with_status(
+            ElementId::named_usize("home-reveal", index),
+            target,
+            policy,
+            window,
+            cx,
+        );
+        if self.reveal == RevealState::Revealing
+            && matches!(sample.status, MotionStatus::Idle | MotionStatus::Finished)
+            && sample.value >= 1.
+        {
+            return 1.;
+        }
+        sample.value.clamp(0., 1.)
+    }
+}
+
+impl gpui_kit::EventEmitter<Navigate> for HomeView {}
+
+impl Render for HomeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let window_class = WindowClass::from_width(viewport.width);
+        let height_class = HeightClass::from_height(viewport.height);
+        let theme = cx.global::<AppTheme>();
+        let layout = theme.style.layout;
+        let padding_x = match window_class {
+            WindowClass::Compact => layout.page_padding_x_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        };
+        let padding_top = match height_class {
+            HeightClass::Short => layout.page_padding_top_compact,
+            HeightClass::Regular => layout.page_padding_top_hero,
+        };
+        let gap = layout.section_gap;
+        let compact = window_class == WindowClass::Compact;
+        let has_recent = !self.app_state.read(cx).projects().is_empty();
+
+        let greeting = self.render_greeting(window, cx);
+        let composer = self.render_composer(window, cx);
+        let quick = self.render_quick_start(window, cx);
+        let recent = has_recent.then(|| self.render_recent(window, cx));
+        let activity = self.render_activity_column(window, cx);
+
+        let greeting = self.reveal_wrap(greeting, 0, window, cx);
+        let composer = self.reveal_wrap(composer, 0, window, cx);
+        let quick = self.reveal_wrap(quick, 1, window, cx);
+        let recent = recent.map(|recent| self.reveal_wrap(recent, 2, window, cx));
+        let activity = self.reveal_wrap(activity, if has_recent { 3 } else { 2 }, window, cx);
+
+        let content = if compact {
+            v_flex()
+                .w_full()
+                .max_w(layout.browse_max_width)
+                .mx_auto()
+                .px(padding_x)
+                .pt(padding_top)
+                .pb(layout.page_padding_bottom)
+                .gap(gap)
+                .child(greeting)
+                .child(composer)
+                .child(quick)
+                .children(recent)
+                .child(activity)
+        } else {
+            v_flex()
+                .w_full()
+                .max_w(layout.browse_max_width)
+                .mx_auto()
+                .px(padding_x)
+                .pt(padding_top)
+                .pb(layout.page_padding_bottom)
+                .gap(gap)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap(layout.grid_gutter)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(gap)
+                                .child(greeting)
+                                .child(composer)
+                                .child(quick),
+                        )
+                        .child(div().w(layout.activity_width).flex_none().child(activity)),
+                )
+                .children(recent)
+        };
+
+        div()
+            .id("home-page")
+            .size_full()
+            .min_h_0()
+            .tab_index(0)
+            .tab_stop(false)
+            .track_focus(&self.region_focus)
+            .on_prepaint({
+                let view = cx.entity().downgrade();
+                move |_, window, cx| {
+                    let view = view.clone();
+                    window.defer(cx, move |window, cx| {
+                        if let Err(error) = view.update(cx, |view, cx| view.after_paint(window, cx))
+                        {
+                            logging::debug!(reason = ?error, "home view released before paint finished");
+                        }
+                    });
+                }
+            })
+            .child(
+                ScrollRegion::new("home-scroll")
+                    .restore_key("home-scroll")
+                    .child(content),
+            )
+    }
+}
+
+impl HomeView {
+    fn reveal_wrap(
+        &self,
+        element: impl IntoElement,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(attachment) = self.attachments.get(index).cloned() else {
-            return;
-        };
-        let Ok(path) = app::WorkspacePath::parse(attachment.path()) else {
-            return;
-        };
-        let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(bytes) = handle.read_project_file(&path).await else {
-                return;
-            };
-            let Ok(text) = String::from_utf8(bytes) else {
-                return;
-            };
-            if let Some(this) = this.upgrade()
-                && let Err(error) = this.update_in(cx, |view, window, cx| {
-                    view.composer.update(cx, |input, cx| {
-                        input.set_value(text, window, cx);
-                    });
-                    view.attachments.remove(index);
-                    cx.notify();
-                })
-            {
-                logging::warn!(reason = ?error, "attachment restore failed");
-            }
-        })
-        .detach();
+    ) -> AnyElement {
+        let progress = self.block_progress(index, window, cx);
+        let distance = cx.global::<AppTheme>().style.motion.distance_medium;
+        div()
+            .relative()
+            .top(distance * (1. - progress))
+            .opacity(progress)
+            .child(element)
+            .into_any_element()
     }
 
-    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette_label = t!("home.command_palette");
-        let greeting = greeting_key(crate::snapshot::snapshot_local_now().hour());
+    fn render_greeting(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
+        let layout = theme.style.layout;
         let size = theme.style.default_size;
+        let height_class = HeightClass::from_height(window.viewport_size().height);
+        let role = match height_class {
+            HeightClass::Short => TypographyRole::PageTitle,
+            HeightClass::Regular => TypographyRole::Display,
+        };
+        let title_line = theme.style.typography(role, Size::Medium).line_height;
+        let button_height = theme.style.size_metrics(Size::Medium).button_height;
+        let slot_height = title_line.max(button_height);
+        let greeting = greeting_key(crate::snapshot::snapshot_local_now().hour());
+        let palette_label = t!("home.command_palette");
+        let composer_focused = self.composer_focused(window, cx);
         h_flex()
-            .flex_wrap()
+            .w_full()
+            .min_w_0()
             .items_start()
-            .justify_between()
-            .gap_4()
+            .gap(layout.grid_gutter)
             .child(
-                v_flex()
-                    .flex_auto()
-                    .min_w_0()
-                    .gap_1()
-                    .child(typography(
-                        Label::new(t!(greeting)),
-                        TypographyRole::PageTitle,
-                        size,
-                        cx,
-                    ))
+                div().flex_1().min_w_0().child(
+                    crate::design::HeroHeader::new("home-hero", t!(greeting))
+                        .variant(crate::design::HeroHeaderVariant::Display)
+                        .subtitle(t!("home.subtitle"))
+                        .wash(!composer_focused)
+                        .first_reveal(false),
+                ),
+            )
+            .child(
+                div()
+                    .h(slot_height)
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
                     .child(
-                        typography(
-                            Label::new(t!("home.subtitle")),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(theme.colors.text.muted),
+                        action_button("home-command-palette", true, cx)
+                            .outline()
+                            .icon(Icon::new(concept(Concept::Search)))
+                            .label(palette_label.clone())
+                            .accessibility_label(palette_label)
+                            .when_some(
+                                Kbd::global_binding_for_action(&OpenCommandPalette, window),
+                                |button, kbd| {
+                                    button.child(typography(
+                                        kbd,
+                                        TypographyRole::Shortcut,
+                                        size,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenCommandPalette), cx);
+                            }),
                     ),
             )
-            .child(
-                action_button("home-command-palette", true, cx)
-                    .outline()
-                    .flex_shrink_0()
-                    .icon(Icon::new(IconName::Search))
-                    .label(palette_label.clone())
-                    .accessibility_label(palette_label)
-                    .when_some(
-                        Kbd::global_binding_for_action(&OpenCommandPalette, window),
-                        |button, kbd| {
-                            button.child(typography(kbd, TypographyRole::Shortcut, size, cx))
-                        },
-                    )
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenCommandPalette), cx);
-                    }),
-            )
+            .into_any_element()
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
+    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
         let colors = &theme.colors;
         let style = &theme.style;
         let size = style.default_size;
-        let view = cx.weak_entity();
-        let has_model = !self.text_models.is_empty();
-        let current_directory = self
-            .app_state
-            .read(cx)
-            .project()
-            .map(|project| project.directory().to_path_buf());
-        let project_label = match (self.create_new_project, self.app_state.read(cx).project()) {
-            (false, Some(project)) => project.name().to_owned(),
-            (true, _) | (false, None) => t!("home.composer.new_project").into_owned(),
-        };
+        let muted = colors.text.muted;
+        let focused = self.composer_focused(window, cx);
+        let current = self.current_directory(cx);
         let projects = self
             .app_state
             .read(cx)
@@ -566,536 +996,790 @@ impl HomeView {
             .iter()
             .map(|project| (project.directory().to_path_buf(), project.name().to_owned()))
             .collect::<Vec<_>>();
-        let create_new_project = self.create_new_project || current_directory.is_none();
+        let create_new_project = self.create_new_project || current.is_none();
+        let project_label = if self.project_switching {
+            t!("home.composer.project_switching").into_owned()
+        } else if create_new_project {
+            t!("home.composer.new_project").into_owned()
+        } else {
+            self.app_state
+                .read(cx)
+                .project()
+                .map(|project| project.name().to_owned())
+                .unwrap_or_else(|| t!("home.composer.new_project").into_owned())
+        };
+        let project_view = cx.weak_entity();
+        let menu_projects = projects.clone();
+        let menu_current = current.clone();
         let project_picker = action_button("home-project-picker", true, cx)
             .outline()
-            .icon(Icon::new(IconName::Folder))
+            .icon(Icon::new(concept(Concept::Folder)))
             .label(project_label)
             .dropdown_caret(true)
             .tooltip(t!("home.composer.project"))
-            .dropdown_menu({
-                let view = view.clone();
-                move |menu, _, cx| {
-                    projects
-                        .iter()
-                        .fold(menu, |menu, (directory, name)| {
-                            let view = view.clone();
-                            let target = directory.clone();
-                            menu.item(
-                                check_menu_item(
-                                    name.clone(),
-                                    !create_new_project
-                                        && current_directory.as_ref() == Some(directory),
-                                    Some(Icon::new(IconName::Folder)),
-                                    cx,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    update_view(&view, cx, |view, cx| {
-                                        view.select_project(target.clone(), cx);
-                                    });
-                                }),
+            .disabled(self.project_switching || self.starting)
+            .dropdown_menu(move |menu, _, _| {
+                let mut app = AppMenu::new();
+                for (directory, name) in menu_projects.iter().take(MENU_COMMAND_LIMIT) {
+                    let view = project_view.clone();
+                    let target = directory.clone();
+                    app = app.item(
+                        AppMenuItem::new(name.clone())
+                            .icon(concept(Concept::Folder))
+                            .checked(
+                                !create_new_project
+                                    && menu_current.as_deref() == Some(directory.as_path()),
                             )
-                        })
-                        .separator()
-                        .item({
-                            let view = view.clone();
-                            check_menu_item(
-                                t!("home.composer.new_project"),
-                                create_new_project,
-                                Some(Icon::new(IconName::Plus)),
-                                cx,
-                            )
-                            .on_click(move |_, _, cx| {
-                                update_view(&view, cx, |view, cx| {
-                                    view.create_new_project = true;
-                                    cx.notify();
-                                });
-                            })
-                        })
+                            .on_select(move |_, _, cx| {
+                                if let Err(error) = view.update(cx, |view, cx| {
+                                    view.select_project(target.clone(), cx);
+                                }) {
+                                    logging::debug!(reason = ?error, "home project choice dropped");
+                                }
+                            }),
+                    );
                 }
+                let view = project_view.clone();
+                app.separator()
+                    .item(
+                        AppMenuItem::new(t!("home.composer.new_project"))
+                            .icon(concept(Concept::Add))
+                            .checked(create_new_project)
+                            .on_select(move |_, _, cx| {
+                                if let Err(error) =
+                                    view.update(cx, |view, cx| view.choose_new_project(cx))
+                                {
+                                    logging::debug!(
+                                        reason = ?error,
+                                        "home new project choice dropped"
+                                    );
+                                }
+                            }),
+                    )
+                    .build(menu)
             });
-        let selected_model = self
-            .selected_model
-            .or(if has_model { Some(0) } else { None });
-        let models = self
+
+        let selected = self.selected_selection();
+        let model_selection = selected.clone();
+        let model_view = cx.weak_entity();
+        let menu_models = self
             .text_models
             .iter()
-            .map(|choice| choice.label().to_owned())
+            .map(|choice| (choice.label().to_owned(), choice.selection().clone()))
             .collect::<Vec<_>>();
-        let model_control = if has_model {
+        let model_control = if !self.text_models.is_empty() {
+            let current_label = selected
+                .as_ref()
+                .and_then(|selection| {
+                    self.text_models
+                        .iter()
+                        .find(|choice| choice.selection() == selection)
+                        .map(|choice| choice.label().to_owned())
+                })
+                .unwrap_or_default();
             action_button("home-model-picker", true, cx)
                 .outline()
-                .icon(Icon::new(IconName::Cpu))
-                .label(
-                    selected_model
-                        .and_then(|index| models.get(index))
-                        .cloned()
-                        .unwrap_or_default(),
-                )
+                .icon(Icon::new(concept(Concept::Model)))
+                .label(current_label)
                 .dropdown_caret(true)
                 .tooltip(t!("home.composer.model"))
-                .dropdown_menu(move |menu, _, cx| {
-                    models
-                        .iter()
-                        .enumerate()
-                        .fold(menu, |menu, (index, model)| {
-                            let view = view.clone();
-                            menu.item(
-                                check_menu_item(
-                                    model.clone(),
-                                    selected_model == Some(index),
-                                    None,
-                                    cx,
-                                )
-                                .on_click(move |_, _, cx| {
-                                    update_view(&view, cx, |view, cx| {
-                                        view.selected_model = Some(index);
+                .dropdown_menu(move |menu, _, _| {
+                    let mut app = AppMenu::new();
+                    for (label, selection) in menu_models.iter().take(MENU_COMMAND_LIMIT) {
+                        let view = model_view.clone();
+                        let choice = selection.clone();
+                        app = app.item(
+                            AppMenuItem::new(label.clone())
+                                .checked(model_selection.as_ref() == Some(selection))
+                                .on_select(move |_, _, cx| {
+                                    if let Err(error) = view.update(cx, |view, cx| {
+                                        view.selected_model = Some(choice.clone());
                                         cx.notify();
-                                    });
+                                    }) {
+                                        logging::debug!(reason = ?error, "home model choice dropped");
+                                    }
                                 }),
-                            )
-                        })
+                        );
+                    }
+                    app.build(menu)
                 })
                 .into_any_element()
-        } else if self.text_models_loaded {
-            link_button("home-configure-model", true, cx)
-                .icon(Icon::new(IconName::Cpu))
+        } else if self.text_models_loaded || self.text_models_failed {
+            action_button("home-configure-model", true, cx)
+                .ghost()
+                .icon(Icon::new(concept(Concept::Model)))
                 .label(t!("home.composer.no_model"))
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(Navigate(Route::Settings(SettingsSection::TextModels)));
                 }))
                 .into_any_element()
         } else {
-            typography(
-                Label::new(t!("home.composer.loading_model")),
-                TypographyRole::Caption,
-                size,
-                cx,
-            )
-            .text_color(colors.text.muted)
-            .into_any_element()
+            typography(div(), TypographyRole::Caption, size, cx)
+                .text_color(muted)
+                .child(t!("home.composer.loading_model"))
+                .into_any_element()
         };
-        let attach_label = t!("home.composer.attach");
-        let remove_label = t!("home.composer.remove_attachment");
-        v_flex()
-            .id("home-composer")
-            .gap(style.space.section_gap)
-            .p(style.space.panel_padding)
-            .bg(colors.surface.panel)
-            .border(style.border.width)
-            .border_color(colors.border.default)
-            .rounded(style.radius.lg)
-            .drag_over::<ExternalPaths>(|style, _, _, cx| {
-                style.border_color(cx.global::<AppTheme>().colors.border.focus)
-            })
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.add_attachment_paths(paths.paths().to_vec(), cx);
+
+        let attach_reason = self.attachment_block(cx);
+        let attach_label = attach_reason
+            .map(|key| t!(key).into_owned())
+            .unwrap_or_else(|| t!("home.composer.attach").into_owned());
+        let attach_disabled = attach_reason.is_some();
+
+        let start_block = self.start_block(cx);
+        let start_label = if self.starting {
+            t!("home.composer.starting").into_owned()
+        } else {
+            t!("home.composer.start").into_owned()
+        };
+        let start_tooltip = start_block.map(|block| t!(block_key(block)).into_owned());
+
+        let suggestions = [
+            (
+                "home.quickstart.storyboard_prompt",
+                "home.quickstart.storyboard",
+            ),
+            (
+                "home.quickstart.character_prompt",
+                "home.quickstart.character",
+            ),
+            ("home.quickstart.img2vid_prompt", "home.quickstart.img2vid"),
+        ];
+
+        let field = DropZone::new("home-composer-drop")
+            .accepts(vec![
+                app::AssetType::Image,
+                app::AssetType::Video,
+                app::AssetType::Audio,
+                app::AssetType::Document,
+                app::AssetType::Model3d,
+                app::AssetType::Other,
+            ])
+            .on_drop_paths(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+                this.add_attachment_paths(paths.to_vec(), cx);
             }))
             .child(
-                typography(
-                    Textarea::new(&self.composer)
-                        .appearance(false)
-                        .with_size(size),
-                    TypographyRole::Multiline,
-                    size,
-                    cx,
-                )
-                .min_h(px(63.)),
-            )
-            .on_prepaint({
-                let view = cx.entity().downgrade();
-                move |_, window, cx| {
-                    let view = view.clone();
-                    window.defer(cx, move |window, cx| {
-                        if let Err(error) =
-                            view.update(cx, |home, cx| home.fit_placeholder(window, cx))
-                        {
-                            logging::warn!(reason = ?error, "home composer closed before fitting its placeholder");
-                        }
-                    });
-                }
-            })
-            .when(!self.attachments.is_empty(), |composer| {
-                composer.child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .children(self.attachments.iter().enumerate().map(
-                            |(index, attachment)| {
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .rounded(style.radius.sm)
-                                    .bg(colors.surface.sunken)
-                                    .px_2()
-                                    .py_1()
-                                    .child(Icon::new(IconName::Paperclip).xsmall())
-                                    .child(
-                                        typography(
-                                            Label::new(attachment.name().to_owned()),
-                                            TypographyRole::Caption,
-                                            size,
-                                            cx,
-                                        )
-                                        .truncate(),
-                                    )
-                                    .when(attachment.mime_type().starts_with("text/"), |row| {
-                                        row.child(
-                                            link_button(
-                                                ("home-attachment-restore", index),
-                                                true,
-                                                cx,
-                                            )
-                                            .xsmall()
-                                            .label(t!("home.composer.restore_text"))
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.restore_text_attachment(index, window, cx);
-                                                }),
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(style.space.control_gap)
+                    .p(style.space.panel_padding)
+                    .bg(colors.surface.panel)
+                    .border(style.border.width)
+                    .border_color(if focused {
+                        colors.border.focus
+                    } else {
+                        colors.border.default
+                    })
+                    .rounded(style.radius.card)
+                    .when(focused, |field| {
+                        field.shadow(vec![
+                            BoxShadow::new(Pixels::ZERO, Pixels::ZERO, theme.accent_glow())
+                                .blur_radius(style.elevation.control_blur)
+                                .spread_radius(style.focus_ring_width()),
+                        ])
+                    })
+                    .child(
+                        Textarea::new(&self.composer)
+                            .appearance(false)
+                            .with_size(size),
+                    )
+                    .when(!self.attachments.is_empty(), |field| {
+                        field.child(h_flex().flex_wrap().gap_2().children(
+                            self.attachments.iter().map(|attachment| {
+                                let item = attachment_item(attachment);
+                                let path = attachment.path().to_owned();
+                                let chip = match item {
+                                    Some(item) => {
+                                        let remove_path = path.clone();
+                                        let mut chip = AttachmentChip::new(
+                                            ElementId::Name(
+                                                format!("home-attachment-{path}").into(),
                                             ),
+                                            item.clone(),
                                         )
-                                    })
-                                    .child(
-                                        icon_button(
-                                            ("home-attachment-remove", index),
-                                            Icon::new(IconName::Close),
-                                            remove_label.clone(),
+                                        .disabled(self.starting)
+                                        .on_remove(cx.listener(move |this, _, _, cx| {
+                                            this.remove_attachment(&remove_path, cx);
+                                        }));
+                                        if item.asset_type() == app::AssetType::Image {
+                                            let request =
+                                                attachment_request(item, window.scale_factor());
+                                            chip = chip.presentation(
+                                                self.thumbnail_cache
+                                                    .read(cx)
+                                                    .presentation(&request),
+                                            );
+                                        }
+                                        chip.into_any_element()
+                                    }
+                                    None => typography(div(), TypographyRole::Caption, size, cx)
+                                        .text_color(muted)
+                                        .child(attachment.name().to_owned())
+                                        .into_any_element(),
+                                };
+                                let restore =
+                                    (attachment.mime_type().starts_with("text/")).then(|| {
+                                        action_button(
+                                            ElementId::Name(
+                                                format!("home-attachment-restore-{path}").into(),
+                                            ),
                                             true,
                                             cx,
                                         )
+                                        .ghost()
                                         .xsmall()
+                                        .label(t!("home.composer.restore_text"))
                                         .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if index < this.attachments.len() {
-                                                    this.attachments.remove(index);
-                                                }
-                                                cx.notify();
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.restore_text_attachment(
+                                                    path.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                    });
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(chip)
+                                    .children(restore)
+                                    .into_any_element()
+                            }),
+                        ))
+                    })
+                    .child(
+                        h_flex()
+                            .id("home-composer-toolbar")
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .flex_auto()
+                                    .min_w_0()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        IconButton::new(
+                                            "home-attach",
+                                            Icon::new(concept(Concept::Attachment)),
+                                            attach_label,
+                                        )
+                                        .with_size(size)
+                                        .disabled(attach_disabled)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.pick_attachments(window, cx);
                                             }),
                                         ),
                                     )
-                            },
-                        )),
-                )
-            })
+                                    .child(project_picker)
+                                    .child(model_control),
+                            )
+                            .child(
+                                action_button("home-start", start_block.is_none(), cx)
+                                    .primary()
+                                    .icon(Icon::new(concept(Concept::Generate)))
+                                    .label(start_label)
+                                    .ml_auto()
+                                    .flex_shrink_0()
+                                    .when(start_block.is_some(), |button| button.opacity(1.))
+                                    .when_some(start_tooltip, |button, reason| {
+                                        button.tooltip(reason)
+                                    })
+                                    .when(start_block.is_none(), |button| {
+                                        button.on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_creation(window, cx);
+                                        }))
+                                    }),
+                            ),
+                    ),
+            );
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(style.space.control_gap)
+            .child(field)
             .child(
                 h_flex()
                     .flex_wrap()
-                    .justify_between()
                     .items_center()
                     .gap_2()
                     .child(
-                        h_flex()
-                            .flex_auto()
-                            .min_w_0()
-                            .gap_1()
-                            .items_center()
-                            .flex_wrap()
-                            .child(
-                                icon_button(
-                                    "home-attach",
-                                    Icon::new(IconName::Paperclip),
-                                    attach_label,
-                                    true,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.pick_attachments(cx);
-                                    },
-                                )),
-                            )
-                            .child(project_picker)
-                            .child(model_control),
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(muted)
+                            .child(t!("home.composer.try")),
                     )
-                    .child(
-                        button_state(
-                            action_button("home-start", has_model, cx)
-                                .primary()
-                                .icon(Icon::new(IconName::ArrowRight))
-                                .label(t!("home.composer.start")),
-                            has_model,
-                            self.starting,
+                    .children(suggestions.into_iter().map(|(prompt_key, label_key)| {
+                        action_button(
+                            ElementId::Name(format!("home-suggestion-{prompt_key}").into()),
+                            true,
                             cx,
                         )
-                        .flex_shrink_0()
-                        .ml_auto()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.start_creation(window, cx);
-                        })),
-                    ),
+                        .ghost()
+                        .small()
+                        .accessibility_label(t!(label_key))
+                        .child(
+                            Tag::secondary()
+                                .outline()
+                                .with_size(Size::Small)
+                                .child(t!(label_key).into_owned()),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.fill_template(prompt_key, window, cx);
+                            },
+                        ))
+                    })),
             )
+            .when(self.text_models_failed, |column| {
+                column.child(
+                    InlineAlert::new("home-model-error", t!("home.composer.model_failed"))
+                        .tone(StatusTone::Warning)
+                        .action(
+                            action_button("home-model-retry", true, cx)
+                                .ghost()
+                                .xsmall()
+                                .label(t!("shell.action.retry"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_text_models(cx);
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 
-    fn render_quick_start(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let app_theme = cx.global::<AppTheme>();
-        let colors = &app_theme.colors;
-        let surface = colors.surface.panel;
-        let border = colors.border.default;
-        let hover = surface.blend(colors.state.hover);
-        let pressed = surface.blend(colors.state.pressed);
-        let accent = colors.accent.default;
-        let accent_subtle = colors.accent.subtle;
-        let muted = colors.text.muted;
-        let tile_radius = app_theme.style.radius.sm;
-        let card_radius = app_theme.style.radius.md;
-        let size = app_theme.style.default_size;
-        let templates: [(
-            &'static str,
-            &'static str,
-            &'static str,
-            IconName,
-            Option<&'static str>,
-        ); 4] = [
+    fn render_quick_start(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let layout = style.layout;
+        let size = style.default_size;
+        let viewport = window.viewport_size();
+        let window_class = WindowClass::from_width(viewport.width);
+        let padding_x = match window_class {
+            WindowClass::Compact => layout.page_padding_x_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        };
+        let content = (viewport.width - padding_x * 2.).min(layout.browse_max_width);
+        let usable = if window_class == WindowClass::Compact {
+            content
+        } else {
+            content - layout.activity_width - layout.grid_gutter
+        };
+        let columns = quick_start_columns(window_class, usable, layout.reading_width);
+        let min_height =
+            style.size_metrics(Size::Medium).button_height * 2. + style.space.panel_padding;
+        let templates: [QuickStartTemplate; 4] = [
             (
                 "home-quick-blank",
                 "home.quickstart.blank",
                 "home.quickstart.blank_description",
-                IconName::SquarePen,
+                concept(Concept::Add),
+                Category::Tool,
                 None,
             ),
             (
                 "home-quick-storyboard",
                 "home.quickstart.storyboard",
                 "home.quickstart.storyboard_description",
-                IconName::List,
+                concept(Concept::Canvas),
+                Category::Video,
                 Some("home.quickstart.storyboard_prompt"),
             ),
             (
                 "home-quick-character",
                 "home.quickstart.character",
                 "home.quickstart.character_description",
-                IconName::BookOpen,
+                concept(Concept::Document),
+                Category::Language,
                 Some("home.quickstart.character_prompt"),
             ),
             (
                 "home-quick-img2vid",
                 "home.quickstart.img2vid",
                 "home.quickstart.img2vid_description",
-                IconName::Play,
+                concept(Concept::Video),
+                Category::Image,
                 Some("home.quickstart.img2vid_prompt"),
             ),
         ];
         v_flex()
-            .gap_2()
-            .child(typography(
-                Label::new(t!("home.quickstart.title")),
-                TypographyRole::PanelTitle,
-                size,
-                cx,
-            ))
+            .w_full()
+            .min_w_0()
+            .gap(style.space.control_gap)
+            .child(SectionHeader::new(t!("home.quickstart.title")))
             .child(
-                h_flex()
-                    .items_stretch()
-                    .gap_3()
-                    .flex_wrap()
-                    .children(templates.into_iter().map(
-                        |(id, title_key, description_key, icon, prompt_key)| {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(layout.grid_gutter)
+                    .children(templates.into_iter().enumerate().map(
+                        |(index, (id, title_key, description_key, icon, category, prompt_key))| {
                             let title = t!(title_key).into_owned();
-                            clickable(
-                                h_flex()
-                                    .id(id)
-                                    .flex_1()
-                                    .min_w(px(150.0))
-                                    .items_start()
-                                    .gap_2()
-                                    .p_2()
-                                    .border(app_theme.style.border.width)
-                                    .border_color(border)
-                                    .rounded(card_radius)
-                                    .bg(surface)
-                                    .role(Role::Button)
-                                    .aria_label(title.clone()),
-                                true,
-                            )
-                            .hover(move |style| style.bg(hover))
-                            .active(move |style| style.bg(pressed))
-                            .on_click(cx.listener(move |this, _, window, cx| match prompt_key {
-                                Some(prompt_key) => {
-                                    this.fill_template(prompt_key, window, cx);
-                                }
-                                None => {
-                                    this.open_new_project(None, window, cx);
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(28.0))
-                                    .rounded(tile_radius)
-                                    .bg(accent_subtle)
-                                    .child(Icon::new(icon).small().text_color(accent)),
-                            )
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        typography(
-                                            Label::new(title),
-                                            TypographyRole::Control,
-                                            size,
-                                            cx,
-                                        )
-                                        .font_weight(FontWeight::MEDIUM),
+                            let card = Surface::new()
+                                .interactive(id)
+                                .min_h(min_height)
+                                .gap(style.space.control_gap)
+                                .child(
+                                    Icon::new(icon)
+                                        .with_size(style.size_metrics(Size::Medium).icon)
+                                        .text_color(theme.category(category)),
+                                )
+                                .child(
+                                    typography(
+                                        div().w_full().min_w_0().truncate(),
+                                        TypographyRole::Control,
+                                        size,
+                                        cx,
                                     )
-                                    .child(
-                                        typography(
-                                            Label::new(t!(description_key)),
-                                            TypographyRole::Caption,
-                                            size,
-                                            cx,
-                                        )
-                                        .text_color(muted),
-                                    ),
-                            )
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title.clone()),
+                                )
+                                .child(
+                                    typography(
+                                        div().w_full().min_w_0().truncate(),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(t!(description_key).into_owned()),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| match prompt_key {
+                                        Some(prompt_key) => {
+                                            this.fill_template(prompt_key, window, cx)
+                                        }
+                                        None => this.open_new_project(None, window, cx),
+                                    },
+                                ));
+                            if index == 0 {
+                                div().col_span(2).min_w_0().child(card).into_any_element()
+                            } else {
+                                card.into_any_element()
+                            }
                         },
                     )),
             )
+            .into_any_element()
     }
 
-    fn render_recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
-        let current = self
-            .app_state
-            .read(cx)
-            .project()
-            .map(|project| project.directory().to_path_buf());
+    fn render_recent(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let layout = theme.style.layout;
+        let window_class = WindowClass::from_width(window.viewport_size().width);
+        let current = self.current_directory(cx);
         let projects = self
             .app_state
             .read(cx)
             .projects()
             .iter()
-            .take(3)
+            .take(RECENT_LIMIT)
             .cloned()
             .collect::<Vec<_>>();
-        let cards = projects
-            .iter()
-            .map(|project| {
-                let directory = project.directory().to_path_buf();
-                let is_current = current.as_deref() == Some(project.directory());
-                let card = project_card(
-                    project,
-                    self.recent_details.get(project.directory()),
-                    is_current,
-                    ProjectCardLayout {
-                        grid: true,
-                        show_canvases: true,
-                        show_last_opened: true,
-                    },
-                    None,
-                    cx,
-                );
-                clickable(
-                    div()
-                        .id(ElementId::Name(
-                            format!("home-recent-{}", project.directory().display()).into(),
-                        ))
-                        .flex_1()
-                        .min_w(px(220.0))
-                        .rounded(theme.style.radius.lg)
-                        .role(Role::Button)
-                        .aria_label(project.name().to_owned()),
-                    true,
+        let body = if window_class == WindowClass::Compact {
+            HorizontalScroller::new("home-continue-compact")
+                .item_width(layout.reading_width / 3.0)
+                .children(
+                    projects
+                        .iter()
+                        .map(|project| self.project_card(project, current.as_deref(), false, cx)),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_recent_project(directory.clone(), cx);
-                }))
-                .child(card)
-            })
-            .collect::<Vec<_>>();
+                .into_any_element()
+        } else if let Some(first) = projects.first() {
+            let feature = div()
+                .when(projects.len() == 1, |slot| {
+                    slot.max_w(layout.reading_width / 2.0)
+                })
+                .child(self.project_card(first, current.as_deref(), true, cx))
+                .into_any_element();
+            if projects.len() == 1 {
+                FeatureRow::new("home-continue")
+                    .feature(feature)
+                    .into_any_element()
+            } else {
+                let items = projects
+                    .iter()
+                    .skip(1)
+                    .map(|project| self.project_card(project, current.as_deref(), false, cx))
+                    .collect::<Vec<_>>();
+                FeatureRow::new("home-continue")
+                    .feature(feature)
+                    .items(items)
+                    .into_any_element()
+            }
+        } else {
+            div().into_any_element()
+        };
         v_flex()
-            .gap_3()
+            .w_full()
+            .min_w_0()
+            .gap(layout.section_gap)
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(typography(
-                        Label::new(t!("home.recent.title")),
-                        TypographyRole::PanelTitle,
-                        size,
-                        cx,
-                    ))
-                    .child(
-                        link_button("home-all-projects", true, cx)
-                            .label(t!("home.recent.all"))
-                            .child(Icon::new(IconName::ArrowRight).xsmall())
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(Navigate(Route::Projects));
-                            })),
-                    ),
+                SectionHeader::new(t!("home.recent.title")).trailing(
+                    action_button("home-all-projects", true, cx)
+                        .ghost()
+                        .label(t!("home.recent.all"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(Navigate(Route::Projects));
+                        })),
+                ),
             )
-            .child(
-                h_flex()
-                    .gap_4()
-                    .flex_wrap()
-                    .children(cards)
-                    .children((projects.len()..3).map(|_| div().flex_1().min_w(px(220.0)))),
-            )
+            .child(body)
+            .into_any_element()
     }
 
-    fn render_tip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let app_theme = cx.global::<AppTheme>();
-        let accent = app_theme.colors.accent.default;
-        let muted = app_theme.colors.text.muted;
-        let radius = app_theme.style.radius.md;
-        let size = app_theme.style.default_size;
-        let tip = t!(tip_key(crate::snapshot::snapshot_local_now().ordinal())).into_owned();
-        let dismiss = t!("home.tips.dismiss");
-        v_flex()
-            .gap_2()
-            .p_3()
-            .bg(app_theme.colors.surface.raised)
-            .border_1()
-            .border_color(accent.opacity(0.35))
-            .rounded(radius)
+    fn project_card(
+        &self,
+        project: &app::ProjectSummary,
+        current: Option<&Path>,
+        feature: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let size = style.default_size;
+        let directory = project.directory().to_path_buf();
+        let details = self.recent_details.get(project.directory());
+        let missing = matches!(details, Some(ProjectDetails::Missing));
+        let is_current = current == Some(project.directory());
+        let status = if missing {
+            Some(StatusBadge::new(
+                StatusTone::Danger,
+                t!("projects.status.missing"),
+            ))
+        } else if is_current {
+            Some(StatusBadge::new(
+                StatusTone::Info,
+                t!("projects.status.current"),
+            ))
+        } else {
+            None
+        };
+        let overview = match details {
+            Some(ProjectDetails::Ready(overview)) => Some(overview),
+            Some(
+                ProjectDetails::Loading | ProjectDetails::Missing | ProjectDetails::Unavailable,
+            )
+            | None => None,
+        };
+        let canvases = overview
+            .map(|overview| {
+                t!(
+                    "projects.card.canvases",
+                    count = format::integer(overview.canvas_count() as i64)
+                )
+                .into_owned()
+            })
+            .unwrap_or_else(|| "\u{2014}".to_owned());
+        let opened_ms = overview.and_then(|overview| overview.last_opened_ms());
+        let opened = opened_ms
+            .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
+            .unwrap_or_else(|| "\u{2014}".to_owned());
+        let exact = opened_ms.and_then(format::exact_timestamp);
+        let cover = CoverArt::new(
+            &project.directory().display().to_string(),
+            project.name().to_owned().into(),
+        )
+        .status(status);
+        let min_cover = style.size_metrics(Size::Medium).button_height * 2.;
+        let id = ElementId::Name(format!("home-project-{}", project.directory().display()).into());
+        let card = Surface::new()
+            .padding(Pixels::ZERO)
+            .interactive(id)
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .when(feature, |card| card.h_full())
+            .disabled(missing)
+            .when(!missing, |card| {
+                card.on_click(cx.listener({
+                    let directory = directory.clone();
+                    move |this, _, _, cx| {
+                        this.open_recent_project(directory.clone(), cx);
+                    }
+                }))
+            })
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h(min_cover)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(div().w_full().child(cover).map(|cover| {
+                        let mut cover = cover;
+                        cover.style().aspect_ratio = Some(16. / 10.);
+                        cover
+                    })),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .p(style.space.panel_padding)
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .size(px(6.0))
-                                    .rounded_full()
-                                    .bg(accent),
-                            )
-                            .child(typography(
-                                Label::new(t!("home.tips.title")),
-                                TypographyRole::FieldLabel,
-                                size,
-                                cx,
-                            )),
+                        typography(div().truncate(), TypographyRole::Control, size, cx)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(project.name().to_owned()),
                     )
                     .child(
-                        icon_button(
-                            "home-tip-dismiss",
-                            Icon::new(IconName::Close),
-                            dismiss,
-                            true,
-                            cx,
-                        )
-                        .xsmall()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.prefs.update(cx, |prefs, cx| {
-                                prefs.set_tips_dismissed(true, cx);
-                            });
-                            cx.notify();
-                        })),
+                        typography(div().truncate(), TypographyRole::Caption, size, cx)
+                            .text_color(if missing {
+                                theme.colors.status.danger
+                            } else {
+                                theme.colors.text.secondary
+                            })
+                            .child(if missing {
+                                t!("projects.status.missing").into_owned()
+                            } else {
+                                format!("{canvases} · {opened}")
+                            }),
                     ),
-            )
-            .child(typography(Label::new(tip), TypographyRole::Caption, size, cx).text_color(muted))
+            );
+        let wrapper = div().id(ElementId::Name(
+            format!("home-project-tooltip-{}", project.directory().display()).into(),
+        ));
+        match exact {
+            Some(exact) => wrapper
+                .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
+                .child(card)
+                .into_any_element(),
+            None => wrapper.child(card).into_any_element(),
+        }
     }
 
-    fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_activity_column(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.layout.section_gap)
+            .children(self.render_checklist(cx))
+            .children(self.render_tasks(window, cx))
+            .child(self.render_activity(window, cx))
+            .into_any_element()
+    }
+
+    fn render_checklist(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let size = style.default_size;
+        let has_model = !self.text_models.is_empty();
+        let has_project = self.app_state.read(cx).project().is_some()
+            || !self.app_state.read(cx).projects().is_empty();
+        let generation = generation_milestone_available();
+        let dismissed = self.prefs.read(cx).tips_dismissed();
+        if !checklist_visible(has_model, has_project, generation, dismissed) {
+            return None;
+        }
+        let step = |id: &'static str, done: bool, label: String| {
+            let accessible = if done {
+                t!("home.checklist.done", step = label.clone()).into_owned()
+            } else {
+                label.clone()
+            };
+            let leading = if done {
+                Icon::new(concept(Concept::Copied))
+                    .small()
+                    .text_color(theme.colors.status.success)
+                    .into_any_element()
+            } else {
+                Icon::new(IconName::Circle)
+                    .small()
+                    .text_color(theme.colors.text.muted)
+                    .into_any_element()
+            };
+            Row::new(id).leading(leading).label(accessible)
+        };
+        let model_label = t!("home.checklist.model").into_owned();
+        let project_label = t!("home.checklist.project").into_owned();
+        let generation_label = t!("home.checklist.generation").into_owned();
+        let model_step = step("home-checklist-model", has_model, model_label);
+        let model_step = if has_model {
+            model_step
+        } else {
+            model_step.on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(Navigate(Route::Settings(SettingsSection::TextModels)));
+            }))
+        };
+        let project_step = step("home-checklist-project", has_project, project_label);
+        let project_step = if has_project {
+            project_step
+        } else {
+            project_step.on_click(cx.listener(|this, _, window, cx| {
+                this.open_new_project(None, window, cx);
+            }))
+        };
+        Some(
+            Surface::new()
+                .w_full()
+                .min_w_0()
+                .gap(style.space.control_gap)
+                .child(
+                    SectionHeader::new(t!("home.checklist.title")).trailing(
+                        IconButton::new(
+                            "home-checklist-dismiss",
+                            concept(Concept::Close),
+                            t!("home.checklist.dismiss"),
+                        )
+                        .with_size(Size::Small)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.dismiss_checklist(cx);
+                        })),
+                    ),
+                )
+                .child(model_step)
+                .child(project_step)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(step(
+                            "home-checklist-generation",
+                            generation,
+                            generation_label,
+                        ))
+                        .child(
+                            div()
+                                .border_l(style.border.width * 3.)
+                                .border_color(theme.colors.border.subtle)
+                                .pl(style.space.control_gap)
+                                .child(
+                                    typography(div(), TypographyRole::Caption, size, cx)
+                                        .text_color(theme.colors.text.secondary)
+                                        .child(t!("home.checklist.generation_hint")),
+                                ),
+                        )
+                        .child(
+                            action_button("home-checklist-media-models", true, cx)
+                                .ghost()
+                                .xsmall()
+                                .label(t!("home.checklist.open_media_models"))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(Navigate(Route::Settings(
+                                        SettingsSection::MediaModels,
+                                    )));
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_tasks(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tasks = self
             .app_state
             .read(cx)
@@ -1104,475 +1788,429 @@ impl HomeView {
             .filter(|task| is_unfinished(task.state()))
             .cloned()
             .collect::<Vec<_>>();
-        let running = tasks.iter().filter(|task| is_running(task.state())).count();
-        let cancel_label = t!("shell.action.cancel");
-        let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
-        let muted = theme.colors.text.muted;
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .child(typography(
-                        Label::new(t!("home.tasks.title")),
-                        TypographyRole::PanelTitle,
-                        size,
-                        cx,
-                    ))
-                    .child(
-                        typography(
-                            Label::new(t!("home.tasks.running", count = running)),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(muted),
-                    ),
-            )
-            .when(tasks.is_empty(), |list| {
-                list.child(
-                    typography(
-                        Label::new(t!("home.tasks.empty")),
-                        TypographyRole::Caption,
-                        size,
-                        cx,
-                    )
-                    .text_color(muted),
-                )
-            })
-            .children(tasks.into_iter().map(|task| {
-                let id = task.id().clone();
-                let stage = task_stage(&task);
-                let percent = task.progress().and_then(progress_percent);
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                typography(
-                                    Label::new(stage.clone()),
-                                    TypographyRole::Caption,
-                                    size,
-                                    cx,
-                                )
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                            )
-                            .when_some(percent, |row, percent| {
-                                row.child(
-                                    typography(
-                                        Label::new(format!("{percent:.0}%")),
-                                        TypographyRole::Metadata,
-                                        size,
-                                        cx,
+        if tasks.is_empty() {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let size = style.default_size;
+        let active = window.is_window_active();
+        Some(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(style.space.control_gap)
+                .child(SectionHeader::new(t!("home.tasks.title")))
+                .children(tasks.into_iter().map(|task| {
+                    let id = task.id().clone();
+                    let stage = task_stage(&task);
+                    let tone = task_tone(task.state());
+                    let percent = task.progress().and_then(progress_percent);
+                    let requesting_cancel = task.cancellation_requested();
+                    let cancel_label = if requesting_cancel {
+                        t!("home.tasks.cancel_requested").into_owned()
+                    } else {
+                        t!("shell.action.cancel").into_owned()
+                    };
+                    let cancel_id = id.clone();
+                    Row::new(SharedString::from(format!("home-task-{id}")))
+                        .leading(StatusDot::new(tone))
+                        .label(stage)
+                        .trailing(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .when_some(percent.filter(|_| active), |trailing, percent| {
+                                    trailing.child(
+                                        Progress::new(SharedString::from(format!(
+                                            "home-task-progress-{id}"
+                                        )))
+                                        .small()
+                                        .loading(false)
+                                        .value(percent)
+                                        .w(style.size_metrics(Size::Medium).button_height * 2.),
                                     )
-                                    .text_color(muted),
-                                )
-                            })
-                            .child(
-                                icon_button(
-                                    SharedString::from(format!("home-task-cancel-{id}")),
-                                    Icon::new(IconName::Close),
-                                    cancel_label.clone(),
-                                    !task.cancellation_requested(),
-                                    cx,
-                                )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        let handle = this.app_state.read(cx).handle().clone();
-                                        if let Err(error) = handle.cancel(&id) {
-                                            ErrorCenter::report("home.task_cancel", error, cx);
-                                        }
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        Progress::new(SharedString::from(format!(
-                            "home-task-progress-{}",
-                            task.id()
-                        )))
-                        .small()
-                        .loading(percent.is_none())
-                        .value(percent.unwrap_or_default())
-                        .accessibility_label(stage),
-                    )
-            }))
+                                })
+                                .when_some(percent, |trailing, percent| {
+                                    trailing.child(
+                                        typography(div(), TypographyRole::Metadata, size, cx)
+                                            .text_color(theme.colors.text.muted)
+                                            .child(format::percentage(percent as u32)),
+                                    )
+                                })
+                                .child(
+                                    IconButton::new(
+                                        ElementId::Name(format!("home-task-cancel-{id}").into()),
+                                        concept(Concept::Close),
+                                        cancel_label,
+                                    )
+                                    .with_size(Size::XSmall)
+                                    .disabled(requesting_cancel)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.cancel_task(cancel_id.clone(), cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                }))
+                .into_any_element(),
+        )
     }
 
-    fn render_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.app_state.read(cx);
+    fn render_activity(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let needs_attention_only = self.activity_filter == ActivityFilter::NeedsAttention;
-        let entries = state
-            .approvals()
-            .iter()
-            .map(|approval| ActivityEntry {
+        let (entries, genuinely_empty) = {
+            let state = self.app_state.read(cx);
+            let approvals = state.approvals().iter().map(|approval| ActivityEntry {
+                id: format!("home-approval-{}", approval.id()),
                 title: t!("home.activity.approval").into_owned(),
                 detail: approval
                     .project()
                     .map(|project| project.name().to_owned())
                     .unwrap_or_default(),
-                icon: IconName::CircleAlert,
+                tone: StatusTone::Warning,
                 needs_attention: true,
-            })
-            .chain(state.questions().iter().map(|question| ActivityEntry {
+            });
+            let questions = state.questions().iter().map(|question| ActivityEntry {
+                id: format!("home-question-{}", question.id()),
                 title: question.request().title.clone(),
                 detail: question.request().question.clone(),
-                icon: IconName::CircleAlert,
+                tone: StatusTone::Warning,
                 needs_attention: true,
-            }))
-            .chain(state.tasks().iter().rev().filter_map(task_activity))
-            .filter(|entry| !needs_attention_only || entry.needs_attention)
-            .take(ACTIVITY_LIMIT)
-            .collect::<Vec<_>>();
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let size = theme.style.default_size;
-        let segmented = h_flex()
-            .gap_0p5()
-            .p_0p5()
-            .rounded(theme.style.radius.md)
-            .bg(colors.state.hover)
-            .child(
-                action_button("home-activity-all", true, cx)
-                    .ghost()
-                    .xsmall()
-                    .label(t!("home.activity.all"))
-                    .selected(!needs_attention_only)
-                    .when(!needs_attention_only, |button| {
-                        button
-                            .bg(colors.surface.raised)
-                            .text_color(colors.text.primary)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.activity_filter = ActivityFilter::All;
-                        cx.notify();
-                    })),
+            });
+            let tasks = state.tasks().iter().rev().filter_map(task_activity);
+            let entries = approvals
+                .chain(questions)
+                .chain(tasks)
+                .filter(|entry| !needs_attention_only || entry.needs_attention)
+                .take(ACTIVITY_LIMIT)
+                .collect::<Vec<_>>();
+            let empty = state.tasks().is_empty()
+                && state.approvals().is_empty()
+                && state.questions().is_empty();
+            (entries, empty)
+        };
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let size = style.default_size;
+        let filter = SegmentedControl::new("home-activity-filter", self.activity_filter)
+            .item(
+                SegmentedItem::text(ActivityFilter::All, t!("home.activity.all"))
+                    .id("home-activity-filter-all"),
             )
-            .child(
-                action_button("home-activity-attention", true, cx)
-                    .ghost()
-                    .xsmall()
-                    .label(t!("home.activity.needs_attention"))
-                    .selected(needs_attention_only)
-                    .when(needs_attention_only, |button| {
-                        button
-                            .bg(colors.surface.raised)
-                            .text_color(colors.text.primary)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.activity_filter = ActivityFilter::NeedsAttention;
-                        cx.notify();
-                    })),
-            );
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(typography(
-                        Label::new(t!("home.activity.title")),
-                        TypographyRole::PanelTitle,
-                        size,
-                        cx,
-                    ))
-                    .child(segmented),
-            )
-            .when(entries.is_empty(), |list| {
-                list.child(
-                    typography(
-                        Label::new(t!("home.activity.empty")),
-                        TypographyRole::Caption,
-                        size,
-                        cx,
-                    )
-                    .text_color(colors.text.muted),
+            .item(
+                SegmentedItem::text(
+                    ActivityFilter::NeedsAttention,
+                    t!("home.activity.needs_attention"),
                 )
+                .id("home-activity-filter-attention"),
+            )
+            .small()
+            .on_change(cx.listener(|this, filter, _, cx| {
+                this.activity_filter = *filter;
+                cx.notify();
+            }));
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(style.space.control_gap)
+            .child(SectionHeader::new(t!("home.activity.title")).trailing(filter))
+            .when(entries.is_empty(), |column| {
+                let (icon, title) = if genuinely_empty {
+                    (concept(Concept::Projects), t!("home.activity.start_empty"))
+                } else {
+                    (
+                        concept(Concept::Copied),
+                        t!("home.activity.attention_empty"),
+                    )
+                };
+                let actions = h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        action_button("home-empty-new-project", true, cx)
+                            .ghost()
+                            .label(t!("home.composer.new_project"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_new_project(None, window, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("home-empty-open-folder", true, cx)
+                            .ghost()
+                            .label(t!("home.activity.open_folder"))
+                            .on_click(cx.listener({
+                                let app_state = self.app_state.clone();
+                                move |_, _, _, cx| {
+                                    pick_and_open_project(&app_state, cx);
+                                }
+                            })),
+                    );
+                let empty = EmptyState::new("home-activity-empty", Icon::new(icon), title)
+                    .variant(EmptyStateVariant::Inline);
+                column.child(if genuinely_empty {
+                    empty.action(actions)
+                } else {
+                    empty
+                })
             })
             .children(entries.into_iter().map(|entry| {
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .p_3()
-                    .border(theme.style.border.width)
-                    .border_color(colors.border.default)
-                    .rounded(theme.style.radius.md)
-                    .child(
-                        Icon::new(entry.icon)
-                            .small()
-                            .text_color(if entry.needs_attention {
-                                colors.status.warning
-                            } else {
-                                colors.text.muted
-                            }),
+                Row::new(SharedString::from(entry.id))
+                    .leading(StatusDot::new(entry.tone))
+                    .label(entry.title)
+                    .trailing(
+                        typography(
+                            div().min_w_0().truncate(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(entry.detail),
                     )
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .gap_1()
-                            .child(typography(
-                                Label::new(entry.title),
-                                TypographyRole::FieldLabel,
-                                size,
-                                cx,
-                            ))
-                            .when(!entry.detail.is_empty(), |column| {
-                                column.child(
-                                    typography(
-                                        Label::new(entry.detail),
-                                        TypographyRole::Caption,
-                                        size,
-                                        cx,
-                                    )
-                                    .text_color(colors.text.muted),
-                                )
-                            }),
-                    )
+                    .region_focused(false)
             }))
+            .into_any_element()
     }
 }
 
-impl gpui_kit::EventEmitter<Navigate> for HomeView {}
+impl gpui_kit::EventEmitter<Navigate> for TrumanMapHomeView {}
 
-impl Render for HomeView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tips_dismissed = self.prefs.read(cx).tips_dismissed();
-        let has_projects = !self.app_state.read(cx).projects().is_empty();
-        let panel = cx.global::<AppTheme>().colors.surface.panel;
-        let divider = cx.global::<AppTheme>().colors.border.subtle;
-        h_flex()
-            .id("home-page")
-            .size_full()
-            .min_h_0()
-            .items_stretch()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .id("home-main")
-                    .overflow_y_scroll()
-                    .pt(px(56.))
-                    .px(px(48.))
-                    .pb(px(40.))
-                    .child(
-                        v_flex()
-                            .gap(px(28.))
-                            .child(self.render_header(window, cx))
-                            .child(self.render_composer(cx))
-                            .child(self.render_quick_start(cx))
-                            .when(has_projects, |main| main.child(self.render_recent(cx))),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .id("home-activity-panel")
-                    .w(px(300.0))
-                    .flex_none()
-                    .h_full()
-                    .justify_between()
-                    .gap(px(14.))
-                    .bg(panel)
-                    .border_l(px(1.))
-                    .border_color(divider)
-                    .p(px(16.))
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .gap(px(14.))
-                            .child(self.render_tasks(cx))
-                            .child(self.render_activity(cx)),
-                    )
-                    .when(!tips_dismissed, |column| column.child(self.render_tip(cx))),
-            )
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewRatio {
+    #[default]
+    Wide,
+    Portrait,
+    Cinema,
+    Academy,
+    Classic,
+}
+
+impl PreviewRatio {
+    fn value(self) -> f32 {
+        match self {
+            PreviewRatio::Wide => 16. / 9.,
+            PreviewRatio::Portrait => 9. / 16.,
+            PreviewRatio::Cinema => 239. / 100.,
+            PreviewRatio::Academy => 185. / 100.,
+            PreviewRatio::Classic => 4. / 3.,
+        }
     }
+
+    fn id(self) -> &'static str {
+        match self {
+            PreviewRatio::Wide => "wide",
+            PreviewRatio::Portrait => "portrait",
+            PreviewRatio::Cinema => "cinema",
+            PreviewRatio::Academy => "academy",
+            PreviewRatio::Classic => "classic",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            PreviewRatio::Wide => "16:9",
+            PreviewRatio::Portrait => "9:16",
+            PreviewRatio::Cinema => "2.39:1",
+            PreviewRatio::Academy => "1.85:1",
+            PreviewRatio::Classic => "4:3",
+        }
+    }
+
+    const ALL: [PreviewRatio; 5] = [
+        PreviewRatio::Wide,
+        PreviewRatio::Portrait,
+        PreviewRatio::Cinema,
+        PreviewRatio::Academy,
+        PreviewRatio::Classic,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewDuration {
+    #[default]
+    Auto,
+    Five,
+    Ten,
+    Fifteen,
+}
+
+impl PreviewDuration {
+    fn seconds(self) -> Option<u32> {
+        match self {
+            PreviewDuration::Auto => None,
+            PreviewDuration::Five => Some(5),
+            PreviewDuration::Ten => Some(10),
+            PreviewDuration::Fifteen => Some(15),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            PreviewDuration::Auto => "auto",
+            PreviewDuration::Five => "five",
+            PreviewDuration::Ten => "ten",
+            PreviewDuration::Fifteen => "fifteen",
+        }
+    }
+
+    const ALL: [PreviewDuration; 4] = [
+        PreviewDuration::Auto,
+        PreviewDuration::Five,
+        PreviewDuration::Ten,
+        PreviewDuration::Fifteen,
+    ];
 }
 
 pub struct TrumanMapHomeView {
     description: Entity<TextareaState>,
-    ratio: usize,
-    duration: usize,
+    ratio: PreviewRatio,
+    duration: PreviewDuration,
 }
-
-const TRUMAN_RATIOS: [&str; 5] = ["16:9", "9:16", "2.39:1", "1.85:1", "4:3"];
-const TRUMAN_DURATIONS: [Option<u32>; 4] = [None, Some(5), Some(10), Some(15)];
 
 impl TrumanMapHomeView {
     pub fn new(_app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder(t!("home.truman.description").into_owned())
+                .placeholder(t!("scene.description.placeholder").into_owned())
         });
         Self {
             description,
-            ratio: 0,
-            duration: 0,
+            ratio: PreviewRatio::default(),
+            duration: PreviewDuration::default(),
         }
     }
 }
 
-impl gpui_kit::EventEmitter<Navigate> for TrumanMapHomeView {}
-
 impl Render for TrumanMapHomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
+        let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
+        let layout = style.layout;
         let size = style.default_size;
+        let viewport = window.viewport_size();
+        let padding_x = match WindowClass::from_width(viewport.width) {
+            WindowClass::Compact => layout.page_padding_x_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        };
+        let available = f32::from((viewport.width - padding_x * 2.).min(layout.wide_width));
+        let (preview_width, preview_height) =
+            preview_size(available, f32::from(viewport.height), self.ratio.value());
         let focused = self
             .description
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let ratio_control = h_flex()
-            .self_start()
-            .gap_0p5()
-            .p_0p5()
-            .flex_wrap()
-            .rounded(style.radius.md)
-            .bg(colors.state.hover)
-            .children(TRUMAN_RATIOS.iter().enumerate().map(|(index, ratio)| {
-                action_button(("truman-ratio", index), true, cx)
-                    .ghost()
-                    .label(*ratio)
-                    .selected(self.ratio == index)
-                    .when(self.ratio == index, |button| {
-                        button
-                            .bg(colors.surface.raised)
-                            .text_color(colors.text.primary)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ratio = index;
-                        cx.notify();
-                    }))
+        let generate = action_button("truman-generate", false, cx)
+            .primary()
+            .opacity(1.)
+            .icon(Icon::new(concept(Concept::Generate)))
+            .label(t!("home.truman.generate"))
+            .tooltip(t!("scene.generate.unavailable"));
+        let ratio_control = PreviewRatio::ALL
+            .into_iter()
+            .fold(
+                SegmentedControl::new("truman-ratio", self.ratio),
+                |control, ratio| {
+                    control.item(
+                        SegmentedItem::text(ratio, ratio.label()).id(ElementId::Name(
+                            format!("truman-ratio-{}", ratio.id()).into(),
+                        )),
+                    )
+                },
+            )
+            .on_change(cx.listener(|this, ratio, _, cx| {
+                this.ratio = *ratio;
+                cx.notify();
             }));
-        let duration_control = h_flex()
-            .self_start()
-            .gap_0p5()
-            .p_0p5()
-            .flex_wrap()
-            .rounded(style.radius.md)
-            .bg(colors.state.hover)
-            .children(
-                TRUMAN_DURATIONS
-                    .iter()
-                    .enumerate()
-                    .map(|(index, duration)| {
-                        action_button(("truman-duration", index), true, cx)
-                            .ghost()
-                            .label(duration_label(*duration))
-                            .selected(self.duration == index)
-                            .when(self.duration == index, |button| {
-                                button
-                                    .bg(colors.surface.raised)
-                                    .text_color(colors.text.primary)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.duration = index;
-                                cx.notify();
-                            }))
-                    }),
-            );
-        v_flex()
-            .id("truman-page")
-            .size_full()
-            .overflow_y_scroll()
-            .pt(px(48.))
-            .px(px(48.))
-            .pb(px(40.))
-            .gap(px(20.))
-            .child(typography(
-                Label::new(t!("home.truman.title")),
-                TypographyRole::PageTitle,
-                size,
-                cx,
-            ))
+        let duration_control = PreviewDuration::ALL
+            .into_iter()
+            .fold(
+                SegmentedControl::new("truman-duration", self.duration),
+                |control, duration| {
+                    control.item(SegmentedItem::text(duration, duration_label(duration)).id(
+                        ElementId::Name(format!("truman-duration-{}", duration.id()).into()),
+                    ))
+                },
+            )
+            .on_change(cx.listener(|this, duration, _, cx| {
+                this.duration = *duration;
+                cx.notify();
+            }));
+        PageScaffold::new("truman-page")
+            .width(PageWidth::Wide)
+            .title(t!("home.truman.title"))
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(560.))
-                    .gap(style.space.section_gap)
-                    .p(style.space.panel_padding)
-                    .bg(colors.surface.panel)
-                    .border(style.border.width)
-                    .border_color(colors.border.default)
-                    .rounded(style.radius.lg)
+                    .min_w_0()
+                    .gap(style.space.control_gap)
+                    .items_center()
                     .child(
-                        v_flex()
-                            .gap(style.space.control_gap)
-                            .child(typography(
-                                Label::new(t!("home.truman.description")),
-                                TypographyRole::FieldLabel,
-                                size,
-                                cx,
-                            ))
-                            .child(textarea_style(
+                        MediaFrame::new(
+                            "truman-preview",
+                            MediaSource::Placeholder(MediaState::PosterUnavailable),
+                        )
+                        .asset_type(app::AssetType::Image)
+                        .fit(MediaFit::Contain)
+                        .aspect(Some(self.ratio.value()))
+                        .paint_size(Some(gpui_kit::Size::new(
+                            px(preview_width),
+                            px(preview_height),
+                        ))),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!("scene.preview.empty")),
+                    ),
+            )
+            .child(
+                div().w_full().max_w(layout.reading_width).mx_auto().child(
+                    Surface::new()
+                        .w_full()
+                        .min_w_0()
+                        .gap(style.space.section_gap)
+                        .child(Field::new(t!("scene.description.label")).child(
+                            crate::design::textarea_style(
                                 Textarea::new(&self.description),
                                 true,
                                 focused,
                                 false,
                                 cx,
-                            )),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(style.space.control_gap)
-                            .child(typography(
-                                Label::new(t!("home.truman.ratio")),
-                                TypographyRole::FieldLabel,
-                                size,
-                                cx,
-                            ))
-                            .child(ratio_control),
-                    )
-                    .child(
-                        v_flex()
-                            .gap(style.space.control_gap)
-                            .child(typography(
-                                Label::new(t!("home.truman.duration")),
-                                TypographyRole::FieldLabel,
-                                size,
-                                cx,
-                            ))
-                            .child(duration_control),
-                    )
-                    .child(
-                        typography(
-                            Label::new(t!("home.truman.unavailable")),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
+                            ),
+                        ))
+                        .child(Field::new(t!("home.truman.ratio")).child(ratio_control))
+                        .child(Field::new(t!("home.truman.duration")).child(duration_control))
+                        .child(
+                            InlineAlert::new(
+                                "truman-generate-unavailable",
+                                t!("scene.generate.unavailable"),
+                            )
+                            .tone(StatusTone::Info),
                         )
-                        .text_color(colors.text.muted),
-                    ),
+                        .child(h_flex().justify_end().child(generate)),
+                ),
             )
     }
 }
 
-fn update_view(
-    view: &WeakEntity<HomeView>,
-    cx: &mut App,
-    update: impl FnOnce(&mut HomeView, &mut Context<HomeView>),
-) {
-    if let Err(error) = view.update(cx, update) {
-        logging::warn!(reason = ?error, "home view released");
-    }
+fn preview_size(available_width: f32, viewport_height: f32, ratio: f32) -> (f32, f32) {
+    let max_height = viewport_height * 0.5;
+    let width = (max_height * ratio).min(available_width).max(1.);
+    (width, (width / ratio).min(max_height))
 }
 
-fn duration_label(duration: Option<u32>) -> String {
-    match duration {
+fn duration_label(duration: PreviewDuration) -> String {
+    match duration.seconds() {
         None => t!("home.truman.duration_auto").into_owned(),
-        Some(seconds) => t!("home.truman.duration_seconds", count = seconds).into_owned(),
+        Some(seconds) => t!(
+            "home.truman.duration_seconds",
+            count = format::integer(i64::from(seconds))
+        )
+        .into_owned(),
     }
 }
 
@@ -1584,65 +2222,149 @@ fn greeting_key(hour: u32) -> &'static str {
     }
 }
 
-fn placeholder_key(index: usize, ambient: bool) -> &'static str {
-    let index = if ambient {
-        index % PLACEHOLDER_KEYS.len()
+fn quick_start_columns(window_class: WindowClass, usable: Pixels, reading: Pixels) -> u16 {
+    if window_class == WindowClass::Regular {
+        return 3;
+    }
+    if usable >= reading { 5 } else { 3 }
+}
+
+fn start_block_reason(input: &StartInput) -> Option<StartBlock> {
+    if input.busy {
+        return Some(StartBlock::Busy);
+    }
+    if input.project_switching {
+        return Some(StartBlock::ProjectSwitching);
+    }
+    if input.models_loading {
+        return Some(StartBlock::Loading);
+    }
+    if !input.has_model {
+        return Some(StartBlock::NoModel);
+    }
+    if input.draft_empty && input.attachments_empty {
+        return Some(StartBlock::EmptyDraft);
+    }
+    if input.new_project && input.draft_empty {
+        return Some(StartBlock::EmptyDraft);
+    }
+    None
+}
+
+fn block_key(block: StartBlock) -> &'static str {
+    match block {
+        StartBlock::Busy => "home.composer.starting",
+        StartBlock::ProjectSwitching => "home.composer.project_switching",
+        StartBlock::Loading => "home.composer.loading_model",
+        StartBlock::NoModel => "home.composer.no_model",
+        StartBlock::EmptyDraft => "home.composer.start_empty",
+    }
+}
+
+fn reveal_start(
+    consumed: bool,
+    window_active: bool,
+    reduced_motion: bool,
+    composer_focused: bool,
+) -> RevealStart {
+    if consumed || !window_active || reduced_motion || composer_focused {
+        RevealStart::Finish
     } else {
-        0
-    };
-    PLACEHOLDER_KEYS[index]
+        RevealStart::Prime
+    }
 }
 
-fn tip_key(day: u32) -> &'static str {
-    TIP_KEYS[day as usize % TIP_KEYS.len()]
+fn reveal_cancelled(window_active: bool, reduced_motion: bool, composer_focused: bool) -> bool {
+    !window_active || reduced_motion || composer_focused
 }
 
-fn attachment_rejection(existing: usize, size: Option<u64>) -> Option<&'static str> {
+fn checklist_visible(
+    has_model: bool,
+    has_project: bool,
+    generation: bool,
+    dismissed: bool,
+) -> bool {
+    !(dismissed || (has_model && has_project && generation))
+}
+
+fn generation_milestone_available() -> bool {
+    false
+}
+
+fn attachment_rejection(existing: usize, project_required: bool) -> Option<&'static str> {
+    if project_required {
+        return Some("home.composer.attach_project_required");
+    }
     if existing >= MAX_ATTACHMENTS {
         return Some(ATTACHMENT_LIMIT_CODE);
     }
-    match size {
-        Some(size) if size == 0 || size > MAX_ATTACHMENT_BYTES => Some(ATTACHMENT_TOO_LARGE_CODE),
-        Some(_) | None => None,
-    }
+    None
+}
+
+fn attachment_item(attachment: &app::Attachment) -> Option<MediaItem> {
+    let source = MediaSource::ProjectFile(app::WorkspacePath::parse(attachment.path()).ok()?);
+    let asset_type = if attachment.mime_type().starts_with("image/") {
+        app::AssetType::Image
+    } else if attachment.mime_type().starts_with("video/") {
+        app::AssetType::Video
+    } else if attachment.mime_type().starts_with("audio/") {
+        app::AssetType::Audio
+    } else if attachment.mime_type().starts_with("text/") {
+        app::AssetType::Document
+    } else {
+        app::AssetType::Other
+    };
+    Some(MediaItem::new(
+        ElementId::Name(format!("home-attachment-media-{}", attachment.path()).into()),
+        attachment.name().to_owned(),
+        asset_type,
+        source,
+    ))
+}
+
+fn image_attachment_item(attachment: &app::Attachment) -> Option<MediaItem> {
+    let item = attachment_item(attachment)?;
+    (item.asset_type() == app::AssetType::Image).then_some(item)
+}
+
+fn attachment_request(item: MediaItem, scale: f32) -> ThumbnailRequest {
+    ThumbnailRequest::new(
+        item,
+        gpui_kit::Size::new(px(56.), px(56.)),
+        scale,
+        MediaFit::Cover,
+        DecodeTier::Thumbnail,
+    )
 }
 
 fn is_unfinished(state: &TaskState) -> bool {
+    matches!(state, TaskState::Queued | TaskState::Running)
+}
+
+fn task_tone(state: &TaskState) -> StatusTone {
     match state {
-        TaskState::Queued | TaskState::Running => true,
-        TaskState::Succeeded
-        | TaskState::Failed(_)
-        | TaskState::Cancelled
-        | TaskState::Interrupted
-        | TaskState::ResultUnknown(_) => false,
-        _ => false,
+        TaskState::Queued => StatusTone::Neutral,
+        TaskState::Running => StatusTone::Running,
+        TaskState::Succeeded => StatusTone::Success,
+        TaskState::Failed(_) => StatusTone::Danger,
+        TaskState::Cancelled => StatusTone::Neutral,
+        TaskState::Interrupted => StatusTone::Warning,
+        TaskState::ResultUnknown(_) => StatusTone::Warning,
+        _ => StatusTone::Neutral,
     }
 }
 
-fn is_running(state: &TaskState) -> bool {
-    match state {
-        TaskState::Running => true,
-        TaskState::Queued
-        | TaskState::Succeeded
-        | TaskState::Failed(_)
-        | TaskState::Cancelled
-        | TaskState::Interrupted
-        | TaskState::ResultUnknown(_) => false,
-        _ => false,
-    }
+fn task_needs_attention(state: &TaskState) -> bool {
+    matches!(
+        state,
+        TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_)
+    )
 }
 
 fn progress_percent(progress: &TaskProgress) -> Option<f32> {
-    let fraction =
-        progress
-            .fraction()
-            .or_else(|| match (progress.completed(), progress.total()) {
-                (Some(completed), Some(total)) if total > 0 => {
-                    Some(completed as f64 / total as f64)
-                }
-                _ => None,
-            })?;
-    Some((fraction * 100.0) as f32)
+    progress
+        .fraction()
+        .map(|fraction| (fraction * 100.0).clamp(0., 100.) as f32)
 }
 
 fn task_stage(task: &TaskSnapshot) -> String {
@@ -1654,45 +2376,80 @@ fn task_stage(task: &TaskSnapshot) -> String {
 }
 
 fn task_activity(task: &TaskSnapshot) -> Option<ActivityEntry> {
-    let (detail, icon, needs_attention) = match task.state() {
+    let (tone, detail) = match task.state() {
         TaskState::Queued | TaskState::Running => return None,
         TaskState::Succeeded => (
+            StatusTone::Success,
             t!("home.activity.succeeded").into_owned(),
-            IconName::CircleCheck,
-            false,
         ),
-        TaskState::Failed(error) => (localize_error(error).message, IconName::CircleX, true),
+        TaskState::Failed(error) => {
+            let localized = localize_error(error);
+            let detail = match localized.external_quote {
+                Some(quote) => format!("{} · “{quote}”", localized.message),
+                None => localized.message,
+            };
+            (StatusTone::Danger, detail)
+        }
         TaskState::Cancelled => (
+            StatusTone::Neutral,
             t!("home.activity.cancelled").into_owned(),
-            IconName::CircleX,
-            false,
         ),
         TaskState::Interrupted => (
+            StatusTone::Warning,
             t!("home.activity.interrupted").into_owned(),
-            IconName::TriangleAlert,
-            true,
         ),
         TaskState::ResultUnknown(_) => (
+            StatusTone::Warning,
             t!("home.activity.result_unknown").into_owned(),
-            IconName::TriangleAlert,
-            true,
         ),
-        _ => return None,
+        _ => (StatusTone::Neutral, t!("home.activity.task").into_owned()),
     };
     Some(ActivityEntry {
+        id: format!("home-activity-task-{}", task.id()),
         title: task_stage(task),
         detail,
-        icon,
-        needs_attention,
+        tone,
+        needs_attention: task_needs_attention(task.state()),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Role, TestAppContext};
+    use theme::{ThemePreference, ThemeRegistry};
+
     use super::{
-        ATTACHMENT_LIMIT_CODE, ATTACHMENT_TOO_LARGE_CODE, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS,
-        PLACEHOLDER_KEYS, TIP_KEYS, attachment_rejection, greeting_key, placeholder_key, tip_key,
+        ATTACHMENT_LIMIT_CODE, HomeView, MAX_ATTACHMENTS, PreviewRatio, RevealStart, StartBlock,
+        StartInput, TrumanMapHomeView, attachment_rejection, checklist_visible,
+        generation_milestone_available, greeting_key, preview_size, reveal_cancelled, reveal_start,
+        start_block_reason, task_needs_attention,
     };
+    use crate::state::{AppState, UiPreferences};
+
+    fn install_theme(cx: &mut gpui_kit::App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+        cx.set_reduce_motion(true);
+    }
+
+    fn start_input() -> StartInput {
+        StartInput {
+            draft_empty: false,
+            attachments_empty: true,
+            new_project: false,
+            busy: false,
+            project_switching: false,
+            models_loading: false,
+            has_model: true,
+        }
+    }
 
     #[test]
     fn greeting_follows_local_hour_buckets() {
@@ -1705,39 +2462,262 @@ mod tests {
     }
 
     #[test]
-    fn attachment_rejection_enforces_count_and_size_limits() {
-        assert_eq!(attachment_rejection(0, Some(1)), None);
-        assert_eq!(attachment_rejection(19, Some(MAX_ATTACHMENT_BYTES)), None);
-        assert_eq!(attachment_rejection(0, None), None);
+    fn home_reveal_is_consumed_on_first_paint() {
+        assert_eq!(reveal_start(false, true, false, false), RevealStart::Prime);
+        assert_eq!(reveal_start(true, true, false, false), RevealStart::Finish);
         assert_eq!(
-            attachment_rejection(0, Some(0)),
-            Some(ATTACHMENT_TOO_LARGE_CODE)
+            reveal_start(false, false, false, false),
+            RevealStart::Finish
         );
+        assert_eq!(reveal_start(false, true, true, false), RevealStart::Finish);
+        assert_eq!(reveal_start(false, true, false, true), RevealStart::Finish);
+        assert!(!reveal_cancelled(true, false, false));
+        assert!(reveal_cancelled(false, false, false));
+        assert!(reveal_cancelled(true, true, false));
+        assert!(reveal_cancelled(true, false, true));
+    }
+
+    #[test]
+    fn checklist_requires_a_real_generation_milestone() {
+        assert!(checklist_visible(false, false, false, false));
+        assert!(checklist_visible(true, false, false, false));
+        assert!(checklist_visible(true, true, false, false));
+        assert!(!checklist_visible(true, true, true, false));
+        assert!(!checklist_visible(true, true, false, true));
+        assert!(!checklist_visible(false, false, false, true));
+        assert!(!generation_milestone_available());
+        assert!(!task_needs_attention(&app::TaskState::Succeeded));
+    }
+
+    #[test]
+    fn start_requires_a_valid_draft_and_available_model() {
+        let mut input = start_input();
+        input.draft_empty = true;
+        input.attachments_empty = true;
+        assert_eq!(start_block_reason(&input), Some(StartBlock::EmptyDraft));
+
+        input.attachments_empty = false;
+        assert_eq!(start_block_reason(&input), None);
+
+        input.new_project = true;
+        assert_eq!(start_block_reason(&input), Some(StartBlock::EmptyDraft));
+
+        let mut input = start_input();
+        input.busy = true;
+        assert_eq!(start_block_reason(&input), Some(StartBlock::Busy));
+        input.busy = false;
+        input.project_switching = true;
         assert_eq!(
-            attachment_rejection(0, Some(MAX_ATTACHMENT_BYTES + 1)),
-            Some(ATTACHMENT_TOO_LARGE_CODE)
+            start_block_reason(&input),
+            Some(StartBlock::ProjectSwitching)
         );
+        input.project_switching = false;
+        input.models_loading = true;
+        assert_eq!(start_block_reason(&input), Some(StartBlock::Loading));
+        input.models_loading = false;
+        input.has_model = false;
+        assert_eq!(start_block_reason(&input), Some(StartBlock::NoModel));
+        input.has_model = true;
+        assert_eq!(start_block_reason(&input), None);
+    }
+
+    #[test]
+    fn truman_preview_contains_every_ratio_at_both_sizes() {
+        for (available, height) in [(1280.0_f32, 800.0_f32), (960.0, 700.0)] {
+            for ratio in [
+                PreviewRatio::Wide,
+                PreviewRatio::Portrait,
+                PreviewRatio::Cinema,
+                PreviewRatio::Academy,
+                PreviewRatio::Classic,
+            ] {
+                let ratio_value = ratio.value();
+                let (width, preview_height) = preview_size(available, height, ratio_value);
+                assert!((width / preview_height - ratio_value).abs() < 1e-4);
+                assert!(width <= available);
+                assert!(preview_height <= height * 0.5);
+            }
+        }
+        let (portrait_width, portrait_height) =
+            preview_size(1280.0, 800.0, PreviewRatio::Portrait.value());
+        assert!(portrait_height > portrait_width);
+        assert_eq!(PreviewRatio::default(), PreviewRatio::Wide);
+    }
+
+    #[test]
+    fn attachment_admission_stops_at_twenty() {
+        assert_eq!(attachment_rejection(0, false), None);
+        assert_eq!(attachment_rejection(19, false), None);
         assert_eq!(
-            attachment_rejection(MAX_ATTACHMENTS, Some(1)),
+            attachment_rejection(MAX_ATTACHMENTS, false),
             Some(ATTACHMENT_LIMIT_CODE)
         );
-    }
-
-    #[test]
-    fn placeholder_stays_on_first_phrase_without_ambient_motion() {
-        assert_eq!(placeholder_key(3, false), PLACEHOLDER_KEYS[0]);
-        assert_eq!(placeholder_key(3, true), PLACEHOLDER_KEYS[3]);
         assert_eq!(
-            placeholder_key(PLACEHOLDER_KEYS.len(), true),
-            PLACEHOLDER_KEYS[0]
+            attachment_rejection(0, true),
+            Some("home.composer.attach_project_required")
         );
     }
 
-    #[test]
-    fn tip_rotates_by_day_and_wraps() {
-        assert_eq!(tip_key(0), TIP_KEYS[0]);
-        assert_eq!(tip_key(3), TIP_KEYS[3]);
-        assert_eq!(tip_key(TIP_KEYS.len() as u32), TIP_KEYS[0]);
-        assert_eq!(tip_key(367), TIP_KEYS[3]);
+    #[gpui_kit::test]
+    fn home_suggestion_attachment_and_cancel_use_stable_targets(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let (view, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            HomeView::new(app_state, prefs, window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("home-suggestion-home.quickstart.storyboard_prompt", cx);
+            window.render_frame(cx);
+            let text = view.read(cx).composer.read(cx).value().to_string();
+            assert!(!text.is_empty());
+            assert!(
+                view.read(cx)
+                    .composer
+                    .read(cx)
+                    .presentation()
+                    .focus_handle()
+                    .is_focused(window)
+            );
+            let attach = window.find("home-attach").bounds().size;
+            let start = window.find("home-start").bounds().size;
+            assert_eq!(attach.height, start.height);
+            let first = app::Attachment {
+                name: "same.png".to_owned(),
+                path: ".agent/attachments/first.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+            };
+            let second = app::Attachment {
+                name: "same.png".to_owned(),
+                path: ".agent/attachments/second.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+            };
+            view.update(cx, |view, cx| {
+                view.attachments = vec![first.clone(), second.clone()];
+                view.remove_attachment(first.path(), cx);
+                assert_eq!(view.attachments.len(), 1);
+                assert_eq!(view.attachments[0].path(), second.path());
+            });
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn home_open_project_card_activates_once(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let second_directory = harness
+            .data_directory()
+            .join("project")
+            .with_file_name("home-project-card-current");
+        std::fs::create_dir_all(&second_directory).expect("current project directory");
+        let second_directory =
+            std::fs::canonicalize(&second_directory).expect("canonical current project directory");
+        let directory = harness
+            .data_directory()
+            .join("project")
+            .with_file_name("home-project-card");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        let directory = std::fs::canonicalize(&directory).expect("canonical project directory");
+        runtime
+            .block_on(handle.create_project(app::NewProject::new(second_directory.clone())))
+            .expect("create current project");
+        runtime
+            .block_on(handle.create_project(app::NewProject::new(directory.clone())))
+            .expect("create project");
+        runtime
+            .block_on(handle.open_project(app::ProjectLocation::new(second_directory)))
+            .expect("open current project");
+        let (view, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            HomeView::new(app_state, prefs, window, cx)
+        });
+        for _ in 0..200 {
+            let loaded =
+                window.update(|_, cx| !view.read(cx).app_state.read(cx).projects().is_empty());
+            if loaded {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+            window.run_until_parked();
+        }
+        let card_id = format!("home-project-{}", directory.display());
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(card_id.clone()).role(), Some(Role::Button));
+            window.click_at(
+                card_id,
+                gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(8.)),
+                cx,
+            );
+        });
+        let mut opened = false;
+        for _ in 0..200 {
+            let current = window.update(|_, cx| {
+                view.read(cx)
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .map(|project| project.directory().to_path_buf())
+            });
+            if current.as_deref() == Some(directory.as_path()) {
+                opened = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+            window.run_until_parked();
+        }
+        assert!(
+            opened,
+            "activating the project card should open its project"
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn truman_options_update_preview_and_generate_is_inert(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let (view, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            TrumanMapHomeView::new(app_state, window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("truman-ratio-classic").role(),
+                Some(Role::RadioButton)
+            );
+            window.click("truman-ratio-classic", cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).ratio, PreviewRatio::Classic);
+            assert_eq!(window.find("truman-generate").role(), Some(Role::Button));
+            window.click("truman-generate", cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).ratio, PreviewRatio::Classic);
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
