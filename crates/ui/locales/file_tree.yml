@@ -98,3 +98,6 @@ file_tree.assets.empty:
 file_tree.outline.empty:
   en: 'No headings in this document'
   zh-CN: '此文档没有标题'
+file_tree.tab.library:
+  en: 'Library'
+  zh-CN: '库'

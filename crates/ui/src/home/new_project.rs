@@ -1,9 +1,10 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Size, WindowExt};
+use gpui_kit::component::{Icon, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -14,7 +15,8 @@ use crate::design::dialog::{
 };
 use crate::design::toast::Toast;
 use crate::design::{
-    Field, InlineAlert, StatusTone, action_button, input_style, textarea_style, typography,
+    Disclosure, Field, FieldRow, InlineAlert, SegmentedControl, SegmentedItem, StatusTone,
+    action_button, input_style, textarea_style, typography,
 };
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, ErrorCenter};
@@ -68,6 +70,297 @@ pub(crate) fn surface_picker_failure(cx: &mut AsyncApp) {
     });
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreationPresets {
+    aspect_ratio: String,
+    resolution: String,
+    fps: u32,
+    language: String,
+}
+
+impl CreationPresets {
+    pub fn for_locale(locale: &str) -> Self {
+        let language = if locale.to_ascii_lowercase().starts_with("zh") {
+            "zh-CN"
+        } else {
+            "en"
+        };
+        Self {
+            aspect_ratio: "16:9".to_owned(),
+            resolution: "1080p".to_owned(),
+            fps: 24,
+            language: language.to_owned(),
+        }
+    }
+
+    pub fn aspect_ratio(&self) -> &str {
+        &self.aspect_ratio
+    }
+
+    pub fn resolution(&self) -> &str {
+        &self.resolution
+    }
+
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
+
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.language = language.into();
+        self
+    }
+
+    pub fn creative_defaults(&self) -> Option<app::CreativeDefaults> {
+        app::CreativeDefaults::new(
+            &self.aspect_ratio,
+            &self.resolution,
+            self.fps,
+            &self.language,
+        )
+        .ok()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreationIssue {
+    NameRequired,
+    AspectRatio,
+    Resolution,
+    FrameRate,
+    Language,
+    ModelPair(app::ModelTask),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreationDraft {
+    name: String,
+    description: Option<String>,
+    presets: CreationPresets,
+    model_pairs: Vec<(app::ModelTask, String, String)>,
+}
+
+impl CreationDraft {
+    pub fn new(name: impl Into<String>, presets: CreationPresets) -> Self {
+        Self {
+            name: name.into(),
+            description: None,
+            presets,
+            model_pairs: Vec::new(),
+        }
+    }
+
+    pub fn with_description(mut self, description: Option<String>) -> Self {
+        self.description = description;
+        self
+    }
+
+    pub fn with_model_pair(
+        mut self,
+        task: app::ModelTask,
+        provider: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        self.model_pairs.push((task, provider.into(), model.into()));
+        self
+    }
+
+    pub fn validate(&self) -> Vec<CreationIssue> {
+        let mut issues = Vec::new();
+        if self.name.trim().is_empty() {
+            issues.push(CreationIssue::NameRequired);
+        }
+        if let Err(error) = app::CreativeDefaults::new(
+            &self.presets.aspect_ratio,
+            &self.presets.resolution,
+            self.presets.fps,
+            &self.presets.language,
+        ) {
+            let issue = match error.field() {
+                "creative_defaults.aspect_ratio" => Some(CreationIssue::AspectRatio),
+                "creative_defaults.resolution" => Some(CreationIssue::Resolution),
+                "creative_defaults.fps" => Some(CreationIssue::FrameRate),
+                "creative_defaults.language" => Some(CreationIssue::Language),
+                _ => None,
+            };
+            if let Some(issue) = issue {
+                issues.push(issue);
+            }
+        }
+        for (task, provider, model) in &self.model_pairs {
+            if provider.trim().is_empty() != model.trim().is_empty() {
+                issues.push(CreationIssue::ModelPair(*task));
+            }
+        }
+        issues
+    }
+
+    fn model_edits(&self) -> Vec<app::ManifestEdit> {
+        let mut edits = Vec::new();
+        for (task, provider, model) in &self.model_pairs {
+            if provider.trim().is_empty() || model.trim().is_empty() {
+                continue;
+            }
+            edits.push(app::ManifestEdit::new(
+                app::ManifestField::Provider(*task),
+                app::ManifestValue::Text(provider.trim().to_owned()),
+            ));
+            edits.push(app::ManifestEdit::new(
+                app::ManifestField::Model(*task),
+                app::ManifestValue::Text(model.trim().to_owned()),
+            ));
+        }
+        edits
+    }
+}
+
+type OpenProjectCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(crate) enum ProjectOpenFailure {
+    IdentityConflict(Vec<PathBuf>),
+    Error(app::AppError),
+}
+
+pub(crate) async fn open_project_request(
+    handle: &app::AppHandle,
+    directory: PathBuf,
+) -> Result<(), ProjectOpenFailure> {
+    match handle
+        .open_semantic_project(app::ProjectLocation::new(directory.clone()))
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.code().as_str() == "app.project_identity_conflict" => {
+            let conflicts = handle
+                .project_identity_conflicts(&directory)
+                .await
+                .unwrap_or_default();
+            Err(ProjectOpenFailure::IdentityConflict(conflicts))
+        }
+        Err(error) if error.code().as_str() == "project_model.unsupported_project" => handle
+            .open_project(app::ProjectLocation::new(directory))
+            .await
+            .map(|_| ())
+            .map_err(ProjectOpenFailure::Error),
+        Err(error) => Err(ProjectOpenFailure::Error(error)),
+    }
+}
+
+pub(crate) fn show_identity_conflict_dialog(
+    app_state: Entity<AppState>,
+    directory: PathBuf,
+    conflicts: Vec<PathBuf>,
+    on_opened: OpenProjectCallback,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let handle = app_state.read(cx).handle().clone();
+    let original = conflicts.first().cloned();
+    let body = original
+        .as_ref()
+        .map(|original| {
+            t!(
+                "projects.identity.body",
+                current = directory.display().to_string(),
+                original = original.display().to_string()
+            )
+            .into_owned()
+        })
+        .unwrap_or_else(|| t!("projects.identity.body_unknown").into_owned());
+    let relocate_handle = handle.clone();
+    let relocate_directory = directory.clone();
+    let relocate_original = original.clone();
+    let relocate_opened = on_opened.clone();
+    let copy_handle = handle.clone();
+    let copy_directory = directory.clone();
+    let copy_opened = on_opened.clone();
+    let show_relocate = original.is_some();
+    window.open_app_dialog(cx, move |_, cx| {
+        let copy_handle = copy_handle.clone();
+        let copy_directory = copy_directory.clone();
+        let copy_opened = copy_opened.clone();
+        let mut actions = DialogActions::new()
+            .cancel(t!("shell.action.cancel"))
+            .primary(t!("projects.identity.open_copy"));
+        if show_relocate {
+            let relocate_handle = relocate_handle.clone();
+            let relocate_directory = relocate_directory.clone();
+            let relocate_original = relocate_original.clone();
+            let relocate_opened = relocate_opened.clone();
+            actions = actions.leading(
+                action_button("project-identity-relocate", true, cx)
+                    .outline()
+                    .label(t!("projects.identity.relocate"))
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let handle = relocate_handle.clone();
+                        let directory = relocate_directory.clone();
+                        let original = relocate_original.clone();
+                        let on_opened = relocate_opened.clone();
+                        let task = cx.spawn(async move |cx| {
+                            let Some(original) = original else {
+                                return;
+                            };
+                            let result = handle
+                                .relocate_semantic_project(
+                                    &original,
+                                    app::ProjectLocation::new(directory),
+                                )
+                                .await;
+                            match result {
+                                Ok(_) => open_in_active_window(cx, &on_opened),
+                                Err(error) => cx.update(|cx| {
+                                    ErrorCenter::report("projects.open", error, cx);
+                                }),
+                            }
+                        });
+                        task.detach();
+                    }),
+            );
+        }
+        AppDialog::new("project-identity-conflict")
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Medium)
+            .title(t!("projects.identity.title"))
+            .subtitle(body.clone())
+            .actions(actions)
+            .on_confirm(move |_, window, cx| {
+                window.close_dialog(cx);
+                let handle = copy_handle.clone();
+                let directory = copy_directory.clone();
+                let on_opened = copy_opened.clone();
+                let task = cx.spawn(async move |cx| {
+                    match handle
+                        .open_semantic_project_as_copy(app::ProjectLocation::new(directory))
+                        .await
+                    {
+                        Ok(_) => open_in_active_window(cx, &on_opened),
+                        Err(error) => cx.update(|cx| {
+                            ErrorCenter::report("projects.open", error, cx);
+                        }),
+                    }
+                });
+                task.detach();
+                false
+            })
+    });
+}
+
+fn open_in_active_window(cx: &mut AsyncApp, on_opened: &OpenProjectCallback) {
+    cx.update(|cx| {
+        let Some(window) = cx.active_window() else {
+            return;
+        };
+        let on_opened = on_opened.clone();
+        if let Err(error) = window.update(cx, |_, window, cx| on_opened(window, cx)) {
+            logging::warn!(reason = ?error, "open project callback failed");
+        }
+    });
+}
+
 pub fn show_new_project_dialog(
     initial_prompt: Option<String>,
     app_state: Entity<AppState>,
@@ -79,7 +372,7 @@ pub fn show_new_project_dialog(
     window.open_app_dialog(cx, move |_, cx| {
         let (can_submit, label) = {
             let dialog = content.read(cx);
-            (dialog.can_submit(), dialog.submit_label(cx))
+            (dialog.can_submit(cx), dialog.submit_label(cx))
         };
         let submit = content.clone();
         AppDialog::new("new-project")
@@ -107,6 +400,7 @@ pub fn pick_and_open_project<T: EventEmitter<Navigate>>(
 ) {
     let handle = app_state.read(cx).handle().clone();
     let prompt = t!("projects.action.open").into_owned();
+    let app_state = app_state.clone();
     cx.spawn(async move |this, cx| {
         let folder = match pick_folder(SharedString::from(prompt), cx).await {
             FolderPick::Selected(folder) => folder,
@@ -116,14 +410,37 @@ pub fn pick_and_open_project<T: EventEmitter<Navigate>>(
                 return;
             }
         };
-        let location = app::ProjectLocation::new(folder);
-        match handle.open_project(location).await {
-            Ok(_) => {
+        match open_project_request(&handle, folder.clone()).await {
+            Ok(()) => {
                 if let Some(this) = this.upgrade() {
                     this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
                 }
             }
-            Err(error) => cx.update(|cx| ErrorCenter::report("projects.open", error, cx)),
+            Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
+                let on_opened = {
+                    let this = this.clone();
+                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                        if let Some(this) = this.upgrade() {
+                            this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                        }
+                    })
+                };
+                cx.update(|cx| {
+                    let Some(window) = cx.active_window() else {
+                        return;
+                    };
+                    if let Err(error) = window.update(cx, |_, window, cx| {
+                        show_identity_conflict_dialog(
+                            app_state, folder, conflicts, on_opened, window, cx,
+                        );
+                    }) {
+                        logging::warn!(reason = ?error, "identity conflict dialog failed");
+                    }
+                });
+            }
+            Err(ProjectOpenFailure::Error(error)) => {
+                cx.update(|cx| ErrorCenter::report("projects.open", error, cx))
+            }
         }
     })
     .detach();
@@ -192,15 +509,30 @@ pub(crate) fn submission_action(
 
 pub struct NewProjectDialog {
     app_state: Entity<AppState>,
+    name: Entity<InputState>,
+    description: Entity<InputState>,
     path: Entity<InputState>,
     prompt: Entity<TextareaState>,
+    language: Entity<InputState>,
+    aspect_ratio: String,
+    resolution: String,
+    fps: u32,
+    model_pairs: Vec<ModelPairInputs>,
+    models_expanded: bool,
     directory: Option<PathBuf>,
     status: Option<app::ProjectDirectoryStatus>,
     checking: bool,
     submitting: bool,
     error: Option<app::AppError>,
+    validation_error: Option<SharedString>,
     picker_failed: bool,
-    _prompt_subscription: Subscription,
+    _input_subscriptions: Vec<Subscription>,
+}
+
+struct ModelPairInputs {
+    task: app::ModelTask,
+    provider: Entity<InputState>,
+    model: Entity<InputState>,
 }
 
 impl EventEmitter<Navigate> for NewProjectDialog {}
@@ -212,6 +544,15 @@ impl NewProjectDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let presets = CreationPresets::for_locale(rust_i18n::locale().as_ref());
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("projects.new.name_placeholder").into_owned())
+        });
+        let description = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("projects.new.description_placeholder").into_owned())
+        });
         let path = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("projects.new.folder_example").into_owned())
         });
@@ -219,25 +560,106 @@ impl NewProjectDialog {
             TextareaState::new(window, cx)
                 .placeholder(t!("projects.new.prompt_placeholder").into_owned())
         });
+        let language = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(presets.language.clone())
+                .placeholder(t!("projects.new.language_placeholder").into_owned())
+        });
         if let Some(prompt_text) = initial_prompt.filter(|text| !text.trim().is_empty()) {
             prompt.update(cx, |input, cx| input.set_value(prompt_text, window, cx));
         }
-        let prompt_subscription = cx.observe_in(&prompt, window, |_, _, window, cx| {
-            window.refresh();
-            cx.notify();
-        });
+        let mut input_subscriptions = Vec::new();
+        for subscription in [
+            cx.observe_in(&name, window, |_, _, window, cx| {
+                window.refresh();
+                cx.notify();
+            }),
+            cx.observe_in(&description, window, |_, _, window, cx| {
+                window.refresh();
+                cx.notify();
+            }),
+            cx.observe_in(&language, window, |_, _, window, cx| {
+                window.refresh();
+                cx.notify();
+            }),
+            cx.observe_in(&prompt, window, |_, _, window, cx| {
+                window.refresh();
+                cx.notify();
+            }),
+        ] {
+            input_subscriptions.push(subscription);
+        }
+        let model_pairs = app::ModelTask::ALL
+            .iter()
+            .map(|task| {
+                let provider = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(t!("projects.new.provider_placeholder").into_owned())
+                });
+                let model = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(t!("projects.new.model_placeholder").into_owned())
+                });
+                input_subscriptions.push(cx.observe_in(&provider, window, |_, _, window, cx| {
+                    window.refresh();
+                    cx.notify();
+                }));
+                input_subscriptions.push(cx.observe_in(&model, window, |_, _, window, cx| {
+                    window.refresh();
+                    cx.notify();
+                }));
+                ModelPairInputs {
+                    task: *task,
+                    provider,
+                    model,
+                }
+            })
+            .collect();
         Self {
             app_state,
+            name,
+            description,
             path,
             prompt,
+            language,
+            aspect_ratio: presets.aspect_ratio,
+            resolution: presets.resolution,
+            fps: presets.fps,
+            model_pairs,
+            models_expanded: false,
             directory: None,
             status: None,
             checking: false,
             submitting: false,
             error: None,
+            validation_error: None,
             picker_failed: false,
-            _prompt_subscription: prompt_subscription,
+            _input_subscriptions: input_subscriptions,
         }
+    }
+
+    fn draft(&self, cx: &App) -> CreationDraft {
+        let description = self.description.read(cx).value().trim().to_owned();
+        let mut draft = CreationDraft::new(
+            self.name.read(cx).value().trim().to_owned(),
+            CreationPresets {
+                aspect_ratio: self.aspect_ratio.clone(),
+                resolution: self.resolution.clone(),
+                fps: self.fps,
+                language: self.language.read(cx).value().trim().to_owned(),
+            },
+        );
+        if !description.is_empty() {
+            draft = draft.with_description(Some(description));
+        }
+        for pair in &self.model_pairs {
+            draft = draft.with_model_pair(
+                pair.task,
+                pair.provider.read(cx).value().trim().to_owned(),
+                pair.model.read(cx).value().trim().to_owned(),
+            );
+        }
+        draft
     }
 
     fn submission(&self, prompt_nonempty: bool) -> SubmissionAction {
@@ -251,11 +673,15 @@ impl NewProjectDialog {
         )
     }
 
-    fn can_submit(&self) -> bool {
-        !matches!(self.submission(false), SubmissionAction::Blocked)
+    fn can_submit(&self, cx: &App) -> bool {
+        match self.submission(false) {
+            SubmissionAction::Blocked => false,
+            SubmissionAction::Open => true,
+            SubmissionAction::Create { .. } => self.draft(cx).validate().is_empty(),
+        }
     }
 
-    fn disabled_reason(&self) -> Option<SharedString> {
+    fn disabled_reason(&self, cx: &App) -> Option<SharedString> {
         if self.submitting {
             return Some(
                 if self.status.as_ref().is_some_and(|status| status.is_empty()) {
@@ -271,7 +697,17 @@ impl NewProjectDialog {
         if self.directory.is_none() || self.status.is_none() {
             return Some(t!("projects.new.select_to_create").into());
         }
-        self.status.as_ref().and_then(directory_problem)
+        if let Some(problem) = self.status.as_ref().and_then(directory_problem) {
+            return Some(problem);
+        }
+        let non_empty = self
+            .status
+            .as_ref()
+            .is_some_and(|status| !status.is_empty());
+        if non_empty {
+            return None;
+        }
+        creation_issue_message(self.draft(cx).validate().first().copied())
     }
 
     fn submit_label(&self, cx: &App) -> SharedString {
@@ -375,6 +811,19 @@ impl NewProjectDialog {
         let Some(directory) = self.directory.clone() else {
             return;
         };
+        let draft = self.draft(cx);
+        self.validation_error = None;
+        if creates {
+            let issues = draft.validate();
+            if let Some(issue) = issues.first() {
+                self.validation_error = creation_issue_message(Some(*issue));
+                if self.validation_error.is_some() {
+                    window.refresh();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let prompt = if prompt_nonempty {
             prompt_text
         } else {
@@ -387,43 +836,147 @@ impl NewProjectDialog {
         window.refresh();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = if creates {
-                let mut request = app::NewProject::new(directory);
+            if creates {
+                let Some(creative_defaults) = draft.presets.creative_defaults() else {
+                    if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.submitting = false;
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = %error, "new project dialog update failed");
+                    }
+                    return;
+                };
+                let mut request =
+                    app::NewSemanticProject::new(directory.clone(), draft.name.trim().to_owned())
+                        .with_creative_defaults(creative_defaults);
+                if let Some(description) = draft.description.clone() {
+                    request = request.with_description(Some(description));
+                }
                 if !prompt.is_empty() {
                     request = request.with_message(app::PendingAgentMessage::new(prompt));
                 }
-                handle.create_project(request).await
-            } else {
-                handle
-                    .open_project(app::ProjectLocation::new(directory))
-                    .await
-            };
-            let created = result.is_ok();
-            if let Err(error) = this.update_in(cx, |dialog, window, cx| match result {
-                Ok(_) => {
-                    cx.emit(Navigate(Route::Workspace));
-                    window.close_dialog(cx);
+                let result = handle.create_semantic_project(request).await;
+                let created = result.is_ok();
+                if created {
+                    let edits = draft.model_edits();
+                    if !edits.is_empty()
+                        && let Ok(manifest_path) = app::WorkspacePath::parse(OPENFLOW_MANIFEST)
+                        && let Ok(Some(revision)) = handle.semantic_source_revision(&manifest_path)
+                        && let Ok(epoch) = handle.project_epoch()
+                    {
+                        let transaction = app::ProjectTransaction::new(epoch)
+                            .with_patch(app::ProjectPatch::manifest(revision, edits));
+                        if let Err(error) = handle
+                            .commit_project_edit(transaction, Default::default())
+                            .await
+                        {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "new project model defaults were not written"
+                            );
+                        }
+                    }
                 }
-                Err(error) => {
-                    dialog.submitting = false;
-                    dialog.error = Some(error);
-                    window.refresh();
-                    cx.notify();
+                if let Err(error) = this.update_in(cx, |dialog, window, cx| match result {
+                    Ok(_) => {
+                        cx.emit(Navigate(Route::Workspace));
+                        window.close_dialog(cx);
+                    }
+                    Err(error) => {
+                        dialog.submitting = false;
+                        dialog.error = Some(error);
+                        window.refresh();
+                        cx.notify();
+                    }
+                }) {
+                    logging::warn!(reason = %error, "new project dialog update failed");
                 }
-            }) {
-                logging::warn!(reason = %error, "new project dialog update failed");
+                if created
+                    && let Some(message) = handle.take_pending_agent_message()
+                    && let Err(error) = send_pending_message(&handle, message).await
+                    && let Err(window_error) =
+                        cx.update(|_, cx| ErrorCenter::report("projects.new", error, cx))
+                {
+                    logging::warn!(reason = %window_error, "pending message error report failed");
+                }
+                return;
             }
-            if created
-                && creates
-                && let Some(message) = handle.take_pending_agent_message()
-                && let Err(error) = send_pending_message(&handle, message).await
-                && let Err(window_error) =
-                    cx.update(|_, cx| ErrorCenter::report("projects.new", error, cx))
-            {
-                logging::warn!(reason = %window_error, "pending message error report failed");
+            match open_project_request(&handle, directory.clone()).await {
+                Ok(()) => {
+                    if let Err(error) = this.update_in(cx, |_, window, cx| {
+                        cx.emit(Navigate(Route::Workspace));
+                        window.close_dialog(cx);
+                    }) {
+                        logging::warn!(reason = %error, "new project dialog update failed");
+                    }
+                }
+                Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
+                    let dialog_weak = this.clone();
+                    if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.submitting = false;
+                        let dialog_weak = dialog_weak.clone();
+                        let on_opened = Rc::new(move |window: &mut Window, cx: &mut App| {
+                            if let Some(dialog) = dialog_weak.upgrade() {
+                                dialog.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                                window.close_dialog(cx);
+                            }
+                        });
+                        window.close_dialog(cx);
+                        show_identity_conflict_dialog(
+                            dialog.app_state.clone(),
+                            directory.clone(),
+                            conflicts.clone(),
+                            on_opened,
+                            window,
+                            cx,
+                        );
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = %error, "new project dialog update failed");
+                    }
+                }
+                Err(ProjectOpenFailure::Error(error)) => {
+                    if let Err(update_error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.submitting = false;
+                        dialog.error = Some(error);
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = %update_error, "new project dialog update failed");
+                    }
+                }
             }
         })
         .detach();
+    }
+}
+
+const OPENFLOW_MANIFEST: &str = "openflow.toml";
+
+fn creation_issue_message(issue: Option<CreationIssue>) -> Option<SharedString> {
+    let issue = issue?;
+    match issue {
+        CreationIssue::NameRequired => Some(t!("projects.new.name_required").into()),
+        CreationIssue::AspectRatio => Some(t!("projects.new.aspect_ratio_invalid").into()),
+        CreationIssue::Resolution => Some(t!("projects.new.resolution_invalid").into()),
+        CreationIssue::FrameRate => Some(t!("projects.new.frame_rate_invalid").into()),
+        CreationIssue::Language => Some(t!("projects.new.language_invalid").into()),
+        CreationIssue::ModelPair(task) => {
+            let task = t!(model_task_key(task));
+            Some(t!("projects.new.model_pair_error", task = task).into())
+        }
+    }
+}
+
+fn model_task_key(task: app::ModelTask) -> &'static str {
+    match task {
+        app::ModelTask::Text => "projects.new.model_task.text",
+        app::ModelTask::Image => "projects.new.model_task.image",
+        app::ModelTask::Video => "projects.new.model_task.video",
+        app::ModelTask::Audio => "projects.new.model_task.audio",
+        _ => "projects.new.model_task.text",
     }
 }
 
@@ -435,9 +988,38 @@ impl Render for NewProjectDialog {
         let problem = status.as_ref().and_then(directory_problem);
         let prompt_empty = self.prompt.read(cx).value().trim().is_empty();
         let non_empty = status.as_ref().is_some_and(|status| !status.is_empty());
-        let path_focused = self.path.read(cx).focus_handle(cx).is_focused(window);
-        let prompt_focused = self.prompt.read(cx).focus_handle(cx).is_focused(window);
-        let field = problem
+        let enabled = !self.submitting && !self.checking;
+        let name_invalid = !self.name.read(cx).value().is_empty()
+            && self
+                .draft(cx)
+                .validate()
+                .contains(&CreationIssue::NameRequired);
+        let name_field = Field::new(t!("projects.new.name"))
+            .required()
+            .child(input_style(
+                Input::new(&self.name)
+                    .w_full()
+                    .aria_label(t!("projects.new.name").into_owned()),
+                size,
+                enabled,
+                self.name.read(cx).focus_handle(cx).is_focused(window),
+                name_invalid,
+                cx,
+            ));
+        let description_field = Field::new(t!("projects.new.description")).child(input_style(
+            Input::new(&self.description)
+                .w_full()
+                .aria_label(t!("projects.new.description").into_owned()),
+            size,
+            enabled,
+            self.description
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            false,
+            cx,
+        ));
+        let folder_field = problem
             .clone()
             .map(|problem| {
                 Field::new(t!("projects.new.folder_placeholder"))
@@ -458,13 +1040,13 @@ impl Render for NewProjectDialog {
                     .child(input_style(
                         Input::new(&self.path).readonly(true).flex_1().min_w_0(),
                         size,
-                        !self.submitting && !self.checking,
-                        path_focused,
+                        enabled,
+                        self.path.read(cx).focus_handle(cx).is_focused(window),
                         problem.is_some(),
                         cx,
                     ))
                     .child(
-                        action_button("new-project-folder", !self.submitting && !self.checking, cx)
+                        action_button("new-project-folder", enabled, cx)
                             .outline()
                             .icon(Icon::new(crate::design::icons::concept(
                                 crate::design::icons::Concept::FolderOpen,
@@ -476,23 +1058,123 @@ impl Render for NewProjectDialog {
                             })),
                     ),
             );
+        let aspect_ratio =
+            SegmentedControl::new("new-project-aspect-ratio", self.aspect_ratio.clone())
+                .small()
+                .item(SegmentedItem::text("16:9".to_owned(), "16:9"))
+                .item(SegmentedItem::text("9:16".to_owned(), "9:16"))
+                .item(SegmentedItem::text("1:1".to_owned(), "1:1"))
+                .on_change(cx.listener(|this, value: &String, _, cx| {
+                    this.aspect_ratio = value.clone();
+                    this.validation_error = None;
+                    cx.notify();
+                }));
+        let resolution = SegmentedControl::new("new-project-resolution", self.resolution.clone())
+            .small()
+            .item(SegmentedItem::text("720p".to_owned(), "720p"))
+            .item(SegmentedItem::text("1080p".to_owned(), "1080p"))
+            .item(SegmentedItem::text("2160p".to_owned(), "2160p"))
+            .on_change(cx.listener(|this, value: &String, _, cx| {
+                this.resolution = value.clone();
+                this.validation_error = None;
+                cx.notify();
+            }));
+        let frame_rate = SegmentedControl::new("new-project-frame-rate", self.fps)
+            .small()
+            .item(SegmentedItem::text(24, "24"))
+            .item(SegmentedItem::text(30, "30"))
+            .item(SegmentedItem::text(60, "60"))
+            .on_change(cx.listener(|this, value: &u32, _, cx| {
+                this.fps = *value;
+                this.validation_error = None;
+                cx.notify();
+            }));
+        let creative_row_one = FieldRow::new()
+            .child(Field::new(t!("projects.new.aspect_ratio")).child(aspect_ratio))
+            .child(Field::new(t!("projects.new.resolution")).child(resolution));
+        let language_field = Field::new(t!("projects.new.language"))
+            .description(t!("projects.new.language_hint"))
+            .child(input_style(
+                Input::new(&self.language)
+                    .w_full()
+                    .aria_label(t!("projects.new.language").into_owned()),
+                size,
+                enabled,
+                self.language.read(cx).focus_handle(cx).is_focused(window),
+                false,
+                cx,
+            ));
+        let creative_row_two = FieldRow::new()
+            .child(Field::new(t!("projects.new.frame_rate")).child(frame_rate))
+            .child(language_field);
+        let creative_field = Field::new(t!("projects.new.creative_defaults")).child(
+            v_flex()
+                .w_full()
+                .gap(theme.style.space.panel_padding)
+                .child(creative_row_one)
+                .child(creative_row_two),
+        );
+        let mut model_rows = v_flex().w_full().gap(theme.style.space.control_gap);
+        for pair in &self.model_pairs {
+            model_rows = model_rows.child(
+                Field::new(t!(model_task_key(pair.task))).child(
+                    FieldRow::new()
+                        .child(input_style(
+                            Input::new(&pair.provider)
+                                .w_full()
+                                .aria_label(t!("projects.new.provider_placeholder").into_owned()),
+                            size,
+                            enabled,
+                            pair.provider.read(cx).focus_handle(cx).is_focused(window),
+                            false,
+                            cx,
+                        ))
+                        .child(input_style(
+                            Input::new(&pair.model)
+                                .w_full()
+                                .aria_label(t!("projects.new.model_placeholder").into_owned()),
+                            size,
+                            enabled,
+                            pair.model.read(cx).focus_handle(cx).is_focused(window),
+                            false,
+                            cx,
+                        )),
+                ),
+            );
+        }
+        let models_field = Disclosure::new("new-project-models")
+            .expanded(self.models_expanded)
+            .summary(
+                typography(div(), TypographyRole::Control, size, cx)
+                    .text_color(theme.colors.text.primary)
+                    .child(t!("projects.new.models")),
+            )
+            .on_change(cx.listener(|this, expanded, window, cx| {
+                this.models_expanded = *expanded;
+                window.refresh();
+                cx.notify();
+            }))
+            .child(model_rows);
         let prompt_field = Field::new(t!("projects.new.prompt_label")).child(textarea_style(
             Textarea::new(&self.prompt)
                 .w_full()
                 .h(theme.style.size_metrics(Size::Medium).input_height * 2.)
                 .disabled(self.submitting),
             !self.submitting,
-            prompt_focused,
+            self.prompt.read(cx).focus_handle(cx).is_focused(window),
             false,
             cx,
         ));
-        let reason = self.disabled_reason();
+        let reason = self.disabled_reason(cx);
         v_flex()
             .id("new-project-dialog")
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
-            .child(field)
+            .child(FieldRow::new().child(name_field).child(description_field))
+            .child(folder_field)
+            .child(creative_field)
+            .child(models_field)
             .child(prompt_field)
             .when_some(reason, |body, reason| {
                 let text = reason.clone();
@@ -512,6 +1194,11 @@ impl Render for NewProjectDialog {
                 body.child(
                     InlineAlert::new("new-project-nonempty", t!("projects.new.non_empty_warn"))
                         .tone(StatusTone::Warning),
+                )
+            })
+            .when_some(self.validation_error.clone(), |body, message| {
+                body.child(
+                    InlineAlert::new("new-project-validation", message).tone(StatusTone::Danger),
                 )
             })
             .when(self.picker_failed, |body| {

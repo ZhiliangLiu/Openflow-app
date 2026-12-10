@@ -234,11 +234,7 @@ impl SemanticSnapshot {
         ManifestOverview {
             id: self.manifest.id().clone(),
             name: self.manifest.name().to_owned(),
-            description: self
-                .manifest
-                .description()
-                .map(str::to_owned)
-                .map(|description| description.chars().take(600).collect::<String>()),
+            description: self.manifest.description().map(bounded_description),
             creative_defaults: self.manifest.creative_defaults().clone(),
         }
     }
@@ -436,10 +432,10 @@ impl ProjectLocalState {
         {
             canvases.insert(to.to_owned(), value);
         }
-        if self.value.get("last_canvas").and_then(Value::as_str) == Some(from) {
-            self.value
-                .as_object_mut()
-                .map(|root| root.insert("last_canvas".to_owned(), Value::String(to.to_owned())));
+        if self.value.get("last_canvas").and_then(Value::as_str) == Some(from)
+            && let Some(root) = self.value.as_object_mut()
+        {
+            root.insert("last_canvas".to_owned(), Value::String(to.to_owned()));
         }
     }
 
@@ -544,15 +540,46 @@ fn markdown_view(
     (Some(view), diagnostics)
 }
 
+fn canvas_view(revision: &str, bytes: &[u8]) -> Vec<Diagnostic> {
+    match CanvasDocumentV2::parse(bytes) {
+        Ok(_) => Vec::new(),
+        Err(error) => vec![
+            Diagnostic::new(
+                DiagnosticCode::new("invalid_canvas"),
+                Severity::Error,
+                0..bytes.len(),
+                revision,
+            )
+            .with_field("document")
+            .with_expected(error.code().as_str().to_owned()),
+        ],
+    }
+}
+
 fn parse_delta(
     path: &WorkspacePath,
     revision: &FileRevision,
     bytes: &[u8],
 ) -> (FileDelta, Vec<Diagnostic>) {
-    let (markdown, diagnostics) = if source_kind(path) == Some(SemanticSourceKind::Document) {
-        markdown_view(path, revision.as_str(), bytes)
-    } else {
-        (None, Vec::new())
+    let kind = source_kind(path);
+    let mut diagnostics = Vec::new();
+    let markdown = match kind {
+        Some(SemanticSourceKind::Document) => {
+            let (view, errors) = markdown_view(path, revision.as_str(), bytes);
+            diagnostics.extend(errors);
+            view
+        }
+        Some(SemanticSourceKind::Canvas) => {
+            diagnostics.extend(canvas_view(revision.as_str(), bytes));
+            None
+        }
+        Some(
+            SemanticSourceKind::Manifest
+            | SemanticSourceKind::Entity
+            | SemanticSourceKind::Node
+            | SemanticSourceKind::Output,
+        )
+        | None => None,
     };
     (
         parse_source(
@@ -565,6 +592,17 @@ fn parse_delta(
         ),
         diagnostics,
     )
+}
+
+fn bounded_description(description: &str) -> String {
+    let mut bounded = String::new();
+    for character in description.chars() {
+        if bounded.len().saturating_add(character.len_utf8()) > 512 {
+            break;
+        }
+        bounded.push(character);
+    }
+    bounded
 }
 
 fn upsert_scanner_diagnostics(
@@ -995,6 +1033,7 @@ impl SemanticProject {
                 && source_kind(from).is_some()
                 && data.sources.remove(from.as_str()).is_some()
             {
+                data.scanner_diagnostics.remove(from.as_str());
                 removed.push(from.clone());
             }
             if source_kind(&file.path).is_none() {
@@ -1962,6 +2001,8 @@ impl AppHandle {
             }
             self.verify_planned_patches_current(&workspace, &patches, &cancel)
                 .await?;
+            self.verify_rename_coverage(&workspace, &semantic, &snapshot, &cancel)
+                .await?;
             let directory_rechecked = workspace
                 .directory_manifest(&cancel)
                 .await
@@ -1988,6 +2029,43 @@ impl AppHandle {
                 turn.as_ref(),
             )
             .await?;
+        let rekey = match &request {
+            SemanticRenameRequest::Rename {
+                from: RenameSubject::Reference(target),
+                to,
+            } => {
+                let root = target.root().filter(|root| {
+                    target.members().is_empty()
+                        && *root != to
+                        && snapshot.row(root.as_str()).is_some_and(|row| {
+                            row.category() == project_model::SymbolCategory::GenerationNode
+                        })
+                });
+                root.map(|root| (root.clone(), to.clone()))
+            }
+            SemanticRenameRequest::RepairLast { path, .. } => {
+                let evidence = semantic.repair_evidence(path);
+                let pair = evidence.and_then(|evidence| {
+                    let old = root_identity(path, &evidence.before)?;
+                    let new = root_identity(path, &evidence.after)?;
+                    if old == new {
+                        return None;
+                    }
+                    Some((old, new))
+                });
+                if source_kind(path) == Some(SemanticSourceKind::Node) {
+                    pair
+                } else {
+                    None
+                }
+            }
+            SemanticRenameRequest::Rename { .. } => None,
+        };
+        if let Some((from, to)) = rekey {
+            crate::project_transaction::rekey_generation_ownership(&workspace, &epoch, &from, &to)
+                .await
+                .map_err(AgentEditError::from)?;
+        }
         drop(lane);
         if let SemanticRenameRequest::Rename {
             from: RenameSubject::Canvas(canvas),
@@ -2002,21 +2080,6 @@ impl AppHandle {
                     "canvas local state rekey failed"
                 );
             }
-        }
-        if let SemanticRenameRequest::Rename {
-            from: RenameSubject::Reference(target),
-            to,
-        } = &request
-            && target.members().is_empty()
-            && let Some(root) = target.root()
-            && root != to
-            && snapshot
-                .row(root.as_str())
-                .is_some_and(|row| row.category() == project_model::SymbolCategory::GenerationNode)
-        {
-            crate::project_transaction::rekey_generation_ownership(&workspace, &epoch, root, to)
-                .await
-                .map_err(AgentEditError::from)?;
         }
         Ok(result)
     }
@@ -2044,6 +2107,11 @@ impl AppHandle {
                 let root = target.root().cloned().ok_or_else(|| {
                     AgentEditError::Error(app_error("project_model.ref.root_missing"))
                 })?;
+                if target.members().is_empty() && &root == to {
+                    return Err(AgentEditError::Error(app_error(
+                        "project_model.invalid_schema",
+                    )));
+                }
                 let rename_plan = project_model::plan_rename(snapshot.core(), from, to)
                     .map_err(diagnostic_edit_error)?;
                 for file in rename_plan.files() {
@@ -2077,11 +2145,6 @@ impl AppHandle {
                     )
                     .await?;
                 } else {
-                    if target.members().is_empty() {
-                        return Err(AgentEditError::Error(app_error(
-                            "project_model.invalid_schema",
-                        )));
-                    }
                     self.plan_canvas_reference_rename(
                         workspace,
                         semantic,
@@ -2115,6 +2178,11 @@ impl AppHandle {
         cancel: &CancellationToken,
         plan: &mut RenamePlanFiles,
     ) -> Result<(), AgentEditError> {
+        if to.is_base_variant() {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.invalid_schema",
+            )));
+        }
         let mut found: Option<(WorkspacePath, FileRevision, Arc<[u8]>)> = None;
         for path in source_paths(semantic) {
             if source_kind(&path) != Some(SemanticSourceKind::Canvas) {
@@ -2134,6 +2202,11 @@ impl AppHandle {
                     return Err(AgentEditError::Error(error.into()));
                 }
             };
+            if document.id() == to.as_str() {
+                return Err(AgentEditError::Error(app_error(
+                    "project_model.duplicate_id",
+                )));
+            }
             if document.id() == canvas.as_str() {
                 if found.is_some() {
                     return Err(AgentEditError::Error(app_error(
@@ -2162,9 +2235,13 @@ impl AppHandle {
             )));
         }
         let tokens = json_value_tokens(&observed);
+        let root_object = observed.iter().position(|byte| *byte == b'{');
         let mut edits = Vec::new();
         for token in &tokens {
-            if token.key.as_deref() != Some("id") || token.value != canvas.as_str() {
+            if token.key.as_deref() != Some("id")
+                || token.value != canvas.as_str()
+                || token.object != root_object
+            {
                 continue;
             }
             edits.push((token.range.clone(), to.as_str().to_owned()));
@@ -2217,8 +2294,17 @@ impl AppHandle {
             if let Err(error) = CanvasDocumentV2::parse(&bytes) {
                 return Err(AgentEditError::Error(error.into()));
             }
+            let tokens = json_value_tokens(&bytes);
+            let mut targets: BTreeMap<usize, String> = BTreeMap::new();
+            for token in &tokens {
+                if token.key.as_deref() == Some("target")
+                    && let Some(object) = token.object
+                {
+                    targets.insert(object, token.value.clone());
+                }
+            }
             let mut edits = Vec::new();
-            for token in json_value_tokens(&bytes) {
+            for token in &tokens {
                 match token.key.as_deref() {
                     Some("target") => {
                         if let Some(replacement) =
@@ -2228,11 +2314,24 @@ impl AppHandle {
                         }
                     }
                     Some("activeVariant") => {
-                        if let Some(prefix) = member_prefix
-                            && prefix
-                                .last()
-                                .is_some_and(|member| token.value == member.as_str())
-                        {
+                        let Some(prefix) = member_prefix else {
+                            continue;
+                        };
+                        let Some(member) = prefix.last() else {
+                            continue;
+                        };
+                        if token.value != member.as_str() {
+                            continue;
+                        }
+                        let data_object = token
+                            .parent_object
+                            .filter(|parent| targets.contains_key(parent))
+                            .or_else(|| token.object.filter(|object| targets.contains_key(object)));
+                        let Some(target) = data_object.and_then(|object| targets.get(&object))
+                        else {
+                            continue;
+                        };
+                        if reference_matches_member(target, root, prefix) {
                             edits.push((token.range.clone(), to.as_str().to_owned()));
                         }
                     }
@@ -2355,8 +2454,27 @@ impl AppHandle {
         let Some(before_text) = std::str::from_utf8(&evidence.before).ok() else {
             return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
         };
-        let proof = before_text.replace(old_root.as_str(), new_root.as_str());
-        if proof.as_bytes() != evidence.after.as_ref() {
+        let Some(after_text) = std::str::from_utf8(&evidence.after).ok() else {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        };
+        let (prefix, suffix) = common_edges(before_text, after_text);
+        let before_end = before_text.len().saturating_sub(suffix);
+        let after_end = after_text.len().saturating_sub(suffix);
+        let Some(old_range) =
+            identifier_at_change(before_text, old_root.as_str(), prefix, before_end)
+        else {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        };
+        let Some(new_range) =
+            identifier_at_change(after_text, new_root.as_str(), prefix, after_end)
+        else {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        };
+        if before_text.get(old_range.clone()) != Some(old_root.as_str())
+            || after_text.get(new_range.clone()) != Some(new_root.as_str())
+            || before_text.get(..old_range.start) != after_text.get(..new_range.start)
+            || before_text.get(old_range.end..) != after_text.get(new_range.end..)
+        {
             return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
         }
         let content = workspace
@@ -2466,13 +2584,11 @@ impl AppHandle {
                 continue;
             }
             if snapshot
-                .core()
                 .diagnostics(path.as_str())
                 .iter()
                 .any(Diagnostic::has_error)
             {
                 let blocking = snapshot
-                    .core()
                     .diagnostics(path.as_str())
                     .iter()
                     .find(|diagnostic| blocks_rename_coverage(diagnostic));
@@ -2659,42 +2775,59 @@ struct JsonValueToken {
     key: Option<String>,
     range: Range<usize>,
     value: String,
+    object: Option<usize>,
+    parent_object: Option<usize>,
 }
 
 fn json_value_tokens(bytes: &[u8]) -> Vec<JsonValueToken> {
     let mut tokens = Vec::new();
     let mut key: Option<String> = None;
+    let mut objects: Vec<usize> = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
-        if bytes.get(index).copied() != Some(b'"') {
-            index += 1;
-            continue;
-        }
-        let Some(end) = json_string_end(bytes, index) else {
+        let Some(byte) = bytes.get(index).copied() else {
             break;
         };
-        let Some(value) = serde_json::from_slice::<String>(&bytes[index..end]).ok() else {
-            index = end;
-            continue;
-        };
-        let mut lookahead = end;
-        while lookahead < bytes.len()
-            && bytes
-                .get(lookahead)
-                .is_some_and(|byte| byte.is_ascii_whitespace())
-        {
-            lookahead += 1;
+        match byte {
+            b'"' => {
+                let Some(end) = json_string_end(bytes, index) else {
+                    break;
+                };
+                let Some(value) = serde_json::from_slice::<String>(&bytes[index..end]).ok() else {
+                    index = end;
+                    continue;
+                };
+                let mut lookahead = end;
+                while lookahead < bytes.len()
+                    && bytes
+                        .get(lookahead)
+                        .is_some_and(|byte| byte.is_ascii_whitespace())
+                {
+                    lookahead += 1;
+                }
+                if bytes.get(lookahead).copied() == Some(b':') {
+                    key = Some(value);
+                } else {
+                    tokens.push(JsonValueToken {
+                        key: key.take(),
+                        range: index.saturating_add(1)..end.saturating_sub(1),
+                        value,
+                        object: objects.last().copied(),
+                        parent_object: objects.iter().rev().nth(1).copied(),
+                    });
+                }
+                index = end;
+            }
+            b'{' => {
+                objects.push(index);
+                index += 1;
+            }
+            b'}' => {
+                objects.pop();
+                index += 1;
+            }
+            _ => index += 1,
         }
-        if bytes.get(lookahead).copied() == Some(b':') {
-            key = Some(value);
-        } else {
-            tokens.push(JsonValueToken {
-                key: key.take(),
-                range: index.saturating_add(1)..end.saturating_sub(1),
-                value,
-            });
-        }
-        index = end;
     }
     tokens
 }
@@ -2709,6 +2842,26 @@ fn json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     None
+}
+
+fn reference_matches_member(value: &str, root: &SymbolId, member_prefix: &[SymbolId]) -> bool {
+    let Some(reference) = project_model::parse_reference(value) else {
+        return false;
+    };
+    let Some(address) = reference.symbol() else {
+        return false;
+    };
+    if address.root().text() != root.as_str() {
+        return false;
+    }
+    let members = address.members();
+    if members.len() < member_prefix.len() {
+        return false;
+    }
+    members
+        .iter()
+        .zip(member_prefix.iter())
+        .all(|(member, expected)| member.text() == expected.as_str())
 }
 
 fn rename_reference_value(
@@ -2767,6 +2920,67 @@ pub(crate) fn root_identity(path: &WorkspacePath, bytes: &[u8]) -> Option<Symbol
             None
         }
     }
+}
+
+fn is_identifier_character(character: Option<char>) -> bool {
+    character.is_some_and(|character| {
+        character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || character == '_'
+            || character == '-'
+    })
+}
+
+fn common_edges(left: &str, right: &str) -> (usize, usize) {
+    let left_bytes = left.as_bytes();
+    let right_bytes = right.as_bytes();
+    let prefix = left_bytes
+        .iter()
+        .zip(right_bytes.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let limit = left_bytes
+        .len()
+        .min(right_bytes.len())
+        .saturating_sub(prefix);
+    let mut suffix = 0usize;
+    while suffix < limit {
+        let left_index = left_bytes.len().saturating_sub(1).saturating_sub(suffix);
+        let right_index = right_bytes.len().saturating_sub(1).saturating_sub(suffix);
+        if left_bytes.get(left_index) != right_bytes.get(right_index) {
+            break;
+        }
+        suffix += 1;
+    }
+    (prefix, suffix)
+}
+
+fn identifier_at_change(
+    text: &str,
+    identifier: &str,
+    start: usize,
+    end: usize,
+) -> Option<Range<usize>> {
+    let mut found = None;
+    for (index, _) in text.match_indices(identifier) {
+        let occurrence_end = index.saturating_add(identifier.len());
+        let before = text
+            .get(..index)
+            .and_then(|prefix| prefix.chars().next_back());
+        let after = text
+            .get(occurrence_end..)
+            .and_then(|suffix| suffix.chars().next());
+        if is_identifier_character(before) || is_identifier_character(after) {
+            continue;
+        }
+        if index <= end && start <= occurrence_end {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index..occurrence_end);
+        }
+    }
+    found
 }
 
 fn blocks_rename_coverage(diagnostic: &Diagnostic) -> bool {
@@ -3086,6 +3300,22 @@ mod tests {
         assert_eq!(initial_canvas_name("zh-CN"), "主画布");
         assert_eq!(initial_canvas_name("en"), "Main");
         assert_eq!(initial_canvas_name("fr-FR"), "Main");
+    }
+
+    #[test]
+    fn invalid_canvas_reports_a_diagnostic() {
+        let diagnostics = canvas_view("rev", b"{\"openflowCanvas\":true}");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code().as_str(), "invalid_canvas");
+        assert_eq!(diagnostics[0].range(), &(0..23));
+    }
+
+    #[test]
+    fn manifest_overview_bounds_the_description_by_utf8_bytes() {
+        let description = "é".repeat(400);
+        let bounded = bounded_description(&description);
+        assert!(bounded.len() <= 512);
+        assert!(bounded.is_char_boundary(bounded.len()));
     }
 
     #[test]

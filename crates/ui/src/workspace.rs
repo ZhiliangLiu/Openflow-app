@@ -1,5 +1,7 @@
 pub mod file_tree;
 pub mod search;
+pub mod semantic_inspector;
+pub mod semantic_library;
 pub mod tabs;
 #[expect(
     clippy::module_inception,
@@ -8,7 +10,7 @@ pub mod tabs;
 pub mod workspace;
 
 pub use tabs::{CenterMode, TabStripModel, WorkspaceTabTarget};
-pub use workspace::WorkspaceShell;
+pub use workspace::{WorkspaceLocalLayout, WorkspacePanel, WorkspaceRightTab, WorkspaceShell};
 
 #[cfg(test)]
 use gpui_kit::component::dialog::AlertDialog;

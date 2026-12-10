@@ -23,12 +23,14 @@ use crate::design::{
 };
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
+use crate::workspace::semantic_library::SemanticLibrary;
 
 #[derive(Clone, Debug)]
 pub enum FileTreeEvent {
     OpenCanvas(app::WorkspacePath),
     OpenDocument(app::WorkspacePath),
     InsertSkill(String),
+    TabChanged(String),
 }
 
 actions!(openflow_workspace_file_tree, [RenameEntry, DeleteEntry]);
@@ -41,6 +43,30 @@ enum LeftTab {
     Outline,
     Assets,
     Skills,
+    Library,
+}
+
+impl LeftTab {
+    fn key(self) -> &'static str {
+        match self {
+            LeftTab::Files => "files",
+            LeftTab::Outline => "outline",
+            LeftTab::Assets => "assets",
+            LeftTab::Skills => "skills",
+            LeftTab::Library => "library",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "files" => Some(LeftTab::Files),
+            "outline" => Some(LeftTab::Outline),
+            "assets" => Some(LeftTab::Assets),
+            "skills" => Some(LeftTab::Skills),
+            "library" => Some(LeftTab::Library),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -82,7 +108,11 @@ struct TreeRow {
 
 pub struct LeftSidebarPanel {
     app_state: Entity<AppState>,
+    library: Entity<SemanticLibrary>,
     filter: Entity<InputState>,
+    semantic_labels: HashMap<String, (String, String)>,
+    semantic_version: Option<u64>,
+    semantic_project: Option<String>,
     children: HashMap<String, Vec<TreeEntry>>,
     loading: HashSet<String>,
     expanded: HashSet<String>,
@@ -99,7 +129,12 @@ pub struct LeftSidebarPanel {
 }
 
 impl LeftSidebarPanel {
-    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app_state: Entity<AppState>,
+        library: Entity<SemanticLibrary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("file_tree.filter.placeholder").into_owned())
         });
@@ -113,7 +148,11 @@ impl LeftSidebarPanel {
         let focus_out = cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify());
         let mut panel = Self {
             app_state: app_state.clone(),
+            library,
             filter,
+            semantic_labels: HashMap::new(),
+            semantic_version: None,
+            semantic_project: None,
             children: HashMap::new(),
             loading: HashSet::new(),
             expanded: HashSet::new(),
@@ -154,9 +193,72 @@ impl LeftSidebarPanel {
             },
         );
         panel._subscriptions.push(subscription);
+        let observed = cx.observe(&app_state, |this, _, cx| {
+            this.refresh_semantic_labels(cx);
+        });
+        panel._subscriptions.push(observed);
+        panel.refresh_semantic_labels(cx);
         panel.refresh(true, cx);
         panel.load_skills(cx);
         panel
+    }
+
+    fn refresh_semantic_labels(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let version = snapshot.as_ref().map(|snapshot| snapshot.version());
+        let project = self
+            .app_state
+            .read(cx)
+            .project()
+            .and_then(|project| project.project_id())
+            .map(str::to_owned);
+        if version == self.semantic_version && project == self.semantic_project {
+            return;
+        }
+        self.semantic_version = version;
+        self.semantic_project = project;
+        self.semantic_labels.clear();
+        if let Some(snapshot) = snapshot {
+            for row in snapshot.core().root_symbols() {
+                if matches!(
+                    row.category(),
+                    app::SymbolCategory::Entity
+                        | app::SymbolCategory::GenerationNode
+                        | app::SymbolCategory::Document
+                ) {
+                    self.semantic_labels.insert(
+                        row.file().to_owned(),
+                        (
+                            row.display_name().to_owned(),
+                            row.root().as_str().to_owned(),
+                        ),
+                    );
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn tab_key(&self) -> &'static str {
+        self.tab.key()
+    }
+
+    pub(crate) fn set_tab_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(tab) = LeftTab::from_key(key)
+            && tab != self.tab
+        {
+            self.tab = tab;
+            cx.emit(FileTreeEvent::TabChanged(key.to_owned()));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn show_library(&mut self, cx: &mut Context<Self>) {
+        if self.tab != LeftTab::Library {
+            self.tab = LeftTab::Library;
+            cx.emit(FileTreeEvent::TabChanged("library".to_owned()));
+            cx.notify();
+        }
     }
 
     fn schedule_filter(&mut self, cx: &mut Context<Self>) {
@@ -624,6 +726,7 @@ impl LeftSidebarPanel {
         let selected = self.selected.as_ref().or(self.active_tab.as_ref()).cloned();
         let scroll = self.scroll.clone();
         let panel = cx.entity();
+        let semantic_labels = Rc::new(self.semantic_labels.clone());
         let region_focused = self.focus_handle.contains_focused(window, cx);
         let empty_message = t!("file_tree.filter.empty").to_string();
         let new_file_directory = self.creation_directory();
@@ -725,6 +828,7 @@ impl LeftSidebarPanel {
                                                 selected.as_deref(),
                                                 region_focused,
                                                 panel.clone(),
+                                                semantic_labels.get(&row.path),
                                                 cx,
                                             )
                                         })
@@ -750,6 +854,7 @@ impl Render for LeftSidebarPanel {
             (LeftTab::Outline, "file_tree.tab.outline"),
             (LeftTab::Assets, "file_tree.tab.assets"),
             (LeftTab::Skills, "file_tree.tab.skills"),
+            (LeftTab::Library, "file_tree.tab.library"),
         ];
         let content = match self.tab {
             LeftTab::Files => self.files_tab(window, cx),
@@ -782,6 +887,7 @@ impl Render for LeftSidebarPanel {
                 .text_color(theme.colors.text.muted)
                 .into_any_element()
             }
+            LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
             LeftTab::Skills => {
                 let mut list = v_flex().flex_1().min_h_0().gap_1();
                 for skill in &self.skills {
@@ -842,6 +948,7 @@ impl Render for LeftSidebarPanel {
                     .on_click(cx.listener(move |this, index: &usize, _, cx| {
                         if let Some((tab, _)) = tabs.get(*index) {
                             this.tab = *tab;
+                            cx.emit(FileTreeEvent::TabChanged(tab.key().to_owned()));
                             cx.notify();
                         }
                     })),
@@ -855,6 +962,7 @@ fn file_row(
     selected: Option<&str>,
     region_focused: bool,
     panel: Entity<LeftSidebarPanel>,
+    semantic: Option<&(String, String)>,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
@@ -873,10 +981,12 @@ fn file_row(
         .xsmall()
         .text_color(theme.colors.text.muted)
     });
+    let label = semantic.map_or_else(|| row.name.clone(), |(name, _)| name.clone());
+    let semantic_id = semantic.map(|(_, id)| id.clone());
     let content = Row::new(SharedString::from(format!("file-tree-row-{}", row.path)))
         .with_size(Size::Small)
         .depth(row.depth)
-        .label(row.name.clone())
+        .label(label)
         .leading(
             h_flex()
                 .items_center()
@@ -894,6 +1004,18 @@ fn file_row(
                         .flex_shrink_0()
                         .text_color(theme.colors.text.muted),
                 ),
+        )
+        .trailing(
+            h_flex()
+                .max_w(px(88.))
+                .min_w_0()
+                .when_some(semantic_id, |slot, id| {
+                    slot.child(
+                        typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(id),
+                    )
+                }),
         )
         .selected(is_selected)
         .region_focused(region_focused)
@@ -1198,6 +1320,10 @@ fn is_under(path: &str, ancestor: &str) -> bool {
         || path
             .strip_prefix(ancestor)
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn full_size() -> StyleRefinement {
+    StyleRefinement::default().size_full()
 }
 
 #[cfg(test)]

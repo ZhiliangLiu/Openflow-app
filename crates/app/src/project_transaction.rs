@@ -855,7 +855,6 @@ impl WorkingSet {
         &self,
         path: &WorkspacePath,
         entry: &Option<WorkspaceEntryKey>,
-        observed: &[u8],
     ) -> Result<Arc<[u8]>, ApplyFailure> {
         let file = self.file(path)?;
         let Some(current) = file.current.as_ref() else {
@@ -865,9 +864,6 @@ impl WorkingSet {
             && file.entry.as_ref() != Some(expected)
         {
             return Err(self.conflict(path));
-        }
-        if current.as_ref() == observed {
-            return Ok(Arc::clone(current));
         }
         Ok(Arc::clone(current))
     }
@@ -1038,7 +1034,7 @@ impl WorkingSet {
             } => {
                 Self::validate_agent_path(path)?;
                 self.load(path).await?;
-                let current = self.require_agent_identity(path, entry, observed)?;
+                let current = self.require_agent_identity(path, entry)?;
                 let rebased = if current.as_ref() == observed.as_ref() {
                     bytes.to_vec()
                 } else {
@@ -1076,7 +1072,7 @@ impl WorkingSet {
                     )));
                 }
                 self.load(path).await?;
-                let current = self.require_agent_identity(path, entry, observed)?;
+                let current = self.require_agent_identity(path, entry)?;
                 if current.as_ref() != observed.as_ref() {
                     return Err(self.conflict(path));
                 }
@@ -1097,7 +1093,7 @@ impl WorkingSet {
             } => {
                 self.load(from).await?;
                 self.load(to).await?;
-                let current = self.require_agent_identity(from, entry, observed)?;
+                let current = self.require_agent_identity(from, entry)?;
                 if current.as_ref() != observed.as_ref() {
                     return Err(self.conflict(from));
                 }
@@ -1129,7 +1125,7 @@ impl WorkingSet {
                 }
                 self.load(from).await?;
                 self.load(to).await?;
-                let current = self.require_agent_identity(from, entry, observed)?;
+                let current = self.require_agent_identity(from, entry)?;
                 if current.as_ref() != observed.as_ref() {
                     return Err(self.conflict(from));
                 }
@@ -1338,7 +1334,12 @@ impl WorkingSet {
         let source = self.file(&from)?.current.clone();
         let destination = self.file(&to)?.current.clone();
         let bytes = match file.after.as_ref() {
-            Some(bytes) => Arc::clone(bytes),
+            Some(bytes) => {
+                if source.as_ref() != Some(bytes) {
+                    return Err(self.conflict(&from));
+                }
+                Arc::clone(bytes)
+            }
             None => match &source {
                 Some(bytes) => Arc::clone(bytes),
                 None => return Err(self.conflict(&from)),
@@ -1612,6 +1613,53 @@ fn conflict_fragment(characters: &[char], start: usize, end: usize) -> String {
 }
 
 fn diff_scalars(base: &[char], other: &[char]) -> Option<Vec<ScalarEdit>> {
+    let prefix = common_prefix(base, other);
+    let suffix = common_suffix(base, other, prefix);
+    let base_end = base.len().saturating_sub(suffix);
+    let other_end = other.len().saturating_sub(suffix);
+    let base_middle = base.get(prefix..base_end)?;
+    let other_middle = other.get(prefix..other_end)?;
+    if base_middle.is_empty() && other_middle.is_empty() {
+        return Some(Vec::new());
+    }
+    if base_middle.len().saturating_add(other_middle.len()) <= MAXIMUM_REBASE_SCALARS {
+        let edits = diff_block(base_middle, other_middle)?;
+        return Some(
+            edits
+                .into_iter()
+                .map(|edit| ScalarEdit {
+                    start: edit.start.saturating_add(prefix),
+                    end: edit.end.saturating_add(prefix),
+                    replacement: edit.replacement,
+                })
+                .collect(),
+        );
+    }
+    diff_line_blocks(base_middle, other_middle, prefix)
+}
+
+fn common_prefix(base: &[char], other: &[char]) -> usize {
+    base.iter()
+        .zip(other.iter())
+        .take_while(|(left, right)| left == right)
+        .count()
+}
+
+fn common_suffix(base: &[char], other: &[char], prefix: usize) -> usize {
+    let limit = base.len().min(other.len()).saturating_sub(prefix);
+    let mut suffix = 0usize;
+    while suffix < limit {
+        let left = base.len().saturating_sub(1).saturating_sub(suffix);
+        let right = other.len().saturating_sub(1).saturating_sub(suffix);
+        if base.get(left) != other.get(right) {
+            break;
+        }
+        suffix += 1;
+    }
+    suffix
+}
+
+fn diff_block(base: &[char], other: &[char]) -> Option<Vec<ScalarEdit>> {
     if base.is_empty() {
         return Some(vec![ScalarEdit {
             start: 0,
@@ -1626,6 +1674,60 @@ fn diff_scalars(base: &[char], other: &[char]) -> Option<Vec<ScalarEdit>> {
             replacement: Vec::new(),
         }]);
     }
+    let operations = diff_operations(base, other)?;
+    let mut edits: Vec<ScalarEdit> = Vec::new();
+    let mut base_index = 0usize;
+    let mut other_index = 0usize;
+    let mut pending = false;
+    let mut start = 0usize;
+    let mut end = 0usize;
+    let mut replacement: Vec<char> = Vec::new();
+    for operation in operations {
+        match operation {
+            ScalarOp::Equal => {
+                if pending {
+                    edits.push(ScalarEdit {
+                        start,
+                        end,
+                        replacement: std::mem::take(&mut replacement),
+                    });
+                    pending = false;
+                }
+                base_index += 1;
+                other_index += 1;
+            }
+            ScalarOp::Insert => {
+                if !pending {
+                    start = base_index;
+                    end = base_index;
+                    pending = true;
+                }
+                if let Some(character) = other.get(other_index) {
+                    replacement.push(*character);
+                }
+                other_index += 1;
+            }
+            ScalarOp::Delete => {
+                if !pending {
+                    start = base_index;
+                    pending = true;
+                }
+                base_index += 1;
+                end = base_index;
+            }
+        }
+    }
+    if pending {
+        edits.push(ScalarEdit {
+            start,
+            end,
+            replacement,
+        });
+    }
+    Some(edits)
+}
+
+fn diff_operations<T: PartialEq>(base: &[T], other: &[T]) -> Option<Vec<ScalarOp>> {
     if base.len().saturating_add(other.len()) > MAXIMUM_REBASE_SCALARS {
         return None;
     }
@@ -1707,56 +1809,161 @@ fn diff_scalars(base: &[char], other: &[char]) -> Option<Vec<ScalarEdit>> {
         y -= 1;
     }
     operations.reverse();
+    Some(operations)
+}
+
+fn diff_line_blocks(base: &[char], other: &[char], offset: usize) -> Option<Vec<ScalarEdit>> {
+    let base_lines = line_ranges(base);
+    let other_lines = line_ranges(other);
+    if base_lines.is_empty() || other_lines.is_empty() {
+        let edits = diff_block(base, other)?;
+        return shift_scalar_edits(edits, offset);
+    }
+    let base_hashes = base_lines
+        .iter()
+        .map(|range| hash_characters(base.get(range.clone()).unwrap_or_default()))
+        .collect::<Vec<_>>();
+    let other_hashes = other_lines
+        .iter()
+        .map(|range| hash_characters(other.get(range.clone()).unwrap_or_default()))
+        .collect::<Vec<_>>();
+    let operations = diff_operations(&base_hashes, &other_hashes)?;
     let mut edits: Vec<ScalarEdit> = Vec::new();
     let mut base_index = 0usize;
     let mut other_index = 0usize;
-    let mut pending = false;
-    let mut start = 0usize;
-    let mut end = 0usize;
-    let mut replacement: Vec<char> = Vec::new();
+    let mut block_base_start: Option<usize> = None;
+    let mut block_other_start = 0usize;
     for operation in operations {
         match operation {
             ScalarOp::Equal => {
-                if pending {
-                    edits.push(ScalarEdit {
+                if let Some(start) = block_base_start.take() {
+                    append_line_block_edits(
+                        &mut edits,
+                        base,
+                        other,
+                        &base_lines,
+                        &other_lines,
                         start,
-                        end,
-                        replacement: std::mem::take(&mut replacement),
-                    });
-                    pending = false;
+                        base_index,
+                        block_other_start,
+                        other_index,
+                        offset,
+                    )?;
                 }
                 base_index += 1;
                 other_index += 1;
             }
             ScalarOp::Insert => {
-                if !pending {
-                    start = base_index;
-                    end = base_index;
-                    pending = true;
-                }
-                if let Some(character) = other.get(other_index) {
-                    replacement.push(*character);
+                if block_base_start.is_none() {
+                    block_base_start = Some(base_index);
+                    block_other_start = other_index;
                 }
                 other_index += 1;
             }
             ScalarOp::Delete => {
-                if !pending {
-                    start = base_index;
-                    pending = true;
+                if block_base_start.is_none() {
+                    block_base_start = Some(base_index);
+                    block_other_start = other_index;
                 }
                 base_index += 1;
-                end = base_index;
             }
         }
     }
-    if pending {
-        edits.push(ScalarEdit {
+    if let Some(start) = block_base_start {
+        append_line_block_edits(
+            &mut edits,
+            base,
+            other,
+            &base_lines,
+            &other_lines,
             start,
-            end,
-            replacement,
-        });
+            base_index,
+            block_other_start,
+            other_index,
+            offset,
+        )?;
     }
     Some(edits)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a changed line block carries both source sides and both line maps"
+)]
+fn append_line_block_edits(
+    edits: &mut Vec<ScalarEdit>,
+    base: &[char],
+    other: &[char],
+    base_lines: &[Range<usize>],
+    other_lines: &[Range<usize>],
+    base_start: usize,
+    base_end: usize,
+    other_start: usize,
+    other_end: usize,
+    offset: usize,
+) -> Option<()> {
+    if base_start == base_end && other_start == other_end {
+        return Some(());
+    }
+    let base_char_start = line_start(base_lines, base_start, base.len());
+    let base_char_end = line_start(base_lines, base_end, base.len());
+    let other_char_start = line_start(other_lines, other_start, other.len());
+    let other_char_end = line_start(other_lines, other_end, other.len());
+    let base_block = base.get(base_char_start..base_char_end)?;
+    let other_block = other.get(other_char_start..other_char_end)?;
+    let block_edits = diff_block(base_block, other_block)?;
+    let shift = offset.checked_add(base_char_start)?;
+    edits.extend(shift_scalar_edits(block_edits, shift)?);
+    Some(())
+}
+
+fn shift_scalar_edits(edits: Vec<ScalarEdit>, shift: usize) -> Option<Vec<ScalarEdit>> {
+    edits
+        .into_iter()
+        .map(|edit| {
+            Some(ScalarEdit {
+                start: edit.start.checked_add(shift)?,
+                end: edit.end.checked_add(shift)?,
+                replacement: edit.replacement,
+            })
+        })
+        .collect()
+}
+
+fn line_start(lines: &[Range<usize>], index: usize, fallback: usize) -> usize {
+    lines
+        .get(index)
+        .map(|range| range.start)
+        .unwrap_or(fallback)
+}
+
+fn line_ranges(characters: &[char]) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    for (index, character) in characters.iter().enumerate() {
+        if *character == '\n' {
+            let end = index.saturating_add(1);
+            ranges.push(start..end);
+            start = end;
+        }
+    }
+    if start < characters.len() {
+        ranges.push(start..characters.len());
+    }
+    ranges
+}
+
+fn hash_characters(characters: &[char]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut buffer = [0u8; 4];
+    for character in characters {
+        let text = character.encode_utf8(&mut buffer);
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
 }
 
 impl AppHandle {
@@ -1866,7 +2073,7 @@ impl AppHandle {
             return Ok(self.empty_receipt(&semantic, transaction));
         }
         let published = self
-            .publish_mutations(&working.workspace, &mutations, &cancel)
+            .publish_mutations(&working, &mutations, &cancel)
             .await
             .map_err(|failure| {
                 self.failure_error(semantic.epoch().project(), &transaction, failure)
@@ -1968,7 +2175,7 @@ impl AppHandle {
             ));
         }
         let published = self
-            .publish_mutations(&working.workspace, &mutations, &cancel)
+            .publish_mutations(&working, &mutations, &cancel)
             .await
             .map_err(|failure| {
                 self.agent_failure_error(Some(semantic.epoch().project()), &transaction, failure)
@@ -2074,7 +2281,7 @@ impl AppHandle {
             return Ok((receipt, semantic.snapshot()));
         }
         let published = self
-            .publish_mutations(workspace, &mutations, cancel)
+            .publish_mutations(&working, &mutations, cancel)
             .await
             .map_err(|failure| self.agent_failure_error(None, &transaction, failure))?;
         let files = working.step_files(&published);
@@ -2167,7 +2374,7 @@ impl AppHandle {
             return Ok(None);
         }
         let published = self
-            .publish_mutations(&working.workspace, &mutations, &CancellationToken::new())
+            .publish_mutations(&working, &mutations, &CancellationToken::new())
             .await
             .map_err(|failure| {
                 self.failure_error(semantic.epoch().project(), &transaction, failure)
@@ -2250,19 +2457,20 @@ impl AppHandle {
 
     async fn publish_mutations(
         &self,
-        workspace: &Workspace,
+        working: &WorkingSet,
         mutations: &[Mutation],
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<FileRevision>>, ApplyFailure> {
         if cancel.is_cancelled() {
             return Err(ApplyFailure::Error(app_error("app.cancelled")));
         }
+        let workspace = &working.workspace;
         let mut outcomes = Vec::with_capacity(mutations.len());
         if mutations.len() == 1 {
             let mutation = &mutations[0];
             match &mutation.change {
                 MutationChange::Write { bytes, entry } => {
-                    let revision = match &mutation.expected {
+                    let written = match &mutation.expected {
                         Some(expected) => {
                             let entry = match entry {
                                 Some(entry) => entry.clone(),
@@ -2281,14 +2489,19 @@ impl AppHandle {
                                     &entry,
                                 )
                                 .await
-                                .map_err(|error| map_write_error_one(error, &mutation.path))?
                         }
-                        None => workspace
-                            .write(&mutation.path, bytes, WriteMode::CreateNew)
-                            .await
-                            .map_err(|error| map_write_error_one(error, &mutation.path))?,
+                        None => {
+                            workspace
+                                .write(&mutation.path, bytes, WriteMode::CreateNew)
+                                .await
+                        }
                     };
-                    outcomes.push(Some(revision));
+                    match written {
+                        Ok(revision) => outcomes.push(Some(revision)),
+                        Err(error) => {
+                            return Err(publish_failure(working, mutations, error, cancel).await);
+                        }
+                    }
                 }
                 MutationChange::Delete => {
                     let expected = mutation.expected.clone().ok_or_else(|| {
@@ -2296,11 +2509,12 @@ impl AppHandle {
                     })?;
                     let batch = ProjectWriteBatch::new()
                         .with(ProjectChange::delete(mutation.path.clone(), expected));
-                    workspace
-                        .publish_batch(batch, cancel)
-                        .await
-                        .map_err(|error| map_write_error_one(error, &mutation.path))?;
-                    outcomes.push(None);
+                    match workspace.publish_batch(batch, cancel).await {
+                        Ok(_) => outcomes.push(None),
+                        Err(error) => {
+                            return Err(publish_failure(working, mutations, error, cancel).await);
+                        }
+                    }
                 }
                 MutationChange::Move { from } => {
                     let expected = mutation.expected.clone().ok_or_else(|| {
@@ -2311,19 +2525,16 @@ impl AppHandle {
                         mutation.path.clone(),
                         expected.clone(),
                     ));
-                    workspace
-                        .publish_batch(batch, cancel)
-                        .await
-                        .map_err(|error| map_write_error_one(error, &mutation.path))?;
-                    outcomes.push(Some(expected));
+                    match workspace.publish_batch(batch, cancel).await {
+                        Ok(_) => outcomes.push(Some(expected)),
+                        Err(error) => {
+                            return Err(publish_failure(working, mutations, error, cancel).await);
+                        }
+                    }
                 }
             }
             return Ok(outcomes);
         }
-        let paths = mutations
-            .iter()
-            .map(|mutation| mutation.path.clone())
-            .collect::<Vec<_>>();
         let mut batch = ProjectWriteBatch::new();
         for mutation in mutations {
             match &mutation.change {
@@ -2350,10 +2561,10 @@ impl AppHandle {
                 }
             }
         }
-        workspace
-            .publish_batch(batch, cancel)
-            .await
-            .map_err(|error| map_write_error(error, &paths))?;
+        match workspace.publish_batch(batch, cancel).await {
+            Ok(_) => {}
+            Err(error) => return Err(publish_failure(working, mutations, error, cancel).await),
+        }
         for mutation in mutations {
             outcomes.push(match &mutation.change {
                 MutationChange::Write { bytes, .. } => Some(FileRevision::from_bytes(bytes)),
@@ -2591,24 +2802,102 @@ pub(crate) async fn rekey_generation_ownership(
     Ok(())
 }
 
-fn map_write_error(error: WorkspaceError, paths: &[WorkspacePath]) -> ApplyFailure {
+async fn publish_failure(
+    working: &WorkingSet,
+    mutations: &[Mutation],
+    error: WorkspaceError,
+    cancel: &CancellationToken,
+) -> ApplyFailure {
     match error {
-        WorkspaceError::Conflict | WorkspaceError::AlreadyExists => match paths.first() {
-            Some(path) => ApplyFailure::Conflict(AgentEditConflict {
-                path: path.clone(),
-                revision: None,
-                latest: None,
-                ranges: Vec::new(),
-                fragment: String::new(),
-            }),
-            None => ApplyFailure::Error(app_error("app.semantic_transaction_invalid")),
-        },
+        WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
+            for mutation in mutations {
+                match latest_mutation_conflict(working, mutation, cancel).await {
+                    Ok(Some(failure)) => return failure,
+                    Ok(None) => {}
+                    Err(failure) => return failure,
+                }
+            }
+            match mutations.first() {
+                Some(mutation) => ApplyFailure::Conflict(AgentEditConflict {
+                    path: mutation.path.clone(),
+                    revision: None,
+                    latest: None,
+                    ranges: Vec::new(),
+                    fragment: String::new(),
+                }),
+                None => ApplyFailure::Error(app_error("app.semantic_transaction_invalid")),
+            }
+        }
         error => ApplyFailure::Error(error.into()),
     }
 }
 
-fn map_write_error_one(error: WorkspaceError, path: &WorkspacePath) -> ApplyFailure {
-    map_write_error(error, std::slice::from_ref(path))
+async fn latest_mutation_conflict(
+    working: &WorkingSet,
+    mutation: &Mutation,
+    cancel: &CancellationToken,
+) -> Result<Option<ApplyFailure>, ApplyFailure> {
+    match &mutation.change {
+        MutationChange::Move { from } => {
+            let source = read_latest(working, from, cancel).await?;
+            let source_stale = match (&source, &mutation.expected) {
+                (Some((_, revision)), Some(expected)) => revision != expected,
+                (None, Some(_)) => true,
+                (Some(_), None) => true,
+                (None, None) => false,
+            };
+            if source_stale {
+                return Ok(Some(conflict_at(from, source)));
+            }
+            let destination = read_latest(working, &mutation.path, cancel).await?;
+            if destination.is_some() {
+                return Ok(Some(conflict_at(&mutation.path, destination)));
+            }
+            Ok(None)
+        }
+        MutationChange::Write { .. } | MutationChange::Delete => {
+            let latest = read_latest(working, &mutation.path, cancel).await?;
+            let unchanged = match (&latest, &mutation.expected) {
+                (Some((_, revision)), Some(expected)) => revision == expected,
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            };
+            Ok(if unchanged {
+                None
+            } else {
+                Some(conflict_at(&mutation.path, latest))
+            })
+        }
+    }
+}
+
+async fn read_latest(
+    working: &WorkingSet,
+    path: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Option<(Arc<[u8]>, FileRevision)>, ApplyFailure> {
+    match working.workspace.read(path, cancel).await {
+        Ok(content) => {
+            let (bytes, revision) = content.into_parts();
+            Ok(Some((Arc::from(bytes), revision)))
+        }
+        Err(WorkspaceError::NotFound) => Ok(None),
+        Err(error) => Err(ApplyFailure::Error(error.into())),
+    }
+}
+
+fn conflict_at(path: &WorkspacePath, latest: Option<(Arc<[u8]>, FileRevision)>) -> ApplyFailure {
+    let (latest, revision) = match latest {
+        Some((bytes, revision)) => (Some(bytes), Some(revision)),
+        None => (None, None),
+    };
+    ApplyFailure::Conflict(AgentEditConflict {
+        path: path.clone(),
+        revision,
+        fragment: bounded_fragment(latest.as_deref().unwrap_or_default()),
+        latest,
+        ranges: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -2643,6 +2932,25 @@ mod tests {
             let edits = diff_scalars(&base_characters, &other_characters).expect("diff");
             assert_eq!(apply(&edits, &base_characters), other);
         }
+    }
+
+    #[test]
+    fn large_files_anchor_rebase_on_unchanged_lines() {
+        let mut base = String::new();
+        for index in 0..40_000 {
+            base.push_str(&format!("node-{index:05} value={index} padding padding\n"));
+        }
+        let proposed = base
+            .replacen("node-00010 value=10", "node-00010 value=100", 1)
+            .replacen("node-39990 value=39990", "node-39990 value=99999", 1);
+        let current = base.replacen("node-20000 value=20000", "node-20000 value=20200", 1);
+        let merged = checked_replace(base.as_bytes(), proposed.as_bytes(), current.as_bytes())
+            .expect("line anchored merge");
+        let merged = String::from_utf8(merged).expect("utf8");
+        assert!(merged.contains("node-00010 value=100 padding padding\n"));
+        assert!(merged.contains("node-20000 value=20200 padding padding\n"));
+        assert!(merged.contains("node-39990 value=99999 padding padding\n"));
+        assert!(merged.contains("node-00011 value=11 padding padding\n"));
     }
 
     #[test]
