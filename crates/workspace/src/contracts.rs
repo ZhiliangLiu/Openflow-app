@@ -47,8 +47,6 @@ pub use crate::settings_watch::SettingsChange;
 pub use crate::settings_watch::SettingsWatcher;
 pub use crate::watch::WorkspaceChange;
 pub use crate::watch::WorkspaceWatcher;
-pub use serde_json::Value;
-pub use serde_json::json;
 
 #[cfg(test)]
 mod tests {

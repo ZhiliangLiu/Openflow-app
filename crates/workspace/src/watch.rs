@@ -16,6 +16,8 @@ use tokio::sync::mpsc::Receiver;
 
 use crate::error::WorkspaceError;
 use crate::files::Workspace;
+use crate::journal::JOURNAL_DIRECTORY;
+use crate::journal::is_in_flight;
 use crate::path::WorkspacePath;
 use crate::platform::EntryIdentity;
 
@@ -168,11 +170,11 @@ fn map_event(
         if text.split('/').any(crate::operations::is_temporary_name) {
             continue;
         }
-        if text == crate::journal::JOURNAL_DIRECTORY || text.starts_with(".openflow/journal/") {
+        if text == JOURNAL_DIRECTORY || text.starts_with(".openflow/journal/") {
             continue;
         }
         let path = WorkspacePath::parse(text).map_err(|_| ())?;
-        if crate::journal::is_in_flight(identity, &path) {
+        if is_in_flight(identity, &path) {
             continue;
         }
         changes.push(WorkspaceChange::PathChanged(path));

@@ -19,6 +19,9 @@ use crate::access::StructuralPermit;
 use crate::access::WritePermit;
 use crate::error::WorkspaceError;
 use crate::journal::JournalFault;
+use crate::journal::OPENFLOW_DIRECTORY;
+use crate::journal::is_journal_path;
+use crate::operations::is_temporary_name;
 use crate::path::WorkspacePath;
 use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
@@ -191,7 +194,7 @@ impl DirectoryManifest {
 }
 
 fn is_machine_directory(name: &str) -> bool {
-    name == crate::journal::OPENFLOW_DIRECTORY || name == ".git"
+    name == OPENFLOW_DIRECTORY || name == ".git"
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -415,7 +418,7 @@ impl Workspace {
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                if crate::operations::is_temporary_name(&name) {
+                if is_temporary_name(&name) {
                     continue;
                 }
                 let Ok(entry_path) = requested.join(&name) else {
@@ -466,7 +469,7 @@ impl Workspace {
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
-                if crate::operations::is_temporary_name(&name) {
+                if is_temporary_name(&name) {
                     continue;
                 }
                 if directory_path.as_str().is_empty() && is_machine_directory(&name) {
@@ -947,6 +950,9 @@ impl Workspace {
         let parent = path.parent().ok_or(WorkspaceError::Protected)?;
         let resolved = self.resolve_lock_path(&parent, true)?;
         let directory = resolved.directory.ok_or(WorkspaceError::NotFound)?;
+        if is_journal_path(&resolved.canonical) {
+            return Err(WorkspaceError::Protected);
+        }
         Ok((directory, leaf, resolved.canonical))
     }
 
@@ -1282,6 +1288,13 @@ mod tests {
         assert_send_sync::<Workspace>();
         assert_send_sync::<WorkspaceRoot>();
         assert_send_sync::<WorkspaceEntryKey>();
+        assert_send_sync::<DirectoryManifest>();
+        assert_send_sync::<DirectoryManifestEntry>();
+        assert_send_sync::<crate::journal::ProjectChange>();
+        assert_send_sync::<crate::journal::ProjectWriteBatch>();
+        assert_send_sync::<crate::journal::PublishReceipt>();
+        assert_send_sync::<crate::journal::RecoveryReport>();
+        assert_send_sync::<crate::journal::LocalStateStatus>();
         assert_send_sync::<crate::archive::StagedProject>();
     }
 

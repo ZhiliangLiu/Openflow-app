@@ -23,6 +23,7 @@ use crate::files::WriteOptions;
 use crate::files::blocking;
 use crate::files::hash_file;
 use crate::path::WorkspacePath;
+use crate::path::is_valid_segment;
 use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
 use crate::platform::EntryKind;
@@ -31,7 +32,8 @@ pub(crate) const OPENFLOW_DIRECTORY: &str = ".openflow";
 pub(crate) const JOURNAL_DIRECTORY: &str = ".openflow/journal";
 pub(crate) const LOCAL_STATE_PATH: &str = ".openflow/state.json";
 const JOURNAL_VERSION: u64 = 1;
-const MAX_INTENT_BYTES: u64 = 1024 * 1024;
+const MAX_INTENT_BYTES: u64 = 64 * 1024 * 1024;
+const COMMIT_MARKER: &[u8] = b"commit";
 const JOURNAL_RECORD_MODE: u16 = 0o700;
 const FILE_MODE: u32 = 0o600;
 
@@ -47,7 +49,7 @@ pub enum JournalFault {
 }
 
 #[derive(Clone, Debug)]
-enum ProjectChangeKind {
+enum ProjectChangeOperation {
     Write {
         path: WorkspacePath,
         bytes: Arc<[u8]>,
@@ -66,7 +68,7 @@ enum ProjectChangeKind {
 
 #[derive(Clone, Debug)]
 pub struct ProjectChange {
-    kind: ProjectChangeKind,
+    kind: ProjectChangeOperation,
 }
 
 impl ProjectChange {
@@ -76,7 +78,7 @@ impl ProjectChange {
         expected: Option<FileRevision>,
     ) -> Self {
         Self {
-            kind: ProjectChangeKind::Write {
+            kind: ProjectChangeOperation::Write {
                 path,
                 bytes: bytes.into(),
                 expected,
@@ -90,22 +92,23 @@ impl ProjectChange {
 
     pub fn delete(path: WorkspacePath, expected: FileRevision) -> Self {
         Self {
-            kind: ProjectChangeKind::Delete { path, expected },
+            kind: ProjectChangeOperation::Delete { path, expected },
         }
     }
 
     pub fn move_file(from: WorkspacePath, to: WorkspacePath, expected: FileRevision) -> Self {
         Self {
-            kind: ProjectChangeKind::Move { from, to, expected },
+            kind: ProjectChangeOperation::Move { from, to, expected },
         }
     }
 
     fn paths(&self) -> Vec<&WorkspacePath> {
         match &self.kind {
-            ProjectChangeKind::Write { path, .. } | ProjectChangeKind::Delete { path, .. } => {
+            ProjectChangeOperation::Write { path, .. }
+            | ProjectChangeOperation::Delete { path, .. } => {
                 vec![path]
             }
-            ProjectChangeKind::Move { from, to, .. } => vec![from, to],
+            ProjectChangeOperation::Move { from, to, .. } => vec![from, to],
         }
     }
 }
@@ -577,7 +580,7 @@ fn required_path(
 
 fn required_leaf(object: &Map<String, Value>, key: &'static str) -> Result<String, WorkspaceError> {
     let text = required_text(object, key)?;
-    if !crate::path::is_valid_segment(text) {
+    if !is_valid_segment(text) {
         return Err(invalid_record("read journal leaf"));
     }
     Ok(text.to_owned())
@@ -611,7 +614,6 @@ fn required_identity(
 }
 
 struct PreparedJournal {
-    record_name: String,
     intent: JournalIntent,
     revisions: Vec<PublishedRevision>,
 }
@@ -642,7 +644,10 @@ impl Workspace {
             });
         }
         let queue = journal_queue(self.root().identity());
-        let _queue = queue.lock().await;
+        let _queue = tokio::select! {
+            queue = queue.lock() => queue,
+            _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
+        };
         self.create_private_directory(&openflow_directory()?)
             .await?;
         self.create_private_directory(&journal_directory()?).await?;
@@ -658,8 +663,14 @@ impl Workspace {
         &self,
         cancel: &CancellationToken,
     ) -> Result<RecoveryReport, WorkspaceError> {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
         let queue = journal_queue(self.root().identity());
-        let _queue = queue.lock().await;
+        let _queue = tokio::select! {
+            queue = queue.lock() => queue,
+            _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
+        };
         let workspace = self.clone();
         let cancel = cancel.clone();
         blocking("recover project journal", move || {
@@ -673,6 +684,9 @@ impl Workspace {
         expected_project_id: &str,
         cancel: &CancellationToken,
     ) -> Result<LocalStateStatus, WorkspaceError> {
+        if expected_project_id.trim().is_empty() {
+            return Err(WorkspaceError::InvalidSettingsValue);
+        }
         let path = local_state_path()?;
         let content = match self.read(&path, cancel).await {
             Ok(content) => content,
@@ -721,8 +735,12 @@ impl Workspace {
         let current = match self.read_local_state(project_id, cancel).await? {
             LocalStateStatus::Missing => None,
             LocalStateStatus::Current(state) => Some(state.revision),
-            LocalStateStatus::Corrupt { .. } | LocalStateStatus::ProjectMismatch { .. } => {
-                return Err(WorkspaceError::Conflict);
+            LocalStateStatus::Corrupt { .. } => return Err(WorkspaceError::Conflict),
+            LocalStateStatus::ProjectMismatch { revision, .. } => {
+                if expected != Some(&revision) {
+                    return Err(WorkspaceError::Conflict);
+                }
+                Some(revision)
             }
         };
         if let Some(expected) = expected
@@ -771,6 +789,7 @@ impl Workspace {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
+        let started = Instant::now();
         let fault = self.journal_fault();
         let mut paths = Vec::new();
         for change in &batch.changes {
@@ -780,17 +799,28 @@ impl Workspace {
         let _structural = self.lock_structure(&path_refs)?;
         let journal = self.resolve_directory(&journal_directory()?)?;
         let prepared = self.prepare_batch(&journal, &batch, fault, cancel)?;
-        let record = journal.open_dir(&prepared.record_name)?;
+        if cancel.is_cancelled() {
+            remove_record(&journal, &prepared.intent.transaction_id);
+            return Err(WorkspaceError::Cancelled);
+        }
+        let record = journal.open_dir(&prepared.intent.transaction_id)?;
         let _in_flight = InFlightGuard::mark(self.root().identity(), &paths);
         if fault == Some(JournalFault::Commit) {
             return Err(injected_fault());
         }
-        write_record_file(&record, "commit", b"commit")?;
+        write_record_file(&record, "commit", COMMIT_MARKER)?;
         record.sync()?;
         journal.sync()?;
         let parents = match self.apply_record(&record, &prepared.intent, fault) {
             Ok(parents) => parents,
-            Err(ApplyFailure::Conflict(_)) => return Err(WorkspaceError::Conflict),
+            Err(ApplyFailure::Conflict(_)) => {
+                logging::warn!(
+                    state = "degraded",
+                    count = 1_u64,
+                    "project batch publication needs journal recovery"
+                );
+                return Err(WorkspaceError::Conflict);
+            }
             Err(ApplyFailure::Failed(error)) => return Err(error),
         };
         if fault == Some(JournalFault::DirectorySync) {
@@ -801,8 +831,7 @@ impl Workspace {
         if fault == Some(JournalFault::Cleanup) {
             return Err(injected_fault());
         }
-        remove_record(&journal, &prepared.record_name);
-        let started = Instant::now();
+        remove_record(&journal, &prepared.intent.transaction_id);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         logging::debug!(
             state = "success",
@@ -846,7 +875,7 @@ impl Workspace {
             }
             changes.push(prepared);
         }
-        let record_name = Uuid::new_v4().hyphenated().to_string();
+        let record_name = transaction_id.clone();
         journal.create_dir_mode(&record_name, JOURNAL_RECORD_MODE)?;
         let record = journal.open_dir(&record_name)?;
         let intent = JournalIntent {
@@ -861,11 +890,7 @@ impl Workspace {
                     error
                 }
             })?;
-        Ok(PreparedJournal {
-            record_name,
-            intent,
-            revisions,
-        })
+        Ok(PreparedJournal { intent, revisions })
     }
 
     fn prepare_change(
@@ -875,7 +900,7 @@ impl Workspace {
         occupied: &mut HashSet<String>,
     ) -> Result<IntentChange, WorkspaceError> {
         match &change.kind {
-            ProjectChangeKind::Write {
+            ProjectChangeOperation::Write {
                 path,
                 bytes,
                 expected,
@@ -912,7 +937,7 @@ impl Workspace {
                     staged: index.to_string(),
                 }))
             }
-            ProjectChangeKind::Delete { path, expected } => {
+            ProjectChangeOperation::Delete { path, expected } => {
                 let (parent, leaf, parent_path) = self.prepare_target(path, occupied)?;
                 let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::Conflict)?;
                 if info.kind != EntryKind::File {
@@ -930,7 +955,7 @@ impl Workspace {
                     expected: expected.clone(),
                 }))
             }
-            ProjectChangeKind::Move { from, to, expected } => {
+            ProjectChangeOperation::Move { from, to, expected } => {
                 let (parent, leaf, parent_path) = self.prepare_target(from, occupied)?;
                 let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::Conflict)?;
                 if info.kind != EntryKind::File {
@@ -999,7 +1024,7 @@ impl Workspace {
                 if cancel.is_cancelled() {
                     return Err(StageFailure::Failed(WorkspaceError::Cancelled));
                 }
-                if let ProjectChangeKind::Write { bytes, .. } = &change.kind {
+                if let ProjectChangeOperation::Write { bytes, .. } = &change.kind {
                     write_record_file(&stage, &index.to_string(), bytes)
                         .map_err(StageFailure::Failed)?;
                 }
@@ -1165,21 +1190,19 @@ impl Workspace {
             }
             Err(error) => return Err(ApplyFailure::Failed(error)),
         };
-        let parents = vec![source, target];
         if target_revision.as_ref() == Some(&movement.expected) {
             if source_revision.is_none() {
-                return Ok(parents);
+                return Ok(vec![source, target]);
             }
             return Err(revision_conflict(transaction_id, &movement.to));
         }
         if target_revision.is_some() || source_revision.as_ref() != Some(&movement.expected) {
             return Err(revision_conflict(transaction_id, &movement.from));
         }
-        let (source, target) = (&parents[0], &parents[1]);
         source
-            .rename(&movement.leaf, target, &movement.target_leaf, false)
+            .rename(&movement.leaf, &target, &movement.target_leaf, false)
             .map_err(ApplyFailure::Failed)?;
-        Ok(parents)
+        Ok(vec![source, target])
     }
 
     fn resolve_checked_parent(
@@ -1247,6 +1270,9 @@ impl Workspace {
         &self,
         cancel: &CancellationToken,
     ) -> Result<RecoveryReport, WorkspaceError> {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
         let journal = match self.resolve_directory(&journal_directory()?) {
             Ok(journal) => journal,
             Err(WorkspaceError::NotFound) => return Ok(RecoveryReport::default()),
@@ -1282,9 +1308,8 @@ impl Workspace {
                 Err(WorkspaceError::NotFound) => continue,
                 Err(error) => return Err(error),
             };
-            let committed = match record.inspect("commit") {
-                Ok(Some(info)) => info.kind == EntryKind::File,
-                Ok(None) => false,
+            let committed = match record_is_committed(&record) {
+                Ok(committed) => committed,
                 Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry) => {
                     report.conflicts.push(RecoveryConflict::Unreadable {
                         transaction_id: name,
@@ -1358,10 +1383,9 @@ fn local_state_path() -> Result<WorkspacePath, WorkspaceError> {
     WorkspacePath::parse(LOCAL_STATE_PATH)
 }
 
-fn is_journal_path(path: &WorkspacePath) -> bool {
+pub(crate) fn is_journal_path(path: &WorkspacePath) -> bool {
     path.as_str() == JOURNAL_DIRECTORY || path.as_str().starts_with(".openflow/journal/")
 }
-
 fn is_record_name(name: &str) -> bool {
     Uuid::parse_str(name).is_ok_and(|uuid| uuid.hyphenated().to_string() == name)
 }
@@ -1416,6 +1440,25 @@ fn write_partial_file(
         .map_err(|error| WorkspaceError::io("write journal file", None, error));
     drop(file);
     written
+}
+
+fn record_is_committed(record: &DirectoryHandle) -> Result<bool, WorkspaceError> {
+    let mut file = match record.open_regular_file("commit") {
+        Ok(file) => file,
+        Err(WorkspaceError::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let length = file
+        .metadata()
+        .map_err(|error| WorkspaceError::io("read journal commit", None, error))?
+        .len();
+    if length != COMMIT_MARKER.len() as u64 {
+        return Ok(false);
+    }
+    let mut bytes = Vec::with_capacity(COMMIT_MARKER.len());
+    file.read_to_end(&mut bytes)
+        .map_err(|error| WorkspaceError::io("read journal commit", None, error))?;
+    Ok(bytes == COMMIT_MARKER)
 }
 
 fn read_intent(record: &DirectoryHandle) -> Result<JournalIntent, WorkspaceError> {
