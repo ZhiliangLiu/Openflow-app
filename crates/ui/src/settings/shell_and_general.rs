@@ -1608,10 +1608,12 @@ impl SettingsShell {
             .gap(theme.style.space.control_gap)
             .items_center()
             .child(
-                Slider::new(&self.scale_slider)
-                    .horizontal()
-                    .w(rems(12.))
-                    .accessibility_label(t!("settings.appearance.scale").into_owned()),
+                div().w(rems(12.)).flex_shrink_0().child(
+                    Slider::new(&self.scale_slider)
+                        .horizontal()
+                        .w_full()
+                        .accessibility_label(t!("settings.appearance.scale").into_owned()),
+                ),
             )
             .child(
                 div()

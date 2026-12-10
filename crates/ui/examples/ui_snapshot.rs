@@ -305,6 +305,7 @@ struct RouteSpec {
     slug: &'static str,
     aliases: &'static [&'static str],
     fixture: FixtureState,
+    window_height: Option<u32>,
 }
 
 const ROUTE_SPECS: &[RouteSpec] = &[
@@ -313,114 +314,140 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "welcome",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Home,
         slug: "home",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Projects,
         slug: "projects",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Assets,
         slug: "assets",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Plugins,
         slug: "plugins",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::TrumanMap,
         slug: "truman-map",
         aliases: &["trumanmap"],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Workspace,
         slug: "workspace",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::General),
         slug: "settings-general",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::TextModels),
         slug: "settings-text-models",
         aliases: &["settings-textmodels"],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::MediaModels),
         slug: "settings-media-models",
         aliases: &["settings-mediamodels"],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Appearance),
         slug: "settings-appearance",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Appearance),
+        slug: "settings-appearance-full",
+        aliases: &["settings-appearance-card"],
+        fixture: FixtureState::Plain,
+        window_height: Some(1400),
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Personalization),
         slug: "settings-personalization",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Connectors),
         slug: "settings-connectors",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Plugins),
         slug: "settings-plugins",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Developer),
         slug: "settings-developer",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Logs),
         slug: "settings-logs",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::About),
         slug: "settings-about",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Developer),
         slug: "settings-developer-unlocked",
         aliases: &[],
         fixture: FixtureState::DeveloperUnlocked,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Logs),
         slug: "settings-logs-seeded",
         aliases: &["settings-logsfixture"],
         fixture: FixtureState::LogsSeeded,
+        window_height: None,
     },
 ];
 
@@ -1316,6 +1343,19 @@ fn hovered_cursor_style(
     })
 }
 
+fn resize_snapshot_window(
+    window_handle: AnyWindowHandle,
+    width: u32,
+    height: u32,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    cx.update_window(window_handle, |_, window, cx| {
+        window.resize(size(px(width as f32), px(height as f32)));
+        window.bounds_changed(cx);
+    })
+    .map_err(|error| format!("failed to resize snapshot window: {error}"))
+}
+
 fn capture_route(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
@@ -1354,6 +1394,14 @@ fn capture_route(
         });
         settle(cx, FRAME_STEP_DELAY);
     }
+    let tall_height = spec
+        .window_height
+        .filter(|height| *height > options.window_size.height);
+    if let Some(height) = tall_height {
+        resize_snapshot_window(window_handle, options.window_size.width, height, cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     cx.update(|cx| cx.refresh_windows());
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     if spec.route == Route::Assets {
@@ -1361,6 +1409,15 @@ fn capture_route(
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }
     let result = save_capture(window_handle, &output_path, slug, cx);
+    if tall_height.is_some() {
+        resize_snapshot_window(
+            window_handle,
+            options.window_size.width,
+            options.window_size.height,
+            cx,
+        )?;
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
             preferences.update(cx, |preferences, cx| {
@@ -2175,12 +2232,12 @@ mod tests {
             );
         }
         let mut slugs = Vec::with_capacity(ROUTE_SPECS.len());
-        let mut fixtures = 0;
+        let mut special = 0;
         for spec in ROUTE_SPECS {
-            if spec.fixture == FixtureState::Plain {
+            if spec.fixture == FixtureState::Plain && spec.window_height.is_none() {
                 assert_eq!(spec.slug, route_slug(spec.route));
             } else {
-                fixtures += 1;
+                special += 1;
             }
             assert!(
                 spec.slug
@@ -2192,7 +2249,7 @@ mod tests {
         let count = slugs.len();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(count, 7 + SettingsSection::ALL.len() + fixtures);
+        assert_eq!(count, 7 + SettingsSection::ALL.len() + special);
         assert_eq!(slugs.len(), count);
     }
 
