@@ -14,6 +14,9 @@ types.workspace = true
 media.workspace = true
 canvas.workspace = true
 workspace.workspace = true
+project-model = { path = "../project-model" }
+text.workspace = true
+chrono.workspace = true
 agent.workspace = true
 providers.workspace = true
 connectors.workspace = true

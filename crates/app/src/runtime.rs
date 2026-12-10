@@ -60,6 +60,7 @@ pub(crate) struct Project {
     pub(crate) canvases: HashMap<CanvasId, Arc<CanvasSlot>>,
     pub(crate) documents: HashMap<DocumentId, Arc<crate::documents::DocumentSlot>>,
     pub(crate) node_runs: crate::canvas_run::NodeRunStates,
+    pub(crate) semantic: Option<Arc<crate::semantic::SemanticProject>>,
     pub(crate) watcher: Option<tokio::task::AbortHandle>,
     pub(crate) watch_revision: u64,
     pub(crate) file_ops: Arc<Mutex<()>>,

@@ -547,10 +547,8 @@ mod tests {
                     watcher: None,
                     watch_revision: 0,
                     file_ops: Arc::new(Mutex::new(())),
-                    summary: ProjectSummary {
-                        directory: directory.to_path_buf(),
-                        name: "test".into(),
-                    },
+                    summary: ProjectSummary::new(directory.to_path_buf(), "test".into(), None),
+                    semantic: None,
                     canvases: HashMap::from([(id, slot)]),
                     documents: HashMap::new(),
                     node_runs: HashMap::new(),

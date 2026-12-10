@@ -17,9 +17,11 @@ mod project;
 mod project_checks;
 mod project_library;
 mod project_overview;
+mod project_transaction;
 mod provider_settings;
 mod runtime;
 mod save;
+mod semantic;
 mod startup;
 mod tasks;
 mod text_search;
@@ -30,7 +32,11 @@ mod watcher;
 pub mod test_support;
 
 pub use contracts::*;
+pub use project_transaction::{
+    ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionId, TransactionReceipt,
+};
 pub use runtime::AppHandle;
+pub use semantic::{ProjectLocalState, SemanticSnapshot};
 pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;

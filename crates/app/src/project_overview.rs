@@ -137,10 +137,11 @@ impl AppHandle {
             if same {
                 let mut state = self.state();
                 let summary = if let Some(project) = &mut state.project {
-                    project.summary = ProjectSummary {
-                        directory: entry.directory().to_path_buf(),
-                        name: entry.name().to_owned(),
-                    };
+                    project.summary = ProjectSummary::new(
+                        entry.directory().to_path_buf(),
+                        entry.name().to_owned(),
+                        entry.project_id().map(str::to_owned),
+                    );
                     Some(project.summary.clone())
                 } else {
                     None
@@ -152,10 +153,11 @@ impl AppHandle {
         }
         self.state().emit(AppEvent::ProjectsChanged);
         logging::info!("project renamed");
-        Ok(ProjectSummary {
-            directory: entry.directory().to_path_buf(),
-            name: entry.name().to_owned(),
-        })
+        Ok(ProjectSummary::new(
+            entry.directory().to_path_buf(),
+            entry.name().to_owned(),
+            entry.project_id().map(str::to_owned),
+        ))
     }
 
     pub fn export_registered_project(

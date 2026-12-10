@@ -25,8 +25,10 @@ pub use agent::{
     SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
 };
 pub use canvas::{
-    ArrangeScope, CanvasChange, CanvasCommand, CanvasDocument, Edge, EdgeId, NewConnection, Node,
-    NodeId, NodeStyle, Point, Size, Viewport,
+    ArrangeScope, CanvasChange, CanvasCommand, CanvasDocument, CanvasDocumentV2, CanvasNode,
+    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, Edge, EdgeId, GroupContent,
+    GroupStyle, MediaContent, NewConnection, Node, NodeId, NodeStyle, NoteContent, Point,
+    ReferenceView, Size, TrumanMapContent, ViewPatch, Viewport,
 };
 pub use connectors::{
     A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
@@ -34,6 +36,11 @@ pub use connectors::{
     McpBundleRuntime, McpBundleRuntimeKind, McpServerId, McpTestReport, McpTool,
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
+pub use project_model::{
+    CreativeDefaults, Diagnostic, Freshness, ManifestEdit, ManifestField, ManifestValue,
+    ModelDefaults, ModelTask, ProjectId, ProjectManifest, SymbolCategory, SymbolId, SymbolRow,
+    Target, Usage, code_actions, complete, definition, hover,
+};
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
     MediaInput, MediaInputSource, MediaProviderConfig, MediaRequest, MediaSelection, MediaSource,
@@ -460,15 +467,28 @@ impl ProjectLocation {
 pub struct ProjectSummary {
     pub(crate) directory: PathBuf,
     pub(crate) name: String,
+    pub(crate) project_id: Option<String>,
 }
 
 impl ProjectSummary {
+    pub(crate) fn new(directory: PathBuf, name: String, project_id: Option<String>) -> Self {
+        Self {
+            directory,
+            name,
+            project_id,
+        }
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
     }
 }
 
@@ -719,6 +739,24 @@ pub enum AppEvent {
         canvas: CanvasId,
         node: NodeId,
         state: NodeRunState,
+    },
+    SemanticSnapshotChanged {
+        project: ProjectId,
+        version: u64,
+        snapshot: Arc<crate::semantic::SemanticSnapshot>,
+        paths: Vec<WorkspacePath>,
+        symbols: Vec<SymbolId>,
+    },
+    ProjectHistoryChanged {
+        project: ProjectId,
+        version: u64,
+        can_undo: bool,
+        can_redo: bool,
+    },
+    ProjectEditConflict {
+        project: ProjectId,
+        transaction: String,
+        paths: Vec<WorkspacePath>,
     },
 }
 
@@ -1273,6 +1311,109 @@ impl NewProject {
 
     pub fn message(&self) -> Option<&PendingAgentMessage> {
         self.message.as_ref()
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct NewSemanticProject {
+    pub(crate) directory: PathBuf,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) creative_defaults: CreativeDefaults,
+    pub(crate) message: Option<PendingAgentMessage>,
+}
+
+impl Default for NewSemanticProject {
+    fn default() -> Self {
+        Self {
+            directory: PathBuf::new(),
+            name: String::new(),
+            description: None,
+            creative_defaults: CreativeDefaults::default(),
+            message: None,
+        }
+    }
+}
+
+impl NewSemanticProject {
+    pub fn new(directory: PathBuf, name: impl Into<String>) -> Self {
+        Self {
+            directory,
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_description(mut self, description: Option<String>) -> Self {
+        self.description = description;
+        self
+    }
+
+    pub fn with_creative_defaults(mut self, creative_defaults: CreativeDefaults) -> Self {
+        self.creative_defaults = creative_defaults;
+        self
+    }
+
+    pub fn with_message(mut self, message: PendingAgentMessage) -> Self {
+        self.message = Some(message);
+        self
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn creative_defaults(&self) -> &CreativeDefaults {
+        &self.creative_defaults
+    }
+
+    pub fn message(&self) -> Option<&PendingAgentMessage> {
+        self.message.as_ref()
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticProjectOverview {
+    pub(crate) project_id: String,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) directory: PathBuf,
+    pub(crate) cover: Option<WorkspacePath>,
+}
+
+impl SemanticProjectOverview {
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn cover(&self) -> Option<&WorkspacePath> {
+        self.cover.as_ref()
+    }
+
+    pub fn cover_seed(&self) -> &str {
+        &self.project_id
     }
 }
 
