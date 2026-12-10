@@ -182,6 +182,41 @@ fn missing_front_matter_fields_are_reported() {
 }
 
 #[test]
+fn front_matter_rejects_scalar_list_values() {
+    let source =
+        "---\nid: script\nkind: script\nname: 客栈\naliases: one\nsection_aliases: one\n---\n";
+    let scan = scan_markdown(source);
+    assert!(scan.front_matter().is_none());
+    let invalid_ranges: Vec<Range<usize>> = scan
+        .errors()
+        .iter()
+        .filter_map(|error| match error {
+            MarkdownError::InvalidFrontMatterValue { range } => Some(range.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(invalid_ranges.len(), 2);
+    assert_eq!(source_slice(source, invalid_ranges[0].clone()), "one");
+    assert_eq!(source_slice(source, invalid_ranges[1].clone()), "one");
+}
+
+#[test]
+fn front_matter_rejects_multiple_yaml_documents() {
+    let source = "---\nid: script\nkind: script\nname: 客栈\n...\nid: other\n---\n";
+    let scan = scan_markdown(source);
+    assert!(scan.front_matter().is_none());
+    let error = scan
+        .errors()
+        .iter()
+        .find(|error| matches!(error, MarkdownError::MultipleFrontMatterDocuments { .. }))
+        .expect("multiple documents are reported");
+    assert_eq!(
+        error.code().as_str(),
+        "text.markdown_front_matter_multiple_documents"
+    );
+}
+
+#[test]
 fn front_matter_rejects_non_mapping_roots_and_wrong_value_shapes() {
     let sequence_root = scan_markdown("---\n- a\n- b\n---\n");
     assert!(sequence_root.front_matter().is_none());
@@ -399,6 +434,40 @@ fn references_in_link_labels_are_scannable() {
     let scan = scan_markdown(source);
     assert!(scan.is_valid(), "{:?}", scan.errors());
     assert_eq!(scanned_slices(source, &scan), vec!["@{label}"]);
+}
+
+#[test]
+fn flow_plain_values_report_only_the_value_range() {
+    let source = "---\nid: script\nkind: script\nname: 客栈\naliases: [The Inn, Inn]\nsection_aliases: {s02: [Turn, 转身]}\n---\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    let front_matter = scan.front_matter().expect("front matter is present");
+    let alias_slices: Vec<&str> = front_matter
+        .aliases()
+        .iter()
+        .map(|alias| source_slice(source, alias.range()))
+        .collect();
+    assert_eq!(alias_slices, vec!["The Inn", "Inn"]);
+    let section = &front_matter.section_aliases()[0];
+    assert_eq!(source_slice(source, section.section().range()), "s02");
+    let section_alias_slices: Vec<&str> = section
+        .aliases()
+        .iter()
+        .map(|alias| source_slice(source, alias.range()))
+        .collect();
+    assert_eq!(section_alias_slices, vec!["Turn", "转身"]);
+}
+
+#[test]
+fn images_and_link_definitions_are_not_scannable() {
+    let source = "![@{alt}](@{image-destination})\n\n[label][ref] @{after}\n\n[ref]: https://example.com/@{definition}\n";
+    let scan = scan_markdown(source);
+    assert!(scan.is_valid(), "{:?}", scan.errors());
+    assert_eq!(scanned_slices(source, &scan), vec!["label", " @{after}"]);
+    for excluded in ["@{alt}", "@{image-destination}", "@{definition}"] {
+        let position = source.find(excluded).expect("the excluded text exists");
+        assert!(!range_contains(&scan, position), "{excluded}");
+    }
 }
 
 #[test]

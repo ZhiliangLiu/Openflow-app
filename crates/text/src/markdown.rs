@@ -546,36 +546,43 @@ fn normalize_scannable_ranges(ranges: &mut Vec<Range<usize>>) {
 }
 
 fn assign_section_ranges(headings: &mut [MarkdownHeading], source_len: usize) {
-    let ends: Vec<usize> = headings
-        .iter()
-        .enumerate()
-        .map(|(index, heading)| {
-            headings
-                .iter()
-                .skip(index + 1)
-                .find(|next| next.depth <= heading.depth)
-                .map_or(source_len, |next| next.range.start)
-        })
-        .collect();
-    for (heading, end) in headings.iter_mut().zip(ends) {
-        heading.section_range = heading.range.start..end;
+    let mut open: Vec<usize> = Vec::new();
+    for index in 0..headings.len() {
+        let depth = headings[index].depth;
+        while let Some(&top) = open.last() {
+            if headings[top].depth < depth {
+                break;
+            }
+            headings[top].section_range = headings[top].range.start..headings[index].range.start;
+            open.pop();
+        }
+        open.push(index);
+    }
+    for &index in &open {
+        headings[index].section_range = headings[index].range.start..source_len;
     }
 }
 
 fn trim_heading_anchor_ranges(ranges: &mut Vec<Range<usize>>, headings: &[MarkdownHeading]) {
-    for heading in headings {
-        let heading_range = heading.range();
-        let text_end = heading.text_range().end;
-        ranges.retain_mut(|range| {
-            if range.start < heading_range.start || range.start >= heading_range.end {
-                return true;
-            }
-            if range.end > text_end {
-                range.end = text_end;
-            }
-            range.start < range.end
-        });
-    }
+    let mut heading_index = 0;
+    ranges.retain_mut(|range| {
+        while headings
+            .get(heading_index)
+            .is_some_and(|heading| heading.range.end <= range.start)
+        {
+            heading_index += 1;
+        }
+        let Some(heading) = headings.get(heading_index) else {
+            return true;
+        };
+        if range.start < heading.range.start {
+            return true;
+        }
+        if range.end > heading.text_range.end {
+            range.end = heading.text_range.end;
+        }
+        range.start < range.end
+    });
 }
 
 fn report_duplicate_anchors(headings: &[MarkdownHeading], errors: &mut Vec<MarkdownError>) {
@@ -713,10 +720,12 @@ enum YamlValue {
 enum YamlFrame {
     Sequence {
         start: usize,
+        flow: bool,
         items: Vec<YamlNode>,
     },
     Mapping {
         start: usize,
+        flow: bool,
         entries: Vec<(YamlNode, YamlNode)>,
         key: Option<YamlNode>,
     },
@@ -815,7 +824,13 @@ fn build_yaml_tree(
                 }
                 let awaits_key =
                     matches!(frames.last(), Some(YamlFrame::Mapping { key: None, .. }));
-                let range = scalar_source_range(yaml, relative_mark, *style, value, awaits_key);
+                let in_flow = matches!(
+                    frames.last(),
+                    Some(YamlFrame::Sequence { flow: true, .. })
+                        | Some(YamlFrame::Mapping { flow: true, .. })
+                );
+                let range =
+                    scalar_source_range(yaml, relative_mark, *style, value, awaits_key, in_flow);
                 add_yaml_node(
                     YamlNode {
                         value: YamlValue::Scalar(value.clone()),
@@ -853,6 +868,7 @@ fn build_yaml_tree(
                 }
                 frames.push(YamlFrame::Sequence {
                     start: event_offset,
+                    flow: is_flow_collection_start(yaml, relative_mark),
                     items: Vec::new(),
                 });
             }
@@ -883,6 +899,7 @@ fn build_yaml_tree(
                 }
                 frames.push(YamlFrame::Mapping {
                     start: event_offset,
+                    flow: is_flow_collection_start(yaml, relative_mark),
                     entries: Vec::new(),
                     key: None,
                 });
@@ -896,7 +913,7 @@ fn build_yaml_tree(
                     continue;
                 }
                 match frames.pop() {
-                    Some(YamlFrame::Sequence { start, items }) => add_yaml_node(
+                    Some(YamlFrame::Sequence { start, items, .. }) => add_yaml_node(
                         YamlNode {
                             value: YamlValue::Sequence(items),
                             range: start..event_offset,
@@ -928,6 +945,7 @@ fn build_yaml_tree(
                         start,
                         entries,
                         key,
+                        ..
                     }) => {
                         if let Some(pending) = key {
                             errors.push(MarkdownError::InvalidFrontMatterValue {
@@ -987,18 +1005,23 @@ fn add_yaml_node(
     }
 }
 
+fn is_flow_collection_start(yaml: &str, offset: usize) -> bool {
+    matches!(yaml.as_bytes().get(offset), Some(b'[' | b'{'))
+}
+
 fn scalar_source_range(
     yaml: &str,
     start: usize,
     style: TScalarStyle,
     value: &str,
     awaits_key: bool,
+    in_flow: bool,
 ) -> Range<usize> {
     let start = start.min(yaml.len());
     match style {
         TScalarStyle::Plain if value.is_empty() => start..start,
-        TScalarStyle::Plain if awaits_key => plain_key_range(yaml, start),
-        TScalarStyle::Plain => plain_value_range(yaml, start),
+        TScalarStyle::Plain if awaits_key => plain_key_range(yaml, start, in_flow),
+        TScalarStyle::Plain => plain_value_range(yaml, start, in_flow),
         TScalarStyle::SingleQuoted => quoted_range(yaml, start, b'\''),
         TScalarStyle::DoubleQuoted => quoted_range(yaml, start, b'"'),
         TScalarStyle::Literal | TScalarStyle::Folded if value.is_empty() => start..start,
@@ -1006,7 +1029,20 @@ fn scalar_source_range(
     }
 }
 
-fn plain_value_range(yaml: &str, start: usize) -> Range<usize> {
+fn flow_scalar_end(byte: u8, in_flow: bool) -> bool {
+    in_flow && matches!(byte, b',' | b'[' | b']' | b'{' | b'}')
+}
+
+fn colon_ends_key(next: Option<&u8>, in_flow: bool) -> bool {
+    match next {
+        None => true,
+        Some(&b' ' | &b'\t' | &b'\n' | &b'\r') => true,
+        Some(&b',' | &b'[' | &b']' | &b'{' | &b'}') => in_flow,
+        Some(_) => false,
+    }
+}
+
+fn plain_value_range(yaml: &str, start: usize, in_flow: bool) -> Range<usize> {
     let bytes = yaml.as_bytes();
     let mut end = start;
     let mut boundary = true;
@@ -1014,6 +1050,7 @@ fn plain_value_range(yaml: &str, start: usize) -> Range<usize> {
         match byte {
             b'\n' | b'\r' => break,
             b'#' if boundary => break,
+            _ if flow_scalar_end(*byte, in_flow) => break,
             _ => {}
         }
         boundary = matches!(byte, &b' ' | &b'\t');
@@ -1025,17 +1062,15 @@ fn plain_value_range(yaml: &str, start: usize) -> Range<usize> {
     start..end
 }
 
-fn plain_key_range(yaml: &str, start: usize) -> Range<usize> {
+fn plain_key_range(yaml: &str, start: usize, in_flow: bool) -> Range<usize> {
     let bytes = yaml.as_bytes();
     let mut end = start;
     while let Some(byte) = bytes.get(end) {
         match byte {
             b'\n' | b'\r' => break,
-            b':' => match bytes.get(end + 1) {
-                None | Some(&b' ' | &b'\t' | &b'\n' | &b'\r') => break,
-                Some(_) => {}
-            },
+            b':' if colon_ends_key(bytes.get(end + 1), in_flow) => break,
             b'#' if end == start || matches!(bytes.get(end - 1), Some(&b' ' | &b'\t')) => break,
+            _ if flow_scalar_end(*byte, in_flow) => break,
             _ => {}
         }
         end += 1;
