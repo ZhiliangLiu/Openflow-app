@@ -1,9 +1,9 @@
 use crate::contracts::{
-    Diagnostic, DiagnosticCode, FileDelta, MANIFEST_FILE_NAME, MAX_PROMPT_CHARACTERS,
-    MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, ProjectManifest,
-    RelatedLocation, SemanticSnapshot, SemanticUpdate, Severity, SourceFile, SourceLocation,
-    StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, Target, Usage, UsageOrigin,
-    media_address, selector_text,
+    Diagnostic, DiagnosticCode, FileDelta, FreshnessInput, MANIFEST_FILE_NAME,
+    MAX_PROMPT_CHARACTERS, MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType,
+    NodeCompileState, OutputVerification, ProjectManifest, RelatedLocation, SemanticSnapshot,
+    SemanticUpdate, Severity, SourceFile, SourceLocation, StoredFile, SymbolCategory,
+    SymbolDetails, SymbolId, SymbolRow, Target, Usage, UsageOrigin, media_address, selector_text,
 };
 use crate::graph::DependencyGraph;
 use crate::language::SearchForms;
@@ -1361,6 +1361,8 @@ pub fn update_snapshot(
         facts,
         run_digests,
         removed_run_digests,
+        freshness_inputs,
+        removed_freshness_inputs,
         defaults,
     } = update;
     let mut snapshot = previous.cloned().unwrap_or_default();
@@ -1385,12 +1387,22 @@ pub fn update_snapshot(
         }
     }
     for digest in run_digests {
-        snapshot
-            .run_digests
-            .insert(digest.node.clone(), digest.digest.clone());
+        let input = FreshnessInput::new(
+            digest.node.clone(),
+            NodeCompileState::ready(digest.digest.clone()),
+            OutputVerification::Verified,
+        )
+        .with_run_fingerprint(digest.digest.clone());
+        snapshot.freshness_inputs.insert(digest.node.clone(), input);
     }
     for node in removed_run_digests {
-        snapshot.run_digests.remove(&node);
+        snapshot.freshness_inputs.remove(&node);
+    }
+    for input in freshness_inputs {
+        snapshot.freshness_inputs.insert(input.node.clone(), input);
+    }
+    for node in removed_freshness_inputs {
+        snapshot.freshness_inputs.remove(&node);
     }
     let mut affected: BTreeSet<String> = changed_paths.into_iter().collect();
     for root in &impacted {
@@ -1515,6 +1527,8 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
         diagnostics.retain(|diagnostic| diagnostic.code() == DiagnosticCode::DEPENDENCY_CYCLE);
         !diagnostics.is_empty()
     });
+    snapshot.conflicted_outputs.clear();
+    let mut conflicted = BTreeSet::new();
     let mut collected: Vec<(String, Diagnostic)> = Vec::new();
     for (root, addresses) in &snapshot.duplicate_roots {
         let mut rows: Vec<&SymbolRow> = Vec::new();
@@ -1557,7 +1571,52 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             collected.push((row.file.clone(), diagnostic));
         }
     }
-    let mut media_owners = BTreeMap::<String, String>::new();
+    let mut output_paths = BTreeMap::<SymbolId, Vec<String>>::new();
+    for (path, node) in &snapshot.output_files {
+        output_paths
+            .entry(node.clone())
+            .or_default()
+            .push(path.clone());
+    }
+    for (node, paths) in &output_paths {
+        if paths.len() <= 1 {
+            continue;
+        }
+        conflicted.insert(node.clone());
+        let has_media = snapshot.media_outputs.contains_key(node);
+        let has_text = snapshot.text_outputs.contains_key(node);
+        if has_media && has_text {
+            continue;
+        }
+        let Some(first) = paths.first() else {
+            continue;
+        };
+        for path in &paths[1..] {
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::OUTPUT_OWNER_CONFLICT,
+                Severity::Error,
+                0..0,
+                snapshot
+                    .files
+                    .get(path)
+                    .map(|file| file.revision.clone())
+                    .unwrap_or_default(),
+            )
+            .with_field("node")
+            .with_expected("unique-output-owner")
+            .with_related(RelatedLocation::in_file(
+                first.clone(),
+                0..0,
+                snapshot
+                    .files
+                    .get(first)
+                    .map(|file| file.revision.clone())
+                    .unwrap_or_default(),
+            ));
+            collected.push((path.clone(), diagnostic));
+        }
+    }
+    let mut media_owners = BTreeMap::<String, (SymbolId, String)>::new();
     for (path, node) in &snapshot.output_files {
         let has_media = snapshot.media_outputs.contains_key(node);
         let text_path = snapshot
@@ -1565,6 +1624,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             .get(node)
             .map(|output| output.node().to_owned());
         if has_media && text_path.is_some() {
+            conflicted.insert(node.clone());
             let diagnostic = Diagnostic::new(
                 DiagnosticCode::OUTPUT_OWNER_CONFLICT,
                 Severity::Error,
@@ -1580,7 +1640,9 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             collected.push((path.clone(), diagnostic));
         }
         if has_media && let Some(source) = snapshot.media_outputs.get(node) {
-            if let Some(first) = media_owners.get(source) {
+            if let Some((first_node, first)) = media_owners.get(source) {
+                conflicted.insert(node.clone());
+                conflicted.insert(first_node.clone());
                 let diagnostic = Diagnostic::new(
                     DiagnosticCode::OUTPUT_OWNER_CONFLICT,
                     Severity::Error,
@@ -1604,9 +1666,12 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
                 ));
                 collected.push((path.clone(), diagnostic));
             } else {
-                media_owners.insert(source.clone(), path.clone());
+                media_owners.insert(source.clone(), (node.clone(), path.clone()));
             }
         }
+    }
+    for node in conflicted {
+        snapshot.conflicted_outputs.insert(node, ());
     }
     let mut upstream_reported = BTreeSet::new();
     for row in snapshot.generation_nodes() {
@@ -4205,6 +4270,7 @@ pub enum CompileResult {
 pub struct CompilePlan {
     pub(crate) node: SymbolId,
     pub(crate) fingerprint: String,
+    pub(crate) content_bound: bool,
     pub(crate) prompt: Vec<PromptPart>,
     pub(crate) slots: Vec<BoundSlot>,
     pub(crate) params: TypedParams,
@@ -4218,6 +4284,10 @@ impl CompilePlan {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    pub fn content_bound(&self) -> bool {
+        self.content_bound
     }
 
     pub fn prompt(&self) -> &[PromptPart] {
@@ -4563,7 +4633,10 @@ fn prompt_parts(
     parts
 }
 
+const SLOT_TRANSFORM_VERSION: &str = "openflow.slot-transform.v1";
+
 fn compile_fingerprint(
+    snapshot: &SemanticSnapshot,
     node: &SymbolId,
     schema: &ModelSchema,
     mode: Option<AudioMode>,
@@ -4602,13 +4675,73 @@ fn compile_fingerprint(
     }
     for slot in slots {
         update_hash(&mut hasher, slot.role.as_str());
-        update_hash(&mut hasher, &slot.source.identity());
+        update_hash(&mut hasher, SLOT_TRANSFORM_VERSION);
         update_hash(&mut hasher, slot.transform.as_str());
-        if let Some(digest) = &slot.digest {
-            update_hash(&mut hasher, digest);
-        }
+        update_fingerprint_source(&mut hasher, snapshot, slot);
     }
     hasher.finalize().to_hex().to_string()
+}
+
+fn update_fingerprint_source(
+    hasher: &mut blake3::Hasher,
+    snapshot: &SemanticSnapshot,
+    slot: &BoundSlot,
+) {
+    match &slot.source {
+        SlotSource::Media { selector, .. } => {
+            match &slot.digest {
+                Some(digest) => {
+                    hasher.update(b"media-bytes");
+                    update_hash(hasher, digest);
+                }
+                None => {
+                    hasher.update(b"media-bytes-unavailable");
+                }
+            }
+            hasher.update(b"media-selector");
+            match selector {
+                Some(selector) => update_hash(hasher, &selector_text(*selector)),
+                None => update_hash(hasher, ""),
+            }
+        }
+        SlotSource::TextOutput { node } => {
+            hasher.update(b"text-output");
+            update_hash(hasher, node.as_str());
+            if let Some(output) = snapshot.text_outputs.get(node) {
+                update_hash(hasher, output.body());
+            } else {
+                update_hash(hasher, "");
+            }
+        }
+        SlotSource::Marker { address } => {
+            hasher.update(b"marker");
+            update_hash(hasher, address);
+            if let Some(target) = Target::parse(address).ok()
+                && let Ok(resolved) = resolve_internal(snapshot, &target)
+                && let Some(time) = resolved.marker_time()
+            {
+                update_marker_fingerprint(hasher, time);
+            }
+            if let Some(digest) = &slot.digest {
+                hasher.update(b"marker-media-bytes");
+                update_hash(hasher, digest);
+            }
+        }
+    }
+}
+
+fn update_marker_fingerprint(hasher: &mut blake3::Hasher, time: &MarkerTime) {
+    match time {
+        MarkerTime::Point(point) => {
+            hasher.update(b"marker-point");
+            update_hash(hasher, &point.get().to_string());
+        }
+        MarkerTime::Interval { start, end } => {
+            hasher.update(b"marker-interval");
+            update_hash(hasher, &start.get().to_string());
+            update_hash(hasher, &end.get().to_string());
+        }
+    }
 }
 
 fn slot_media_path(snapshot: &SemanticSnapshot, source: &SlotSource) -> Option<String> {
@@ -5354,6 +5487,7 @@ pub fn compile(
         if let Some(path) = slot_media_path(snapshot, &slot.source) {
             slot.digest = facts
                 .get(&path)
+                .or_else(|| snapshot.facts.get(&path))
                 .and_then(|entry| entry.source_digest())
                 .map(str::to_owned);
         }
@@ -5398,10 +5532,15 @@ pub fn compile(
         return CompileResult::Pending(requests);
     }
     let params = TypedParams { values };
-    let fingerprint = compile_fingerprint(node, schema, mode, &params, &parts, &slots);
+    let content_bound = slots.iter().all(|slot| match &slot.source {
+        SlotSource::Media { .. } | SlotSource::Marker { .. } => slot.digest.is_some(),
+        SlotSource::TextOutput { node } => snapshot.text_outputs.contains_key(node),
+    });
+    let fingerprint = compile_fingerprint(snapshot, node, schema, mode, &params, &parts, &slots);
     CompileResult::Ready(CompilePlan {
         node: node.clone(),
         fingerprint,
+        content_bound,
         prompt: parts,
         slots,
         params,
