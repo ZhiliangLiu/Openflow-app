@@ -1,4 +1,6 @@
 pub mod file_tree;
+pub mod project_history;
+pub mod project_trash;
 pub mod search;
 pub mod semantic_inspector;
 pub mod semantic_library;

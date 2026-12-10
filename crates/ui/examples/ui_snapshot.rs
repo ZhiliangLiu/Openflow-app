@@ -1874,6 +1874,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|error| format!("failed to build tokio runtime: {error}"))?;
+    ui::state::runtime::install(runtime.handle().clone());
     let harness = runtime
         .block_on(TestAppHarness::start_for_snapshot(
             "off,app::snapshot_fixture=debug",

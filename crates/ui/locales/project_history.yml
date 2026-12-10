@@ -1,0 +1,238 @@
+_version: 2
+project_history.title:
+  en: 'Version history'
+  zh-CN: '版本历史'
+project_history.history.heading:
+  en: 'Checkpoints'
+  zh-CN: '检查点'
+project_history.history.head:
+  en: 'HEAD'
+  zh-CN: '当前'
+project_history.history.origin.initialize:
+  en: 'Project created'
+  zh-CN: '项目已创建'
+project_history.history.origin.automatic:
+  en: 'Automatic checkpoint'
+  zh-CN: '自动检查点'
+project_history.history.origin.restore:
+  en: 'Restored %{commit}'
+  zh-CN: '已恢复到 %{commit}'
+project_history.history.trigger.before_assistant_edit:
+  en: 'Before assistant edit'
+  zh-CN: '助手编辑前'
+project_history.history.trigger.on_close:
+  en: 'On project close'
+  zh-CN: '关闭项目时'
+project_history.history.trigger.on_idle:
+  en: 'After idle'
+  zh-CN: '空闲时'
+project_history.history.trigger.before_cascade:
+  en: 'Before cascade run'
+  zh-CN: '级联运行前'
+project_history.history.automatic_run:
+  en: '%{count} automatic checkpoints'
+  zh-CN: '%{count} 个自动检查点'
+project_history.history.automatic_run_one:
+  en: '%{count} automatic checkpoint'
+  zh-CN: '%{count} 个自动检查点'
+project_history.history.count:
+  en: '%{count} checkpoints'
+  zh-CN: '%{count} 个检查点'
+project_history.history.count_one:
+  en: '%{count} checkpoint'
+  zh-CN: '%{count} 个检查点'
+project_history.history.empty_title:
+  en: 'No checkpoints yet'
+  zh-CN: '暂无检查点'
+project_history.history.empty_body:
+  en: 'Create a checkpoint to save the current project state.'
+  zh-CN: '创建检查点以保存当前项目状态。'
+project_history.history.loading:
+  en: 'Loading checkpoints…'
+  zh-CN: '正在加载检查点…'
+project_history.history.load_more:
+  en: 'Load older checkpoints'
+  zh-CN: '加载更早的检查点'
+project_history.history.select_hint:
+  en: 'Select a checkpoint to preview its changes.'
+  zh-CN: '选择检查点以预览更改。'
+project_history.history.preview_loading:
+  en: 'Loading preview…'
+  zh-CN: '正在加载预览…'
+project_history.history.no_changes:
+  en: 'No changes relative to this checkpoint.'
+  zh-CN: '与该检查点相比没有更改。'
+project_history.history.changes_summary:
+  en: '%{added} added · %{modified} modified · %{deleted} deleted'
+  zh-CN: '新增 %{added} · 修改 %{modified} · 删除 %{deleted}'
+project_history.history.change.added:
+  en: 'Added'
+  zh-CN: '新增'
+project_history.history.change.modified:
+  en: 'Modified'
+  zh-CN: '修改'
+project_history.history.change.deleted:
+  en: 'Deleted'
+  zh-CN: '删除'
+project_history.history.deletions_warning:
+  en: '%{count} files will be deleted from the project.'
+  zh-CN: '将从项目中删除 %{count} 个文件。'
+project_history.history.deletions_warning_one:
+  en: '%{count} file will be deleted from the project.'
+  zh-CN: '将从项目中删除 %{count} 个文件。'
+project_history.history.media_from_trash:
+  en: '%{count} media files will come back from the trash'
+  zh-CN: '%{count} 个媒体文件将从回收站恢复'
+project_history.history.media_from_trash_one:
+  en: '%{count} media file will come back from the trash'
+  zh-CN: '%{count} 个媒体文件将从回收站恢复'
+project_history.history.media_missing:
+  en: '%{count} media files are missing'
+  zh-CN: '%{count} 个媒体文件缺失'
+project_history.history.media_missing_one:
+  en: '%{count} media file is missing'
+  zh-CN: '%{count} 个媒体文件缺失'
+project_history.history.media_conflicted:
+  en: '%{count} media files conflict with the working tree'
+  zh-CN: '%{count} 个媒体文件与工作区冲突'
+project_history.history.media_conflicted_one:
+  en: '%{count} media file conflicts with the working tree'
+  zh-CN: '%{count} 个媒体文件与工作区冲突'
+project_history.checkpoint.title:
+  en: 'Checkpoint title'
+  zh-CN: '检查点标题'
+project_history.checkpoint.placeholder:
+  en: 'Describe this checkpoint'
+  zh-CN: '描述此检查点'
+project_history.checkpoint.action:
+  en: 'Create checkpoint'
+  zh-CN: '创建检查点'
+project_history.checkpoint.created:
+  en: 'Checkpoint “%{title}” created'
+  zh-CN: '已创建检查点“%{title}”'
+project_history.checkpoint.unchanged:
+  en: 'No changes to checkpoint.'
+  zh-CN: '没有可保存的更改。'
+project_history.history.preview_heading:
+  en: 'Preview changes'
+  zh-CN: '预览更改'
+project_history.restore.project_action:
+  en: 'Restore project'
+  zh-CN: '恢复整个项目'
+project_history.restore.file_action:
+  en: 'Restore'
+  zh-CN: '恢复'
+project_history.restore.file_title:
+  en: 'Restore “%{path}” from this checkpoint?'
+  zh-CN: '从此检查点恢复“%{path}”？'
+project_history.restore.file_body:
+  en: 'Only this file changes. You can undo the restore.'
+  zh-CN: '仅更改此文件，恢复后可撤销。'
+project_history.restore.action:
+  en: 'Restore'
+  zh-CN: '恢复'
+project_history.restore.done:
+  en: 'Project restored to %{commit}.'
+  zh-CN: '项目已恢复到 %{commit}。'
+project_history.restore.checkpoint_action:
+  en: 'Create restore checkpoint'
+  zh-CN: '创建恢复检查点'
+project_history.restore.conflict:
+  en: 'Resolve the listed media conflicts before restoring.'
+  zh-CN: '请先处理列出的媒体冲突再恢复。'
+project_history.diff.binary:
+  en: 'Binary file changed.'
+  zh-CN: '二进制文件已更改。'
+project_history.diff.truncated:
+  en: 'Showing the first changes only.'
+  zh-CN: '仅显示前面的更改。'
+project_history.error.title:
+  en: 'History unavailable'
+  zh-CN: '版本历史不可用'
+project_trash.title:
+  en: 'Trash'
+  zh-CN: '回收站'
+project_trash.summary:
+  en: '%{count} items · %{size}'
+  zh-CN: '%{count} 项 · %{size}'
+project_trash.summary_one:
+  en: '%{count} item · %{size}'
+  zh-CN: '%{count} 项 · %{size}'
+project_trash.loading:
+  en: 'Loading trash…'
+  zh-CN: '正在加载回收站…'
+project_trash.empty_title:
+  en: 'Trash is empty'
+  zh-CN: '回收站为空'
+project_trash.empty_body:
+  en: 'Replaced or removed media stays here for 7 days.'
+  zh-CN: '替换或删除的媒体会在这里保留 7 天。'
+project_trash.reason.replaced:
+  en: 'Replaced'
+  zh-CN: '已替换'
+project_trash.reason.variant_removed:
+  en: 'Variant removed'
+  zh-CN: '变体已删除'
+project_trash.reason.source_deleted:
+  en: 'Source deleted'
+  zh-CN: '来源已删除'
+project_trash.reason.take_superseded:
+  en: 'Superseded result'
+  zh-CN: '结果已取代'
+project_trash.reason.candidate_not_adopted:
+  en: 'Candidate not adopted'
+  zh-CN: '候选未采纳'
+project_trash.reason.manual:
+  en: 'Moved to trash'
+  zh-CN: '已移入回收站'
+project_trash.reason.unknown:
+  en: 'Removed'
+  zh-CN: '已移除'
+project_trash.days_left:
+  en: '%{count} days left'
+  zh-CN: '剩余 %{count} 天'
+project_trash.days_left_one:
+  en: '%{count} day left'
+  zh-CN: '剩余 %{count} 天'
+project_trash.expires_today:
+  en: 'Less than a day left'
+  zh-CN: '剩余不到 1 天'
+project_trash.restore_action:
+  en: 'Restore'
+  zh-CN: '恢复'
+project_trash.item_meta:
+  en: '%{size} · %{expiry}'
+  zh-CN: '%{size} · %{expiry}'
+project_trash.restored:
+  en: 'Restored “%{path}”.'
+  zh-CN: '已恢复“%{path}”。'
+project_trash.purge.action:
+  en: 'Empty trash'
+  zh-CN: '立即清空'
+project_trash.purge.title:
+  en: 'Permanently delete %{count} items?'
+  zh-CN: '永久删除 %{count} 项？'
+project_trash.purge.title_one:
+  en: 'Permanently delete %{count} item?'
+  zh-CN: '永久删除 %{count} 项？'
+project_trash.purge.body:
+  en: 'This frees %{size} and cannot be undone.'
+  zh-CN: '将释放 %{size}，此操作无法撤销。'
+project_trash.purge.candidates:
+  en: ' %{count} candidate takes will break.'
+  zh-CN: '将损坏 %{count} 个候选结果。'
+project_trash.purge.candidates_one:
+  en: ' %{count} candidate take will break.'
+  zh-CN: '将损坏 %{count} 个候选结果。'
+project_trash.purge.done:
+  en: 'Freed %{size}.'
+  zh-CN: '已释放 %{size}。'
+project_trash.purge.retained:
+  en: '%{count} items were kept because they are still referenced.'
+  zh-CN: '%{count} 项因仍被引用而保留。'
+project_trash.purge.retained_one:
+  en: '%{count} item was kept because it is still referenced.'
+  zh-CN: '%{count} 项因仍被引用而保留。'
+project_trash.error.title:
+  en: 'Trash unavailable'
+  zh-CN: '回收站不可用'

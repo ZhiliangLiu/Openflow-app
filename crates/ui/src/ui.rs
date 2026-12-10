@@ -67,6 +67,7 @@ pub fn run(args: CliArgs) -> ExitCode {
         log_config,
     )
     .with_runtime(runtime.handle().clone());
+    state::runtime::install(runtime.handle().clone());
     let (bridge, _receiver) = platform::UiPortBridge::new();
     let bridge = Arc::new(bridge);
     let ports = platform::build_platform_ports(Arc::clone(&bridge));

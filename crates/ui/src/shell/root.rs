@@ -370,6 +370,8 @@ impl AppShell {
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
+                | AppStateEvent::RepositoryChanged
+                | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged => {}
             },
         ));
