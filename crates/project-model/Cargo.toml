@@ -20,13 +20,16 @@ harness = false
 
 [dependencies]
 blake3.workspace = true
+chrono.workspace = true
 deunicode.workspace = true
 nucleo-matcher.workspace = true
 pinyin.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml_edit.workspace = true
 unicode-normalization.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
