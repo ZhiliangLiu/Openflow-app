@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -7,10 +8,21 @@ use std::sync::Mutex as StdMutex;
 
 use chrono::SecondsFormat;
 use chrono::Utc;
-use project_model::Diagnostic;
+use project_model::FileDelta;
 use project_model::ManifestDraft;
+use project_model::MarkdownAnchor;
+use project_model::MarkdownField;
+use project_model::MarkdownFrontMatter;
+use project_model::MarkdownHeading;
+use project_model::MarkdownSourceView;
 use project_model::ProjectManifest;
+use project_model::SemanticSnapshot as CoreSemanticSnapshot;
+use project_model::SemanticUpdate;
+use project_model::SourceFile;
+use project_model::SymbolId;
 use project_model::parse_manifest;
+use project_model::parse_source;
+use project_model::update_snapshot;
 use serde_json::Value;
 use serde_json::json;
 use types::CancellationToken;
@@ -52,8 +64,7 @@ const PROJECT_FILE_DIRECTORIES: [&str; 2] = [".openflow/journal", ".openflow/tra
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum SemanticSourceKind {
+pub(crate) enum SemanticSourceKind {
     Manifest,
     Entity,
     Node,
@@ -63,16 +74,20 @@ pub enum SemanticSourceKind {
 }
 
 #[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct SemanticSource {
+pub(crate) struct SemanticSourceRecord {
+    revision: FileRevision,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SemanticSourceInput {
     path: WorkspacePath,
     kind: SemanticSourceKind,
     revision: FileRevision,
     bytes: Arc<[u8]>,
 }
 
-impl SemanticSource {
-    pub(crate) fn new(
+impl SemanticSourceInput {
+    fn new(
         path: WorkspacePath,
         kind: SemanticSourceKind,
         revision: FileRevision,
@@ -85,56 +100,68 @@ impl SemanticSource {
             bytes,
         }
     }
-
-    pub fn path(&self) -> &WorkspacePath {
-        &self.path
-    }
-
-    pub fn kind(&self) -> SemanticSourceKind {
-        self.kind
-    }
-
-    pub fn revision(&self) -> &FileRevision {
-        &self.revision
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
 }
 
-#[derive(Clone, Debug, Default)]
-#[non_exhaustive]
+#[derive(Clone, Debug)]
 pub struct SemanticSnapshot {
-    version: u64,
-    project: String,
-    sources: Vec<SemanticSource>,
-    diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+    project: ProjectId,
+    manifest: ProjectManifest,
+    core: CoreSemanticSnapshot,
 }
 
 impl SemanticSnapshot {
+    fn new(project: ProjectId, manifest: ProjectManifest, core: CoreSemanticSnapshot) -> Self {
+        Self {
+            project,
+            manifest,
+            core,
+        }
+    }
+
     pub fn version(&self) -> u64 {
-        self.version
+        self.core.version()
     }
 
     pub fn project_id(&self) -> &str {
-        &self.project
+        self.project.as_str()
     }
 
-    pub fn sources(&self) -> &[SemanticSource] {
-        &self.sources
+    pub fn core(&self) -> &CoreSemanticSnapshot {
+        &self.core
     }
 
-    pub fn source(&self, path: &WorkspacePath) -> Option<&SemanticSource> {
-        self.sources.iter().find(|source| &source.path == path)
+    pub fn manifest(&self) -> &ProjectManifest {
+        &self.manifest
     }
 
-    pub fn diagnostics(&self, path: &WorkspacePath) -> &[Diagnostic] {
-        self.diagnostics
-            .get(path.as_str())
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+    pub fn symbols(&self) -> impl Iterator<Item = &project_model::SymbolRow> {
+        self.core.symbols()
     }
+
+    pub fn row(&self, address: &str) -> Option<&project_model::SymbolRow> {
+        self.core.row(address)
+    }
+
+    pub fn text(&self, path: &str) -> Option<&str> {
+        self.core.text(path)
+    }
+
+    pub fn diagnostics(&self, path: &str) -> &[Diagnostic] {
+        self.core.diagnostics(path)
+    }
+}
+
+pub(crate) struct SemanticSnapshotChange {
+    pub(crate) snapshot: Arc<SemanticSnapshot>,
+    pub(crate) symbols: Vec<SymbolId>,
+}
+
+pub(crate) struct SnapshotOutcome {
+    pub(crate) snapshot: Arc<SemanticSnapshot>,
+    pub(crate) symbols: Vec<SymbolId>,
+    pub(crate) history_version: u64,
+    pub(crate) can_undo: bool,
+    pub(crate) can_redo: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -306,52 +333,132 @@ impl ProjectLocalState {
     }
 }
 
-pub(crate) trait SemanticSnapshotBuilder: Send + Sync {
-    fn build(
-        &self,
-        project: &ProjectId,
-        version: u64,
-        sources: &BTreeMap<String, SemanticSource>,
-    ) -> Result<SemanticSnapshot, AppError>;
+fn markdown_view(revision: &str, bytes: &[u8]) -> Option<MarkdownSourceView> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let scan = text::scan_markdown(text);
+    let headings = scan
+        .headings()
+        .iter()
+        .map(|heading| {
+            MarkdownHeading::new(
+                heading.depth(),
+                heading.range(),
+                heading.text_range(),
+                heading.section_range(),
+                heading.anchor().map(|anchor| {
+                    MarkdownAnchor::new(anchor.id(), anchor.range(), anchor.id_range())
+                }),
+            )
+        })
+        .collect();
+    let mut view = MarkdownSourceView::new(revision)
+        .with_headings(headings)
+        .with_scannable_ranges(scan.scannable_ranges().to_vec());
+    if let Some(front_matter) = scan.front_matter() {
+        let field = |field: &text::FrontMatterText| MarkdownField::new(field.text(), field.range());
+        let mut converted = MarkdownFrontMatter::new()
+            .with_id(field(front_matter.id()))
+            .with_kind(field(front_matter.kind()))
+            .with_name(field(front_matter.name()))
+            .with_aliases(front_matter.aliases().iter().map(field).collect())
+            .with_section_aliases(
+                front_matter
+                    .section_aliases()
+                    .iter()
+                    .map(|section| {
+                        (
+                            field(section.section()),
+                            section.aliases().iter().map(field).collect(),
+                        )
+                    })
+                    .collect(),
+            );
+        if let Some(summary) = front_matter.summary() {
+            converted = converted.with_summary(field(summary));
+        }
+        view = view.with_front_matter(converted);
+    }
+    Some(view)
 }
 
-pub(crate) struct DefaultSemanticSnapshotBuilder;
+fn parse_delta(path: &WorkspacePath, revision: &FileRevision, bytes: &[u8]) -> FileDelta {
+    let markdown = if source_kind(path) == Some(SemanticSourceKind::Document) {
+        markdown_view(revision.as_str(), bytes)
+    } else {
+        None
+    };
+    parse_source(
+        SourceFile::new(
+            path.as_str().to_owned(),
+            revision.as_str().to_owned(),
+            Arc::from(bytes),
+        ),
+        markdown,
+    )
+}
 
-impl SemanticSnapshotBuilder for DefaultSemanticSnapshotBuilder {
-    fn build(
-        &self,
-        project: &ProjectId,
-        version: u64,
-        sources: &BTreeMap<String, SemanticSource>,
-    ) -> Result<SemanticSnapshot, AppError> {
-        let mut diagnostics = BTreeMap::new();
-        for source in sources.values() {
-            if source.kind != SemanticSourceKind::Manifest {
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(&source.bytes) else {
-                continue;
-            };
-            let parsed = parse_manifest(text, source.revision.as_str());
-            if !parsed.diagnostics().is_empty() {
-                diagnostics.insert(
-                    source.path.as_str().to_owned(),
-                    parsed.diagnostics().to_vec(),
-                );
-            }
-        }
-        Ok(SemanticSnapshot {
-            version,
-            project: project.as_str().to_owned(),
-            sources: sources.values().cloned().collect(),
-            diagnostics,
-        })
+fn initial_snapshot(
+    manifest: &ProjectManifest,
+    sources: &BTreeMap<String, SemanticSourceInput>,
+) -> SemanticSnapshot {
+    let mut update = SemanticUpdate::new();
+    for source in sources.values() {
+        update = update.with_file(parse_delta(&source.path, &source.revision, &source.bytes));
     }
+    SemanticSnapshot::new(
+        manifest.id().clone(),
+        manifest.clone(),
+        update_snapshot(None, update),
+    )
+}
+
+fn changed_symbols(
+    previous: &CoreSemanticSnapshot,
+    current: &CoreSemanticSnapshot,
+    paths: &[WorkspacePath],
+) -> Vec<SymbolId> {
+    let mut symbols = BTreeSet::new();
+    for row in previous.symbols().chain(current.symbols()) {
+        if paths.iter().any(|path| path.as_str() == row.file()) {
+            symbols.insert(row.root().clone());
+        }
+    }
+    symbols.into_iter().collect()
+}
+
+pub(crate) fn snapshot_symbols(snapshot: &SemanticSnapshot) -> Vec<SymbolId> {
+    let mut symbols = BTreeSet::new();
+    for row in snapshot.symbols() {
+        symbols.insert(row.root().clone());
+    }
+    symbols.into_iter().collect()
 }
 
 pub(crate) struct SemanticOpen {
     pub(crate) project: Arc<SemanticProject>,
     pub(crate) warnings: Vec<AppError>,
+}
+
+pub(crate) struct SemanticRecovery {
+    workspace: Workspace,
+    epoch: ProjectEpoch,
+}
+
+impl SemanticRecovery {
+    pub(crate) fn new(workspace: Workspace, epoch: ProjectEpoch) -> Self {
+        Self { workspace, epoch }
+    }
+
+    pub(crate) async fn recover(self) -> Result<SemanticOpen, AppError> {
+        read_manifest(&self.workspace).await?;
+        let cancel = CancellationToken::new();
+        let report = self.workspace.recover_project(&cancel).await?;
+        if !report.is_clean() {
+            return Err(app_error("project_model.recovery_required"));
+        }
+        let (manifest, _) = read_manifest(&self.workspace).await?;
+        SemanticProject::open(&self.workspace, manifest, self.epoch).await
+    }
 }
 
 pub(crate) struct SemanticProject {
@@ -365,14 +472,13 @@ pub(crate) struct SemanticProject {
 struct SemanticData {
     manifest: ProjectManifest,
     snapshot: Arc<SemanticSnapshot>,
-    sources: BTreeMap<String, SemanticSource>,
+    sources: BTreeMap<String, SemanticSourceRecord>,
     local_state: ProjectLocalState,
     local_state_revision: Option<FileRevision>,
     local_state_blocked: bool,
     echoes: HashMap<String, FileRevision>,
     undo: crate::project_transaction::UndoStack,
     history_version: u64,
-    snapshot_version: u64,
     watch_generation: u64,
 }
 
@@ -382,9 +488,19 @@ impl SemanticProject {
         manifest: ProjectManifest,
         epoch: ProjectEpoch,
     ) -> Result<SemanticOpen, AppError> {
-        let sources = discover_sources(workspace).await?;
-        let builder = DefaultSemanticSnapshotBuilder;
-        let snapshot = Arc::new(builder.build(manifest.id(), 1, &sources)?);
+        let inputs = discover_sources(workspace).await?;
+        let snapshot = Arc::new(initial_snapshot(&manifest, &inputs));
+        let sources = inputs
+            .into_iter()
+            .map(|(path, source)| {
+                (
+                    path,
+                    SemanticSourceRecord {
+                        revision: source.revision,
+                    },
+                )
+            })
+            .collect();
         let mut warnings = Vec::new();
         let (local_state, local_state_revision, local_state_blocked) =
             load_local_state(workspace, manifest.id().as_str(), &mut warnings).await?;
@@ -401,7 +517,6 @@ impl SemanticProject {
                     echoes: HashMap::new(),
                     undo: crate::project_transaction::UndoStack::default(),
                     history_version: 0,
-                    snapshot_version: 1,
                     watch_generation: 0,
                 }),
                 lane: Mutex::new(()),
@@ -489,43 +604,65 @@ impl SemanticProject {
         }
     }
 
+    pub(crate) fn source_revision(&self, path: &WorkspacePath) -> Option<FileRevision> {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.sources
+            .get(path.as_str())
+            .map(|source| source.revision.clone())
+    }
+
     pub(crate) fn apply_source_changes(
         &self,
         removed: &[WorkspacePath],
-        updates: Vec<SemanticSource>,
-    ) -> Result<Option<Arc<SemanticSnapshot>>, AppError> {
+        updates: Vec<SemanticSourceInput>,
+    ) -> Result<Option<SemanticSnapshotChange>, AppError> {
         self.history.note_activity();
-        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-        let mut changed = false;
-        for path in removed {
-            if data.sources.remove(path.as_str()).is_some() {
-                changed = true;
-            }
-            data.echoes.remove(path.as_str());
-        }
-        for source in updates {
-            let differs = data
-                .sources
-                .get(source.path.as_str())
-                .is_none_or(|existing| existing.revision != source.revision);
-            if differs {
-                changed = true;
-                data.echoes.remove(source.path.as_str());
-                data.sources.insert(source.path.as_str().to_owned(), source);
-            }
-        }
-        if !changed {
+        if removed.is_empty() && updates.is_empty() {
             return Ok(None);
         }
-        data.snapshot_version = data.snapshot_version.saturating_add(1);
-        let version = data.snapshot_version;
-        let project = data.manifest.id().clone();
-        let sources = data.sources.clone();
-        drop(data);
-        let snapshot = DefaultSemanticSnapshotBuilder.build(&project, version, &sources)?;
+        let mut update = SemanticUpdate::new();
+        for path in removed {
+            update = update.remove_file(path.as_str());
+        }
+        for source in &updates {
+            update = update.with_file(parse_delta(&source.path, &source.revision, &source.bytes));
+        }
+        let mut changed_paths = removed.to_vec();
+        changed_paths.extend(updates.iter().map(|source| source.path.clone()));
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-        data.snapshot = Arc::new(snapshot.clone());
-        Ok(Some(Arc::new(snapshot)))
+        let previous = data.snapshot.core.clone();
+        for path in removed {
+            data.sources.remove(path.as_str());
+            data.echoes.remove(path.as_str());
+        }
+        for source in &updates {
+            if source.kind == SemanticSourceKind::Manifest
+                && let Ok(text) = std::str::from_utf8(&source.bytes)
+                && let (Some(manifest), _) =
+                    parse_manifest(text, source.revision.as_str()).into_parts()
+            {
+                data.manifest = manifest;
+            }
+            data.echoes.remove(source.path.as_str());
+            data.sources.insert(
+                source.path.as_str().to_owned(),
+                SemanticSourceRecord {
+                    revision: source.revision.clone(),
+                },
+            );
+        }
+        let core = update_snapshot(Some(&previous), update);
+        let symbols = changed_symbols(&previous, &core, &changed_paths);
+        let current = Arc::new(SemanticSnapshot::new(
+            data.manifest.id().clone(),
+            data.manifest.clone(),
+            core,
+        ));
+        data.snapshot = Arc::clone(&current);
+        Ok(Some(SemanticSnapshotChange {
+            snapshot: current,
+            symbols,
+        }))
     }
 
     pub(crate) fn bump_watch_generation(&self) {
@@ -533,56 +670,137 @@ impl SemanticProject {
         data.watch_generation = data.watch_generation.saturating_add(1);
     }
 
+    pub(crate) fn watch_generation(&self) -> u64 {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.watch_generation
+    }
+
+    pub(crate) fn touch_snapshot(&self) -> SemanticSnapshotChange {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        let previous = data.snapshot.core.clone();
+        let core = update_snapshot(Some(&previous), SemanticUpdate::new());
+        let snapshot = Arc::new(SemanticSnapshot::new(
+            data.manifest.id().clone(),
+            data.manifest.clone(),
+            core,
+        ));
+        data.snapshot = Arc::clone(&snapshot);
+        SemanticSnapshotChange {
+            snapshot,
+            symbols: Vec::new(),
+        }
+    }
+
+    pub(crate) fn apply_semantic_update(
+        &self,
+        expected_version: u64,
+        update: SemanticUpdate,
+    ) -> Result<SemanticSnapshotChange, AppError> {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        if data.snapshot.version() != expected_version {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let changed_paths = update
+            .files()
+            .iter()
+            .map(|delta| WorkspacePath::parse(delta.path()))
+            .filter_map(Result::ok)
+            .collect::<Vec<_>>();
+        let previous = data.snapshot.core.clone();
+        let core = update_snapshot(Some(&previous), update);
+        let symbols = changed_symbols(&previous, &core, &changed_paths);
+        let snapshot = Arc::new(SemanticSnapshot::new(
+            data.manifest.id().clone(),
+            data.manifest.clone(),
+            core,
+        ));
+        data.snapshot = Arc::clone(&snapshot);
+        Ok(SemanticSnapshotChange { snapshot, symbols })
+    }
+
     pub(crate) fn complete_snapshot_update(
         &self,
         transaction: String,
         files: &[crate::project_transaction::StepFile],
         history: crate::project_transaction::HistoryOutcome,
-    ) -> Result<(u64, u64, bool, bool), AppError> {
-        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-        let mut removed = Vec::new();
+    ) -> Result<SnapshotOutcome, AppError> {
+        let mut update = SemanticUpdate::new();
+        let mut changed_paths = Vec::new();
         for file in files {
+            let Some(kind) = source_kind(&file.path) else {
+                continue;
+            };
+            changed_paths.push(file.path.clone());
             match &file.after {
                 Some(bytes) => {
-                    let Some(kind) = source_kind(&file.path) else {
-                        continue;
-                    };
+                    let revision = file
+                        .after_revision
+                        .clone()
+                        .unwrap_or_else(|| FileRevision::from_bytes(bytes));
                     if kind == SemanticSourceKind::Manifest
                         && let Ok(text) = std::str::from_utf8(bytes)
                         && let (Some(manifest), _) =
-                            parse_manifest(text, file.path.as_str()).into_parts()
+                            parse_manifest(text, revision.as_str()).into_parts()
                     {
+                        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
                         data.manifest = manifest;
                     }
-                    data.sources.insert(
-                        file.path.as_str().to_owned(),
-                        SemanticSource::new(
-                            file.path.clone(),
-                            kind,
-                            file.after_revision
-                                .clone()
-                                .unwrap_or_else(|| FileRevision::from_bytes(bytes)),
-                            Arc::clone(bytes),
-                        ),
-                    );
+                    update = update.with_file(parse_delta(&file.path, &revision, bytes));
                 }
                 None => {
+                    update = update.remove_file(file.path.as_str());
+                }
+            }
+        }
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        let mut removed = Vec::new();
+        for file in files {
+            if source_kind(&file.path).is_none() {
+                continue;
+            }
+            match (&file.after, &file.after_revision) {
+                (Some(_), Some(revision)) => {
+                    data.sources.insert(
+                        file.path.as_str().to_owned(),
+                        SemanticSourceRecord {
+                            revision: revision.clone(),
+                        },
+                    );
+                    data.echoes
+                        .insert(file.path.as_str().to_owned(), revision.clone());
+                }
+                (None, _) => {
                     if data.sources.remove(file.path.as_str()).is_some() {
                         removed.push(file.path.clone());
                     }
+                    data.echoes.remove(file.path.as_str());
+                }
+                (Some(bytes), None) => {
+                    let revision = FileRevision::from_bytes(bytes);
+                    data.sources.insert(
+                        file.path.as_str().to_owned(),
+                        SemanticSourceRecord {
+                            revision: revision.clone(),
+                        },
+                    );
+                    data.echoes.insert(file.path.as_str().to_owned(), revision);
                 }
             }
         }
-        for file in files {
-            if let Some(revision) = &file.after_revision {
-                data.echoes
-                    .insert(file.path.as_str().to_owned(), revision.clone());
-            }
-        }
-        data.snapshot_version = data.snapshot_version.saturating_add(1);
-        let snapshot_version = data.snapshot_version;
-        let project = data.manifest.id().clone();
-        let sources = data.sources.clone();
+        let (current, symbols) = if changed_paths.is_empty() {
+            (Arc::clone(&data.snapshot), Vec::new())
+        } else {
+            let previous = data.snapshot.core.clone();
+            let core = update_snapshot(Some(&previous), update);
+            let symbols = changed_symbols(&previous, &core, &changed_paths);
+            let current = Arc::new(SemanticSnapshot::new(
+                data.manifest.id().clone(),
+                data.manifest.clone(),
+                core,
+            ));
+            (current, symbols)
+        };
+        data.snapshot = Arc::clone(&current);
         let history_version = match history {
             crate::project_transaction::HistoryOutcome::Record => {
                 let version = data.history_version.saturating_add(1);
@@ -607,11 +825,6 @@ impl SemanticProject {
         let can_undo = data.undo.can_undo();
         let can_redo = data.undo.can_redo();
         drop(data);
-        let snapshot =
-            DefaultSemanticSnapshotBuilder.build(&project, snapshot_version, &sources)?;
-        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-        data.snapshot = Arc::new(snapshot);
-        drop(data);
         if !removed.is_empty() {
             logging::debug!(
                 transaction = %transaction,
@@ -619,7 +832,13 @@ impl SemanticProject {
                 "semantic sources removed"
             );
         }
-        Ok((snapshot_version, history_version, can_undo, can_redo))
+        Ok(SnapshotOutcome {
+            snapshot: current,
+            symbols,
+            history_version,
+            can_undo,
+            can_redo,
+        })
     }
 
     pub(crate) fn undo_step(&self) -> Option<crate::project_transaction::UndoStep> {
@@ -645,7 +864,7 @@ impl Drop for SemanticProject {
 }
 
 pub(crate) struct SemanticStateSnapshot {
-    pub(crate) sources: BTreeMap<String, SemanticSource>,
+    pub(crate) sources: BTreeMap<String, SemanticSourceRecord>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -686,6 +905,77 @@ impl AppHandle {
         Ok(semantic.local_state())
     }
 
+    pub fn semantic_source_revision(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<Option<FileRevision>, AppError> {
+        let semantic = self.semantic_project()?;
+        Ok(semantic.source_revision(path))
+    }
+
+    #[expect(dead_code, reason = "generation wiring consumes this seam")]
+    pub(crate) fn semantic_watch_generation(&self) -> Result<u64, AppError> {
+        Ok(self.semantic_project()?.watch_generation())
+    }
+
+    #[expect(dead_code, reason = "generation wiring consumes this seam")]
+    pub(crate) fn semantic_recovery(&self) -> Result<SemanticRecovery, AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        Ok(SemanticRecovery::new(workspace, semantic.epoch().clone()))
+    }
+
+    #[expect(dead_code, reason = "generation wiring consumes this seam")]
+    pub(crate) fn apply_media_facts(
+        &self,
+        expected_version: u64,
+        facts: Vec<project_model::MediaFactResult>,
+    ) -> Result<SemanticSnapshotChange, AppError> {
+        let semantic = self.semantic_project()?;
+        let mut update = SemanticUpdate::new();
+        for fact in facts {
+            update = update.with_media_facts(fact);
+        }
+        let change = semantic.apply_semantic_update(expected_version, update)?;
+        self.publish_snapshot_change(&semantic, &change, Vec::new());
+        Ok(change)
+    }
+
+    #[expect(dead_code, reason = "generation wiring consumes this seam")]
+    pub(crate) fn apply_freshness_inputs(
+        &self,
+        expected_version: u64,
+        inputs: Vec<project_model::FreshnessInput>,
+        removed: Vec<SymbolId>,
+    ) -> Result<SemanticSnapshotChange, AppError> {
+        let semantic = self.semantic_project()?;
+        let mut update = SemanticUpdate::new();
+        for input in inputs {
+            update = update.with_freshness_input(input);
+        }
+        for node in removed {
+            update = update.without_freshness_input(node);
+        }
+        let change = semantic.apply_semantic_update(expected_version, update)?;
+        self.publish_snapshot_change(&semantic, &change, Vec::new());
+        Ok(change)
+    }
+
+    fn publish_snapshot_change(
+        &self,
+        semantic: &Arc<SemanticProject>,
+        change: &SemanticSnapshotChange,
+        paths: Vec<WorkspacePath>,
+    ) {
+        let mut state = self.state();
+        state.emit(AppEvent::SemanticSnapshotChanged {
+            project: semantic.epoch().project().clone(),
+            version: change.snapshot.version(),
+            snapshot: Arc::clone(&change.snapshot),
+            paths,
+            symbols: change.symbols.clone(),
+        });
+    }
+
     pub async fn save_local_project_state(&self, state: ProjectLocalState) -> Result<(), AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
@@ -701,7 +991,9 @@ impl AppHandle {
             let (workspace, semantic) = handle.semantic_workspace()?;
             let _lane = semantic.lane.lock().await;
             let snapshot = handle.rescan_semantic(&workspace, &semantic, None).await?;
-            Ok(snapshot.map(|snapshot| snapshot.version()).unwrap_or(0))
+            Ok(snapshot
+                .map(|change| change.snapshot.version())
+                .unwrap_or(0))
         })
         .await
     }
@@ -1126,15 +1418,14 @@ impl AppHandle {
         if current_revision != plan.revision {
             return Err(app_error("project_model.revision_conflict"));
         }
-        if !plan.skip_recovery {
-            let cancel = CancellationToken::new();
-            let recovery = workspace.recover_project(&cancel).await?;
-            if !recovery.is_clean() {
-                return Err(app_error("project_model.recovery_required"));
-            }
-        }
-        let (manifest, _) = read_manifest(workspace).await?;
-        let opened = SemanticProject::open(workspace, manifest, epoch).await?;
+        let opened = if plan.skip_recovery {
+            let (manifest, _) = read_manifest(workspace).await?;
+            SemanticProject::open(workspace, manifest, epoch).await?
+        } else {
+            SemanticRecovery::new(workspace.clone(), epoch)
+                .recover()
+                .await?
+        };
         if let Some(registry) = &self.0.registry {
             let result = registry
                 .register_with_id(
@@ -1182,17 +1473,24 @@ impl AppHandle {
             Err(error) => return Err(error),
         };
         let _lane = semantic.lane.lock().await;
+        semantic.history.note_activity();
         match change {
             WorkspaceChange::PathChanged(path) => {
-                if source_kind(path).is_none() {
-                    return Ok(());
+                if source_kind(path).is_some() {
+                    self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
+                        .await?;
+                } else if is_media_path(path) {
+                    let change = semantic.touch_snapshot();
+                    self.publish_snapshot_change(&semantic, &change, vec![path.clone()]);
                 }
-                self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
-                    .await?;
             }
             WorkspaceChange::RescanRequired => {
                 semantic.bump_watch_generation();
-                self.rescan_semantic(&workspace, &semantic, None).await?;
+                let updated = self.rescan_semantic(&workspace, &semantic, None).await?;
+                if updated.is_none() {
+                    let change = semantic.touch_snapshot();
+                    self.publish_snapshot_change(&semantic, &change, Vec::new());
+                }
             }
             _ => {}
         }
@@ -1204,7 +1502,7 @@ impl AppHandle {
         workspace: &Workspace,
         semantic: &Arc<SemanticProject>,
         paths: Option<Vec<WorkspacePath>>,
-    ) -> Result<Option<Arc<SemanticSnapshot>>, AppError> {
+    ) -> Result<Option<SemanticSnapshotChange>, AppError> {
         let cancel = CancellationToken::new();
         let previous = semantic.snapshot_state();
         let full_scan = paths.is_none();
@@ -1228,7 +1526,12 @@ impl AppHandle {
                         .get(path.as_str())
                         .is_some_and(|source| source.revision == revision);
                     if !same {
-                        updates.push(SemanticSource::new(path, kind, revision, Arc::from(bytes)));
+                        updates.push(SemanticSourceInput::new(
+                            path,
+                            kind,
+                            revision,
+                            Arc::from(bytes),
+                        ));
                     }
                 }
                 Err(WorkspaceError::NotFound) => {
@@ -1253,19 +1556,17 @@ impl AppHandle {
             .map(|source| source.path.clone())
             .collect::<Vec<_>>();
         let updated = semantic.apply_source_changes(&removed, updates)?;
-        if let Some(snapshot) = &updated {
+        if let Some(change) = &updated {
             let mut changed_paths = removed;
             changed_paths.extend(update_paths);
-            let mut state = self.state();
-            state.emit(AppEvent::SemanticSnapshotChanged {
-                project: semantic.epoch().project().clone(),
-                version: snapshot.version(),
-                snapshot: Arc::clone(snapshot),
-                paths: changed_paths,
-            });
+            self.publish_snapshot_change(semantic, change, changed_paths);
         }
         Ok(updated)
     }
+}
+
+fn is_media_path(path: &WorkspacePath) -> bool {
+    path.as_str().starts_with("media/")
 }
 
 async fn read_manifest(workspace: &Workspace) -> Result<(ProjectManifest, FileRevision), AppError> {
@@ -1419,7 +1720,7 @@ fn collect_entries(
 
 async fn discover_sources(
     workspace: &Workspace,
-) -> Result<BTreeMap<String, SemanticSource>, AppError> {
+) -> Result<BTreeMap<String, SemanticSourceInput>, AppError> {
     let cancel = CancellationToken::new();
     let mut sources = BTreeMap::new();
     for path in discover_paths(workspace).await? {
@@ -1431,7 +1732,7 @@ async fn discover_sources(
                 let (bytes, revision) = content.into_parts();
                 sources.insert(
                     path.as_str().to_owned(),
-                    SemanticSource::new(path, kind, revision, Arc::from(bytes)),
+                    SemanticSourceInput::new(path, kind, revision, Arc::from(bytes)),
                 );
             }
             Err(WorkspaceError::NotFound) => {}

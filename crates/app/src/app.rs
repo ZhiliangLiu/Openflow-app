@@ -47,7 +47,7 @@ pub use project_trash::{
     TrashPurgeApproval, TrashQuery, TrashReason, TrashReport,
 };
 pub use runtime::AppHandle;
-pub use semantic::{ProjectLocalState, SemanticSnapshot, SemanticSource, SemanticSourceKind};
+pub use semantic::{ProjectLocalState, SemanticSnapshot};
 pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;

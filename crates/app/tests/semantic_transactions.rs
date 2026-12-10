@@ -35,10 +35,12 @@ async fn create_semantic_project(
     (summary, directory)
 }
 
-async fn source_revision(handle: &AppHandle, text: &str) -> FileRevision {
-    let snapshot = handle.semantic_snapshot().expect("snapshot");
+fn source_revision(handle: &AppHandle, text: &str) -> FileRevision {
     let path = WorkspacePath::parse(text).expect("path");
-    snapshot.source(&path).expect("source").revision().clone()
+    handle
+        .semantic_source_revision(&path)
+        .expect("revision")
+        .expect("tracked source")
 }
 
 fn copy_project_directory(from: &Path, to: &Path) {
@@ -94,12 +96,13 @@ async fn creation_writes_canonical_manifest_directories_and_initial_canvas() {
     assert_eq!(manifest.id().as_str(), project_id);
     assert_eq!(manifest.name(), "canonical");
     let snapshot = handle.semantic_snapshot().expect("snapshot");
-    assert!(snapshot.project_id() == project_id);
-    assert!(
-        snapshot
-            .source(&WorkspacePath::parse("canvases/main.json").expect("path"))
-            .is_some()
+    assert_eq!(
+        handle.project_epoch().expect("epoch").project().as_str(),
+        project_id
     );
+    assert_eq!(snapshot.core().version(), snapshot.version());
+    assert_eq!(snapshot.manifest().id().as_str(), project_id);
+    assert!(snapshot.text("canvases/main.json").is_some());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -163,7 +166,7 @@ async fn manifest_field_revisions_reject_stale_edits_and_undo_restores_the_file(
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, directory) = create_semantic_project(&handle, &temp, "editable").await;
     let epoch = handle.project_epoch().expect("epoch");
-    let revision = source_revision(&handle, MANIFEST).await;
+    let revision = source_revision(&handle, MANIFEST);
     let receipt = handle
         .commit_project_edit(
             ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::manifest(
@@ -224,11 +227,122 @@ async fn manifest_field_revisions_reject_stale_edits_and_undo_restores_the_file(
 }
 
 #[tokio::test]
+async fn snapshot_refreshes_xml_markdown_and_external_edits_for_changed_files_only() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "resolve").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let entity_path = WorkspacePath::parse("entities/hero.xml").expect("path");
+    let markdown_path = WorkspacePath::parse("docs/script.md").expect("path");
+    let entity = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>".to_vec();
+    let markdown =
+        b"---\nid: script\nkind: script\nname: Script\n---\n\n## Opening {#s01}\n\n@{hero}\n"
+            .to_vec();
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone())
+                .with_patch(ProjectPatch::write(entity_path.clone(), entity, None))
+                .with_patch(ProjectPatch::write(markdown_path.clone(), markdown, None)),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create sources");
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    let version = snapshot.version();
+    assert_eq!(snapshot.row("hero").expect("entity").display_name(), "Hero");
+    assert_eq!(
+        snapshot.row("script").expect("document").display_name(),
+        "Script"
+    );
+    assert!(snapshot.row("script/s01").is_some());
+    let changed_entity = b"<entity id=\"hero\" kind=\"character\" name=\"Hero Two\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>".to_vec();
+    let entity_revision = source_revision(&handle, "entities/hero.xml");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::write(
+                entity_path,
+                changed_entity,
+                Some(entity_revision.clone()),
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("edit xml");
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    assert!(snapshot.version() > version);
+    assert_eq!(
+        snapshot.row("hero").expect("entity").display_name(),
+        "Hero Two"
+    );
+    let document_revision = snapshot
+        .row("script")
+        .expect("document")
+        .revision()
+        .to_owned();
+    let entity_revision = snapshot.row("hero").expect("entity").revision().to_owned();
+    let markdown_revision = source_revision(&handle, "docs/script.md");
+    let current = snapshot
+        .text("docs/script.md")
+        .expect("markdown text")
+        .to_owned();
+    let start = current.find("@{hero}").expect("reference");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::text(
+                markdown_path,
+                markdown_revision,
+                start..start + "@{hero}".len(),
+                "@{hero}",
+                "@{hero/default}",
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("edit markdown");
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    assert!(
+        snapshot
+            .text("docs/script.md")
+            .expect("markdown")
+            .contains("@{hero/default}")
+    );
+    assert_eq!(
+        snapshot.row("hero").expect("entity").revision(),
+        entity_revision
+    );
+    let updated_document_revision = snapshot
+        .row("script")
+        .expect("document")
+        .revision()
+        .to_owned();
+    assert_ne!(updated_document_revision, document_revision);
+    std::fs::write(
+        directory.join("docs/external.md"),
+        "---\nid: external\nkind: notes\nname: External\n---\n",
+    )
+    .expect("external write");
+    let before = snapshot.version();
+    let refreshed = handle.refresh_semantic_snapshot().await.expect("refresh");
+    assert!(refreshed > before);
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    assert!(snapshot.row("external").is_some());
+    assert_eq!(
+        snapshot.row("hero").expect("entity").revision(),
+        entity_revision
+    );
+    assert_eq!(
+        snapshot.row("script").expect("document").revision(),
+        updated_document_revision
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn external_edits_refresh_the_snapshot_and_stale_transactions_conflict() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, directory) = create_semantic_project(&handle, &temp, "external").await;
-    let manifest_revision = source_revision(&handle, MANIFEST).await;
+    let manifest_revision = source_revision(&handle, MANIFEST);
     let before = handle.semantic_snapshot().expect("snapshot");
     let before_version = before.version();
     let external_path = directory.join("docs/external.md");
@@ -240,8 +354,7 @@ async fn external_edits_refresh_the_snapshot_and_stale_transactions_conflict() {
     let changed = handle.refresh_semantic_snapshot().await.expect("refresh");
     assert!(changed > before_version);
     let snapshot = handle.semantic_snapshot().expect("snapshot");
-    let external = WorkspacePath::parse("docs/external.md").expect("path");
-    assert!(snapshot.source(&external).is_some());
+    assert!(snapshot.row("external").is_some());
     let manifest_path = directory.join(MANIFEST);
     let original = std::fs::read_to_string(&manifest_path).expect("manifest");
     std::fs::write(
@@ -280,7 +393,7 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
     let entity_path = WorkspacePath::parse("entities/hero.xml").expect("path");
     let markdown_path = WorkspacePath::parse("docs/script.md").expect("path");
     let canvas_path = WorkspacePath::parse("canvases/main.json").expect("path");
-    let canvas_revision = source_revision(&handle, "canvases/main.json").await;
+    let canvas_revision = source_revision(&handle, "canvases/main.json");
     let entity = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>".to_vec();
     let markdown = b"---\nid: script\nkind: script\nname: Script\n---\n\n@{hero}\n".to_vec();
     let transaction = ProjectTransaction::new(epoch)
@@ -324,6 +437,7 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
     let mut sequences = Vec::new();
     let mut snapshot_versions = Vec::new();
     let mut history_versions = Vec::new();
+    let mut changed_symbols = Vec::new();
     while let Ok(Some(delivery)) =
         tokio::time::timeout(Duration::from_millis(200), events.next()).await
     {
@@ -331,8 +445,11 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
             AppEventDelivery::Event { sequence, event } => {
                 sequences.push(sequence);
                 match event {
-                    AppEvent::SemanticSnapshotChanged { version, .. } => {
+                    AppEvent::SemanticSnapshotChanged {
+                        version, symbols, ..
+                    } => {
                         snapshot_versions.push(version);
+                        changed_symbols.extend(symbols);
                     }
                     AppEvent::ProjectHistoryChanged { version, .. } => {
                         history_versions.push(version);
@@ -348,6 +465,10 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
     assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(snapshot_versions.iter().any(|version| *version >= 2));
     assert!(history_versions.contains(&1));
+    let hero = app::SymbolId::parse("hero").expect("hero");
+    let script = app::SymbolId::parse("script").expect("script");
+    assert!(changed_symbols.contains(&hero));
+    assert!(changed_symbols.contains(&script));
     let suppressed = handle.refresh_semantic_snapshot().await.expect("refresh");
     assert_eq!(suppressed, 0);
     let undone = handle.undo_project().await.expect("undo").expect("step");
@@ -372,7 +493,7 @@ async fn local_state_round_trips_and_cover_falls_back_to_the_project_id() {
     assert!(overview.cover().is_none());
     assert_eq!(overview.cover_seed(), project_id);
     let epoch = handle.project_epoch().expect("epoch");
-    let manifest_revision = source_revision(&handle, MANIFEST).await;
+    let manifest_revision = source_revision(&handle, MANIFEST);
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch)
@@ -460,11 +581,7 @@ async fn an_incomplete_multi_file_journal_replays_when_the_project_reopens() {
         b"second"
     );
     let snapshot = handle.semantic_snapshot().expect("snapshot");
-    assert!(
-        snapshot
-            .source(&WorkspacePath::parse("docs/replay-b.md").expect("path"))
-            .is_some()
-    );
+    assert!(snapshot.text("docs/replay-b.md").is_some());
     let records = std::fs::read_dir(directory.join(".openflow/journal"))
         .map(|entries| entries.count())
         .unwrap_or_default();

@@ -1,5 +1,6 @@
 mod common;
 
+use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -34,13 +35,8 @@ async fn create_semantic_project(
     (summary, directory)
 }
 
-async fn source_revision(handle: &AppHandle, text: &str) -> FileRevision {
-    let snapshot = handle.semantic_snapshot().expect("snapshot");
-    snapshot
-        .source(&path(text))
-        .expect("source")
-        .revision()
-        .clone()
+fn source_revision(directory: &Path, text: &str) -> FileRevision {
+    FileRevision::from_bytes(&std::fs::read(directory.join(text)).expect("source file"))
 }
 
 async fn history(handle: &AppHandle) -> HistoryPage {
@@ -72,8 +68,8 @@ async fn write_new(handle: &AppHandle, text: &str, bytes: Vec<u8>) {
         .expect("write file");
 }
 
-async fn edit_manifest_cover(handle: &AppHandle, cover: Option<&str>) {
-    let revision = source_revision(handle, MANIFEST).await;
+async fn edit_manifest_cover(handle: &AppHandle, directory: &Path, cover: Option<&str>) {
+    let revision = source_revision(directory, MANIFEST);
     let value = match cover {
         Some(cover) => ManifestValue::Text(cover.to_owned()),
         None => ManifestValue::Unset,
@@ -219,7 +215,7 @@ async fn cover_and_head_references_protect_media_from_the_trash() {
     let media = b"cover image bytes".to_vec();
     let media_path = path("media/imports/cover.png");
     let epoch = handle.project_epoch().expect("epoch");
-    let manifest_revision = source_revision(&handle, MANIFEST).await;
+    let manifest_revision = source_revision(&directory, MANIFEST);
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch)
@@ -251,7 +247,7 @@ async fn cover_and_head_references_protect_media_from_the_trash() {
     assert!(by_cover.entries().is_empty());
     assert_eq!(by_cover.retained(), std::slice::from_ref(&media_path));
     assert!(directory.join("media/imports/cover.png").is_file());
-    edit_manifest_cover(&handle, None).await;
+    edit_manifest_cover(&handle, &directory, None).await;
     let by_head = handle
         .trash_media(
             MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
@@ -292,7 +288,7 @@ async fn cover_and_head_references_protect_media_from_the_trash() {
 async fn symbol_references_keep_media_out_of_the_trash_until_the_symbol_is_deleted() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
-    create_semantic_project(&handle, &temp, "symbol-media").await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "symbol-media").await;
     let media = b"hero portrait".to_vec();
     write_new(&handle, "media/imports/portrait.png", media.clone()).await;
     write_new(
@@ -315,7 +311,7 @@ async fn symbol_references_keep_media_out_of_the_trash_until_the_symbol_is_delet
         .await
         .expect("symbol check");
     assert_eq!(retained.retained(), std::slice::from_ref(&media_path));
-    let entity_revision = source_revision(&handle, "entities/hero.xml").await;
+    let entity_revision = source_revision(&directory, "entities/hero.xml");
     let epoch = handle.project_epoch().expect("epoch");
     handle
         .commit_project_edit(
@@ -416,7 +412,7 @@ async fn restoring_a_version_returns_media_from_the_trash() {
     let media = b"restored media bytes".to_vec();
     let media_path = path("media/imports/hero.png");
     let epoch = handle.project_epoch().expect("epoch");
-    let manifest_revision = source_revision(&handle, MANIFEST).await;
+    let manifest_revision = source_revision(&directory, MANIFEST);
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch)
@@ -434,7 +430,7 @@ async fn restoring_a_version_returns_media_from_the_trash() {
         .expect("target version");
     checkpoint(&handle, "with media").await;
     let target = history(&handle).await.entries()[0].commit().id().clone();
-    edit_manifest_cover(&handle, None).await;
+    edit_manifest_cover(&handle, &directory, None).await;
     checkpoint(&handle, "without media").await;
     let moved = handle
         .trash_media(
@@ -526,8 +522,8 @@ async fn restore_scope_limits_changes_to_the_selected_paths() {
     checkpoint(&handle, "first version").await;
     let target = history(&handle).await.entries()[0].commit().id().clone();
     let epoch = handle.project_epoch().expect("epoch");
-    let first_revision = source_revision(&handle, "docs/first.md").await;
-    let second_revision = source_revision(&handle, "docs/second.md").await;
+    let first_revision = source_revision(&directory, "docs/first.md");
+    let second_revision = source_revision(&directory, "docs/second.md");
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch)
