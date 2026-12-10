@@ -962,12 +962,14 @@ impl ConnectorsPage {
                     .variant(EmptyStateVariant::Inline)
                     .description(t!("connectors.mcp.empty_hint"))
                     .action(
-                        action_button("connector-empty-add", true, cx)
-                            .outline()
-                            .label(t!("connectors.mcp.add"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_add_connector(window, cx);
-                            })),
+                        h_flex().child(
+                            action_button("connector-empty-add", true, cx)
+                                .outline()
+                                .label(t!("connectors.mcp.add"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_add_connector(window, cx);
+                                })),
+                        ),
                     ),
                 )
                 .into_any_element();
