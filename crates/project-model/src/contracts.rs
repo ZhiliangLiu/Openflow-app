@@ -1,5 +1,16 @@
+use crate::compiler::{MediaFacts, ParsedSource, RawUsage};
+use crate::graph::DependencyGraph;
+use crate::graph::Freshness;
+use crate::language::SearchForms;
+use crate::schema::{EntityKind, GenerationKind, MarkerTime, TextOutput};
+use crate::syntax::{self, SelectorValue};
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Display, Formatter};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DiagnosticCode(&'static str);
@@ -20,6 +31,20 @@ impl DiagnosticCode {
     pub const INVALID_VALUE: Self = Self::new("manifest.invalid_value");
     pub const UNSUPPORTED_VERSION: Self = Self::new("manifest.unsupported_version");
     pub const MODEL_PAIR: Self = Self::new("manifest.model_pair");
+    pub const INVALID_MARKDOWN: Self = Self::new("invalid_markdown");
+    pub const INVALID_SCHEMA: Self = Self::new("invalid_schema");
+    pub const UPSTREAM_SOURCE_INVALID: Self = Self::new("upstream_source_invalid");
+    pub const INVALID_CREATIVE_DEFAULT: Self = Self::new("generation.invalid_creative_default");
+    pub const DEPENDENCY_CYCLE: Self = Self::new("dependency_cycle");
+    pub const MISSING_OUTPUT: Self = Self::new("missing_output");
+    pub const OUTPUT_UNVERIFIED: Self = Self::new("output_unverified");
+    pub const MODEL_UNAVAILABLE: Self = Self::new("model_unavailable");
+    pub const INVALID_PARAMETER: Self = Self::new("invalid_parameter");
+    pub const REQUIRED_SLOT_UNAVAILABLE: Self = Self::new("required_slot_unavailable");
+    pub const LIMIT_EXCEEDED: Self = Self::new("limit_exceeded");
+    pub const IMPLICIT_SLOT_DROPPED: Self = Self::new("implicit_slot_dropped");
+    pub const NO_VARIANT_MEDIA: Self = Self::new("no_variant_media");
+    pub const STALE_PLAN: Self = Self::new("stale_plan");
 
     pub const fn new(value: &'static str) -> Self {
         Self(value)
@@ -749,3 +774,1241 @@ impl Display for ManifestValueError {
 }
 
 impl std::error::Error for ManifestValueError {}
+
+pub const MAX_PROMPT_CHARACTERS: usize = 100_000;
+pub const MAX_SLOT_COUNT: usize = 256;
+pub const MAX_REFERENCE_COUNT: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum MediaType {
+    Image,
+    Video,
+    Audio,
+    Other,
+}
+
+impl MediaType {
+    pub fn from_path(path: &str) -> Self {
+        let extension = path
+            .rsplit_once('.')
+            .map(|(_, extension)| extension.to_ascii_lowercase());
+        match extension.as_deref() {
+            Some(
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "heic"
+                | "heif" | "ico" | "svg" | "exr",
+            ) => Self::Image,
+            Some(
+                "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mpeg" | "mpg" | "wmv" | "flv"
+                | "m2ts" | "mts" | "3gp",
+            ) => Self::Video,
+            Some(
+                "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "aif" | "aiff"
+                | "wma" | "amr" | "caf" | "pcm",
+            ) => Self::Audio,
+            Some(_) => Self::Other,
+            None => Self::Other,
+        }
+    }
+
+    pub fn is_image(self) -> bool {
+        matches!(self, Self::Image)
+    }
+
+    pub fn is_video(self) -> bool {
+        matches!(self, Self::Video)
+    }
+
+    pub fn is_audio(self) -> bool {
+        matches!(self, Self::Audio)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceLocation {
+    pub(crate) path: String,
+    pub(crate) range: Range<usize>,
+    pub(crate) revision: String,
+}
+
+impl SourceLocation {
+    pub fn new(path: impl Into<String>, range: Range<usize>, revision: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            range,
+            revision: revision.into(),
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceFile {
+    pub(crate) path: String,
+    pub(crate) revision: String,
+    pub(crate) bytes: Arc<[u8]>,
+}
+
+impl SourceFile {
+    pub fn new(path: String, revision: String, bytes: Arc<[u8]>) -> Self {
+        Self {
+            path,
+            revision,
+            bytes,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MarkdownField {
+    pub(crate) text: String,
+    pub(crate) range: Range<usize>,
+}
+
+impl MarkdownField {
+    pub fn new(text: impl Into<String>, range: Range<usize>) -> Self {
+        Self {
+            text: text.into(),
+            range,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MarkdownFrontMatter {
+    pub(crate) id: Option<MarkdownField>,
+    pub(crate) kind: Option<MarkdownField>,
+    pub(crate) name: Option<MarkdownField>,
+    pub(crate) summary: Option<MarkdownField>,
+    pub(crate) aliases: Vec<MarkdownField>,
+    pub(crate) section_aliases: Vec<(MarkdownField, Vec<MarkdownField>)>,
+}
+
+impl MarkdownFrontMatter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_id(mut self, field: MarkdownField) -> Self {
+        self.id = Some(field);
+        self
+    }
+
+    pub fn with_kind(mut self, field: MarkdownField) -> Self {
+        self.kind = Some(field);
+        self
+    }
+
+    pub fn with_name(mut self, field: MarkdownField) -> Self {
+        self.name = Some(field);
+        self
+    }
+
+    pub fn with_summary(mut self, field: MarkdownField) -> Self {
+        self.summary = Some(field);
+        self
+    }
+
+    pub fn with_aliases(mut self, aliases: Vec<MarkdownField>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    pub fn with_section_aliases(
+        mut self,
+        section_aliases: Vec<(MarkdownField, Vec<MarkdownField>)>,
+    ) -> Self {
+        self.section_aliases = section_aliases;
+        self
+    }
+
+    pub fn id(&self) -> Option<&MarkdownField> {
+        self.id.as_ref()
+    }
+
+    pub fn kind(&self) -> Option<&MarkdownField> {
+        self.kind.as_ref()
+    }
+
+    pub fn name(&self) -> Option<&MarkdownField> {
+        self.name.as_ref()
+    }
+
+    pub fn summary(&self) -> Option<&MarkdownField> {
+        self.summary.as_ref()
+    }
+
+    pub fn aliases(&self) -> &[MarkdownField] {
+        &self.aliases
+    }
+
+    pub fn section_aliases(&self) -> &[(MarkdownField, Vec<MarkdownField>)] {
+        &self.section_aliases
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MarkdownAnchor {
+    pub(crate) id: String,
+    pub(crate) range: Range<usize>,
+    pub(crate) id_range: Range<usize>,
+}
+
+impl MarkdownAnchor {
+    pub fn new(id: impl Into<String>, range: Range<usize>, id_range: Range<usize>) -> Self {
+        Self {
+            id: id.into(),
+            range,
+            id_range,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    pub fn id_range(&self) -> &Range<usize> {
+        &self.id_range
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MarkdownHeading {
+    pub(crate) depth: u8,
+    pub(crate) range: Range<usize>,
+    pub(crate) text_range: Range<usize>,
+    pub(crate) section_range: Range<usize>,
+    pub(crate) anchor: Option<MarkdownAnchor>,
+}
+
+impl MarkdownHeading {
+    pub fn new(
+        depth: u8,
+        range: Range<usize>,
+        text_range: Range<usize>,
+        section_range: Range<usize>,
+        anchor: Option<MarkdownAnchor>,
+    ) -> Self {
+        Self {
+            depth,
+            range,
+            text_range,
+            section_range,
+            anchor,
+        }
+    }
+
+    pub fn depth(&self) -> u8 {
+        self.depth
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    pub fn text_range(&self) -> &Range<usize> {
+        &self.text_range
+    }
+
+    pub fn section_range(&self) -> &Range<usize> {
+        &self.section_range
+    }
+
+    pub fn anchor(&self) -> Option<&MarkdownAnchor> {
+        self.anchor.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MarkdownSourceView {
+    pub(crate) revision: String,
+    pub(crate) front_matter: Option<MarkdownFrontMatter>,
+    pub(crate) headings: Vec<MarkdownHeading>,
+    pub(crate) scannable_ranges: Vec<Range<usize>>,
+}
+
+impl MarkdownSourceView {
+    pub fn new(revision: impl Into<String>) -> Self {
+        Self {
+            revision: revision.into(),
+            front_matter: None,
+            headings: Vec::new(),
+            scannable_ranges: Vec::new(),
+        }
+    }
+
+    pub fn with_front_matter(mut self, front_matter: MarkdownFrontMatter) -> Self {
+        self.front_matter = Some(front_matter);
+        self
+    }
+
+    pub fn with_headings(mut self, headings: Vec<MarkdownHeading>) -> Self {
+        self.headings = headings;
+        self
+    }
+
+    pub fn with_scannable_ranges(mut self, scannable_ranges: Vec<Range<usize>>) -> Self {
+        self.scannable_ranges = scannable_ranges;
+        self
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn front_matter(&self) -> Option<&MarkdownFrontMatter> {
+        self.front_matter.as_ref()
+    }
+
+    pub fn headings(&self) -> &[MarkdownHeading] {
+        &self.headings
+    }
+
+    pub fn scannable_ranges(&self) -> &[Range<usize>] {
+        &self.scannable_ranges
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TargetAddress {
+    Symbol {
+        root: SymbolId,
+        members: Vec<SymbolId>,
+    },
+    Media {
+        path: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct Target {
+    pub(crate) canonical: String,
+    pub(crate) address: TargetAddress,
+    pub(crate) selector: Option<SelectorValue>,
+}
+
+impl Target {
+    pub fn symbol(root: SymbolId, members: Vec<SymbolId>) -> Self {
+        let mut canonical = root.as_str().to_owned();
+        for member in &members {
+            canonical.push('/');
+            canonical.push_str(member.as_str());
+        }
+        Self {
+            canonical,
+            address: TargetAddress::Symbol { root, members },
+            selector: None,
+        }
+    }
+
+    pub fn media(path: impl Into<String>) -> Self {
+        let path = path.into();
+        let canonical = format!("media:{path}");
+        Self {
+            canonical,
+            address: TargetAddress::Media { path },
+            selector: None,
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Diagnostic> {
+        let inner = match value
+            .strip_prefix("@{")
+            .and_then(|rest| rest.strip_suffix('}'))
+        {
+            Some(inner) => inner,
+            None => value,
+        };
+        let reference = syntax::parse_address(inner);
+        if let Some(error) = reference.error() {
+            return Err(Diagnostic::new(
+                DiagnosticCode::new(error.code().code()),
+                Severity::Error,
+                error.span(),
+                String::new(),
+            ));
+        }
+        let address = match reference.address() {
+            Some(syntax::Address::Symbol(symbol)) => {
+                let root = SymbolId::parse(symbol.root().text()).map_err(|mut diagnostic| {
+                    diagnostic.range = symbol.root().span();
+                    diagnostic
+                })?;
+                let mut members = Vec::with_capacity(symbol.members().len());
+                for member in symbol.members() {
+                    members.push(SymbolId::parse(member.text()).map_err(|mut diagnostic| {
+                        diagnostic.range = member.span();
+                        diagnostic
+                    })?);
+                }
+                TargetAddress::Symbol { root, members }
+            }
+            Some(syntax::Address::Media(media)) => TargetAddress::Media {
+                path: media.decoded_path().to_owned(),
+            },
+            None => {
+                return Err(Diagnostic::new(
+                    DiagnosticCode::new("project_model.ref.unexpected_token"),
+                    Severity::Error,
+                    0..value.len(),
+                    String::new(),
+                ));
+            }
+        };
+        let mut target = Self {
+            canonical: reference
+                .address()
+                .map_or_else(String::new, |address| match address {
+                    syntax::Address::Symbol(symbol) => symbol.canonical(),
+                    syntax::Address::Media(media) => media.canonical(),
+                }),
+            address,
+            selector: None,
+        };
+        if let Some(selector) = reference.selector() {
+            target = target.with_selector(selector.value());
+        }
+        Ok(target)
+    }
+
+    pub fn with_selector(mut self, selector: SelectorValue) -> Self {
+        self.canonical = format!("{}#{}", self.address_text(), selector_text(selector));
+        self.selector = Some(selector);
+        self
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.canonical
+    }
+
+    pub fn address_text(&self) -> String {
+        match &self.address {
+            TargetAddress::Symbol { root, members } => {
+                let mut text = root.as_str().to_owned();
+                for member in members {
+                    text.push('/');
+                    text.push_str(member.as_str());
+                }
+                text
+            }
+            TargetAddress::Media { path } => format!("media:{path}"),
+        }
+    }
+
+    pub fn address(&self) -> &TargetAddress {
+        &self.address
+    }
+
+    pub fn root(&self) -> Option<&SymbolId> {
+        match &self.address {
+            TargetAddress::Symbol { root, .. } => Some(root),
+            TargetAddress::Media { .. } => None,
+        }
+    }
+
+    pub fn members(&self) -> &[SymbolId] {
+        match &self.address {
+            TargetAddress::Symbol { members, .. } => members,
+            TargetAddress::Media { .. } => &[],
+        }
+    }
+
+    pub fn media_path(&self) -> Option<&str> {
+        match &self.address {
+            TargetAddress::Media { path } => Some(path),
+            TargetAddress::Symbol { .. } => None,
+        }
+    }
+
+    pub fn selector(&self) -> Option<SelectorValue> {
+        self.selector
+    }
+
+    pub fn is_media(&self) -> bool {
+        matches!(self.address, TargetAddress::Media { .. })
+    }
+
+    pub fn as_braced(&self) -> String {
+        format!("@{{{}}}", self.canonical)
+    }
+}
+
+impl Display for Target {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.canonical)
+    }
+}
+
+pub fn selector_text(selector: SelectorValue) -> String {
+    match selector {
+        SelectorValue::Name => "name".to_owned(),
+        SelectorValue::Summary => "summary".to_owned(),
+        SelectorValue::Desc => "desc".to_owned(),
+        SelectorValue::Image => "image".to_owned(),
+        SelectorValue::Output => "output".to_owned(),
+        SelectorValue::First => "first".to_owned(),
+        SelectorValue::Last => "last".to_owned(),
+        SelectorValue::Time(time) => format!("t={}ms", time.get()),
+        SelectorValue::Frame(frame) => format!("f={}", frame.get()),
+        SelectorValue::Ratio(ratio) => {
+            let basis_points = ratio.get();
+            let whole = basis_points / 10_000;
+            let fraction = basis_points % 10_000;
+            if fraction == 0 {
+                format!("at={whole}")
+            } else {
+                format!("at={whole}.{fraction:04}")
+            }
+        }
+        SelectorValue::Unknown => String::new(),
+    }
+}
+
+pub fn parse_target(value: &str) -> Result<Target, Diagnostic> {
+    Target::parse(value)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum UsageOrigin {
+    Prompt,
+    Input,
+    EntityDescription,
+    EntitySummary,
+    DocumentBody,
+    OutputBody,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Usage {
+    pub(crate) target: Target,
+    pub(crate) resolved_address: String,
+    pub(crate) path: String,
+    pub(crate) revision: String,
+    pub(crate) range: Range<usize>,
+    pub(crate) origin: UsageOrigin,
+    pub(crate) role: Option<String>,
+    pub(crate) segments: crate::compiler::UsageSegments,
+}
+
+impl Usage {
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
+    pub fn resolved_address(&self) -> &str {
+        &self.resolved_address
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    pub fn origin(&self) -> UsageOrigin {
+        self.origin
+    }
+
+    pub fn role(&self) -> Option<&str> {
+        self.role.as_deref()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum DeltaContent {
+    Valid(Box<ParsedSource>),
+    Invalid(Vec<Diagnostic>),
+    Removed,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct FileDelta {
+    pub(crate) path: String,
+    pub(crate) revision: String,
+    pub(crate) content: DeltaContent,
+}
+
+impl FileDelta {
+    pub(crate) fn valid(path: String, revision: String, source: ParsedSource) -> Self {
+        Self {
+            path,
+            revision,
+            content: DeltaContent::Valid(Box::new(source)),
+        }
+    }
+
+    pub(crate) fn invalid(path: String, revision: String, diagnostics: Vec<Diagnostic>) -> Self {
+        Self {
+            path,
+            revision,
+            content: DeltaContent::Invalid(diagnostics),
+        }
+    }
+
+    pub fn remove(path: impl Into<String>) -> Self {
+        let path = path.into();
+        Self {
+            path,
+            revision: String::new(),
+            content: DeltaContent::Removed,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn is_removal(&self) -> bool {
+        matches!(self.content, DeltaContent::Removed)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        matches!(self.content, DeltaContent::Valid(_))
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        match &self.content {
+            DeltaContent::Invalid(diagnostics) => diagnostics,
+            DeltaContent::Valid(source) => &source.diagnostics,
+            DeltaContent::Removed => &[],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunDigest {
+    pub(crate) node: SymbolId,
+    pub(crate) digest: String,
+}
+
+impl RunDigest {
+    pub fn new(node: SymbolId, digest: impl Into<String>) -> Self {
+        Self {
+            node,
+            digest: digest.into(),
+        }
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct SemanticUpdate {
+    pub(crate) files: Vec<FileDelta>,
+    pub(crate) directories: BTreeMap<String, String>,
+    pub(crate) facts: Vec<crate::compiler::MediaFactResult>,
+    pub(crate) run_digests: Vec<RunDigest>,
+    pub(crate) defaults: Option<CreativeDefaults>,
+}
+
+impl SemanticUpdate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_file(mut self, delta: FileDelta) -> Self {
+        self.files.push(delta);
+        self
+    }
+
+    pub fn remove_file(mut self, path: impl Into<String>) -> Self {
+        self.files.push(FileDelta::remove(path));
+        self
+    }
+
+    pub fn with_directory_revision(
+        mut self,
+        path: impl Into<String>,
+        revision: impl Into<String>,
+    ) -> Self {
+        self.directories.insert(path.into(), revision.into());
+        self
+    }
+
+    pub fn with_media_facts(mut self, facts: crate::compiler::MediaFactResult) -> Self {
+        self.facts.push(facts);
+        self
+    }
+
+    pub fn with_run_digest(mut self, digest: RunDigest) -> Self {
+        self.run_digests.push(digest);
+        self
+    }
+
+    pub fn with_defaults(mut self, defaults: CreativeDefaults) -> Self {
+        self.defaults = Some(defaults);
+        self
+    }
+
+    pub fn files(&self) -> &[FileDelta] {
+        &self.files
+    }
+
+    pub fn directories(&self) -> &BTreeMap<String, String> {
+        &self.directories
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum SymbolCategory {
+    Project,
+    Entity,
+    Variant,
+    Media,
+    GenerationNode,
+    Document,
+    Section,
+    TimeMarker,
+}
+
+impl SymbolCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Entity => "entity",
+            Self::Variant => "variant",
+            Self::Media => "media",
+            Self::GenerationNode => "generation_node",
+            Self::Document => "document",
+            Self::Section => "section",
+            Self::TimeMarker => "time_marker",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SymbolDetails {
+    pub(crate) summary: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) media_source: Option<String>,
+    pub(crate) media_type: Option<MediaType>,
+    pub(crate) prompt: Option<String>,
+    pub(crate) prompt_range: Option<Range<usize>>,
+    pub(crate) params: Option<crate::schema::GenerationParams>,
+    pub(crate) marker_time: Option<MarkerTime>,
+    pub(crate) section_body: Option<Range<usize>>,
+    pub(crate) entity_kind: Option<EntityKind>,
+    pub(crate) generation_kind: Option<GenerationKind>,
+    pub(crate) locked: bool,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SymbolRow {
+    pub(crate) address: String,
+    pub(crate) root: SymbolId,
+    pub(crate) members: Vec<SymbolId>,
+    pub(crate) category: SymbolCategory,
+    pub(crate) display_name: String,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) file: String,
+    pub(crate) revision: String,
+    pub(crate) definition: Range<usize>,
+    pub(crate) search: SearchForms,
+    pub(crate) details: SymbolDetails,
+}
+
+impl SymbolRow {
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn root(&self) -> &SymbolId {
+        &self.root
+    }
+
+    pub fn members(&self) -> &[SymbolId] {
+        &self.members
+    }
+
+    pub fn category(&self) -> SymbolCategory {
+        self.category
+    }
+
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    pub fn aliases(&self) -> &[String] {
+        &self.aliases
+    }
+
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn definition(&self) -> &Range<usize> {
+        &self.definition
+    }
+
+    pub fn search(&self) -> &SearchForms {
+        &self.search
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.details.summary.as_deref()
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.details.description.as_deref()
+    }
+
+    pub fn media_source(&self) -> Option<&str> {
+        self.details.media_source.as_deref()
+    }
+
+    pub fn media_type(&self) -> Option<MediaType> {
+        self.details.media_type
+    }
+
+    pub fn entity_kind(&self) -> Option<EntityKind> {
+        self.details.entity_kind
+    }
+
+    pub fn generation_kind(&self) -> Option<GenerationKind> {
+        self.details.generation_kind
+    }
+
+    pub fn generation_locked(&self) -> bool {
+        self.details.locked
+    }
+
+    pub fn marker_time(&self) -> Option<&MarkerTime> {
+        self.details.marker_time.as_ref()
+    }
+
+    pub fn section_body(&self) -> Option<&Range<usize>> {
+        self.details.section_body.as_ref()
+    }
+
+    pub fn generation_params(&self) -> Option<&crate::schema::GenerationParams> {
+        self.details.params.as_ref()
+    }
+
+    pub fn location(&self) -> SourceLocation {
+        SourceLocation::new(
+            self.file.clone(),
+            self.definition.clone(),
+            self.revision.clone(),
+        )
+    }
+}
+
+const SHARD_COUNT: usize = 64;
+
+#[derive(Clone, Debug)]
+pub(crate) struct ShardedMap<K, V> {
+    shards: Vec<Arc<BTreeMap<K, V>>>,
+}
+
+impl<K, V> Default for ShardedMap<K, V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K, V> ShardedMap<K, V> {
+    pub(crate) fn new() -> Self {
+        Self {
+            shards: (0..SHARD_COUNT)
+                .map(|_| Arc::new(BTreeMap::new()))
+                .collect(),
+        }
+    }
+}
+
+impl<K, V> ShardedMap<K, V>
+where
+    K: Ord + Hash + Clone,
+    V: Clone,
+{
+    fn shard_of<Q>(&self, key: &Q) -> usize
+    where
+        Q: Hash + ?Sized,
+    {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        (hasher.finish() as usize) % SHARD_COUNT
+    }
+
+    pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Ord + ?Sized,
+    {
+        self.shards
+            .get(self.shard_of(key))
+            .and_then(|shard| shard.get(key))
+    }
+
+    pub(crate) fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Hash + Ord + ?Sized,
+    {
+        self.get(key).is_some()
+    }
+
+    pub(crate) fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Ord + ?Sized,
+    {
+        let shard = self.shard_of(key);
+        self.shards
+            .get_mut(shard)
+            .map(Arc::make_mut)
+            .and_then(|shard| shard.get_mut(key))
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let shard = self.shard_of(&key);
+        self.shards
+            .get_mut(shard)
+            .map(Arc::make_mut)
+            .and_then(|shard| shard.insert(key, value))
+    }
+
+    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Ord + ?Sized,
+    {
+        let shard = self.shard_of(key);
+        self.shards
+            .get_mut(shard)
+            .map(Arc::make_mut)
+            .and_then(|shard| shard.remove(key))
+    }
+
+    pub(crate) fn entry_or_default(&mut self, key: K) -> Option<&mut V>
+    where
+        V: Default,
+    {
+        let shard = self.shard_of(&key);
+        self.shards
+            .get_mut(shard)
+            .map(Arc::make_mut)
+            .map(|shard| shard.entry(key).or_default())
+    }
+
+    pub(crate) fn iter(&self) -> ShardedEntryIter<'_, K, V> {
+        ShardedEntryIter {
+            shards: self.shards.iter(),
+            current: None,
+        }
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.iter().map(|(key, _)| key)
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.iter().map(|(_, value)| value)
+    }
+}
+
+pub(crate) struct ShardedEntryIter<'a, K, V> {
+    shards: std::slice::Iter<'a, Arc<BTreeMap<K, V>>>,
+    current: Option<std::collections::btree_map::Iter<'a, K, V>>,
+}
+
+impl<'a, K, V> Iterator for ShardedEntryIter<'a, K, V> {
+    type Item = (&'a K, &'a V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(current) = &mut self.current {
+                if let Some(entry) = current.next() {
+                    return Some(entry);
+                }
+                self.current = None;
+            }
+            let shard = self.shards.next()?;
+            self.current = Some(shard.iter());
+        }
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a ShardedMap<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = ShardedEntryIter<'a, K, V>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        ShardedEntryIter {
+            shards: self.shards.iter(),
+            current: None,
+        }
+    }
+}
+
+impl<K, V> ShardedMap<K, V>
+where
+    K: Ord + Hash + Clone,
+    V: Clone,
+{
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        for shard in &mut self.shards {
+            Arc::make_mut(shard).retain(|key, value| keep(key, value));
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StoredFile {
+    pub(crate) revision: String,
+    pub(crate) text: Arc<str>,
+    pub(crate) valid: bool,
+    pub(crate) parse_diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SemanticSnapshot {
+    pub(crate) version: u64,
+    pub(crate) defaults: CreativeDefaults,
+    pub(crate) files: ShardedMap<String, StoredFile>,
+    pub(crate) rows: ShardedMap<String, SymbolRow>,
+    pub(crate) rows_by_file: ShardedMap<String, Vec<String>>,
+    pub(crate) children: ShardedMap<String, Vec<String>>,
+    pub(crate) root_rows: ShardedMap<SymbolId, Vec<String>>,
+    pub(crate) duplicate_roots: ShardedMap<SymbolId, Vec<String>>,
+    pub(crate) raw_usages: ShardedMap<String, Vec<RawUsage>>,
+    pub(crate) file_usages: ShardedMap<String, Vec<Usage>>,
+    pub(crate) usages_by_target: ShardedMap<String, Vec<Usage>>,
+    pub(crate) reference_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
+    pub(crate) cross_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
+    pub(crate) diagnostics: ShardedMap<String, Vec<Diagnostic>>,
+    pub(crate) text_outputs: ShardedMap<SymbolId, TextOutput>,
+    pub(crate) media_outputs: ShardedMap<SymbolId, String>,
+    pub(crate) output_files: ShardedMap<String, SymbolId>,
+    pub(crate) graph: DependencyGraph,
+    pub(crate) graph_signature: Option<u64>,
+    pub(crate) facts: MediaFacts,
+    pub(crate) run_digests: ShardedMap<SymbolId, String>,
+}
+
+impl Default for SemanticSnapshot {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl SemanticSnapshot {
+    pub fn empty() -> Self {
+        Self {
+            version: 0,
+            defaults: CreativeDefaults::default(),
+            files: ShardedMap::new(),
+            rows: ShardedMap::new(),
+            rows_by_file: ShardedMap::new(),
+            children: ShardedMap::new(),
+            root_rows: ShardedMap::new(),
+            duplicate_roots: ShardedMap::new(),
+            raw_usages: ShardedMap::new(),
+            file_usages: ShardedMap::new(),
+            usages_by_target: ShardedMap::new(),
+            reference_diagnostics: ShardedMap::new(),
+            cross_diagnostics: ShardedMap::new(),
+            diagnostics: ShardedMap::new(),
+            text_outputs: ShardedMap::new(),
+            media_outputs: ShardedMap::new(),
+            output_files: ShardedMap::new(),
+            graph: DependencyGraph::default(),
+            graph_signature: None,
+            facts: MediaFacts::default(),
+            run_digests: ShardedMap::new(),
+        }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn creative_defaults(&self) -> &CreativeDefaults {
+        &self.defaults
+    }
+
+    pub fn diagnostics(&self, path: &str) -> &[Diagnostic] {
+        self.diagnostics.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn references(&self, target: &Target) -> &[Usage] {
+        self.usages_by_target
+            .get(&target.address_text())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {
+        self.rows
+            .get(node.as_str())
+            .map(|row| self.compute_freshness(row))
+    }
+
+    pub fn symbols(&self) -> impl Iterator<Item = &SymbolRow> {
+        self.rows.values()
+    }
+
+    pub fn root_symbols(&self) -> impl Iterator<Item = &SymbolRow> + '_ {
+        self.root_rows.iter().filter_map(move |(_, addresses)| {
+            addresses.first().and_then(|address| self.rows.get(address))
+        })
+    }
+
+    pub(crate) fn children_of(&self, address: &str) -> Option<&[String]> {
+        self.children.get(address).map(Vec::as_slice)
+    }
+
+    pub fn row(&self, address: &str) -> Option<&SymbolRow> {
+        self.rows.get(address)
+    }
+
+    pub fn text(&self, path: &str) -> Option<&str> {
+        self.files.get(path).map(|file| file.text.as_ref())
+    }
+
+    pub fn facts(&self) -> &MediaFacts {
+        &self.facts
+    }
+
+    pub fn generation_nodes(&self) -> impl Iterator<Item = &SymbolRow> {
+        self.rows
+            .values()
+            .filter(|row| row.category == SymbolCategory::GenerationNode)
+    }
+
+    pub fn dependencies(&self, node: &SymbolId) -> Vec<&SymbolId> {
+        self.graph.dependencies(node)
+    }
+
+    pub(crate) fn graph_layers(
+        &self,
+        targets: &[SymbolId],
+        eligible: &std::collections::BTreeSet<SymbolId>,
+    ) -> Result<Vec<Vec<SymbolId>>, Vec<SymbolId>> {
+        self.graph.topological_layers(targets, eligible)
+    }
+
+    pub fn dependents(&self, node: &SymbolId) -> Vec<&SymbolId> {
+        self.graph.dependents(node)
+    }
+
+    fn compute_freshness(&self, row: &SymbolRow) -> Freshness {
+        if row.category != SymbolCategory::GenerationNode {
+            return Freshness::Invalid;
+        }
+        if self.has_error_in_file(&row.file) {
+            return Freshness::Invalid;
+        }
+        let has_output =
+            self.media_outputs.contains_key(&row.root) || self.text_outputs.contains_key(&row.root);
+        if !has_output {
+            return Freshness::MissingOutput;
+        }
+        let upstream_stale = self
+            .dependencies(&row.root)
+            .into_iter()
+            .filter(|dependency| {
+                self.rows
+                    .get(dependency.as_str())
+                    .is_some_and(|row| row.category == SymbolCategory::GenerationNode)
+            })
+            .filter(|dependency| {
+                !self
+                    .rows
+                    .get(dependency.as_str())
+                    .is_some_and(|row| row.generation_locked())
+            })
+            .any(|dependency| self.node_not_fresh(dependency));
+        if upstream_stale {
+            return Freshness::Stale;
+        }
+        if self.run_digests.contains_key(&row.root) {
+            Freshness::Fresh
+        } else {
+            Freshness::UnverifiedOutput
+        }
+    }
+
+    fn has_error_in_file(&self, path: &str) -> bool {
+        self.diagnostics(path)
+            .iter()
+            .any(|diagnostic| diagnostic.has_error())
+    }
+
+    fn node_not_fresh(&self, node: &SymbolId) -> bool {
+        self.freshness(node)
+            .map(|freshness| freshness != Freshness::Fresh)
+            .unwrap_or(true)
+    }
+}

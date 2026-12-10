@@ -1,0 +1,4730 @@
+use crate::contracts::{
+    Diagnostic, DiagnosticCode, FileDelta, MANIFEST_FILE_NAME, MAX_PROMPT_CHARACTERS,
+    MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, ProjectManifest,
+    RelatedLocation, SemanticSnapshot, SemanticUpdate, Severity, SourceFile, SourceLocation,
+    StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, Target, Usage, UsageOrigin,
+    selector_text,
+};
+use crate::graph::DependencyGraph;
+use crate::language::SearchForms;
+use crate::manifest;
+use crate::schema::{self, EntityKind, GenerationKind, MarkerTime, TimeMilliseconds};
+use crate::syntax::{self, Address, ReferenceDiagnosticCode, SelectorValue};
+use roxmltree::{Document, Node};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UsageSegments {
+    pub(crate) root: Range<usize>,
+    pub(crate) members: Vec<Range<usize>>,
+    pub(crate) selector: Option<Range<usize>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawUsage {
+    pub(crate) target: Target,
+    pub(crate) range: Range<usize>,
+    pub(crate) segments: UsageSegments,
+    pub(crate) origin: UsageOrigin,
+    pub(crate) role: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ParsedSource {
+    pub(crate) text: Arc<str>,
+    pub(crate) rows: Vec<SymbolRow>,
+    pub(crate) usages: Vec<RawUsage>,
+    pub(crate) media_outputs: Vec<(SymbolId, String, String)>,
+    pub(crate) text_outputs: Vec<schema::TextOutput>,
+    pub(crate) manifest: Option<ProjectManifest>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+impl ParsedSource {
+    fn new(text: Arc<str>) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceCategory {
+    Entity,
+    GenerationNode,
+    Document,
+    MediaOutput,
+    TextOutput,
+    Manifest,
+    Opaque,
+}
+
+fn source_category(path: &str) -> SourceCategory {
+    if path == MANIFEST_FILE_NAME {
+        return SourceCategory::Manifest;
+    }
+    if path.starts_with("entities/") && path.ends_with(".xml") {
+        return SourceCategory::Entity;
+    }
+    if path.starts_with("nodes/") && path.ends_with(".xml") {
+        return SourceCategory::GenerationNode;
+    }
+    if path.starts_with("docs/") && path.ends_with(".md") {
+        return SourceCategory::Document;
+    }
+    if path.starts_with("results/") && path.ends_with(".json") {
+        return SourceCategory::MediaOutput;
+    }
+    if path.starts_with("results/") && path.ends_with(".md") {
+        return SourceCategory::TextOutput;
+    }
+    SourceCategory::Opaque
+}
+
+pub fn parse_source(file: SourceFile, markdown: Option<MarkdownSourceView>) -> FileDelta {
+    let path = file.path.clone();
+    let revision = file.revision.clone();
+    let Ok(decoded) = std::str::from_utf8(&file.bytes) else {
+        let code = match source_category(&path) {
+            SourceCategory::Entity | SourceCategory::GenerationNode => DiagnosticCode::INVALID_XML,
+            SourceCategory::Document | SourceCategory::TextOutput => {
+                DiagnosticCode::INVALID_MARKDOWN
+            }
+            SourceCategory::MediaOutput | SourceCategory::Manifest | SourceCategory::Opaque => {
+                DiagnosticCode::INVALID_VALUE
+            }
+        };
+        let diagnostic =
+            Diagnostic::new(code, Severity::Error, 0..file.bytes.len(), revision.clone())
+                .with_field("utf8");
+        return FileDelta::invalid(path, revision, vec![diagnostic]);
+    };
+    let text: Arc<str> = Arc::from(decoded);
+    let category = source_category(&path);
+    let source = match category {
+        SourceCategory::Entity => parse_entity_source(&path, &revision, &text),
+        SourceCategory::GenerationNode => parse_node_source(&path, &revision, &text),
+        SourceCategory::Document => parse_document_source(&path, &revision, &text, markdown),
+        SourceCategory::MediaOutput => parse_media_output_source(&path, &revision, &text),
+        SourceCategory::TextOutput => parse_text_output_source(&path, &revision, &text),
+        SourceCategory::Manifest => parse_manifest_source(&path, &revision, &text),
+        SourceCategory::Opaque => Ok(ParsedSource::new(text)),
+    };
+    match source {
+        Ok(source) => FileDelta::valid(path, revision, source),
+        Err(diagnostics) => FileDelta::invalid(path, revision, diagnostics),
+    }
+}
+
+fn strip_bom(text: &str) -> (&str, usize) {
+    match text.strip_prefix('\u{feff}') {
+        Some(stripped) => (stripped, text.len() - stripped.len()),
+        None => (text, 0),
+    }
+}
+
+fn shift_range(range: Range<usize>, offset: usize) -> Range<usize> {
+    range.start.saturating_add(offset)..range.end.saturating_add(offset)
+}
+
+fn shift_diagnostic(diagnostic: Diagnostic, offset: usize) -> Diagnostic {
+    if offset == 0 {
+        return diagnostic;
+    }
+    let related = diagnostic.related().to_vec();
+    let shifted_range = shift_range(diagnostic.range().clone(), offset);
+    let mut shifted = diagnostic.with_range(shifted_range);
+    for related in related {
+        shifted = shifted.with_related(RelatedLocation::in_file(
+            related.path().unwrap_or("").to_owned(),
+            shift_range(related.range().clone(), offset),
+            related.revision().to_owned(),
+        ));
+    }
+    shifted
+}
+
+fn row(
+    address: String,
+    root: SymbolId,
+    members: Vec<SymbolId>,
+    category: SymbolCategory,
+) -> SymbolRow {
+    SymbolRow {
+        address,
+        root,
+        members,
+        category,
+        display_name: String::new(),
+        aliases: Vec::new(),
+        file: String::new(),
+        revision: String::new(),
+        definition: 0..0,
+        search: SearchForms::default(),
+        details: SymbolDetails::default(),
+    }
+}
+
+fn row_with_details(
+    row: &mut SymbolRow,
+    path: &str,
+    revision: &str,
+    display_name: String,
+    aliases: Vec<String>,
+    definition: Range<usize>,
+    details: SymbolDetails,
+) {
+    row.file = path.to_owned();
+    row.revision = revision.to_owned();
+    row.display_name = display_name.clone();
+    row.aliases = aliases.clone();
+    row.definition = definition;
+    let own_id = row.members.last().unwrap_or(&row.root);
+    row.search = SearchForms::new(&display_name, &aliases, own_id);
+    row.details = details;
+}
+
+fn attribute_range(node: &Node<'_, '_>, name: &str, offset: usize) -> Option<Range<usize>> {
+    node.attribute_node(name)
+        .map(|attribute| shift_range(attribute.range_value(), offset))
+}
+
+fn child_elements<'a, 'input>(node: Node<'a, 'input>, name: &'static str) -> Vec<Node<'a, 'input>> {
+    node.children()
+        .filter(|child| child.is_element() && child.tag_name().name() == name)
+        .collect()
+}
+
+fn text_range(node: &Node<'_, '_>) -> Option<Range<usize>> {
+    node.children()
+        .find(|child| child.is_text())
+        .map(|child| child.range())
+}
+
+fn collect_references(
+    text: &str,
+    ranges: &[Range<usize>],
+    origin: UsageOrigin,
+    revision: &str,
+    usage_segments_limit: &mut usize,
+    usages: &mut Vec<RawUsage>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for reference in syntax::scan_references(text, ranges) {
+        if *usage_segments_limit == 0 {
+            break;
+        }
+        if let Some(error) = reference.error() {
+            diagnostics.push(Diagnostic::new(
+                DiagnosticCode::new(error.code().code()),
+                Severity::Error,
+                reference.span(),
+                revision.to_owned(),
+            ));
+            continue;
+        }
+        let Some(target) = target_from_reference(&reference) else {
+            continue;
+        };
+        *usage_segments_limit -= 1;
+        usages.push(RawUsage {
+            target,
+            range: reference.span(),
+            segments: segments_from_reference(&reference),
+            origin,
+            role: None,
+        });
+    }
+}
+
+fn target_from_reference(reference: &syntax::Reference<'_>) -> Option<Target> {
+    let address = reference.address()?;
+    let mut target = match address {
+        Address::Symbol(symbol) => {
+            let root = SymbolId::parse(symbol.root().text()).ok()?;
+            let members = symbol
+                .members()
+                .iter()
+                .map(|member| SymbolId::parse(member.text()).ok())
+                .collect::<Option<Vec<_>>>()?;
+            Target::symbol(root, members)
+        }
+        Address::Media(media) => Target::media(media.decoded_path()),
+    };
+    if let Some(selector) = reference.selector() {
+        target = target.with_selector(selector.value());
+    }
+    Some(target)
+}
+
+fn segments_from_reference(reference: &syntax::Reference<'_>) -> UsageSegments {
+    let Some(address) = reference.address() else {
+        return UsageSegments::default();
+    };
+    let (root, members) = match address {
+        Address::Symbol(symbol) => (
+            symbol.root().span(),
+            symbol
+                .members()
+                .iter()
+                .map(|member| member.span())
+                .collect::<Vec<_>>(),
+        ),
+        Address::Media(media) => (media.path_span(), Vec::new()),
+    };
+    UsageSegments {
+        root,
+        members,
+        selector: reference.selector().map(|selector| selector.span()),
+    }
+}
+
+fn media_type_of(source: &str) -> MediaType {
+    MediaType::from_path(source)
+}
+
+fn entity_definition(nodes: &[Node<'_, '_>], index: usize, offset: usize) -> Range<usize> {
+    nodes
+        .get(index)
+        .and_then(|node| attribute_range(node, "id", offset))
+        .unwrap_or_default()
+}
+
+fn parse_entity_source(
+    path: &str,
+    revision: &str,
+    text: &Arc<str>,
+) -> Result<ParsedSource, Vec<Diagnostic>> {
+    let (parse_text, offset) = strip_bom(text);
+    let parsed = schema::parse_entity(parse_text, revision);
+    let diagnostics = parsed
+        .diagnostics()
+        .iter()
+        .cloned()
+        .map(|diagnostic| shift_diagnostic(diagnostic, offset))
+        .collect::<Vec<_>>();
+    let Some(entity) = parsed.value() else {
+        return Err(diagnostics);
+    };
+    let mut source = ParsedSource::new(Arc::clone(text));
+    source.diagnostics = diagnostics;
+    let document = Document::parse(parse_text).ok();
+    let root_node = document.as_ref().map(Document::root_element);
+    let variant_nodes = root_node.map_or_else(Vec::new, |node| child_elements(node, "variant"));
+    let summary_range = root_node
+        .map(|node| child_elements(node, "summary"))
+        .and_then(|nodes| nodes.first().copied())
+        .and_then(|node| text_range(&node).map(|range| shift_range(range, offset)));
+    let root_definition = root_node
+        .and_then(|node| attribute_range(&node, "id", offset))
+        .unwrap_or_default();
+    let base_variant = entity.base_variant();
+    let base_media = base_variant.and_then(|variant| variant.primary_media());
+    let entity_details = SymbolDetails {
+        summary: entity.summary().map(str::to_owned),
+        description: base_variant.map(|variant| variant.description().to_owned()),
+        media_source: base_media.map(|media| media.source().to_owned()),
+        media_type: base_media.map(|media| media_type_of(media.source())),
+        entity_kind: Some(entity.kind()),
+        ..SymbolDetails::default()
+    };
+    let mut root = row(
+        entity.id().as_str().to_owned(),
+        entity.id().clone(),
+        Vec::new(),
+        SymbolCategory::Entity,
+    );
+    row_with_details(
+        &mut root,
+        path,
+        revision,
+        entity.name().to_owned(),
+        entity.aliases().to_vec(),
+        root_definition,
+        entity_details,
+    );
+    source.rows.push(root);
+
+    for (variant_index, variant) in entity.variants().iter().enumerate() {
+        let variant_address = format!("{}/{}", entity.id(), variant.id());
+        let variant_definition = entity_definition(&variant_nodes, variant_index, offset);
+        let variant_node = variant_nodes.get(variant_index).copied();
+        let media_nodes = variant_node.map_or_else(Vec::new, |node| child_elements(node, "media"));
+        let variant_media = variant.primary_media();
+        let variant_details = SymbolDetails {
+            description: Some(variant.description().to_owned()),
+            media_source: variant_media.map(|media| media.source().to_owned()),
+            media_type: variant_media.map(|media| media_type_of(media.source())),
+            entity_kind: Some(entity.kind()),
+            ..SymbolDetails::default()
+        };
+        let mut variant_row = row(
+            variant_address.clone(),
+            entity.id().clone(),
+            vec![variant.id().clone()],
+            SymbolCategory::Variant,
+        );
+        row_with_details(
+            &mut variant_row,
+            path,
+            revision,
+            variant.name().to_owned(),
+            variant.aliases().to_vec(),
+            variant_definition,
+            variant_details,
+        );
+        source.rows.push(variant_row);
+        for (media_index, media) in variant.media().iter().enumerate() {
+            let media_address = format!("{variant_address}/{}", media.id());
+            let definition = entity_definition(&media_nodes, media_index, offset);
+            let details = SymbolDetails {
+                media_source: Some(media.source().to_owned()),
+                media_type: Some(media_type_of(media.source())),
+                entity_kind: Some(entity.kind()),
+                ..SymbolDetails::default()
+            };
+            let mut media_row = row(
+                media_address,
+                entity.id().clone(),
+                vec![variant.id().clone(), media.id().clone()],
+                SymbolCategory::Media,
+            );
+            row_with_details(
+                &mut media_row,
+                path,
+                revision,
+                media
+                    .name()
+                    .unwrap_or_else(|| media.id().as_str())
+                    .to_owned(),
+                media.aliases().to_vec(),
+                definition,
+                details,
+            );
+            source.rows.push(media_row);
+        }
+    }
+    let mut budget = MAX_REFERENCE_COUNT;
+    let whole = 0..text.len();
+    collect_references(
+        text,
+        std::slice::from_ref(&whole),
+        UsageOrigin::EntityDescription,
+        revision,
+        &mut budget,
+        &mut source.usages,
+        &mut source.diagnostics,
+    );
+    for usage in &mut source.usages {
+        if summary_range
+            .as_ref()
+            .is_some_and(|range| range.start <= usage.range.start && usage.range.end <= range.end)
+        {
+            usage.origin = UsageOrigin::EntitySummary;
+        }
+    }
+    Ok(source)
+}
+fn parse_node_source(
+    path: &str,
+    revision: &str,
+    text: &Arc<str>,
+) -> Result<ParsedSource, Vec<Diagnostic>> {
+    let (parse_text, offset) = strip_bom(text);
+    let parsed = schema::parse_generation_node(parse_text, revision);
+    let diagnostics = parsed
+        .diagnostics()
+        .iter()
+        .cloned()
+        .map(|diagnostic| shift_diagnostic(diagnostic, offset))
+        .collect::<Vec<_>>();
+    let Some(node) = parsed.value() else {
+        return Err(diagnostics);
+    };
+    let mut source = ParsedSource::new(Arc::clone(text));
+    source.diagnostics = diagnostics;
+    let document = Document::parse(parse_text).ok();
+    let root_node = document.as_ref().map(Document::root_element);
+    let root_definition = root_node
+        .and_then(|node| attribute_range(&node, "id", offset))
+        .unwrap_or_default();
+    let prompt_nodes = root_node.map_or_else(Vec::new, |node| child_elements(node, "prompt"));
+    let prompt_range = prompt_nodes
+        .first()
+        .and_then(|node| text_range(node).map(|range| shift_range(range, offset)));
+    let marker_groups = root_node.map_or_else(Vec::new, |node| child_elements(node, "markers"));
+    let marker_items = marker_groups
+        .first()
+        .map_or_else(Vec::new, |node| child_elements(*node, "marker"));
+    let input_groups = root_node.map_or_else(Vec::new, |node| child_elements(node, "inputs"));
+    let input_items = input_groups
+        .first()
+        .map_or_else(Vec::new, |node| child_elements(*node, "ref"));
+    let details = SymbolDetails {
+        prompt: Some(node.prompt().to_owned()),
+        prompt_range,
+        params: Some(node.params().clone()),
+        generation_kind: Some(node.kind()),
+        locked: node.locked(),
+        ..SymbolDetails::default()
+    };
+    let mut root = row(
+        node.id().as_str().to_owned(),
+        node.id().clone(),
+        Vec::new(),
+        SymbolCategory::GenerationNode,
+    );
+    row_with_details(
+        &mut root,
+        path,
+        revision,
+        node.name().to_owned(),
+        node.aliases().to_vec(),
+        root_definition,
+        details,
+    );
+    source.rows.push(root);
+    for (index, marker) in node.markers().iter().enumerate() {
+        let definition = marker_items
+            .get(index)
+            .and_then(|node| attribute_range(node, "id", offset))
+            .unwrap_or_default();
+        let details = SymbolDetails {
+            marker_time: Some(marker.time().clone()),
+            generation_kind: Some(node.kind()),
+            ..SymbolDetails::default()
+        };
+        let mut marker_row = row(
+            format!("{}/{}", node.id(), marker.id()),
+            node.id().clone(),
+            vec![marker.id().clone()],
+            SymbolCategory::TimeMarker,
+        );
+        row_with_details(
+            &mut marker_row,
+            path,
+            revision,
+            marker.name().to_owned(),
+            marker.aliases().to_vec(),
+            definition,
+            details,
+        );
+        source.rows.push(marker_row);
+    }
+    let mut budget = MAX_REFERENCE_COUNT;
+    if let Some(range) = source
+        .rows
+        .first()
+        .and_then(|row| row.details.prompt_range.clone())
+    {
+        collect_references(
+            text,
+            std::slice::from_ref(&range),
+            UsageOrigin::Prompt,
+            revision,
+            &mut budget,
+            &mut source.usages,
+            &mut source.diagnostics,
+        );
+    }
+    for (index, binding) in node.inputs().iter().enumerate() {
+        let range = input_items
+            .get(index)
+            .and_then(|node| attribute_range(node, "target", offset))
+            .unwrap_or_default();
+        match Target::parse(binding.target()) {
+            Ok(target) => source.usages.push(RawUsage {
+                segments: canonical_segments(&target),
+                target,
+                range,
+                origin: UsageOrigin::Input,
+                role: Some(binding.role().to_owned()),
+            }),
+            Err(mut diagnostic) => {
+                if !range.is_empty() {
+                    diagnostic = diagnostic.with_range(range);
+                }
+                source.diagnostics.push(diagnostic);
+            }
+        }
+    }
+    Ok(source)
+}
+
+fn parse_document_source(
+    path: &str,
+    revision: &str,
+    text: &Arc<str>,
+    markdown: Option<MarkdownSourceView>,
+) -> Result<ParsedSource, Vec<Diagnostic>> {
+    let Some(markdown) = markdown else {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::INVALID_MARKDOWN,
+            Severity::Error,
+            0..text.len(),
+            revision.to_owned(),
+        )
+        .with_field("markdown");
+        return Err(vec![diagnostic]);
+    };
+    let mut source = ParsedSource::new(Arc::clone(text));
+    let Some(front_matter) = markdown.front_matter() else {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::INVALID_MARKDOWN,
+            Severity::Error,
+            0..text.len(),
+            revision.to_owned(),
+        )
+        .with_field("front_matter");
+        return Err(vec![diagnostic]);
+    };
+    let (id_field, kind_field, name_field) =
+        match (front_matter.id(), front_matter.kind(), front_matter.name()) {
+            (Some(id), Some(kind), Some(name)) => (id, kind, name),
+            _ => {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::INVALID_MARKDOWN,
+                    Severity::Error,
+                    0..text.len(),
+                    revision.to_owned(),
+                )
+                .with_field("front_matter");
+                return Err(vec![diagnostic]);
+            }
+        };
+    let id = match SymbolId::parse(id_field.text()) {
+        Ok(id) => id,
+        Err(mut diagnostic) => {
+            diagnostic = diagnostic.with_range(id_field.range().clone());
+            return Err(vec![diagnostic]);
+        }
+    };
+    if !matches!(
+        kind_field.text(),
+        "script" | "storyboard" | "lore" | "notes"
+    ) {
+        source.diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::INVALID_MARKDOWN,
+                Severity::Error,
+                kind_field.range().clone(),
+                revision.to_owned(),
+            )
+            .with_field("kind")
+            .with_expected("script, storyboard, lore or notes"),
+        );
+    }
+    let aliases = front_matter
+        .aliases()
+        .iter()
+        .map(|alias| alias.text().to_owned())
+        .collect::<Vec<_>>();
+    let body_start = markdown
+        .headings()
+        .first()
+        .map(|heading| heading.range().start)
+        .or_else(|| markdown.scannable_ranges().first().map(|range| range.start))
+        .unwrap_or(0);
+    let details = SymbolDetails {
+        summary: front_matter
+            .summary()
+            .map(|summary| summary.text().to_owned()),
+        section_body: Some(body_start..text.len()),
+        ..SymbolDetails::default()
+    };
+    let mut root = row(
+        id.as_str().to_owned(),
+        id.clone(),
+        Vec::new(),
+        SymbolCategory::Document,
+    );
+    row_with_details(
+        &mut root,
+        path,
+        revision,
+        name_field.text().to_owned(),
+        aliases,
+        id_field.range().clone(),
+        details,
+    );
+    source.rows.push(root);
+    let mut seen = BTreeMap::<String, Range<usize>>::new();
+    for heading in markdown.headings() {
+        let Some(anchor) = heading.anchor() else {
+            continue;
+        };
+        let section_id = match SymbolId::parse(anchor.id()) {
+            Ok(section_id) => section_id,
+            Err(mut diagnostic) => {
+                diagnostic = diagnostic.with_range(anchor.id_range().clone());
+                source.diagnostics.push(diagnostic);
+                continue;
+            }
+        };
+        let section_address = format!("{id}/{section_id}");
+        if let Some(previous) = seen.insert(section_address.clone(), anchor.id_range().clone()) {
+            source.diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::DUPLICATE_ID,
+                    Severity::Error,
+                    anchor.id_range().clone(),
+                    revision.to_owned(),
+                )
+                .with_related(RelatedLocation::in_file(
+                    path.to_owned(),
+                    previous,
+                    revision.to_owned(),
+                )),
+            );
+            continue;
+        }
+        let section_name = text
+            .get(heading.text_range().clone())
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let section_aliases = front_matter
+            .section_aliases()
+            .iter()
+            .filter(|(section, _)| section.text() == anchor.id())
+            .flat_map(|(_, aliases)| aliases.iter().map(|alias| alias.text().to_owned()))
+            .collect::<Vec<_>>();
+        let section_end = heading.section_range().end.min(text.len());
+        let body_start = heading.range().end.min(text.len());
+        let details = SymbolDetails {
+            section_body: Some(body_start..section_end),
+            ..SymbolDetails::default()
+        };
+        let mut section = row(
+            section_address,
+            id.clone(),
+            vec![section_id],
+            SymbolCategory::Section,
+        );
+        row_with_details(
+            &mut section,
+            path,
+            revision,
+            section_name,
+            section_aliases,
+            anchor.id_range().clone(),
+            details,
+        );
+        source.rows.push(section);
+    }
+    let ranges = markdown.scannable_ranges().to_vec();
+    let mut budget = MAX_REFERENCE_COUNT;
+    collect_references(
+        text,
+        &ranges,
+        UsageOrigin::DocumentBody,
+        revision,
+        &mut budget,
+        &mut source.usages,
+        &mut source.diagnostics,
+    );
+    Ok(source)
+}
+
+fn parse_media_output_source(
+    path: &str,
+    revision: &str,
+    text: &Arc<str>,
+) -> Result<ParsedSource, Vec<Diagnostic>> {
+    let node = path
+        .rsplit_once('/')
+        .map(|(_, file)| file)
+        .and_then(|file| file.strip_suffix(".json"))
+        .unwrap_or_default();
+    let parsed = schema::parse_media_output(text, node, revision);
+    let diagnostics = parsed.diagnostics().to_vec();
+    let Some(output) = parsed.value() else {
+        return Err(diagnostics);
+    };
+    let mut source = ParsedSource::new(Arc::clone(text));
+    source.diagnostics = diagnostics;
+    source.media_outputs.push((
+        output.node().clone(),
+        output.source().to_owned(),
+        path.to_owned(),
+    ));
+    Ok(source)
+}
+
+fn parse_text_output_source(
+    path: &str,
+    revision: &str,
+    text: &Arc<str>,
+) -> Result<ParsedSource, Vec<Diagnostic>> {
+    let node = path
+        .rsplit_once('/')
+        .map(|(_, file)| file)
+        .and_then(|file| file.strip_suffix(".md"))
+        .unwrap_or_default();
+    let parsed = schema::parse_text_output(text, node, revision);
+    let diagnostics = parsed.diagnostics().to_vec();
+    let Some(output) = parsed.value() else {
+        return Err(diagnostics);
+    };
+    let mut source = ParsedSource::new(Arc::clone(text));
+    source.diagnostics = diagnostics;
+    source.text_outputs.push(output.clone());
+    Ok(source)
+}
+
+fn parse_manifest_source(
+    _path: &str,
+    revision: &str,
+    text: &Arc<str>,
+) -> Result<ParsedSource, Vec<Diagnostic>> {
+    let parsed = manifest::parse_manifest(text, revision);
+    let diagnostics = parsed.diagnostics().to_vec();
+    let Some(manifest) = parsed.value() else {
+        return Err(diagnostics);
+    };
+    let mut source = ParsedSource::new(Arc::clone(text));
+    source.diagnostics = diagnostics;
+    source.manifest = Some(manifest.clone());
+    Ok(source)
+}
+
+struct ResolutionFailure {
+    code: ReferenceDiagnosticCode,
+    segment: FailureSegment,
+    related: Vec<RelatedLocation>,
+    expected: Option<String>,
+    field: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureSegment {
+    Root,
+    Member(usize),
+    Selector,
+}
+
+impl ResolutionFailure {
+    fn new(code: ReferenceDiagnosticCode, segment: FailureSegment) -> Self {
+        Self {
+            code,
+            segment,
+            related: Vec::new(),
+            expected: None,
+            field: None,
+        }
+    }
+
+    fn with_related(mut self, related: RelatedLocation) -> Self {
+        self.related.push(related);
+        self
+    }
+
+    fn with_expected(mut self, expected: impl Into<String>) -> Self {
+        self.expected = Some(expected.into());
+        self
+    }
+
+    fn diagnostic(&self, revision: &str, segments: &UsageSegments) -> Diagnostic {
+        let range = match self.segment {
+            FailureSegment::Root => segments.root.clone(),
+            FailureSegment::Member(index) => segments
+                .members
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| zero_width(segments.root.end)),
+            FailureSegment::Selector => segments
+                .selector
+                .clone()
+                .unwrap_or_else(|| zero_width(segments.root.end)),
+        };
+        let mut diagnostic = Diagnostic::new(
+            DiagnosticCode::new(self.code.code()),
+            Severity::Error,
+            range,
+            revision,
+        );
+        if let Some(field) = &self.field {
+            diagnostic = diagnostic.with_field(field.clone());
+        }
+        if let Some(expected) = &self.expected {
+            diagnostic = diagnostic.with_expected(expected.clone());
+        }
+        for related in &self.related {
+            diagnostic = diagnostic.with_related(related.clone());
+        }
+        diagnostic
+    }
+}
+
+fn zero_width(position: usize) -> Range<usize> {
+    position..position
+}
+
+fn canonical_segments(target: &Target) -> UsageSegments {
+    let mut cursor = 0usize;
+    let root_text = target.root().map(SymbolId::as_str).unwrap_or_default();
+    let root = cursor..cursor + root_text.len();
+    cursor = root.end;
+    let mut members = Vec::new();
+    for member in target.members() {
+        cursor += 1;
+        let start = cursor;
+        cursor += member.as_str().len();
+        members.push(start..cursor);
+    }
+    let selector = target.selector().map(|selector| {
+        let text = crate::contracts::selector_text(selector);
+        cursor += 1;
+        cursor..cursor + text.len()
+    });
+    UsageSegments {
+        root,
+        members,
+        selector,
+    }
+}
+
+fn apply_delta(
+    snapshot: &mut SemanticSnapshot,
+    delta: FileDelta,
+    impacted: &mut BTreeSet<SymbolId>,
+) {
+    let path = delta.path.clone();
+    let old_roots = roots_of_file(snapshot, &path);
+    impacted.extend(old_roots.iter().cloned());
+    match delta.content {
+        crate::contracts::DeltaContent::Removed => {
+            remove_file(snapshot, &path);
+        }
+        crate::contracts::DeltaContent::Invalid(diagnostics) => {
+            let previous = snapshot.files.get(&path).cloned();
+            snapshot.files.insert(
+                path.clone(),
+                StoredFile {
+                    revision: delta.revision.clone(),
+                    text: previous
+                        .map(|file| file.text)
+                        .unwrap_or_else(|| Arc::from("")),
+                    valid: false,
+                    parse_diagnostics: diagnostics,
+                },
+            );
+        }
+        crate::contracts::DeltaContent::Valid(source) => {
+            remove_file(snapshot, &path);
+            if let Some(manifest) = &source.manifest {
+                snapshot.defaults = manifest.creative_defaults().clone();
+            }
+            snapshot.files.insert(
+                path.clone(),
+                StoredFile {
+                    revision: delta.revision.clone(),
+                    text: Arc::clone(&source.text),
+                    valid: true,
+                    parse_diagnostics: source.diagnostics.clone(),
+                },
+            );
+            let mut addresses = Vec::with_capacity(source.rows.len());
+            for symbol_row in &source.rows {
+                impacted.insert(symbol_row.root.clone());
+                addresses.push(symbol_row.address.clone());
+                snapshot
+                    .rows
+                    .insert(symbol_row.address.clone(), symbol_row.clone());
+            }
+            for address in &addresses {
+                attach_child(snapshot, address);
+            }
+            snapshot.rows_by_file.insert(path.clone(), addresses);
+            snapshot
+                .raw_usages
+                .insert(path.clone(), source.usages.clone());
+            for (node, source_path, output_path) in &source.media_outputs {
+                snapshot
+                    .media_outputs
+                    .insert(node.clone(), source_path.clone());
+                snapshot
+                    .output_files
+                    .insert(output_path.clone(), node.clone());
+            }
+            for output in &source.text_outputs {
+                snapshot
+                    .text_outputs
+                    .insert(output.node().clone(), output.clone());
+                snapshot
+                    .output_files
+                    .insert(path.clone(), output.node().clone());
+            }
+        }
+    }
+}
+
+fn roots_of_file(snapshot: &SemanticSnapshot, path: &str) -> Vec<SymbolId> {
+    snapshot
+        .rows_by_file
+        .get(path)
+        .map(|addresses| {
+            addresses
+                .iter()
+                .filter_map(|address| snapshot.rows.get(address))
+                .filter(|row| row.members.is_empty())
+                .map(|row| row.root.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn attach_child(snapshot: &mut SemanticSnapshot, address: &str) {
+    let Some((parent, _)) = address.rsplit_once('/') else {
+        return;
+    };
+    if let Some(children) = snapshot.children.entry_or_default(parent.to_owned()) {
+        children.push(address.to_owned());
+    }
+}
+
+fn detach_child(snapshot: &mut SemanticSnapshot, address: &str) {
+    let Some((parent, _)) = address.rsplit_once('/') else {
+        return;
+    };
+    let mut remove_parent = false;
+    if let Some(children) = snapshot.children.get_mut(parent) {
+        children.retain(|child| child != address);
+        remove_parent = children.is_empty();
+    }
+    if remove_parent {
+        snapshot.children.remove(parent);
+    }
+}
+
+fn remove_file(snapshot: &mut SemanticSnapshot, path: &str) {
+    if let Some(addresses) = snapshot.rows_by_file.remove(path) {
+        for address in &addresses {
+            detach_child(snapshot, address);
+        }
+        for address in addresses {
+            snapshot.rows.remove(&address);
+        }
+    }
+    if let Some(usages) = snapshot.file_usages.remove(path) {
+        remove_usage_index(snapshot, path, &usages);
+    }
+    snapshot.raw_usages.remove(path);
+    snapshot.reference_diagnostics.remove(path);
+    snapshot.diagnostics.remove(path);
+    snapshot.files.remove(path);
+    if let Some(node) = snapshot.output_files.remove(path) {
+        snapshot.media_outputs.remove(&node);
+        snapshot.text_outputs.remove(&node);
+    }
+}
+
+fn remove_usage_index(snapshot: &mut SemanticSnapshot, path: &str, usages: &[Usage]) {
+    for usage in usages {
+        let key = usage_key(usage);
+        if let Some(entries) = snapshot.usages_by_target.get_mut(&key) {
+            entries.retain(|entry| {
+                !(entry.path == path && entry.range == usage.range && entry.target == usage.target)
+            });
+            if entries.is_empty() {
+                snapshot.usages_by_target.remove(&key);
+            }
+        }
+    }
+}
+
+fn usage_key(usage: &Usage) -> String {
+    usage.resolved_address.clone()
+}
+
+fn refresh_root_index(snapshot: &mut SemanticSnapshot, roots: &BTreeSet<SymbolId>) {
+    if roots.is_empty() {
+        return;
+    }
+    for root in roots {
+        snapshot.root_rows.remove(root);
+    }
+    for (address, symbol_row) in &snapshot.rows {
+        if symbol_row.members.is_empty()
+            && roots.contains(&symbol_row.root)
+            && let Some(addresses) = snapshot.root_rows.entry_or_default(symbol_row.root.clone())
+        {
+            addresses.push(address.clone());
+        }
+    }
+    for root in roots {
+        let duplicate = snapshot
+            .root_rows
+            .get(root)
+            .is_some_and(|addresses| addresses.len() > 1);
+        if duplicate {
+            let addresses = snapshot.root_rows.get(root).cloned().unwrap_or_default();
+            snapshot.duplicate_roots.insert(root.clone(), addresses);
+        } else {
+            snapshot.duplicate_roots.remove(root);
+        }
+    }
+}
+
+fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for (path, usages) in &snapshot.raw_usages {
+        mix(path.as_bytes());
+        for usage in usages {
+            mix(usage.target.as_str().as_bytes());
+            mix(&[0]);
+        }
+        mix(&[1]);
+    }
+    hash
+}
+
+pub fn update_snapshot(
+    previous: Option<&SemanticSnapshot>,
+    update: SemanticUpdate,
+) -> SemanticSnapshot {
+    let mut snapshot = previous.cloned().unwrap_or_default();
+    snapshot.version = snapshot.version.saturating_add(1);
+    if let Some(defaults) = update.defaults.clone() {
+        snapshot.defaults = defaults;
+    }
+    let mut impacted = BTreeSet::new();
+    let mut changed_paths = Vec::new();
+    for delta in update.files.clone() {
+        changed_paths.push(delta.path.clone());
+        apply_delta(&mut snapshot, delta, &mut impacted);
+    }
+    for result in update.facts.clone() {
+        snapshot
+            .facts
+            .insert(result.path.clone(), result.entry.clone());
+    }
+    for digest in update.run_digests.clone() {
+        snapshot
+            .run_digests
+            .insert(digest.node.clone(), digest.digest.clone());
+    }
+    refresh_root_index(&mut snapshot, &impacted);
+    let mut affected: BTreeSet<String> = changed_paths.into_iter().collect();
+    for root in &impacted {
+        let root_text = root.as_str();
+        let prefix = format!("{root_text}/");
+        for (address, usages) in &snapshot.usages_by_target {
+            if address == root_text || address.starts_with(&prefix) {
+                for usage in usages {
+                    affected.insert(usage.path.clone());
+                }
+            }
+        }
+    }
+    let affected_paths = affected
+        .into_iter()
+        .filter(|path| snapshot.files.contains_key(path))
+        .collect::<Vec<_>>();
+    for path in &affected_paths {
+        resolve_file_usages(&mut snapshot, path);
+    }
+    rebuild_cross_diagnostics(&mut snapshot);
+    let signature = graph_signature(&snapshot);
+    if snapshot.graph_signature != Some(signature) {
+        snapshot.graph_signature = Some(signature);
+        rebuild_graph(&mut snapshot);
+        rebuild_cycles(&mut snapshot);
+    }
+    let mut diagnostic_paths = affected_paths;
+    diagnostic_paths.extend(snapshot.cross_diagnostics.keys().cloned());
+    diagnostic_paths.sort();
+    diagnostic_paths.dedup();
+    for path in diagnostic_paths {
+        let mut merged = snapshot
+            .files
+            .get(&path)
+            .map(|file| file.parse_diagnostics.clone())
+            .unwrap_or_default();
+        if let Some(entries) = snapshot.reference_diagnostics.get(&path) {
+            merged.extend(entries.iter().cloned());
+        }
+        if let Some(entries) = snapshot.cross_diagnostics.get(&path) {
+            merged.extend(entries.iter().cloned());
+        }
+        merged.sort_by(|left, right| {
+            left.range()
+                .start
+                .cmp(&right.range().start)
+                .then_with(|| left.range().end.cmp(&right.range().end))
+        });
+        snapshot.diagnostics.insert(path, merged);
+    }
+    snapshot
+}
+
+fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
+    let revision = snapshot
+        .files
+        .get(path)
+        .map(|file| file.revision.clone())
+        .unwrap_or_default();
+    let raw = snapshot.raw_usages.get(path).cloned().unwrap_or_default();
+    let previous = snapshot.file_usages.remove(path).unwrap_or_default();
+    remove_usage_index(snapshot, path, &previous);
+    let mut resolved = Vec::with_capacity(raw.len());
+    let mut diagnostics = Vec::new();
+    for raw_usage in raw {
+        match resolve_internal(snapshot, &raw_usage.target) {
+            Ok(target) => {
+                let usage = Usage {
+                    target: raw_usage.target.clone(),
+                    resolved_address: target.address.clone(),
+                    path: path.to_owned(),
+                    revision: revision.clone(),
+                    range: raw_usage.range.clone(),
+                    origin: raw_usage.origin,
+                    role: raw_usage.role.clone(),
+                    segments: raw_usage.segments.clone(),
+                };
+                let key = usage.resolved_address.clone();
+                resolved.push((usage, key));
+            }
+            Err(failure) => {
+                diagnostics.push(failure.diagnostic(&revision, &raw_usage.segments));
+            }
+        }
+    }
+    let mut usages = Vec::with_capacity(resolved.len());
+    for (usage, key) in resolved {
+        usages.push(usage.clone());
+        if let Some(entries) = snapshot.usages_by_target.entry_or_default(key) {
+            entries.push(usage);
+        }
+    }
+    snapshot.file_usages.insert(path.to_owned(), usages);
+    snapshot
+        .reference_diagnostics
+        .insert(path.to_owned(), diagnostics);
+}
+
+fn push_cross_diagnostic(snapshot: &mut SemanticSnapshot, path: &str, diagnostic: Diagnostic) {
+    if let Some(entries) = snapshot.cross_diagnostics.entry_or_default(path.to_owned()) {
+        entries.push(diagnostic);
+    }
+}
+
+fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
+    snapshot.cross_diagnostics.retain(|_, diagnostics| {
+        diagnostics.retain(|diagnostic| diagnostic.code() == DiagnosticCode::DEPENDENCY_CYCLE);
+        !diagnostics.is_empty()
+    });
+    let mut collected: Vec<(String, Diagnostic)> = Vec::new();
+    for (root, addresses) in &snapshot.duplicate_roots {
+        let rows = addresses
+            .iter()
+            .filter_map(|address| snapshot.rows.get(address))
+            .collect::<Vec<_>>();
+        for (index, row) in rows.iter().enumerate() {
+            let mut diagnostic = Diagnostic::new(
+                DiagnosticCode::DUPLICATE_ID,
+                Severity::Error,
+                row.definition.clone(),
+                row.revision.clone(),
+            )
+            .with_field("id")
+            .with_expected(root.as_str());
+            for (other_index, other) in rows.iter().enumerate() {
+                if index != other_index {
+                    diagnostic = diagnostic.with_related(RelatedLocation::in_file(
+                        other.file.clone(),
+                        other.definition.clone(),
+                        other.revision.clone(),
+                    ));
+                }
+            }
+            collected.push((row.file.clone(), diagnostic));
+        }
+    }
+    let mut media_owners = BTreeMap::<String, String>::new();
+    for (path, node) in &snapshot.output_files {
+        let has_media = snapshot.media_outputs.contains_key(node);
+        let text_path = snapshot
+            .text_outputs
+            .get(node)
+            .map(|output| output.node().to_owned());
+        if has_media && text_path.is_some() {
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::OUTPUT_OWNER_CONFLICT,
+                Severity::Error,
+                0..0,
+                snapshot
+                    .files
+                    .get(path)
+                    .map(|file| file.revision.clone())
+                    .unwrap_or_default(),
+            )
+            .with_field("node")
+            .with_expected("unique-output-owner");
+            collected.push((path.clone(), diagnostic));
+        }
+        if has_media && let Some(source) = snapshot.media_outputs.get(node) {
+            if let Some(first) = media_owners.get(source) {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::OUTPUT_OWNER_CONFLICT,
+                    Severity::Error,
+                    0..0,
+                    snapshot
+                        .files
+                        .get(path)
+                        .map(|file| file.revision.clone())
+                        .unwrap_or_default(),
+                )
+                .with_field("src")
+                .with_expected("unique-output-owner")
+                .with_related(RelatedLocation::in_file(
+                    first.clone(),
+                    0..0,
+                    snapshot
+                        .files
+                        .get(first)
+                        .map(|file| file.revision.clone())
+                        .unwrap_or_default(),
+                ));
+                collected.push((path.clone(), diagnostic));
+            } else {
+                media_owners.insert(source.clone(), path.clone());
+            }
+        }
+    }
+    let mut upstream_reported = BTreeSet::new();
+    for row in snapshot.generation_nodes() {
+        let Some(usages) = snapshot.raw_usages.get(row.file()) else {
+            continue;
+        };
+        let mut invalid_paths = BTreeSet::new();
+        for usage in usages {
+            let Some(root) = usage.target.root() else {
+                continue;
+            };
+            let Some(target_row) = snapshot.rows.get(root.as_str()) else {
+                continue;
+            };
+            if snapshot
+                .files
+                .get(&target_row.file)
+                .is_some_and(|file| !file.valid)
+            {
+                invalid_paths.insert(target_row.file.clone());
+            }
+        }
+        for invalid_path in invalid_paths {
+            if !upstream_reported.insert((row.root().clone(), invalid_path.clone())) {
+                continue;
+            }
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::UPSTREAM_SOURCE_INVALID,
+                Severity::Error,
+                row.definition().clone(),
+                row.revision().to_owned(),
+            )
+            .with_field("upstream")
+            .with_related(RelatedLocation::in_file(
+                invalid_path.clone(),
+                0..0,
+                snapshot
+                    .files
+                    .get(&invalid_path)
+                    .map(|file| file.revision.clone())
+                    .unwrap_or_default(),
+            ));
+            collected.push((row.file().to_owned(), diagnostic));
+        }
+    }
+    for (path, diagnostic) in collected {
+        push_cross_diagnostic(snapshot, &path, diagnostic);
+    }
+}
+
+fn rebuild_graph(snapshot: &mut SemanticSnapshot) {
+    let mut graph = DependencyGraph::default();
+    for (path, usages) in &snapshot.raw_usages {
+        let owner = snapshot.rows_by_file.get(path).and_then(|addresses| {
+            addresses
+                .iter()
+                .filter_map(|address| snapshot.rows.get(address))
+                .find(|row| row.members.is_empty())
+        });
+        for usage in usages {
+            let Some(target_root) = usage.target.root() else {
+                continue;
+            };
+            if let Some(target_row) = snapshot.rows.get(target_root.as_str()) {
+                graph.add_file_edge(path.clone(), target_row.file.clone());
+            }
+            if let Some(owner) = owner {
+                graph.add_edge(owner.root.clone(), target_root.clone());
+            }
+        }
+    }
+    snapshot.graph = graph;
+}
+
+fn rebuild_cycles(snapshot: &mut SemanticSnapshot) {
+    snapshot.cross_diagnostics.retain(|_, diagnostics| {
+        !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code() == DiagnosticCode::DEPENDENCY_CYCLE)
+    });
+    let mut execution_graph = DependencyGraph::default();
+    for row in snapshot.generation_nodes() {
+        for dependency in snapshot.dependencies(&row.root) {
+            execution_graph.add_edge(row.root().clone(), dependency.clone());
+        }
+    }
+    let components = execution_graph.strongly_connected();
+    let mut collected_cycles: Vec<(String, Diagnostic)> = Vec::new();
+    for component in components {
+        let nodes = component;
+        if nodes.is_empty() {
+            continue;
+        }
+        let mut diagnostic = Diagnostic::new(
+            DiagnosticCode::DEPENDENCY_CYCLE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("cycle")
+        .with_expected("an acyclic dependency graph");
+        for node in &nodes {
+            if let Some(row) = snapshot.rows.get(node.as_str()) {
+                diagnostic = diagnostic.with_related(RelatedLocation::in_file(
+                    row.file.clone(),
+                    row.definition.clone(),
+                    row.revision.clone(),
+                ));
+            }
+        }
+        let related = diagnostic.related().to_vec();
+        for node in &nodes {
+            if let Some(row) = snapshot.rows.get(node.as_str()) {
+                let mut located = Diagnostic::new(
+                    diagnostic.code(),
+                    diagnostic.severity(),
+                    row.definition.clone(),
+                    row.revision.clone(),
+                )
+                .with_field("cycle")
+                .with_expected("an acyclic dependency graph");
+                for related in &related {
+                    located = located.with_related(related.clone());
+                }
+                collected_cycles.push((row.file.clone(), located));
+            }
+        }
+    }
+    for (path, diagnostic) in collected_cycles {
+        push_cross_diagnostic(snapshot, &path, diagnostic);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SelectorLabel {
+    Name,
+    Summary,
+    Description,
+    Image,
+    Output,
+    FirstFrame,
+    LastFrame,
+    Time { milliseconds: u64 },
+    Frame { index: u64 },
+    Ratio { basis_points: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResolvedMedia {
+    pub(crate) path: String,
+    pub(crate) media_type: MediaType,
+    pub(crate) selector: Option<SelectorValue>,
+}
+
+impl ResolvedMedia {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn media_type(&self) -> MediaType {
+        self.media_type
+    }
+
+    pub fn selector(&self) -> Option<SelectorValue> {
+        self.selector
+    }
+
+    fn with_selector(mut self, selector: Option<SelectorValue>) -> Self {
+        self.selector = selector;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResolvedTarget {
+    pub(crate) target: Target,
+    pub(crate) address: String,
+    pub(crate) category: SymbolCategory,
+    pub(crate) display_name: String,
+    pub(crate) display_path: String,
+    pub(crate) selector_label: Option<SelectorLabel>,
+    pub(crate) summary: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) output_text: Option<String>,
+    pub(crate) media: Option<ResolvedMedia>,
+    pub(crate) audio_media: Option<ResolvedMedia>,
+    pub(crate) marker_time: Option<MarkerTime>,
+    pub(crate) entity_kind: Option<EntityKind>,
+    pub(crate) generation_kind: Option<GenerationKind>,
+    pub(crate) source_symbol: Option<SymbolId>,
+    pub(crate) definition: SourceLocation,
+}
+
+impl ResolvedTarget {
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn category(&self) -> SymbolCategory {
+        self.category
+    }
+
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    pub fn display_path(&self) -> &str {
+        &self.display_path
+    }
+
+    pub fn selector_label(&self) -> Option<SelectorLabel> {
+        self.selector_label
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn output_text(&self) -> Option<&str> {
+        self.output_text.as_deref()
+    }
+
+    pub fn media(&self) -> Option<&ResolvedMedia> {
+        self.media.as_ref()
+    }
+
+    pub fn audio_media(&self) -> Option<&ResolvedMedia> {
+        self.audio_media.as_ref()
+    }
+
+    pub fn marker_time(&self) -> Option<&MarkerTime> {
+        self.marker_time.as_ref()
+    }
+
+    pub fn entity_kind(&self) -> Option<EntityKind> {
+        self.entity_kind
+    }
+
+    pub fn generation_kind(&self) -> Option<GenerationKind> {
+        self.generation_kind
+    }
+
+    pub fn source_symbol(&self) -> Option<&SymbolId> {
+        self.source_symbol.as_ref()
+    }
+
+    pub fn definition(&self) -> &SourceLocation {
+        &self.definition
+    }
+}
+
+fn selector_label(selector: SelectorValue) -> SelectorLabel {
+    match selector {
+        SelectorValue::Name => SelectorLabel::Name,
+        SelectorValue::Summary => SelectorLabel::Summary,
+        SelectorValue::Desc => SelectorLabel::Description,
+        SelectorValue::Image => SelectorLabel::Image,
+        SelectorValue::Output => SelectorLabel::Output,
+        SelectorValue::First => SelectorLabel::FirstFrame,
+        SelectorValue::Last => SelectorLabel::LastFrame,
+        SelectorValue::Time(time) => SelectorLabel::Time {
+            milliseconds: time.get(),
+        },
+        SelectorValue::Frame(frame) => SelectorLabel::Frame { index: frame.get() },
+        SelectorValue::Ratio(ratio) => SelectorLabel::Ratio {
+            basis_points: ratio.get(),
+        },
+        SelectorValue::Unknown => SelectorLabel::Name,
+    }
+}
+
+fn selector_is_text(selector: SelectorValue) -> bool {
+    matches!(
+        selector,
+        SelectorValue::Name | SelectorValue::Summary | SelectorValue::Desc
+    )
+}
+
+fn selector_is_frame(selector: SelectorValue) -> bool {
+    matches!(
+        selector,
+        SelectorValue::First
+            | SelectorValue::Last
+            | SelectorValue::Time(_)
+            | SelectorValue::Frame(_)
+            | SelectorValue::Ratio(_)
+    )
+}
+
+fn selector_allowed(row: &SymbolRow, selector: SelectorValue) -> Result<(), ResolutionFailure> {
+    let forbidden = || {
+        ResolutionFailure::new(
+            ReferenceDiagnosticCode::SelectorForbidden,
+            FailureSegment::Selector,
+        )
+        .with_expected("a selector valid for the referenced kind")
+    };
+    match row.category {
+        SymbolCategory::Entity => match selector {
+            SelectorValue::Name
+            | SelectorValue::Summary
+            | SelectorValue::Desc
+            | SelectorValue::Image => Ok(()),
+            SelectorValue::Output
+            | SelectorValue::First
+            | SelectorValue::Last
+            | SelectorValue::Time(_)
+            | SelectorValue::Frame(_)
+            | SelectorValue::Ratio(_)
+            | SelectorValue::Unknown => Err(forbidden()),
+        },
+        SymbolCategory::Variant => match selector {
+            SelectorValue::Name | SelectorValue::Desc | SelectorValue::Image => Ok(()),
+            SelectorValue::Summary
+            | SelectorValue::Output
+            | SelectorValue::First
+            | SelectorValue::Last
+            | SelectorValue::Time(_)
+            | SelectorValue::Frame(_)
+            | SelectorValue::Ratio(_)
+            | SelectorValue::Unknown => Err(forbidden()),
+        },
+        SymbolCategory::Media => {
+            let media_type = row.media_type().unwrap_or(MediaType::Other);
+            match selector {
+                SelectorValue::Name => Ok(()),
+                SelectorValue::Image if media_type.is_image() || media_type.is_video() => Ok(()),
+                SelectorValue::First
+                | SelectorValue::Last
+                | SelectorValue::Time(_)
+                | SelectorValue::Frame(_)
+                | SelectorValue::Ratio(_)
+                    if media_type.is_video() =>
+                {
+                    Ok(())
+                }
+                SelectorValue::Summary
+                | SelectorValue::Desc
+                | SelectorValue::Output
+                | SelectorValue::Image
+                | SelectorValue::First
+                | SelectorValue::Last
+                | SelectorValue::Time(_)
+                | SelectorValue::Frame(_)
+                | SelectorValue::Ratio(_)
+                | SelectorValue::Unknown => Err(forbidden()),
+            }
+        }
+        SymbolCategory::GenerationNode => {
+            let generation_kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+            match selector {
+                SelectorValue::Name | SelectorValue::Output => Ok(()),
+                SelectorValue::Image
+                    if generation_kind == GenerationKind::Image
+                        || generation_kind == GenerationKind::Video =>
+                {
+                    Ok(())
+                }
+                SelectorValue::First
+                | SelectorValue::Last
+                | SelectorValue::Time(_)
+                | SelectorValue::Frame(_)
+                | SelectorValue::Ratio(_)
+                    if generation_kind == GenerationKind::Video =>
+                {
+                    Ok(())
+                }
+                SelectorValue::Summary
+                | SelectorValue::Desc
+                | SelectorValue::Image
+                | SelectorValue::First
+                | SelectorValue::Last
+                | SelectorValue::Time(_)
+                | SelectorValue::Frame(_)
+                | SelectorValue::Ratio(_)
+                | SelectorValue::Unknown => Err(forbidden()),
+            }
+        }
+        SymbolCategory::Document => match selector {
+            SelectorValue::Name | SelectorValue::Summary => Ok(()),
+            SelectorValue::Desc
+            | SelectorValue::Image
+            | SelectorValue::Output
+            | SelectorValue::First
+            | SelectorValue::Last
+            | SelectorValue::Time(_)
+            | SelectorValue::Frame(_)
+            | SelectorValue::Ratio(_)
+            | SelectorValue::Unknown => Err(forbidden()),
+        },
+        SymbolCategory::Section => match selector {
+            SelectorValue::Name => Ok(()),
+            SelectorValue::Summary
+            | SelectorValue::Desc
+            | SelectorValue::Image
+            | SelectorValue::Output
+            | SelectorValue::First
+            | SelectorValue::Last
+            | SelectorValue::Time(_)
+            | SelectorValue::Frame(_)
+            | SelectorValue::Ratio(_)
+            | SelectorValue::Unknown => Err(forbidden()),
+        },
+        SymbolCategory::TimeMarker => match selector {
+            SelectorValue::Name => Ok(()),
+            SelectorValue::Summary
+            | SelectorValue::Desc
+            | SelectorValue::Image
+            | SelectorValue::Output
+            | SelectorValue::First
+            | SelectorValue::Last
+            | SelectorValue::Time(_)
+            | SelectorValue::Frame(_)
+            | SelectorValue::Ratio(_)
+            | SelectorValue::Unknown => Err(forbidden()),
+        },
+        SymbolCategory::Project => Err(forbidden()),
+    }
+}
+
+fn media_display_name(snapshot: &SemanticSnapshot, path: &str) -> String {
+    let fallback = path
+        .rsplit_once('/')
+        .map(|(_, name)| name)
+        .unwrap_or(path)
+        .to_owned();
+    snapshot
+        .rows
+        .values()
+        .find(|row| row.category == SymbolCategory::Media && row.media_source() == Some(path))
+        .map(|row| row.display_name.clone())
+        .unwrap_or(fallback)
+}
+
+fn resolve_media_path(
+    snapshot: &SemanticSnapshot,
+    target: &Target,
+    path: &str,
+) -> Result<ResolvedTarget, ResolutionFailure> {
+    let media_type = MediaType::from_path(path);
+    let selector = target.selector();
+    let forbidden = || {
+        ResolutionFailure::new(
+            ReferenceDiagnosticCode::SelectorForbidden,
+            FailureSegment::Selector,
+        )
+        .with_expected("a selector valid for raw media")
+    };
+    match selector {
+        None => {}
+        Some(SelectorValue::Image) if media_type.is_image() || media_type.is_video() => {}
+        Some(
+            SelectorValue::First
+            | SelectorValue::Last
+            | SelectorValue::Time(_)
+            | SelectorValue::Frame(_)
+            | SelectorValue::Ratio(_),
+        ) if media_type.is_video() => {}
+        Some(_) => return Err(forbidden()),
+    }
+    if let Some(facts) = snapshot.facts.get(path)
+        && let Some(error) = facts.error()
+    {
+        return Err(ResolutionFailure::new(
+            ReferenceDiagnosticCode::MediaMissing,
+            FailureSegment::Root,
+        )
+        .with_expected(error.as_str()));
+    }
+    let display_name = media_display_name(snapshot, path);
+    Ok(ResolvedTarget {
+        target: target.clone(),
+        address: target.address_text(),
+        category: SymbolCategory::Media,
+        display_name: display_name.clone(),
+        display_path: display_name,
+        selector_label: selector.map(selector_label),
+        summary: None,
+        description: None,
+        output_text: None,
+        media: Some(ResolvedMedia {
+            path: path.to_owned(),
+            media_type,
+            selector,
+        }),
+        audio_media: None,
+        marker_time: None,
+        entity_kind: None,
+        generation_kind: None,
+        source_symbol: None,
+        definition: SourceLocation::new(path.to_owned(), 0..0, ""),
+    })
+}
+
+fn select_row<'a>(
+    snapshot: &'a SemanticSnapshot,
+    root_row: &'a SymbolRow,
+    members: &[SymbolId],
+) -> Result<&'a SymbolRow, ResolutionFailure> {
+    let missing = |index: usize| {
+        ResolutionFailure::new(
+            ReferenceDiagnosticCode::MemberMissing,
+            FailureSegment::Member(index),
+        )
+    };
+    let max_members = match root_row.category {
+        SymbolCategory::Entity => 2,
+        SymbolCategory::Document | SymbolCategory::GenerationNode => 1,
+        SymbolCategory::Variant
+        | SymbolCategory::Media
+        | SymbolCategory::Section
+        | SymbolCategory::TimeMarker
+        | SymbolCategory::Project => 0,
+    };
+    if members.len() > max_members {
+        return Err(missing(max_members));
+    }
+    let mut address = root_row.address.clone();
+    for (index, member) in members.iter().enumerate() {
+        address.push('/');
+        address.push_str(member.as_str());
+        let Some(row) = snapshot.rows.get(&address) else {
+            return Err(missing(index));
+        };
+        let expected = match (root_row.category, index) {
+            (SymbolCategory::Entity, 0) => SymbolCategory::Variant,
+            (SymbolCategory::Entity, 1) => SymbolCategory::Media,
+            (SymbolCategory::Document, 0) => SymbolCategory::Section,
+            (SymbolCategory::GenerationNode, 0) => SymbolCategory::TimeMarker,
+            (
+                SymbolCategory::Entity
+                | SymbolCategory::Variant
+                | SymbolCategory::Media
+                | SymbolCategory::Document
+                | SymbolCategory::GenerationNode
+                | SymbolCategory::Section
+                | SymbolCategory::TimeMarker
+                | SymbolCategory::Project,
+                _,
+            ) => return Err(missing(index)),
+        };
+        if row.category != expected {
+            return Err(missing(index));
+        }
+        if index + 1 == members.len() {
+            return Ok(row);
+        }
+    }
+    Ok(root_row)
+}
+
+fn entity_display_path(snapshot: &SemanticSnapshot, row: &SymbolRow) -> String {
+    let entity_name = snapshot.rows.get(row.root.as_str()).map_or_else(
+        || row.display_name.clone(),
+        |root| root.display_name.clone(),
+    );
+    match row.category {
+        SymbolCategory::Entity => entity_name,
+        SymbolCategory::Variant => {
+            if row.members.len() == 1 && row.members[0].is_base_variant() {
+                entity_name
+            } else {
+                format!("{entity_name} · {}", row.display_name)
+            }
+        }
+        SymbolCategory::Media => {
+            let variant_name = row
+                .members
+                .first()
+                .and_then(|variant| snapshot.rows.get(&format!("{}/{}", row.root, variant)))
+                .map(|variant| variant.display_name.as_str())
+                .unwrap_or_default();
+            format!("{entity_name} · {variant_name} · {}", row.display_name)
+        }
+        SymbolCategory::Section | SymbolCategory::TimeMarker => {
+            let parent = snapshot
+                .rows
+                .get(row.root.as_str())
+                .map(|root| root.display_name.clone())
+                .unwrap_or_default();
+            format!("{parent} · {}", row.display_name)
+        }
+        SymbolCategory::GenerationNode | SymbolCategory::Document | SymbolCategory::Project => {
+            row.display_name.clone()
+        }
+    }
+}
+
+fn output_media(row: &SymbolRow, snapshot: &SemanticSnapshot) -> Option<ResolvedMedia> {
+    snapshot
+        .media_outputs
+        .get(&row.root)
+        .map(|path| ResolvedMedia {
+            path: path.clone(),
+            media_type: media_type_of(path),
+            selector: None,
+        })
+}
+
+fn audio_media_of(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option<ResolvedMedia> {
+    if !matches!(
+        row.category,
+        SymbolCategory::Entity | SymbolCategory::Variant
+    ) {
+        return None;
+    }
+    let addresses = snapshot.rows_by_file.get(&row.file)?;
+    let variant_prefix = format!("{}/", row.address);
+    let variant_address = addresses.iter().find_map(|address| {
+        snapshot.rows.get(address).filter(|child| {
+            child.category == SymbolCategory::Variant && address.starts_with(&variant_prefix)
+        })
+    });
+    let prefixes = match variant_address {
+        Some(variant) => vec![variant.address.clone()],
+        None => vec![row.address.clone()],
+    };
+    for prefix in prefixes {
+        let media_prefix = format!("{prefix}/");
+        for address in addresses {
+            let Some(child) = snapshot.rows.get(address) else {
+                continue;
+            };
+            if child.category == SymbolCategory::Media
+                && address.starts_with(&media_prefix)
+                && child.media_type().is_some_and(MediaType::is_audio)
+                && let (Some(path), Some(media_type)) = (child.media_source(), child.media_type())
+            {
+                return Some(ResolvedMedia {
+                    path: path.to_owned(),
+                    media_type,
+                    selector: None,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn resolve_internal(
+    snapshot: &SemanticSnapshot,
+    target: &Target,
+) -> Result<ResolvedTarget, ResolutionFailure> {
+    if let Some(path) = target.media_path() {
+        return resolve_media_path(snapshot, target, path);
+    }
+    let root = target.root().ok_or_else(|| {
+        ResolutionFailure::new(ReferenceDiagnosticCode::RootMissing, FailureSegment::Root)
+    })?;
+    if let Some(candidates) = snapshot.duplicate_roots.get(root) {
+        let mut failure =
+            ResolutionFailure::new(ReferenceDiagnosticCode::RootAmbiguous, FailureSegment::Root);
+        for address in candidates {
+            if let Some(row) = snapshot.rows.get(address) {
+                failure = failure.with_related(RelatedLocation::in_file(
+                    row.file.clone(),
+                    row.definition.clone(),
+                    row.revision.clone(),
+                ));
+            }
+        }
+        return Err(failure);
+    }
+    let root_row = snapshot.rows.get(root.as_str()).ok_or_else(|| {
+        ResolutionFailure::new(ReferenceDiagnosticCode::RootMissing, FailureSegment::Root)
+    })?;
+    let members = target.members();
+    let selected_row = select_row(snapshot, root_row, members)?;
+    let collapsed = if root_row.category == SymbolCategory::Entity
+        && members.first().is_some_and(SymbolId::is_base_variant)
+    {
+        if members.len() == 1 {
+            root_row.address.clone()
+        } else {
+            selected_row.address.clone()
+        }
+    } else {
+        selected_row.address.clone()
+    };
+    let row = if collapsed == root_row.address {
+        root_row
+    } else {
+        selected_row
+    };
+    let selector = target.selector();
+    if let Some(selector) = selector {
+        selector_allowed(row, selector)?;
+    }
+    let display_name = row.display_name.clone();
+    let display_path = entity_display_path(snapshot, row);
+    let mut output_text = None;
+    let mut media = None;
+    let mut marker_time = None;
+    match row.category {
+        SymbolCategory::GenerationNode => match selector {
+            Some(SelectorValue::Output) => {
+                if let Some(output) = snapshot.text_outputs.get(&row.root) {
+                    output_text = Some(output.body().to_owned());
+                } else if let Some(found) = output_media(row, snapshot) {
+                    media = Some(found);
+                } else {
+                    return Err(ResolutionFailure::new(
+                        ReferenceDiagnosticCode::MediaMissing,
+                        FailureSegment::Selector,
+                    ));
+                }
+            }
+            Some(SelectorValue::Image) => {
+                let found = output_media(row, snapshot).ok_or_else(|| {
+                    ResolutionFailure::new(
+                        ReferenceDiagnosticCode::MediaMissing,
+                        FailureSegment::Selector,
+                    )
+                })?;
+                media = Some(found.with_selector(Some(SelectorValue::Image)));
+            }
+            Some(
+                SelectorValue::First
+                | SelectorValue::Last
+                | SelectorValue::Time(_)
+                | SelectorValue::Frame(_)
+                | SelectorValue::Ratio(_),
+            ) => {
+                let found = output_media(row, snapshot).ok_or_else(|| {
+                    ResolutionFailure::new(
+                        ReferenceDiagnosticCode::MediaMissing,
+                        FailureSegment::Selector,
+                    )
+                })?;
+                media = Some(found.with_selector(selector));
+            }
+            Some(
+                SelectorValue::Name
+                | SelectorValue::Summary
+                | SelectorValue::Desc
+                | SelectorValue::Unknown,
+            )
+            | None => {
+                media = output_media(row, snapshot);
+                if row.generation_kind() == Some(GenerationKind::Text) {
+                    output_text = snapshot
+                        .text_outputs
+                        .get(&row.root)
+                        .map(|output| output.body().to_owned());
+                }
+            }
+        },
+        SymbolCategory::TimeMarker => {
+            marker_time = row.marker_time().cloned();
+            media = snapshot
+                .media_outputs
+                .get(&row.root)
+                .map(|path| ResolvedMedia {
+                    path: path.clone(),
+                    media_type: media_type_of(path),
+                    selector: None,
+                });
+        }
+        SymbolCategory::Media => {
+            if let (Some(source), Some(media_type)) = (row.media_source(), row.media_type()) {
+                media = Some(ResolvedMedia {
+                    path: source.to_owned(),
+                    media_type,
+                    selector: selector.filter(|value| {
+                        matches!(value, SelectorValue::Image) || selector_is_frame(*value)
+                    }),
+                });
+            }
+        }
+        SymbolCategory::Entity | SymbolCategory::Variant => {
+            let source = row.media_source().map(str::to_owned);
+            let media_type = row.media_type();
+            if let Some(selector) = selector {
+                if selector == SelectorValue::Image {
+                    match (source, media_type) {
+                        (Some(path), Some(media_type)) => {
+                            media = Some(ResolvedMedia {
+                                path,
+                                media_type,
+                                selector: Some(SelectorValue::Image),
+                            });
+                        }
+                        (Some(_), None) | (None, _) => {
+                            return Err(ResolutionFailure::new(
+                                ReferenceDiagnosticCode::MediaMissing,
+                                FailureSegment::Selector,
+                            ));
+                        }
+                    }
+                }
+            } else if let (Some(path), Some(media_type)) = (source, media_type) {
+                media = Some(ResolvedMedia {
+                    path,
+                    media_type,
+                    selector: None,
+                });
+            }
+        }
+        SymbolCategory::Document | SymbolCategory::Section | SymbolCategory::Project => {}
+    }
+    if selector == Some(SelectorValue::Image) && media.is_none() {
+        return Err(ResolutionFailure::new(
+            ReferenceDiagnosticCode::MediaMissing,
+            FailureSegment::Selector,
+        ));
+    }
+    let audio_media = audio_media_of(snapshot, row);
+    Ok(ResolvedTarget {
+        target: target.clone(),
+        address: collapsed,
+        category: row.category,
+        display_name,
+        display_path,
+        selector_label: selector.map(selector_label),
+        summary: row.summary().map(str::to_owned),
+        description: row.description().map(str::to_owned),
+        output_text,
+        media,
+        audio_media,
+        marker_time,
+        entity_kind: row.entity_kind(),
+        generation_kind: row.generation_kind(),
+        source_symbol: Some(row.root.clone()),
+        definition: row.location(),
+    })
+}
+
+pub fn resolve(snapshot: &SemanticSnapshot, target: &Target) -> Result<ResolvedTarget, Diagnostic> {
+    match resolve_internal(snapshot, target) {
+        Ok(resolved) => Ok(resolved),
+        Err(failure) => Err(failure.diagnostic("", &canonical_segments(target))),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum AudioMode {
+    Tts,
+    Music,
+    SoundEffect,
+}
+
+impl AudioMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "tts" => Some(Self::Tts),
+            "music" => Some(Self::Music),
+            "sfx" => Some(Self::SoundEffect),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tts => "tts",
+            Self::Music => "music",
+            Self::SoundEffect => "sfx",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TextPromptPolicy {
+    pub(crate) vision: bool,
+    pub(crate) doc_glossary: bool,
+}
+
+impl TextPromptPolicy {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_vision(mut self, vision: bool) -> Self {
+        self.vision = vision;
+        self
+    }
+
+    pub fn with_doc_glossary(mut self, doc_glossary: bool) -> Self {
+        self.doc_glossary = doc_glossary;
+        self
+    }
+
+    pub fn vision(&self) -> bool {
+        self.vision
+    }
+
+    pub fn doc_glossary(&self) -> bool {
+        self.doc_glossary
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum InputRole {
+    FirstFrame,
+    LastFrame,
+    ReferenceImage,
+    StyleReference,
+    InpaintMask,
+    ControlDepth,
+    ControlPose,
+    ReferenceVideo,
+    VoiceReference,
+    AudioReference,
+    BackgroundAudio,
+    LipSyncAudio,
+    SystemContext,
+    Attachment,
+}
+
+impl InputRole {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "first-frame" => Some(Self::FirstFrame),
+            "last-frame" => Some(Self::LastFrame),
+            "reference-image" => Some(Self::ReferenceImage),
+            "style-reference" => Some(Self::StyleReference),
+            "inpaint-mask" => Some(Self::InpaintMask),
+            "control-depth" => Some(Self::ControlDepth),
+            "control-pose" => Some(Self::ControlPose),
+            "reference-video" => Some(Self::ReferenceVideo),
+            "voice-reference" => Some(Self::VoiceReference),
+            "audio-reference" => Some(Self::AudioReference),
+            "background-audio" => Some(Self::BackgroundAudio),
+            "lip-sync-audio" => Some(Self::LipSyncAudio),
+            "system-context" => Some(Self::SystemContext),
+            "attachment" => Some(Self::Attachment),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstFrame => "first-frame",
+            Self::LastFrame => "last-frame",
+            Self::ReferenceImage => "reference-image",
+            Self::StyleReference => "style-reference",
+            Self::InpaintMask => "inpaint-mask",
+            Self::ControlDepth => "control-depth",
+            Self::ControlPose => "control-pose",
+            Self::ReferenceVideo => "reference-video",
+            Self::VoiceReference => "voice-reference",
+            Self::AudioReference => "audio-reference",
+            Self::BackgroundAudio => "background-audio",
+            Self::LipSyncAudio => "lip-sync-audio",
+            Self::SystemContext => "system-context",
+            Self::Attachment => "attachment",
+        }
+    }
+
+    pub fn media_type(self) -> Option<MediaType> {
+        match self {
+            Self::FirstFrame
+            | Self::LastFrame
+            | Self::ReferenceImage
+            | Self::StyleReference
+            | Self::InpaintMask
+            | Self::ControlDepth
+            | Self::ControlPose => Some(MediaType::Image),
+            Self::ReferenceVideo => Some(MediaType::Video),
+            Self::VoiceReference
+            | Self::AudioReference
+            | Self::BackgroundAudio
+            | Self::LipSyncAudio => Some(MediaType::Audio),
+            Self::SystemContext => None,
+            Self::Attachment => None,
+        }
+    }
+
+    pub fn is_audio(self) -> bool {
+        matches!(
+            self,
+            Self::VoiceReference
+                | Self::AudioReference
+                | Self::BackgroundAudio
+                | Self::LipSyncAudio
+        )
+    }
+
+    pub fn is_video(self) -> bool {
+        matches!(self, Self::ReferenceVideo)
+    }
+
+    pub fn is_single_value(self) -> bool {
+        matches!(
+            self,
+            Self::FirstFrame
+                | Self::LastFrame
+                | Self::StyleReference
+                | Self::SystemContext
+                | Self::VoiceReference
+                | Self::LipSyncAudio
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Consumer {
+    ImagePrompt,
+    VideoPrompt,
+    AudioPrompt(AudioMode),
+    TextPrompt(TextPromptPolicy),
+    Input(InputRole),
+    ExpandedDocument,
+    EntityDescription,
+    Chat,
+    Display,
+}
+
+impl Consumer {
+    fn is_audio(&self) -> bool {
+        matches!(self, Self::AudioPrompt(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ParameterValueType {
+    Text,
+    Integer,
+    Number,
+    Boolean,
+    Enum,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParameterRule {
+    pub(crate) value_type: ParameterValueType,
+    pub(crate) required: bool,
+    pub(crate) allowed_values: Option<BTreeSet<String>>,
+    pub(crate) numeric_range: Option<(i64, i64)>,
+    pub(crate) default_value: Option<String>,
+    pub(crate) audio_modes: Option<BTreeSet<AudioMode>>,
+}
+
+impl ParameterRule {
+    pub fn new(value_type: ParameterValueType) -> Self {
+        Self {
+            value_type,
+            required: false,
+            allowed_values: None,
+            numeric_range: None,
+            default_value: None,
+            audio_modes: None,
+        }
+    }
+
+    pub fn with_required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+
+    pub fn with_allowed_values(
+        mut self,
+        values: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.allowed_values = Some(values.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn with_numeric_range(mut self, minimum: i64, maximum: i64) -> Self {
+        self.numeric_range = Some((minimum, maximum));
+        self
+    }
+
+    pub fn with_default(mut self, value: impl Into<String>) -> Self {
+        self.default_value = Some(value.into());
+        self
+    }
+
+    pub fn with_audio_modes(mut self, modes: impl IntoIterator<Item = AudioMode>) -> Self {
+        self.audio_modes = Some(modes.into_iter().collect());
+        self
+    }
+
+    pub fn value_type(&self) -> ParameterValueType {
+        self.value_type
+    }
+
+    pub fn required(&self) -> bool {
+        self.required
+    }
+
+    pub fn default_value(&self) -> Option<&str> {
+        self.default_value.as_deref()
+    }
+
+    pub fn applies_to(&self, mode: Option<AudioMode>) -> bool {
+        match &self.audio_modes {
+            Some(modes) => mode.is_some_and(|mode| modes.contains(&mode)),
+            None => true,
+        }
+    }
+
+    pub fn validate(&self, value: &str) -> Result<(), String> {
+        if let Some(allowed) = &self.allowed_values
+            && !allowed.contains(value)
+        {
+            return Err(format!(
+                "one of {}",
+                allowed.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        match self.value_type {
+            ParameterValueType::Text => Ok(()),
+            ParameterValueType::Integer => match value.parse::<i64>() {
+                Ok(parsed) => self.validate_range(parsed),
+                Err(_) => Err("an integer".to_owned()),
+            },
+            ParameterValueType::Number => match value.parse::<f64>() {
+                Ok(parsed) => match self.numeric_range {
+                    Some((minimum, maximum)) => {
+                        let minimum = minimum as f64;
+                        let maximum = maximum as f64;
+                        if parsed >= minimum && parsed <= maximum {
+                            Ok(())
+                        } else {
+                            Err(format!("a number from {minimum} to {maximum}"))
+                        }
+                    }
+                    None => Ok(()),
+                },
+                Err(_) => Err("a number".to_owned()),
+            },
+            ParameterValueType::Boolean => {
+                if value == "true" || value == "false" {
+                    Ok(())
+                } else {
+                    Err("true or false".to_owned())
+                }
+            }
+            ParameterValueType::Enum => Ok(()),
+        }
+    }
+
+    fn validate_range(&self, parsed: i64) -> Result<(), String> {
+        match self.numeric_range {
+            Some((minimum, maximum)) => {
+                if parsed >= minimum && parsed <= maximum {
+                    Ok(())
+                } else {
+                    Err(format!("an integer from {minimum} to {maximum}"))
+                }
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModelSchema {
+    pub(crate) provider: String,
+    pub(crate) model: String,
+    pub(crate) mode: Option<AudioMode>,
+    pub(crate) catalog_version: String,
+    pub(crate) parameters: BTreeMap<String, ParameterRule>,
+    pub(crate) image_slots: usize,
+    pub(crate) video_slots: usize,
+    pub(crate) audio_slots: usize,
+    pub(crate) style_slots: usize,
+    pub(crate) vision: bool,
+    pub(crate) roles: BTreeSet<InputRole>,
+    pub(crate) voice_parameter: Option<String>,
+    pub(crate) language_parameter: Option<String>,
+}
+
+impl ModelSchema {
+    pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+            mode: None,
+            catalog_version: String::new(),
+            parameters: BTreeMap::new(),
+            image_slots: 0,
+            video_slots: 0,
+            audio_slots: 0,
+            style_slots: 0,
+            vision: false,
+            roles: BTreeSet::new(),
+            voice_parameter: None,
+            language_parameter: None,
+        }
+    }
+
+    pub fn with_mode(mut self, mode: AudioMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+
+    pub fn with_catalog_version(mut self, version: impl Into<String>) -> Self {
+        self.catalog_version = version.into();
+        self
+    }
+
+    pub fn with_parameter(mut self, name: impl Into<String>, rule: ParameterRule) -> Self {
+        self.parameters.insert(name.into(), rule);
+        self
+    }
+
+    pub fn with_capacity(
+        mut self,
+        image_slots: usize,
+        video_slots: usize,
+        audio_slots: usize,
+    ) -> Self {
+        self.image_slots = image_slots;
+        self.video_slots = video_slots;
+        self.audio_slots = audio_slots;
+        self
+    }
+
+    pub fn with_style_slots(mut self, style_slots: usize) -> Self {
+        self.style_slots = style_slots;
+        self
+    }
+
+    pub fn with_vision(mut self, vision: bool) -> Self {
+        self.vision = vision;
+        self
+    }
+
+    pub fn with_role(mut self, role: InputRole) -> Self {
+        self.roles.insert(role);
+        self
+    }
+
+    pub fn with_voice_parameter(mut self, name: impl Into<String>) -> Self {
+        self.voice_parameter = Some(name.into());
+        self
+    }
+
+    pub fn with_language_parameter(mut self, name: impl Into<String>) -> Self {
+        self.language_parameter = Some(name.into());
+        self
+    }
+
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn mode(&self) -> Option<AudioMode> {
+        self.mode
+    }
+
+    pub fn catalog_version(&self) -> &str {
+        &self.catalog_version
+    }
+
+    pub fn parameter(&self, name: &str) -> Option<&ParameterRule> {
+        self.parameters.get(name)
+    }
+
+    pub fn parameters(&self) -> &BTreeMap<String, ParameterRule> {
+        &self.parameters
+    }
+
+    pub fn image_slots(&self) -> usize {
+        self.image_slots
+    }
+
+    pub fn video_slots(&self) -> usize {
+        self.video_slots
+    }
+
+    pub fn audio_slots(&self) -> usize {
+        self.audio_slots
+    }
+
+    pub fn style_slots(&self) -> usize {
+        self.style_slots
+    }
+
+    pub fn vision(&self) -> bool {
+        self.vision
+    }
+
+    pub fn accepts(&self, role: InputRole) -> bool {
+        self.roles.contains(&role)
+    }
+
+    pub fn voice_parameter(&self) -> Option<&str> {
+        self.voice_parameter.as_deref()
+    }
+
+    pub fn language_parameter(&self) -> Option<&str> {
+        self.language_parameter.as_deref()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MediaFactCategory {
+    MediaType,
+    Size,
+    Duration,
+    FrameSchedule,
+    SourceDigest,
+}
+
+impl MediaFactCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MediaType => "media_type",
+            Self::Size => "size",
+            Self::Duration => "duration",
+            Self::FrameSchedule => "frame_schedule",
+            Self::SourceDigest => "source_digest",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MediaFactRequest {
+    pub(crate) path: String,
+    pub(crate) revision: String,
+    pub(crate) category: MediaFactCategory,
+}
+
+impl MediaFactRequest {
+    pub fn new(
+        path: impl Into<String>,
+        revision: impl Into<String>,
+        category: MediaFactCategory,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            revision: revision.into(),
+            category,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn category(&self) -> MediaFactCategory {
+        self.category
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MediaFactError {
+    Missing,
+    Unreadable,
+    Unsupported,
+}
+
+impl MediaFactError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Unreadable => "unreadable",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MediaFactEntry {
+    pub(crate) media_type: Option<MediaType>,
+    pub(crate) size: Option<u64>,
+    pub(crate) source_digest: Option<String>,
+    pub(crate) width: Option<u32>,
+    pub(crate) height: Option<u32>,
+    pub(crate) duration: Option<TimeMilliseconds>,
+    pub(crate) frame_times: Option<Vec<TimeMilliseconds>>,
+    pub(crate) error: Option<MediaFactError>,
+}
+
+impl MediaFactEntry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_media_type(mut self, media_type: MediaType) -> Self {
+        self.media_type = Some(media_type);
+        self
+    }
+
+    pub fn with_size(mut self, size: u64) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    pub fn with_source_digest(mut self, digest: impl Into<String>) -> Self {
+        self.source_digest = Some(digest.into());
+        self
+    }
+
+    pub fn with_dimensions(mut self, width: u32, height: u32) -> Self {
+        self.width = Some(width);
+        self.height = Some(height);
+        self
+    }
+
+    pub fn with_duration(mut self, duration: TimeMilliseconds) -> Self {
+        self.duration = Some(duration);
+        self
+    }
+
+    pub fn with_frame_times(mut self, frame_times: Vec<TimeMilliseconds>) -> Self {
+        self.frame_times = Some(frame_times);
+        self
+    }
+
+    pub fn with_error(mut self, error: MediaFactError) -> Self {
+        self.error = Some(error);
+        self
+    }
+
+    pub fn media_type(&self) -> Option<MediaType> {
+        self.media_type
+    }
+
+    pub fn size(&self) -> Option<u64> {
+        self.size
+    }
+
+    pub fn source_digest(&self) -> Option<&str> {
+        self.source_digest.as_deref()
+    }
+
+    pub fn width(&self) -> Option<u32> {
+        self.width
+    }
+
+    pub fn height(&self) -> Option<u32> {
+        self.height
+    }
+
+    pub fn duration(&self) -> Option<TimeMilliseconds> {
+        self.duration
+    }
+
+    pub fn frame_times(&self) -> Option<&[TimeMilliseconds]> {
+        self.frame_times.as_deref()
+    }
+
+    pub fn error(&self) -> Option<MediaFactError> {
+        self.error
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MediaFactResult {
+    pub(crate) path: String,
+    pub(crate) revision: String,
+    pub(crate) entry: MediaFactEntry,
+}
+
+impl MediaFactResult {
+    pub fn new(
+        path: impl Into<String>,
+        revision: impl Into<String>,
+        entry: MediaFactEntry,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            revision: revision.into(),
+            entry,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn entry(&self) -> &MediaFactEntry {
+        &self.entry
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaFacts {
+    entries: BTreeMap<String, MediaFactEntry>,
+}
+
+impl MediaFacts {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, path: impl Into<String>, entry: MediaFactEntry) {
+        self.entries.insert(path.into(), entry);
+    }
+
+    pub fn get(&self, path: &str) -> Option<&MediaFactEntry> {
+        self.entries.get(path)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &MediaFactEntry)> {
+        self.entries.iter()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypedParams {
+    values: BTreeMap<String, String>,
+}
+
+impl TypedParams {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.values.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PromptPart {
+    Text(String),
+    Slot(usize),
+    Language(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SlotTransform {
+    Whole,
+    FirstFrame,
+    LastFrame,
+    Frame,
+    Time,
+    Ratio,
+    Range,
+}
+
+impl SlotTransform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::FirstFrame => "first_frame",
+            Self::LastFrame => "last_frame",
+            Self::Frame => "frame",
+            Self::Time => "time",
+            Self::Ratio => "ratio",
+            Self::Range => "range",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SlotSource {
+    Media {
+        path: String,
+        selector: Option<SelectorValue>,
+    },
+    TextOutput {
+        node: SymbolId,
+    },
+    Marker {
+        address: String,
+    },
+}
+
+impl SlotSource {
+    pub fn identity(&self) -> String {
+        match self {
+            Self::Media { path, selector } => match selector {
+                Some(selector) => format!(
+                    "media:{path}#{}",
+                    crate::contracts::selector_text(*selector)
+                ),
+                None => format!("media:{path}"),
+            },
+            Self::TextOutput { node } => format!("output:{node}"),
+            Self::Marker { address } => format!("marker:{address}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CandidateSlot {
+    pub(crate) role: InputRole,
+    pub(crate) source: SlotSource,
+    pub(crate) transform: SlotTransform,
+    pub(crate) required: bool,
+    pub(crate) implicit: bool,
+    pub(crate) priority: u32,
+    pub(crate) group: u32,
+}
+
+impl CandidateSlot {
+    pub fn role(&self) -> InputRole {
+        self.role
+    }
+
+    pub fn source(&self) -> &SlotSource {
+        &self.source
+    }
+
+    pub fn transform(&self) -> SlotTransform {
+        self.transform
+    }
+
+    pub fn required(&self) -> bool {
+        self.required
+    }
+
+    pub fn implicit(&self) -> bool {
+        self.implicit
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BoundSlot {
+    pub(crate) index: usize,
+    pub(crate) role: InputRole,
+    pub(crate) source: SlotSource,
+    pub(crate) transform: SlotTransform,
+    pub(crate) required: bool,
+    pub(crate) digest: Option<String>,
+}
+
+impl BoundSlot {
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn role(&self) -> InputRole {
+        self.role
+    }
+
+    pub fn source(&self) -> &SlotSource {
+        &self.source
+    }
+
+    pub fn transform(&self) -> SlotTransform {
+        self.transform
+    }
+
+    pub fn required(&self) -> bool {
+        self.required
+    }
+
+    pub fn digest(&self) -> Option<&str> {
+        self.digest.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParameterEffect {
+    pub(crate) name: String,
+    pub(crate) value: String,
+}
+
+impl ParameterEffect {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EffectFragment {
+    Text(String),
+    DocumentBody { address: String },
+    Slot(usize),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReferenceEffect {
+    pub(crate) fragments: Vec<EffectFragment>,
+    pub(crate) slots: Vec<CandidateSlot>,
+    pub(crate) parameters: Vec<ParameterEffect>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) groups: u32,
+}
+
+impl ReferenceEffect {
+    pub fn fragments(&self) -> &[EffectFragment] {
+        &self.fragments
+    }
+
+    pub fn slots(&self) -> &[CandidateSlot] {
+        &self.slots
+    }
+
+    pub fn parameters(&self) -> &[ParameterEffect] {
+        &self.parameters
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    fn push_text(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if !text.is_empty() {
+            self.fragments.push(EffectFragment::Text(text));
+        }
+    }
+
+    fn push_slot(&mut self, slot: CandidateSlot) {
+        self.push_group(vec![slot]);
+    }
+
+    fn push_group(&mut self, mut slots: Vec<CandidateSlot>) {
+        if slots.is_empty() {
+            return;
+        }
+        let group = self.groups;
+        self.groups += 1;
+        for slot in &mut slots {
+            slot.group = group;
+        }
+        self.fragments.push(EffectFragment::Slot(group as usize));
+        self.slots.extend(slots);
+    }
+
+    fn push_diagnostic(&mut self, code: DiagnosticCode, severity: Severity, expected: &str) {
+        self.diagnostics.push(
+            Diagnostic::new(code, severity, 0..0, String::new()).with_expected(expected.to_owned()),
+        );
+    }
+}
+
+fn media_candidate(
+    role: InputRole,
+    media: &ResolvedMedia,
+    transform: SlotTransform,
+    required: bool,
+    implicit: bool,
+    priority: u32,
+) -> CandidateSlot {
+    CandidateSlot {
+        role,
+        source: SlotSource::Media {
+            path: media.path().to_owned(),
+            selector: media.selector(),
+        },
+        transform,
+        required,
+        implicit,
+        priority,
+        group: 0,
+    }
+}
+
+fn transform_for(selector: Option<SelectorValue>, media: &ResolvedMedia) -> SlotTransform {
+    match selector {
+        Some(SelectorValue::First) => SlotTransform::FirstFrame,
+        Some(SelectorValue::Last) => SlotTransform::LastFrame,
+        Some(SelectorValue::Time(_)) => SlotTransform::Time,
+        Some(SelectorValue::Frame(_)) => SlotTransform::Frame,
+        Some(SelectorValue::Ratio(_)) => SlotTransform::Ratio,
+        Some(SelectorValue::Image) => {
+            if media.media_type().is_video() {
+                SlotTransform::FirstFrame
+            } else {
+                SlotTransform::Whole
+            }
+        }
+        Some(
+            SelectorValue::Name
+            | SelectorValue::Summary
+            | SelectorValue::Desc
+            | SelectorValue::Output
+            | SelectorValue::Unknown,
+        )
+        | None => SlotTransform::Whole,
+    }
+}
+
+fn role_for_media(consumer: &Consumer, media: &ResolvedMedia) -> Option<InputRole> {
+    match consumer {
+        Consumer::ImagePrompt => Some(InputRole::ReferenceImage),
+        Consumer::VideoPrompt => {
+            if media.media_type().is_video() {
+                Some(InputRole::ReferenceVideo)
+            } else if media.media_type().is_audio() {
+                Some(InputRole::LipSyncAudio)
+            } else {
+                Some(InputRole::ReferenceImage)
+            }
+        }
+        Consumer::AudioPrompt(_) => match media.media_type() {
+            MediaType::Audio => Some(InputRole::AudioReference),
+            MediaType::Image | MediaType::Video | MediaType::Other => None,
+        },
+        Consumer::TextPrompt(_) => Some(InputRole::ReferenceImage),
+        Consumer::Input(role) => Some(*role),
+        Consumer::ExpandedDocument
+        | Consumer::EntityDescription
+        | Consumer::Chat
+        | Consumer::Display => None,
+    }
+}
+
+fn entity_text(target: &ResolvedTarget) -> String {
+    let name = target.display_name();
+    let description = target.description().unwrap_or_default();
+    match target.entity_kind() {
+        Some(EntityKind::Style) => {
+            if description.is_empty() {
+                name.to_owned()
+            } else {
+                format!("style: {description}")
+            }
+        }
+        Some(
+            EntityKind::Character
+            | EntityKind::Location
+            | EntityKind::Prop
+            | EntityKind::Voice
+            | EntityKind::Other,
+        )
+        | None => {
+            if description.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}: {description}")
+            }
+        }
+    }
+}
+
+fn field_text(target: &ResolvedTarget, selector: SelectorValue) -> Option<String> {
+    match selector {
+        SelectorValue::Name => Some(target.display_name().to_owned()),
+        SelectorValue::Summary => Some(target.summary().unwrap_or_default().to_owned()),
+        SelectorValue::Desc => Some(target.description().unwrap_or_default().to_owned()),
+        SelectorValue::Output => target.output_text().map(str::to_owned),
+        SelectorValue::Image
+        | SelectorValue::First
+        | SelectorValue::Last
+        | SelectorValue::Time(_)
+        | SelectorValue::Frame(_)
+        | SelectorValue::Ratio(_)
+        | SelectorValue::Unknown => None,
+    }
+}
+
+fn chat_card(target: &ResolvedTarget) -> String {
+    let mut card = format!(
+        "{} ({}, {})",
+        target.display_name(),
+        target.address(),
+        target.category().as_str()
+    );
+    if let Some(summary) = target.summary().filter(|summary| !summary.is_empty()) {
+        card.push_str(": ");
+        card.extend(summary.chars().take(160));
+    } else if let Some(description) = target
+        .description()
+        .filter(|description| !description.is_empty())
+    {
+        card.push_str(": ");
+        card.extend(description.chars().take(160));
+    }
+    card
+}
+
+fn input_effect(
+    target: &ResolvedTarget,
+    selector: Option<SelectorValue>,
+    role: InputRole,
+    model: &ModelSchema,
+) -> ReferenceEffect {
+    let mut effect = ReferenceEffect::default();
+    if role == InputRole::SystemContext {
+        if let Some(selector) = selector
+            && let Some(text) = field_text(target, selector)
+        {
+            effect.push_text(text);
+            return effect;
+        }
+        if matches!(
+            target.category(),
+            SymbolCategory::Document | SymbolCategory::Section
+        ) {
+            effect.fragments.push(EffectFragment::DocumentBody {
+                address: target.address().to_owned(),
+            });
+            return effect;
+        }
+        if let Some(output) = target.output_text() {
+            effect.push_text(output);
+            return effect;
+        }
+        effect.push_text(target.display_name());
+        return effect;
+    }
+    if !model.accepts(role) {
+        effect.push_diagnostic(
+            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+            Severity::Error,
+            role.as_str(),
+        );
+        return effect;
+    }
+    let required_type = role.media_type();
+    let Some(media) = target.media() else {
+        effect.push_diagnostic(
+            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+            Severity::Error,
+            role.as_str(),
+        );
+        return effect;
+    };
+    if let Some(required_type) = required_type {
+        let matches = match required_type {
+            MediaType::Image => media.media_type().is_image() || media.media_type().is_video(),
+            MediaType::Video => media.media_type().is_video(),
+            MediaType::Audio => media.media_type().is_audio(),
+            MediaType::Other => false,
+        };
+        if !matches {
+            effect.push_diagnostic(
+                DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+                Severity::Error,
+                role.as_str(),
+            );
+            return effect;
+        }
+    }
+    let transform = match (role, selector, media.media_type()) {
+        (InputRole::FirstFrame, None, MediaType::Video) => SlotTransform::FirstFrame,
+        (InputRole::LastFrame, None, MediaType::Video) => SlotTransform::LastFrame,
+        _ => transform_for(selector, media),
+    };
+    effect.push_slot(media_candidate(role, media, transform, true, false, 0));
+    effect
+}
+
+pub fn reference_effect(
+    target: &ResolvedTarget,
+    form: &Target,
+    consumer: Consumer,
+    model: &ModelSchema,
+) -> ReferenceEffect {
+    let selector = form.selector().or_else(|| target.target().selector());
+    let mut effect = ReferenceEffect::default();
+    match consumer {
+        Consumer::Display => {
+            effect.push_text(target.display_path());
+            return effect;
+        }
+        Consumer::ExpandedDocument => {
+            effect.push_text(target.display_name());
+            return effect;
+        }
+        Consumer::Chat => {
+            effect.push_text(chat_card(target));
+            return effect;
+        }
+        Consumer::EntityDescription => {
+            match selector {
+                None | Some(SelectorValue::Name) => effect.push_text(target.display_name()),
+                Some(
+                    SelectorValue::Summary
+                    | SelectorValue::Desc
+                    | SelectorValue::Image
+                    | SelectorValue::Output
+                    | SelectorValue::First
+                    | SelectorValue::Last
+                    | SelectorValue::Time(_)
+                    | SelectorValue::Frame(_)
+                    | SelectorValue::Ratio(_)
+                    | SelectorValue::Unknown,
+                ) => effect.push_diagnostic(
+                    DiagnosticCode::new("project_model.ref.context_forbidden"),
+                    Severity::Error,
+                    "#name",
+                ),
+            }
+            return effect;
+        }
+        Consumer::Input(role) => return input_effect(target, selector, role, model),
+        Consumer::ImagePrompt
+        | Consumer::VideoPrompt
+        | Consumer::AudioPrompt(_)
+        | Consumer::TextPrompt(_) => {}
+    }
+    if let Some(selector) = selector {
+        if selector_is_text(selector) {
+            if let Some(text) = field_text(target, selector) {
+                effect.push_text(text);
+            }
+            return effect;
+        }
+        if selector == SelectorValue::Output {
+            if let Some(text) = target.output_text() {
+                effect.push_text(text);
+                return effect;
+            }
+            if let Some(media) = target.media()
+                && let Some(role) = role_for_media(&consumer, media)
+            {
+                effect.push_slot(media_candidate(
+                    role,
+                    media,
+                    transform_for(None, media),
+                    false,
+                    true,
+                    3,
+                ));
+                return effect;
+            }
+            effect.push_diagnostic(
+                DiagnosticCode::MISSING_OUTPUT,
+                Severity::Error,
+                "an adopted output",
+            );
+            return effect;
+        }
+        if selector == SelectorValue::Image || selector_is_frame(selector) {
+            match target.media() {
+                Some(media) => {
+                    if let Some(role) = role_for_media(&consumer, media) {
+                        effect.push_slot(media_candidate(
+                            role,
+                            media,
+                            transform_for(Some(selector), media),
+                            false,
+                            true,
+                            2,
+                        ));
+                    } else {
+                        effect.push_diagnostic(
+                            DiagnosticCode::new("project_model.ref.slot_unavailable"),
+                            Severity::Error,
+                            "a slot that accepts an extracted frame",
+                        );
+                    }
+                }
+                None => effect.push_diagnostic(
+                    DiagnosticCode::new("project_model.ref.media_missing"),
+                    Severity::Error,
+                    "media for the selector",
+                ),
+            }
+            return effect;
+        }
+    }
+    match target.category() {
+        SymbolCategory::Entity | SymbolCategory::Variant => {
+            let style = target.entity_kind() == Some(EntityKind::Style);
+            if consumer.is_audio() {
+                match target.entity_kind() {
+                    Some(EntityKind::Character) => {
+                        effect.push_text(target.display_name());
+                        push_voice_slot(&mut effect, target, model);
+                    }
+                    Some(EntityKind::Voice) => {
+                        effect.push_text(target.description().unwrap_or_default());
+                        push_voice_slot(&mut effect, target, model);
+                    }
+                    Some(EntityKind::Location) => {
+                        effect.push_text(target.description().unwrap_or_default());
+                    }
+                    Some(EntityKind::Style) => effect.push_text(entity_text(target)),
+                    Some(EntityKind::Prop | EntityKind::Other) | None => {
+                        effect.push_text(target.display_name());
+                    }
+                }
+                return effect;
+            }
+            effect.push_text(entity_text(target));
+            if let Some(media) = target.media() {
+                let role = if style && model.style_slots() > 0 {
+                    InputRole::StyleReference
+                } else {
+                    InputRole::ReferenceImage
+                };
+                if model.accepts(role) {
+                    let priority = if style { 1 } else { 2 };
+                    effect.push_slot(media_candidate(
+                        role,
+                        media,
+                        transform_for(None, media),
+                        false,
+                        true,
+                        priority,
+                    ));
+                } else {
+                    effect.push_diagnostic(
+                        DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                        Severity::Warning,
+                        role.as_str(),
+                    );
+                }
+            } else {
+                effect.push_diagnostic(
+                    DiagnosticCode::NO_VARIANT_MEDIA,
+                    Severity::Info,
+                    "media on the selected variant",
+                );
+            }
+            effect
+        }
+        SymbolCategory::Document | SymbolCategory::Section => {
+            effect.fragments.push(EffectFragment::DocumentBody {
+                address: target.address().to_owned(),
+            });
+            effect
+        }
+        SymbolCategory::GenerationNode => {
+            effect.push_text(target.display_name());
+            match target.generation_kind() {
+                Some(GenerationKind::Text) => {
+                    if target.output_text().is_none() {
+                        effect.push_diagnostic(
+                            DiagnosticCode::MISSING_OUTPUT,
+                            Severity::Error,
+                            "an adopted text output",
+                        );
+                    }
+                    effect
+                }
+                Some(GenerationKind::Image) => {
+                    if let Some(media) = target.media()
+                        && let Some(role) = role_for_media(&consumer, media)
+                    {
+                        effect.push_slot(media_candidate(
+                            role,
+                            media,
+                            transform_for(None, media),
+                            false,
+                            true,
+                            2,
+                        ));
+                    }
+                    effect
+                }
+                Some(GenerationKind::Video) => {
+                    if let Some(media) = target.media() {
+                        let mut candidates = Vec::new();
+                        let image_fallback = macos_first_frame(media);
+                        if matches!(consumer, Consumer::VideoPrompt) {
+                            candidates.push(media_candidate(
+                                InputRole::ReferenceVideo,
+                                media,
+                                SlotTransform::Whole,
+                                false,
+                                true,
+                                0,
+                            ));
+                            candidates.push(media_candidate(
+                                InputRole::ReferenceImage,
+                                &image_fallback,
+                                SlotTransform::FirstFrame,
+                                false,
+                                true,
+                                1,
+                            ));
+                        } else if let Some(role) = role_for_media(&consumer, media) {
+                            candidates.push(media_candidate(
+                                role,
+                                &image_fallback,
+                                SlotTransform::FirstFrame,
+                                false,
+                                true,
+                                2,
+                            ));
+                        }
+                        effect.push_group(candidates);
+                    }
+                    effect
+                }
+                Some(GenerationKind::Audio) => {
+                    if let Some(media) = target.media() {
+                        let role = match consumer {
+                            Consumer::VideoPrompt => Some(InputRole::LipSyncAudio),
+                            Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
+                            Consumer::ImagePrompt
+                            | Consumer::TextPrompt(_)
+                            | Consumer::Input(_)
+                            | Consumer::ExpandedDocument
+                            | Consumer::EntityDescription
+                            | Consumer::Chat
+                            | Consumer::Display => None,
+                        };
+                        if let Some(role) = role {
+                            effect.push_slot(media_candidate(
+                                role,
+                                media,
+                                SlotTransform::Whole,
+                                false,
+                                true,
+                                0,
+                            ));
+                        }
+                    }
+                    effect
+                }
+                None => effect,
+            }
+        }
+        SymbolCategory::TimeMarker => {
+            let Some(media) = target.media() else {
+                effect.push_diagnostic(
+                    DiagnosticCode::MISSING_OUTPUT,
+                    Severity::Error,
+                    "an adopted output for the marker",
+                );
+                return effect;
+            };
+            let role = match consumer {
+                Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
+                Consumer::VideoPrompt => Some(if media.media_type().is_audio() {
+                    InputRole::LipSyncAudio
+                } else {
+                    InputRole::ReferenceVideo
+                }),
+                Consumer::ImagePrompt | Consumer::TextPrompt(_) => None,
+                Consumer::Input(_)
+                | Consumer::ExpandedDocument
+                | Consumer::EntityDescription
+                | Consumer::Chat
+                | Consumer::Display => None,
+            };
+            match role {
+                Some(role) => effect.push_slot(media_candidate(
+                    role,
+                    media,
+                    SlotTransform::Range,
+                    false,
+                    true,
+                    0,
+                )),
+                None => effect.push_diagnostic(
+                    DiagnosticCode::new("project_model.ref.slot_unavailable"),
+                    Severity::Error,
+                    "a slot that accepts a time range",
+                ),
+            }
+            effect
+        }
+        SymbolCategory::Media => {
+            if let Some(media) = target.media() {
+                match role_for_media(&consumer, media) {
+                    Some(role) => {
+                        let transform = transform_for(selector, media);
+                        effect.push_slot(media_candidate(role, media, transform, false, true, 2));
+                    }
+                    None => effect.push_diagnostic(
+                        DiagnosticCode::new("project_model.ref.slot_unavailable"),
+                        Severity::Error,
+                        "a slot that accepts the media type",
+                    ),
+                }
+            }
+            effect
+        }
+        SymbolCategory::Project => {
+            effect.push_text(target.display_name());
+            effect
+        }
+    }
+}
+
+fn macos_first_frame(media: &ResolvedMedia) -> ResolvedMedia {
+    let mut frame = media.clone();
+    frame.selector = Some(SelectorValue::First);
+    frame
+}
+
+fn push_voice_slot(effect: &mut ReferenceEffect, target: &ResolvedTarget, model: &ModelSchema) {
+    let Some(media) = target.audio_media() else {
+        return;
+    };
+    if !model.accepts(InputRole::VoiceReference) {
+        effect.push_diagnostic(
+            DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+            Severity::Warning,
+            InputRole::VoiceReference.as_str(),
+        );
+        return;
+    }
+    effect.push_slot(media_candidate(
+        InputRole::VoiceReference,
+        media,
+        SlotTransform::Whole,
+        false,
+        true,
+        0,
+    ));
+    if let Some(parameter) = model.voice_parameter() {
+        effect.parameters.push(ParameterEffect {
+            name: parameter.to_owned(),
+            value: "voice-reference".to_owned(),
+        });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompileResult {
+    Pending(Vec<MediaFactRequest>),
+    Invalid(Vec<Diagnostic>),
+    Ready(CompilePlan),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CompilePlan {
+    pub(crate) node: SymbolId,
+    pub(crate) fingerprint: String,
+    pub(crate) prompt: Vec<PromptPart>,
+    pub(crate) slots: Vec<BoundSlot>,
+    pub(crate) params: TypedParams,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+impl CompilePlan {
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    pub fn prompt(&self) -> &[PromptPart] {
+        &self.prompt
+    }
+
+    pub fn slots(&self) -> &[BoundSlot] {
+        &self.slots
+    }
+
+    pub fn params(&self) -> &TypedParams {
+        &self.params
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
+#[derive(Clone, Debug)]
+enum CompiledFragment {
+    Text(String),
+    Language(String),
+    Slot(u32),
+}
+
+struct PendingGroup {
+    candidates: Vec<CandidateSlot>,
+    sequence: u32,
+    required: bool,
+}
+
+#[derive(Default)]
+struct SlotCollector {
+    groups: BTreeMap<u32, PendingGroup>,
+    next_group: u32,
+}
+
+impl SlotCollector {
+    fn import(
+        &mut self,
+        effect: &ReferenceEffect,
+        fragments: &[EffectFragment],
+        sequence: u32,
+        required: bool,
+        prompt: &mut Vec<CompiledFragment>,
+    ) {
+        let mut by_local: BTreeMap<u32, Vec<CandidateSlot>> = BTreeMap::new();
+        for slot in &effect.slots {
+            by_local.entry(slot.group).or_default().push(slot.clone());
+        }
+        let mut seen = BTreeSet::new();
+        for fragment in fragments {
+            match fragment {
+                EffectFragment::Text(text) => prompt.push(CompiledFragment::Text(text.clone())),
+                EffectFragment::DocumentBody { address } => {
+                    prompt.push(CompiledFragment::Text(address.clone()));
+                }
+                EffectFragment::Slot(local) => {
+                    let local = u32::try_from(*local).unwrap_or(u32::MAX);
+                    let Some(candidates) = by_local.get(&local) else {
+                        continue;
+                    };
+                    seen.insert(local);
+                    let group = self.insert_group(candidates.clone(), sequence, required);
+                    prompt.push(CompiledFragment::Slot(group));
+                }
+            }
+        }
+        for (local, candidates) in by_local {
+            if !seen.contains(&local) {
+                self.insert_group(candidates, sequence, required);
+            }
+        }
+    }
+
+    fn insert_group(
+        &mut self,
+        candidates: Vec<CandidateSlot>,
+        sequence: u32,
+        required: bool,
+    ) -> u32 {
+        let group = self.next_group;
+        self.next_group = self.next_group.saturating_add(1);
+        self.groups.insert(
+            group,
+            PendingGroup {
+                candidates,
+                sequence,
+                required,
+            },
+        );
+        group
+    }
+}
+
+#[derive(Default)]
+struct SlotCounts {
+    image: usize,
+    video: usize,
+    audio: usize,
+    style: usize,
+}
+
+fn role_fits(counts: &SlotCounts, model: &ModelSchema, role: InputRole) -> bool {
+    if !model.accepts(role) {
+        return false;
+    }
+    match role {
+        InputRole::StyleReference => counts.style < model.style_slots(),
+        InputRole::VoiceReference
+        | InputRole::AudioReference
+        | InputRole::BackgroundAudio
+        | InputRole::LipSyncAudio => counts.audio < model.audio_slots(),
+        InputRole::ReferenceVideo => counts.video < model.video_slots(),
+        InputRole::FirstFrame
+        | InputRole::LastFrame
+        | InputRole::ReferenceImage
+        | InputRole::InpaintMask
+        | InputRole::ControlDepth
+        | InputRole::ControlPose
+        | InputRole::Attachment
+        | InputRole::SystemContext => counts.image < model.image_slots(),
+    }
+}
+
+fn role_counts(counts: &mut SlotCounts, role: InputRole) {
+    match role {
+        InputRole::StyleReference => counts.style += 1,
+        InputRole::VoiceReference
+        | InputRole::AudioReference
+        | InputRole::BackgroundAudio
+        | InputRole::LipSyncAudio => counts.audio += 1,
+        InputRole::ReferenceVideo => counts.video += 1,
+        InputRole::FirstFrame
+        | InputRole::LastFrame
+        | InputRole::ReferenceImage
+        | InputRole::InpaintMask
+        | InputRole::ControlDepth
+        | InputRole::ControlPose
+        | InputRole::Attachment
+        | InputRole::SystemContext => counts.image += 1,
+    }
+}
+
+struct AssignedSlot {
+    group: u32,
+    candidate: CandidateSlot,
+    sequence: u32,
+    required: bool,
+}
+
+fn assign_slots(
+    collector: &SlotCollector,
+    model: &ModelSchema,
+    diagnostics: &mut Vec<Diagnostic>,
+    path: &str,
+    revision: &str,
+    definition: Range<usize>,
+) -> (Vec<BoundSlot>, BTreeMap<u32, usize>) {
+    let mut counts = SlotCounts::default();
+    let mut assigned: Vec<AssignedSlot> = Vec::new();
+    let mut explicit_roles: BTreeMap<InputRole, String> = BTreeMap::new();
+    let mut required_groups = collector
+        .groups
+        .iter()
+        .filter(|(_, group)| group.required)
+        .map(|(id, group)| (*id, group))
+        .collect::<Vec<_>>();
+    required_groups.sort_by_key(|(_, group)| group.sequence);
+    for (group_id, group) in required_groups {
+        let mut chosen = None;
+        for candidate in &group.candidates {
+            if role_fits(&counts, model, candidate.role) {
+                chosen = Some(candidate.clone());
+                break;
+            }
+        }
+        match chosen {
+            Some(candidate) => {
+                let identity = candidate.source.identity();
+                let conflicting = candidate.role.is_single_value()
+                    && explicit_roles
+                        .get(&candidate.role)
+                        .is_some_and(|existing| existing != &identity);
+                if conflicting {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+                            Severity::Error,
+                            definition.clone(),
+                            revision.to_owned(),
+                        )
+                        .with_field("role")
+                        .with_expected(candidate.role.as_str()),
+                    );
+                    continue;
+                }
+                explicit_roles.insert(candidate.role, identity);
+                role_counts(&mut counts, candidate.role);
+                assigned.push(AssignedSlot {
+                    group: group_id,
+                    candidate,
+                    sequence: group.sequence,
+                    required: true,
+                });
+            }
+            None => diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+                    Severity::Error,
+                    definition.clone(),
+                    revision.to_owned(),
+                )
+                .with_field("slot")
+                .with_expected(
+                    group
+                        .candidates
+                        .first()
+                        .map(|candidate| candidate.role.as_str())
+                        .unwrap_or("a supported role"),
+                )
+                .with_related(RelatedLocation::in_file(
+                    path.to_owned(),
+                    definition.clone(),
+                    revision.to_owned(),
+                )),
+            ),
+        }
+    }
+    let mut implicit_groups = collector
+        .groups
+        .iter()
+        .filter(|(_, group)| !group.required)
+        .map(|(id, group)| (*id, group))
+        .collect::<Vec<_>>();
+    implicit_groups.sort_by_key(|(_, group)| {
+        (
+            group
+                .candidates
+                .first()
+                .map(|candidate| candidate.priority)
+                .unwrap_or(u32::MAX),
+            group.sequence,
+        )
+    });
+    for (group_id, group) in implicit_groups {
+        let mut chosen = None;
+        for candidate in &group.candidates {
+            if role_fits(&counts, model, candidate.role) {
+                chosen = Some(candidate.clone());
+                break;
+            }
+        }
+        match chosen {
+            Some(candidate) => {
+                role_counts(&mut counts, candidate.role);
+                assigned.push(AssignedSlot {
+                    group: group_id,
+                    candidate,
+                    sequence: group.sequence,
+                    required: false,
+                });
+            }
+            None => diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                    Severity::Warning,
+                    definition.clone(),
+                    revision.to_owned(),
+                )
+                .with_field("slot")
+                .with_expected(
+                    group
+                        .candidates
+                        .first()
+                        .map(|candidate| candidate.role.as_str())
+                        .unwrap_or("an available slot"),
+                )
+                .with_related(RelatedLocation::in_file(
+                    path.to_owned(),
+                    definition.clone(),
+                    revision.to_owned(),
+                )),
+            ),
+        }
+    }
+    assigned.sort_by_key(|slot| (!slot.required, slot.sequence));
+    let mut bound: Vec<BoundSlot> = Vec::new();
+    let mut group_indexes: BTreeMap<u32, usize> = BTreeMap::new();
+    for slot in assigned {
+        let duplicate = bound.iter().position(|existing| {
+            existing.role == slot.candidate.role
+                && existing.source.identity() == slot.candidate.source.identity()
+                && existing.transform == slot.candidate.transform
+        });
+        let index = match duplicate {
+            Some(index) => index,
+            None => {
+                let index = bound.len();
+                bound.push(BoundSlot {
+                    index,
+                    role: slot.candidate.role,
+                    source: slot.candidate.source,
+                    transform: slot.candidate.transform,
+                    required: slot.required,
+                    digest: None,
+                });
+                index
+            }
+        };
+        group_indexes.insert(slot.group, index);
+    }
+    (bound, group_indexes)
+}
+
+fn prompt_parts(
+    fragments: &[CompiledFragment],
+    group_indexes: &BTreeMap<u32, usize>,
+) -> Vec<PromptPart> {
+    let mut parts = Vec::new();
+    for fragment in fragments {
+        match fragment {
+            CompiledFragment::Text(text) => parts.push(PromptPart::Text(text.clone())),
+            CompiledFragment::Language(language) => {
+                parts.push(PromptPart::Language(language.clone()));
+            }
+            CompiledFragment::Slot(group) => {
+                if let Some(index) = group_indexes.get(group) {
+                    parts.push(PromptPart::Slot(*index));
+                }
+            }
+        }
+    }
+    parts
+}
+
+fn compile_fingerprint(
+    node: &SymbolId,
+    schema: &ModelSchema,
+    mode: Option<AudioMode>,
+    params: &TypedParams,
+    parts: &[PromptPart],
+    slots: &[BoundSlot],
+) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"openflow.compile.v1");
+    update_hash(&mut hasher, node.as_str());
+    update_hash(&mut hasher, schema.provider());
+    update_hash(&mut hasher, schema.model());
+    update_hash(&mut hasher, schema.catalog_version());
+    if let Some(mode) = mode {
+        update_hash(&mut hasher, mode.as_str());
+    }
+    for (name, value) in params.iter() {
+        update_hash(&mut hasher, name);
+        update_hash(&mut hasher, value);
+    }
+    for part in parts {
+        match part {
+            PromptPart::Text(text) => {
+                hasher.update(b"text");
+                update_hash(&mut hasher, text);
+            }
+            PromptPart::Language(language) => {
+                hasher.update(b"language");
+                update_hash(&mut hasher, language);
+            }
+            PromptPart::Slot(index) => {
+                hasher.update(b"slot");
+                update_hash(&mut hasher, &index.to_string());
+            }
+        }
+    }
+    for slot in slots {
+        update_hash(&mut hasher, slot.role.as_str());
+        update_hash(&mut hasher, &slot.source.identity());
+        update_hash(&mut hasher, slot.transform.as_str());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn update_hash(hasher: &mut blake3::Hasher, value: &str) {
+    hasher.update(&(value.len() as u64).to_le_bytes());
+    hasher.update(value.as_bytes());
+}
+
+fn is_creative_key(name: &str) -> bool {
+    matches!(name, "aspect-ratio" | "resolution" | "fps" | "language")
+}
+
+fn is_structural_key(name: &str) -> bool {
+    matches!(
+        name,
+        "provider" | "model" | "mode" | "vision" | "doc-glossary"
+    )
+}
+
+fn boolean_param(params: &BTreeMap<String, String>, name: &str) -> bool {
+    params.get(name).is_some_and(|value| value == "true")
+}
+
+fn unescape_xml_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('&') {
+        output.push_str(&rest[..index]);
+        let tail = &rest[index..];
+        let replacement = [
+            ("&amp;", "&"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&apos;", "'"),
+        ]
+        .iter()
+        .find_map(|(pattern, value)| tail.strip_prefix(pattern).map(|rest| (value, rest)));
+        match replacement {
+            Some((value, remaining)) => {
+                output.push_str(value);
+                rest = remaining;
+            }
+            None => {
+                output.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn literal_prompt_text(text: &str, range: Range<usize>) -> String {
+    let unescaped = unescape_xml_text(text.get(range).unwrap_or_default());
+    unescaped.replace("\\@{", "@{")
+}
+
+fn expand_document_body(
+    snapshot: &SemanticSnapshot,
+    address: &str,
+    glossary: &mut Vec<(String, String)>,
+) -> String {
+    let Some(row) = snapshot.row(address) else {
+        return String::new();
+    };
+    let Some(text) = snapshot.text(row.file()) else {
+        return String::new();
+    };
+    let body = row.section_body().cloned().unwrap_or(0..text.len());
+    let start = body.start.min(text.len());
+    let end = body.end.min(text.len());
+    let Some(body_text) = text.get(start..end) else {
+        return String::new();
+    };
+    let mut usages = snapshot
+        .raw_usages
+        .get(row.file())
+        .map(|usages| {
+            usages
+                .iter()
+                .filter(|usage| {
+                    usage.origin == UsageOrigin::DocumentBody
+                        && usage.range.start >= start
+                        && usage.range.end <= end
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    usages.sort_by_key(|usage| usage.range.start);
+    let mut expanded = String::with_capacity(body_text.len());
+    let mut cursor = start;
+    for usage in usages {
+        let usage_start = usage.range.start.max(start).min(end);
+        let usage_end = usage.range.end.max(usage_start).min(end);
+        if cursor < usage_start
+            && let Some(between) = text.get(cursor..usage_start)
+        {
+            expanded.push_str(between);
+        }
+        match resolve_internal(snapshot, &usage.target) {
+            Ok(resolved) => {
+                expanded.push_str(resolved.display_name());
+                if matches!(
+                    resolved.category(),
+                    SymbolCategory::Entity | SymbolCategory::Variant
+                ) {
+                    let entry = resolved
+                        .description()
+                        .filter(|description| !description.is_empty())
+                        .map_or_else(
+                            || resolved.display_name().to_owned(),
+                            |description| format!("{}: {description}", resolved.display_name()),
+                        );
+                    if !glossary
+                        .iter()
+                        .any(|(existing, _)| existing == resolved.address())
+                    {
+                        glossary.push((resolved.address().to_owned(), entry));
+                    }
+                }
+            }
+            Err(_) => {
+                if let Some(original) = text.get(usage.range.clone()) {
+                    expanded.push_str(original);
+                }
+            }
+        }
+        cursor = usage_end;
+    }
+    if cursor < end
+        && let Some(tail) = text.get(cursor..end)
+    {
+        expanded.push_str(tail);
+    }
+    strip_heading_anchors(&expanded)
+}
+
+fn strip_heading_anchors(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches('\n');
+        let newline = &line[trimmed.len()..];
+        match trimmed.rfind(" {#") {
+            Some(start) if trimmed.ends_with('}') => output.push_str(&trimmed[..start]),
+            _ => output.push_str(trimmed),
+        }
+        output.push_str(newline);
+    }
+    output
+}
+
+fn validate_frame_media(
+    snapshot: &SemanticSnapshot,
+    facts: &MediaFacts,
+    media: &ResolvedMedia,
+    requests: &mut Vec<MediaFactRequest>,
+    diagnostics: &mut Vec<Diagnostic>,
+    range: Range<usize>,
+    revision: &str,
+) {
+    let Some(selector) = media.selector() else {
+        return;
+    };
+    if !selector_is_frame(selector) || !media.media_type().is_video() {
+        return;
+    }
+    let path = media.path();
+    let entry = facts.get(path).or_else(|| snapshot.facts.get(path));
+    let Some(entry) = entry else {
+        let category = match selector {
+            SelectorValue::Time(_) | SelectorValue::First | SelectorValue::Last => {
+                MediaFactCategory::Duration
+            }
+            SelectorValue::Frame(_) => MediaFactCategory::FrameSchedule,
+            SelectorValue::Ratio(_) => MediaFactCategory::Duration,
+            SelectorValue::Name
+            | SelectorValue::Summary
+            | SelectorValue::Desc
+            | SelectorValue::Image
+            | SelectorValue::Output
+            | SelectorValue::Unknown => MediaFactCategory::Duration,
+        };
+        let request = MediaFactRequest::new(path, "", category);
+        if !requests
+            .iter()
+            .any(|existing| existing.path == request.path && existing.category == request.category)
+        {
+            requests.push(request);
+        }
+        return;
+    };
+    if let Some(error) = entry.error() {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::new("project_model.ref.media_missing"),
+                Severity::Error,
+                range.clone(),
+                revision.to_owned(),
+            )
+            .with_field("media")
+            .with_expected(error.as_str()),
+        );
+        return;
+    }
+    if let SelectorValue::Frame(frame) = selector {
+        match entry.frame_times() {
+            Some(frame_times) => {
+                if usize::try_from(frame.get()).map_or(true, |index| index >= frame_times.len()) {
+                    diagnostics.push(out_of_bounds(
+                        range,
+                        revision,
+                        "a frame inside the timeline",
+                    ));
+                }
+            }
+            None => {
+                let request = MediaFactRequest::new(path, "", MediaFactCategory::FrameSchedule);
+                if !requests.iter().any(|existing| {
+                    existing.path == request.path && existing.category == request.category
+                }) {
+                    requests.push(request);
+                }
+            }
+        }
+        return;
+    }
+    if let Some(duration) = entry.duration() {
+        if duration.get() == 0 {
+            diagnostics.push(out_of_bounds(range, revision, "a non-empty video timeline"));
+            return;
+        }
+        if let SelectorValue::Time(time) = selector
+            && time.get() >= duration.get()
+        {
+            diagnostics.push(out_of_bounds(
+                range,
+                revision,
+                &format!("a time below {}ms", duration.get()),
+            ));
+        }
+    } else {
+        let request = MediaFactRequest::new(path, "", MediaFactCategory::Duration);
+        if !requests
+            .iter()
+            .any(|existing| existing.path == request.path && existing.category == request.category)
+        {
+            requests.push(request);
+        }
+    }
+}
+
+fn out_of_bounds(range: Range<usize>, revision: &str, expected: &str) -> Diagnostic {
+    Diagnostic::new(
+        DiagnosticCode::new("project_model.ref.selector_out_of_bounds"),
+        Severity::Error,
+        range,
+        revision.to_owned(),
+    )
+    .with_expected(expected.to_owned())
+}
+
+pub fn compile(
+    snapshot: &SemanticSnapshot,
+    node: &SymbolId,
+    schema: &ModelSchema,
+    facts: &MediaFacts,
+) -> CompileResult {
+    let Some(row) = snapshot.row(node.as_str()) else {
+        return CompileResult::Invalid(vec![
+            Diagnostic::new(
+                DiagnosticCode::new("project_model.ref.root_missing"),
+                Severity::Error,
+                0..0,
+                String::new(),
+            )
+            .with_field("node")
+            .with_expected("a generation node"),
+        ]);
+    };
+    if row.category() != SymbolCategory::GenerationNode {
+        return CompileResult::Invalid(vec![
+            Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                row.definition().clone(),
+                row.revision().to_owned(),
+            )
+            .with_field("node")
+            .with_expected("a generation node"),
+        ]);
+    }
+    let revision = row.revision().to_owned();
+    let path = row.file().to_owned();
+    let definition = row.definition().clone();
+    let mut diagnostics = Vec::new();
+    let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+    let source_params = row.generation_params();
+    let mut values = source_params
+        .map(|params| {
+            params
+                .attributes()
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let mut inherited = BTreeSet::new();
+    let provider = source_params
+        .and_then(|params| params.provider())
+        .unwrap_or_else(|| schema.provider());
+    let model = source_params
+        .and_then(|params| params.model())
+        .unwrap_or_else(|| schema.model());
+    if provider != schema.provider() || model != schema.model() {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                definition.clone(),
+                revision.clone(),
+            )
+            .with_field("model")
+            .with_expected(format!("{} / {}", schema.provider(), schema.model())),
+        );
+    }
+    values.insert("provider".to_owned(), provider.to_owned());
+    values.insert("model".to_owned(), model.to_owned());
+    let defaults = snapshot.creative_defaults();
+    let creative_defaults = [
+        ("aspect-ratio", defaults.aspect_ratio().to_owned()),
+        ("resolution", defaults.resolution().to_owned()),
+        ("fps", defaults.fps().to_string()),
+        ("language", defaults.language().to_owned()),
+    ];
+    for (name, value) in creative_defaults {
+        if !values.contains_key(name) {
+            values.insert(name.to_owned(), value);
+            inherited.insert(name.to_owned());
+        }
+    }
+    let mode = values
+        .get("mode")
+        .and_then(|value| AudioMode::parse(value))
+        .or(schema.mode());
+    if kind == GenerationKind::Audio && mode.is_none() {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                definition.clone(),
+                revision.clone(),
+            )
+            .with_field("mode")
+            .with_expected("tts, music or sfx"),
+        );
+    }
+    for (name, rule) in schema.parameters() {
+        if !rule.applies_to(mode) {
+            continue;
+        }
+        if !values.contains_key(name)
+            && let Some(default) = rule.default_value()
+        {
+            values.insert(name.clone(), default.to_owned());
+            inherited.insert(name.clone());
+        }
+        let Some(value) = values.get(name) else {
+            if rule.required() {
+                diagnostics.push(
+                    Diagnostic::new(
+                        DiagnosticCode::INVALID_PARAMETER,
+                        Severity::Error,
+                        definition.clone(),
+                        revision.clone(),
+                    )
+                    .with_field(name.clone())
+                    .with_expected("a value"),
+                );
+            }
+            continue;
+        };
+        if let Err(expected) = rule.validate(value) {
+            let code = if inherited.contains(name) {
+                DiagnosticCode::INVALID_CREATIVE_DEFAULT
+            } else {
+                DiagnosticCode::INVALID_PARAMETER
+            };
+            diagnostics.push(
+                Diagnostic::new(code, Severity::Error, definition.clone(), revision.clone())
+                    .with_field(name.clone())
+                    .with_expected(expected),
+            );
+        }
+    }
+    for name in source_params
+        .map(|params| params.attributes().keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        if is_structural_key(&name) || is_creative_key(&name) {
+            continue;
+        }
+        if schema.parameter(&name).is_none() {
+            diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_PARAMETER,
+                    Severity::Error,
+                    definition.clone(),
+                    revision.clone(),
+                )
+                .with_field(name.clone())
+                .with_expected("a parameter declared by the model schema"),
+            );
+        }
+    }
+    let policy = TextPromptPolicy::new()
+        .with_vision(boolean_param(&values, "vision"))
+        .with_doc_glossary(boolean_param(&values, "doc-glossary"));
+    let consumer = match kind {
+        GenerationKind::Text => Consumer::TextPrompt(policy),
+        GenerationKind::Image => Consumer::ImagePrompt,
+        GenerationKind::Video => Consumer::VideoPrompt,
+        GenerationKind::Audio => Consumer::AudioPrompt(mode.unwrap_or(AudioMode::Tts)),
+    };
+    let prompt_text = row.details.prompt.clone().unwrap_or_default();
+    if prompt_text.chars().count() > MAX_PROMPT_CHARACTERS {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::LIMIT_EXCEEDED,
+                Severity::Error,
+                definition.clone(),
+                revision.clone(),
+            )
+            .with_field("prompt")
+            .with_expected(format!("at most {MAX_PROMPT_CHARACTERS} characters")),
+        );
+    }
+    let raw_usages = snapshot.raw_usages.get(&path).cloned().unwrap_or_default();
+    let mut collector = SlotCollector::default();
+    let mut fragments: Vec<CompiledFragment> = Vec::new();
+    let mut requests: Vec<MediaFactRequest> = Vec::new();
+    let mut glossary: Vec<(String, String)> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut upstream_reported: BTreeSet<String> = BTreeSet::new();
+    let mut parameters = Vec::new();
+    let mut input_usages = raw_usages
+        .iter()
+        .filter(|usage| usage.origin == UsageOrigin::Input)
+        .cloned()
+        .collect::<Vec<_>>();
+    input_usages.sort_by_key(|usage| usage.range.start);
+    for (index, usage) in input_usages.iter().enumerate() {
+        let Some(role) = usage.role.as_deref().and_then(InputRole::parse) else {
+            diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_PARAMETER,
+                    Severity::Error,
+                    usage.range.clone(),
+                    revision.clone(),
+                )
+                .with_field("role")
+                .with_expected("a structured input role"),
+            );
+            continue;
+        };
+        let resolved = match resolve_internal(snapshot, &usage.target) {
+            Ok(resolved) => resolved,
+            Err(failure) => {
+                diagnostics.push(failure.diagnostic(&revision, &usage.segments));
+                continue;
+            }
+        };
+        if let Some(media) = resolved.media() {
+            validate_frame_media(
+                snapshot,
+                facts,
+                media,
+                &mut requests,
+                &mut diagnostics,
+                usage
+                    .segments
+                    .selector
+                    .clone()
+                    .unwrap_or_else(|| usage.range.clone()),
+                &revision,
+            );
+        }
+        let effect = reference_effect(&resolved, &usage.target, Consumer::Input(role), schema);
+        for diagnostic in &effect.diagnostics {
+            diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
+        }
+        parameters.extend(effect.parameters.iter().cloned());
+        collector.import(
+            &effect,
+            &[],
+            u32::try_from(index).unwrap_or(u32::MAX),
+            true,
+            &mut fragments,
+        );
+    }
+    let mut prompt_usages = raw_usages
+        .iter()
+        .filter(|usage| usage.origin == UsageOrigin::Prompt)
+        .cloned()
+        .collect::<Vec<_>>();
+    prompt_usages.sort_by_key(|usage| usage.range.start);
+    let prompt_range = row.details.prompt_range.clone();
+    let literal_text = snapshot.text(&path).unwrap_or_default();
+    let mut literal_cursor = prompt_range.as_ref().map(|range| range.start).unwrap_or(0);
+    for (index, usage) in prompt_usages.iter().enumerate() {
+        if let Some(range) = &prompt_range {
+            let end = usage.range.start.max(range.start).min(range.end);
+            if literal_cursor < end {
+                fragments.push(CompiledFragment::Text(literal_prompt_text(
+                    literal_text,
+                    literal_cursor..end,
+                )));
+            }
+            literal_cursor = literal_cursor.max(usage.range.end.min(range.end));
+        }
+        let sequence = 1000u32.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
+        let resolved = match resolve_internal(snapshot, &usage.target) {
+            Ok(resolved) => resolved,
+            Err(failure) => {
+                diagnostics.push(failure.diagnostic(&revision, &usage.segments));
+                continue;
+            }
+        };
+        if let Some(source) = resolved.source_symbol() {
+            let invalid = snapshot
+                .row(source.as_str())
+                .and_then(|row| snapshot.files.get(row.file()))
+                .is_some_and(|file| !file.valid);
+            if invalid && upstream_reported.insert(resolved.address().to_owned()) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        DiagnosticCode::UPSTREAM_SOURCE_INVALID,
+                        Severity::Error,
+                        usage.range.clone(),
+                        revision.clone(),
+                    )
+                    .with_field("upstream"),
+                );
+            }
+        }
+        let selector = usage.target.selector();
+        let dedupe_key = match selector {
+            Some(selector) => format!("{}#{}", resolved.address(), selector_text(selector)),
+            None => resolved.address().to_owned(),
+        };
+        if !seen.insert(dedupe_key) {
+            fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
+            continue;
+        }
+        if let Some(media) = resolved.media() {
+            validate_frame_media(
+                snapshot,
+                facts,
+                media,
+                &mut requests,
+                &mut diagnostics,
+                usage
+                    .segments
+                    .selector
+                    .clone()
+                    .unwrap_or_else(|| usage.range.clone()),
+                &revision,
+            );
+        }
+        let effect = reference_effect(&resolved, &usage.target, consumer.clone(), schema);
+        for diagnostic in &effect.diagnostics {
+            diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
+        }
+        parameters.extend(effect.parameters.iter().cloned());
+        let mut effect_fragments = Vec::with_capacity(effect.fragments.len());
+        for fragment in &effect.fragments {
+            match fragment {
+                EffectFragment::DocumentBody { address } => {
+                    let expanded = expand_document_body(snapshot, address, &mut glossary);
+                    effect_fragments.push(EffectFragment::Text(expanded));
+                }
+                EffectFragment::Text(text) => {
+                    effect_fragments.push(EffectFragment::Text(text.clone()));
+                }
+                EffectFragment::Slot(group) => effect_fragments.push(EffectFragment::Slot(*group)),
+            }
+        }
+        collector.import(&effect, &effect_fragments, sequence, false, &mut fragments);
+    }
+    if let Some(range) = &prompt_range {
+        let end = literal_cursor.min(range.end);
+        if end < range.end {
+            fragments.push(CompiledFragment::Text(literal_prompt_text(
+                literal_text,
+                end..range.end,
+            )));
+        }
+    }
+    for effect in parameters {
+        if source_params.is_some_and(|params| params.get(&effect.name).is_some()) {
+            diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_PARAMETER,
+                    Severity::Warning,
+                    definition.clone(),
+                    revision.clone(),
+                )
+                .with_field(effect.name.clone())
+                .with_expected("the explicit parameter value"),
+            );
+        } else {
+            values.insert(effect.name.clone(), effect.value.clone());
+        }
+    }
+    if consumer_is_doc_glossary(&consumer) && !glossary.is_empty() {
+        let glossary_text = glossary
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        fragments.push(CompiledFragment::Text(glossary_text));
+    }
+    let language_name = schema.language_parameter().unwrap_or("language");
+    let language_required =
+        schema.parameter(language_name).is_none() && schema.language_parameter().is_none();
+    if language_required && let Some(language) = values.get("language").cloned() {
+        fragments.push(CompiledFragment::Language(language));
+    }
+    let (slots, group_indexes) = assign_slots(
+        &collector,
+        schema,
+        &mut diagnostics,
+        &path,
+        &revision,
+        definition.clone(),
+    );
+    if slots.len() > MAX_SLOT_COUNT {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::LIMIT_EXCEEDED,
+                Severity::Error,
+                definition.clone(),
+                revision.clone(),
+            )
+            .with_field("slots")
+            .with_expected(format!("at most {MAX_SLOT_COUNT} slots")),
+        );
+    }
+    let parts = prompt_parts(&fragments, &group_indexes);
+    if diagnostics.iter().any(Diagnostic::has_error) {
+        return CompileResult::Invalid(diagnostics);
+    }
+    if !requests.is_empty() {
+        return CompileResult::Pending(requests);
+    }
+    let params = TypedParams { values };
+    let fingerprint = compile_fingerprint(node, schema, mode, &params, &parts, &slots);
+    CompileResult::Ready(CompilePlan {
+        node: node.clone(),
+        fingerprint,
+        prompt: parts,
+        slots,
+        params,
+        diagnostics,
+    })
+}
+
+fn consumer_is_doc_glossary(consumer: &Consumer) -> bool {
+    match consumer {
+        Consumer::TextPrompt(policy) => policy.doc_glossary(),
+        Consumer::ImagePrompt
+        | Consumer::VideoPrompt
+        | Consumer::AudioPrompt(_)
+        | Consumer::Input(_)
+        | Consumer::ExpandedDocument
+        | Consumer::EntityDescription
+        | Consumer::Chat
+        | Consumer::Display => false,
+    }
+}

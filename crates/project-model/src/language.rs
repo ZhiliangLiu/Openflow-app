@@ -1,0 +1,917 @@
+use crate::compiler::{SelectorLabel, resolve};
+use crate::contracts::{
+    Diagnostic, DiagnosticCode, MediaType, SemanticSnapshot, Severity, SourceLocation,
+    SymbolCategory, SymbolId, Target, TextEdit, Usage, parse_id, selector_text,
+};
+use crate::graph::Freshness;
+use crate::schema;
+use crate::schema::normalize_search_text;
+use crate::syntax::SelectorValue;
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use pinyin::ToPinyin;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchForms {
+    pub(crate) normalized_name: String,
+    pub(crate) normalized_aliases: Vec<String>,
+    pub(crate) pinyin: String,
+    pub(crate) initials: String,
+    pub(crate) id: String,
+}
+
+impl SearchForms {
+    pub fn new(name: &str, aliases: &[String], id: &SymbolId) -> Self {
+        let pinyin = pinyin_forms(name);
+        Self {
+            normalized_name: schema::normalize_search_text(name),
+            normalized_aliases: aliases
+                .iter()
+                .map(|alias| schema::normalize_search_text(alias))
+                .collect(),
+            pinyin: pinyin.0,
+            initials: pinyin.1,
+            id: id.as_str().to_owned(),
+        }
+    }
+
+    pub fn normalized_name(&self) -> &str {
+        &self.normalized_name
+    }
+
+    pub fn aliases(&self) -> &[String] {
+        &self.normalized_aliases
+    }
+
+    pub fn pinyin(&self) -> &str {
+        &self.pinyin
+    }
+
+    pub fn initials(&self) -> &str {
+        &self.initials
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+fn pinyin_forms(name: &str) -> (String, String) {
+    let mut full = String::new();
+    let mut initials = String::new();
+    for character in name.nfc() {
+        if let Some(pinyin) = character.to_pinyin() {
+            full.push_str(pinyin.plain());
+            if let Some(first) = pinyin.plain().chars().next() {
+                initials.push(first);
+            }
+        } else if character.is_ascii_alphanumeric() {
+            let lower = character.to_ascii_lowercase();
+            full.push(lower);
+            initials.push(lower);
+        }
+    }
+    (full, initials)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionQuery<'source> {
+    pub(crate) source: &'source str,
+    pub(crate) cursor_byte: usize,
+    pub(crate) limit: usize,
+}
+
+impl<'source> CompletionQuery<'source> {
+    pub fn new(source: &'source str, cursor_byte: usize, limit: usize) -> Self {
+        Self {
+            source,
+            cursor_byte,
+            limit,
+        }
+    }
+
+    pub fn source(&self) -> &'source str {
+        self.source
+    }
+
+    pub fn cursor_byte(&self) -> usize {
+        self.cursor_byte
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CompletionMatch {
+    pub(crate) name: bool,
+    pub(crate) alias: bool,
+    pub(crate) pinyin: bool,
+    pub(crate) initials: bool,
+    pub(crate) id: bool,
+}
+
+impl CompletionMatch {
+    pub fn name(&self) -> bool {
+        self.name
+    }
+
+    pub fn alias(&self) -> bool {
+        self.alias
+    }
+
+    pub fn pinyin(&self) -> bool {
+        self.pinyin
+    }
+
+    pub fn initials(&self) -> bool {
+        self.initials
+    }
+
+    pub fn id(&self) -> bool {
+        self.id
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CompletionItem {
+    pub(crate) insertion_range: Range<usize>,
+    pub(crate) canonical_address: String,
+    pub(crate) insert_text: String,
+    pub(crate) label: String,
+    pub(crate) category: SymbolCategory,
+    pub(crate) matched: CompletionMatch,
+    pub(crate) preview: String,
+    pub(crate) score: u32,
+}
+
+impl CompletionItem {
+    pub fn insertion_range(&self) -> &Range<usize> {
+        &self.insertion_range
+    }
+
+    pub fn canonical_address(&self) -> &str {
+        &self.canonical_address
+    }
+
+    pub fn insert_text(&self) -> &str {
+        &self.insert_text
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn category(&self) -> SymbolCategory {
+        self.category
+    }
+
+    pub fn matched(&self) -> CompletionMatch {
+        self.matched
+    }
+
+    pub fn preview(&self) -> &str {
+        &self.preview
+    }
+
+    pub fn score(&self) -> u32 {
+        self.score
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HoverData {
+    pub(crate) display_path: String,
+    pub(crate) address: String,
+    pub(crate) category: SymbolCategory,
+    pub(crate) selector: Option<SelectorLabel>,
+    pub(crate) summary: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) media_path: Option<String>,
+    pub(crate) media_type: Option<MediaType>,
+    pub(crate) freshness: Option<Freshness>,
+    pub(crate) definition: SourceLocation,
+}
+
+impl HoverData {
+    pub fn display_path(&self) -> &str {
+        &self.display_path
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn category(&self) -> SymbolCategory {
+        self.category
+    }
+
+    pub fn selector(&self) -> Option<SelectorLabel> {
+        self.selector
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.summary.as_deref()
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn media_path(&self) -> Option<&str> {
+        self.media_path.as_deref()
+    }
+
+    pub fn media_type(&self) -> Option<MediaType> {
+        self.media_type
+    }
+
+    pub fn freshness(&self) -> Option<Freshness> {
+        self.freshness
+    }
+
+    pub fn definition(&self) -> &SourceLocation {
+        &self.definition
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RepairAction {
+    RetargetMember { from: SymbolId, to: SymbolId },
+    AddressSection { anchor: SymbolId },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Repair {
+    pub(crate) action: RepairAction,
+    pub(crate) edits: Vec<FileTextEdits>,
+}
+
+impl Repair {
+    pub fn action(&self) -> RepairAction {
+        self.action.clone()
+    }
+
+    pub fn edits(&self) -> &[FileTextEdits] {
+        &self.edits
+    }
+}
+
+pub fn complete(snapshot: &SemanticSnapshot, query: CompletionQuery<'_>) -> Vec<CompletionItem> {
+    let Some(context) = ReferenceContext::at(query.source, query.cursor_byte) else {
+        return Vec::new();
+    };
+    if context.body.contains('#') {
+        return complete_selector(snapshot, &context, query.limit);
+    }
+    complete_path(snapshot, &context, query.limit)
+}
+
+struct ReferenceContext {
+    reference_start: usize,
+    body: String,
+    insertion_end: usize,
+}
+
+impl ReferenceContext {
+    fn at(source: &str, cursor: usize) -> Option<Self> {
+        if cursor > source.len() || !source.is_char_boundary(cursor) {
+            return None;
+        }
+        let before = &source[..cursor];
+        let mut reference_start = None;
+        let mut search_end = before.len();
+        while let Some(found) = before[..search_end].rfind("@{") {
+            let after = &before[found + 2..];
+            if !after.contains('\n') && !after.contains('}') {
+                reference_start = Some((found, found + 2));
+                break;
+            }
+            search_end = found;
+        }
+        let (reference_start, body_start) = match reference_start {
+            Some(found) => found,
+            None => {
+                let trimmed = before.trim_end_matches(|character: char| character != '@');
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let at = trimmed.len() - 1;
+                if at > 0 && before.as_bytes().get(at - 1) == Some(&b'\\') {
+                    return None;
+                }
+                (at, at + 1)
+            }
+        };
+        let body = source.get(body_start..cursor)?.to_owned();
+        let insertion_end = source[cursor..]
+            .find('}')
+            .map(|offset| cursor + offset + 1)
+            .unwrap_or(cursor);
+        Some(Self {
+            reference_start,
+            body,
+            insertion_end,
+        })
+    }
+}
+
+fn complete_selector(
+    snapshot: &SemanticSnapshot,
+    context: &ReferenceContext,
+    limit: usize,
+) -> Vec<CompletionItem> {
+    let Some((address, selector_prefix)) = context.body.split_once('#') else {
+        return Vec::new();
+    };
+    let Ok(target) = Target::parse(address) else {
+        return Vec::new();
+    };
+    let Ok(resolved) = resolve(snapshot, &target) else {
+        return Vec::new();
+    };
+    let is_video = resolved.generation_kind() == Some(crate::schema::GenerationKind::Video)
+        || resolved
+            .media()
+            .is_some_and(|media| media.media_type().is_video());
+    let mut selectors = Vec::new();
+    if is_video {
+        selectors.push(SelectorValue::First);
+        selectors.push(SelectorValue::Last);
+    }
+    match resolved.category() {
+        SymbolCategory::Entity => selectors.extend([
+            SelectorValue::Name,
+            SelectorValue::Summary,
+            SelectorValue::Desc,
+            SelectorValue::Image,
+        ]),
+        SymbolCategory::Variant => selectors.extend([
+            SelectorValue::Name,
+            SelectorValue::Desc,
+            SelectorValue::Image,
+        ]),
+        SymbolCategory::Media => {
+            selectors.push(SelectorValue::Name);
+            if resolved
+                .media()
+                .is_some_and(|media| !media.media_type().is_audio())
+            {
+                selectors.push(SelectorValue::Image);
+            }
+        }
+        SymbolCategory::GenerationNode => {
+            selectors.push(SelectorValue::Name);
+            selectors.push(SelectorValue::Output);
+            selectors.push(SelectorValue::Image);
+        }
+        SymbolCategory::Document => {
+            selectors.push(SelectorValue::Name);
+            selectors.push(SelectorValue::Summary);
+        }
+        SymbolCategory::Section | SymbolCategory::TimeMarker => {
+            selectors.push(SelectorValue::Name);
+        }
+        SymbolCategory::Project => {}
+    }
+    selectors
+        .into_iter()
+        .filter(|selector| !matches!(selector, SelectorValue::Unknown))
+        .filter(|selector| selector_text(*selector).starts_with(selector_prefix))
+        .take(limit)
+        .enumerate()
+        .map(|(index, selector)| {
+            let text = selector_text(selector);
+            CompletionItem {
+                insertion_range: context.reference_start..context.insertion_end,
+                canonical_address: format!("{address}#{text}"),
+                insert_text: format!("@{{{address}#{text}}}"),
+                label: format!("#{text}"),
+                category: resolved.category(),
+                matched: CompletionMatch::default(),
+                preview: String::new(),
+                score: u32::MAX - index as u32,
+            }
+        })
+        .collect()
+}
+
+fn complete_path(
+    snapshot: &SemanticSnapshot,
+    context: &ReferenceContext,
+    limit: usize,
+) -> Vec<CompletionItem> {
+    let body = context.body.as_str();
+    let (parent, prefix) = match body.rsplit_once('/') {
+        Some((parent, prefix)) => (parent, prefix),
+        None => ("", body),
+    };
+    let parent_address = if parent.is_empty() {
+        None
+    } else {
+        let Ok(target) = Target::parse(parent) else {
+            return Vec::new();
+        };
+        match resolve(snapshot, &target) {
+            Ok(resolved) => Some(resolved.address().to_owned()),
+            Err(_) => return Vec::new(),
+        }
+    };
+    let candidates = match &parent_address {
+        Some(parent_address) => snapshot
+            .children_of(parent_address)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|address| snapshot.row(address))
+            .collect::<Vec<_>>(),
+        None => snapshot.root_symbols().collect::<Vec<_>>(),
+    };
+    let normalized_prefix = normalize_search_text(prefix);
+    if normalized_prefix.is_empty() {
+        let mut items = candidates
+            .iter()
+            .map(|row| completion_item(row, context, 0, CompletionMatch::default()))
+            .collect::<Vec<_>>();
+        items.sort_by(|left, right| left.label.cmp(&right.label));
+        items.truncate(limit);
+        return items;
+    }
+    let mut prefix_matches = Vec::new();
+    for row in &candidates {
+        let forms = row.search();
+        let mut matched = CompletionMatch::default();
+        let mut score = 0u32;
+        let prefix_bytes = u32::try_from(normalized_prefix.len()).unwrap_or(u32::MAX);
+        let mut check = |text: &str, flag: &mut bool| {
+            if text.starts_with(normalized_prefix.as_str()) {
+                *flag = true;
+                score = score.max(500 + prefix_bytes);
+            }
+        };
+        check(&forms.normalized_name, &mut matched.name);
+        for alias in &forms.normalized_aliases {
+            check(alias, &mut matched.alias);
+        }
+        check(&forms.pinyin, &mut matched.pinyin);
+        check(&forms.initials, &mut matched.initials);
+        check(&forms.id, &mut matched.id);
+        if score > 0 {
+            prefix_matches.push(completion_item(row, context, score, matched));
+        }
+    }
+    if !prefix_matches.is_empty() {
+        prefix_matches.sort_by(|left, right| {
+            right
+                .score
+                .cmp(&left.score)
+                .then_with(|| left.label.cmp(&right.label))
+        });
+        prefix_matches.truncate(limit);
+        return prefix_matches;
+    }
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut haystack_buffer = Vec::new();
+    let mut needle_buffer = Vec::new();
+    let needle = Utf32Str::new(&normalized_prefix, &mut needle_buffer);
+    let mut scored = Vec::new();
+    for row in &candidates {
+        let (score, matched) = match_search(
+            row.search(),
+            needle,
+            &mut matcher,
+            &mut haystack_buffer,
+            &normalized_prefix,
+        );
+        if let Some(score) = score {
+            scored.push(completion_item(row, context, score, matched));
+        }
+    }
+    scored.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.label.cmp(&right.label))
+    });
+    scored.truncate(limit);
+    scored
+}
+
+fn completion_item(
+    row: &crate::contracts::SymbolRow,
+    context: &ReferenceContext,
+    score: u32,
+    matched: CompletionMatch,
+) -> CompletionItem {
+    let preview = row
+        .summary()
+        .or_else(|| row.description())
+        .unwrap_or_default()
+        .chars()
+        .take(120)
+        .collect::<String>();
+    CompletionItem {
+        insertion_range: context.reference_start..context.insertion_end,
+        canonical_address: row.address().to_owned(),
+        insert_text: format!("@{{{}}}", row.address()),
+        label: row.display_name().to_owned(),
+        category: row.category(),
+        matched,
+        preview,
+        score,
+    }
+}
+
+fn match_search(
+    forms: &SearchForms,
+    needle: Utf32Str<'_>,
+    matcher: &mut Matcher,
+    haystack_buffer: &mut Vec<char>,
+    prefix: &str,
+) -> (Option<u32>, CompletionMatch) {
+    let mut matched = CompletionMatch::default();
+    let mut best: Option<u32> = None;
+    let mut consider = |text: &str, flag: &mut bool, best: &mut Option<u32>| {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(score) = matcher.fuzzy_match(Utf32Str::new(text, haystack_buffer), needle) {
+            *flag = true;
+            let bonus = if text.starts_with(prefix) {
+                500
+            } else if text
+                .split(['-', ' ', '_'])
+                .any(|word| word.starts_with(prefix))
+            {
+                250
+            } else {
+                0
+            };
+            *best = Some(best.unwrap_or(0).max(u32::from(score) + bonus));
+        }
+    };
+    consider(&forms.normalized_name, &mut matched.name, &mut best);
+    for alias in &forms.normalized_aliases {
+        consider(alias, &mut matched.alias, &mut best);
+    }
+    consider(&forms.pinyin, &mut matched.pinyin, &mut best);
+    consider(&forms.initials, &mut matched.initials, &mut best);
+    consider(&forms.id, &mut matched.id, &mut best);
+    (best, matched)
+}
+
+pub fn hover(snapshot: &SemanticSnapshot, target: &Target) -> Result<HoverData, Diagnostic> {
+    let resolved = resolve(snapshot, target)?;
+    let freshness = resolved
+        .source_symbol()
+        .and_then(|node| snapshot.freshness(node));
+    Ok(HoverData {
+        display_path: resolved.display_path().to_owned(),
+        address: resolved.target().as_str().to_owned(),
+        category: resolved.category(),
+        selector: resolved.selector_label(),
+        summary: resolved.summary().map(str::to_owned),
+        description: resolved.description().map(str::to_owned),
+        media_path: resolved.media().map(|media| media.path().to_owned()),
+        media_type: resolved.media().map(|media| media.media_type()),
+        freshness,
+        definition: resolved.definition().clone(),
+    })
+}
+
+pub fn definition(
+    snapshot: &SemanticSnapshot,
+    target: &Target,
+) -> Result<SourceLocation, Diagnostic> {
+    let resolved = resolve(snapshot, target)?;
+    Ok(resolved.definition().clone())
+}
+
+pub fn code_actions(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec<Repair> {
+    if diagnostic.code() != DiagnosticCode::new("project_model.ref.member_missing") {
+        return Vec::new();
+    }
+    let range = diagnostic.range().clone();
+    let mut repairs = Vec::new();
+    for (path, usages) in snapshot.raw_usages.iter() {
+        for usage in usages {
+            let offender = usage
+                .segments
+                .members
+                .iter()
+                .any(|member_range| member_range == &range);
+            if !offender {
+                continue;
+            }
+            let Some(parent_address) = raw_parent_address(&usage.target) else {
+                continue;
+            };
+            let Some(text) = snapshot.text(path) else {
+                continue;
+            };
+            let Some(typed) = text.get(range.clone()) else {
+                continue;
+            };
+            let mut best: Option<(u32, SymbolId)> = None;
+            for child in snapshot.symbols() {
+                if !child.address().starts_with(&format!("{parent_address}/"))
+                    || child
+                        .address()
+                        .get(parent_address.len()..)
+                        .map_or(0, |rest| rest.matches('/').count())
+                        != 1
+                {
+                    continue;
+                }
+                let score = similarity(&child.search().normalized_name, typed)
+                    .max(similarity(child.search().id(), typed))
+                    .max(similarity(&child.display_name().to_lowercase(), typed));
+                if score > 0 && best.as_ref().is_none_or(|(best, _)| score > *best) {
+                    best = Some((
+                        score,
+                        child
+                            .members()
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| child.root().clone()),
+                    ));
+                }
+            }
+            let Some((_, to)) = best else {
+                continue;
+            };
+            let from = usage
+                .target
+                .members()
+                .last()
+                .cloned()
+                .or_else(|| usage.target.root().cloned())
+                .unwrap_or_else(|| SymbolId::from_valid("unknown".to_owned()));
+            let revision = snapshot
+                .files
+                .get(path)
+                .map(|file| file.revision.clone())
+                .unwrap_or_default();
+            let edits = vec![FileTextEdits {
+                path: path.clone(),
+                revision,
+                edits: vec![TextEdit::new(range.clone(), to.as_str())],
+            }];
+            repairs.push(Repair {
+                action: RepairAction::RetargetMember { from, to },
+                edits,
+            });
+        }
+    }
+    repairs
+}
+
+fn raw_parent_address(target: &Target) -> Option<String> {
+    let root = target.root()?;
+    let members = target.members();
+    let mut address = root.as_str().to_owned();
+    for member in members.iter().take(members.len().saturating_sub(1)) {
+        address.push('/');
+        address.push_str(member.as_str());
+    }
+    Some(address)
+}
+
+fn similarity(left: &str, right: &str) -> u32 {
+    let right = normalize_search_text(right);
+    if right.is_empty() {
+        return 0;
+    }
+    if *left == right {
+        return 1000;
+    }
+    let mut prefix = 0u32;
+    for (left_character, right_character) in left.chars().zip(right.chars()) {
+        if left_character != right_character {
+            break;
+        }
+        prefix += 1;
+    }
+    prefix.saturating_mul(10)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTextEdits {
+    pub(crate) path: String,
+    pub(crate) revision: String,
+    pub(crate) edits: Vec<TextEdit>,
+}
+
+impl FileTextEdits {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn edits(&self) -> &[TextEdit] {
+        &self.edits
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RenamePlan {
+    pub(crate) subject: RenameSubject,
+    pub(crate) to: SymbolId,
+    pub(crate) files: Vec<FileTextEdits>,
+}
+
+impl RenamePlan {
+    pub fn subject(&self) -> &RenameSubject {
+        &self.subject
+    }
+
+    pub fn to(&self) -> &SymbolId {
+        &self.to
+    }
+
+    pub fn files(&self) -> &[FileTextEdits] {
+        &self.files
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenameSubject {
+    Reference(Target),
+    Canvas(SymbolId),
+}
+
+pub fn plan_rename(
+    snapshot: &SemanticSnapshot,
+    from: &RenameSubject,
+    to: &SymbolId,
+) -> Result<RenamePlan, Diagnostic> {
+    let subject = from.clone();
+    let target = match from {
+        RenameSubject::Reference(target) => target.clone(),
+        RenameSubject::Canvas(_) => {
+            return Ok(RenamePlan {
+                subject,
+                to: to.clone(),
+                files: Vec::new(),
+            });
+        }
+    };
+    parse_id(to.as_str())?;
+    let root = target.root().ok_or_else(|| {
+        Diagnostic::new(
+            DiagnosticCode::new("project_model.ref.root_missing"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+    })?;
+    let member_index = target.members().len().checked_sub(1);
+    let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
+    let definition_row = if let Some(index) = member_index {
+        let mut address = root.as_str().to_owned();
+        for member in &target.members()[..=index] {
+            address.push('/');
+            address.push_str(member.as_str());
+        }
+        snapshot.row(&address).cloned()
+    } else {
+        snapshot.row(root.as_str()).cloned()
+    };
+    let definition_row = definition_row.ok_or_else(|| {
+        Diagnostic::new(
+            DiagnosticCode::new("project_model.ref.root_missing"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+    })?;
+    if let Some(index) = member_index {
+        if target.members()[index].is_base_variant() {
+            return Err(Diagnostic::new(
+                DiagnosticCode::INVALID_IDENTITY,
+                Severity::Error,
+                definition_row.definition().clone(),
+                definition_row.revision().to_owned(),
+            )
+            .with_field("id")
+            .with_expected("a non-reserved variant id"));
+        }
+        let mut address = root.as_str().to_owned();
+        for member in &target.members()[..index] {
+            address.push('/');
+            address.push_str(member.as_str());
+        }
+        let parent = snapshot.row(&address);
+        let colliding = snapshot.symbols().any(|row| {
+            row.address().starts_with(&format!("{address}/"))
+                && row
+                    .address()
+                    .get(address.len()..)
+                    .map_or(0, |rest| rest.matches('/').count())
+                    == 1
+                && row.members().last() == Some(to)
+        });
+        if parent.is_none() || colliding {
+            return Err(Diagnostic::new(
+                DiagnosticCode::DUPLICATE_ID,
+                Severity::Error,
+                definition_row.definition().clone(),
+                definition_row.revision().to_owned(),
+            )
+            .with_field("id"));
+        }
+    } else if snapshot
+        .root_rows
+        .get(to)
+        .is_some_and(|rows| !rows.is_empty())
+        && to != root
+    {
+        return Err(Diagnostic::new(
+            DiagnosticCode::DUPLICATE_ID,
+            Severity::Error,
+            definition_row.definition().clone(),
+            definition_row.revision().to_owned(),
+        )
+        .with_field("id"));
+    }
+    let expected = if let Some(index) = member_index {
+        target.members()[index].as_str()
+    } else {
+        root.as_str()
+    };
+    if let Some(text) = snapshot.text(definition_row.file())
+        && text.get(definition_row.definition().clone()) == Some(expected)
+    {
+        edits
+            .entry(definition_row.file().to_owned())
+            .or_default()
+            .push(TextEdit::new(
+                definition_row.definition().clone(),
+                to.as_str(),
+            ));
+    }
+    for (path, usages) in &snapshot.file_usages {
+        let Some(text) = snapshot.text(path) else {
+            continue;
+        };
+        for usage in usages {
+            let Usage {
+                target: usage_target,
+                segments,
+                ..
+            } = usage;
+            if usage_target.root() != Some(root) {
+                continue;
+            }
+            let range = match member_index {
+                Some(index) => {
+                    if usage_target.members().get(index) != Some(&target.members()[index]) {
+                        continue;
+                    }
+                    segments.members.get(index)
+                }
+                None => Some(&segments.root),
+            };
+            let Some(range) = range else {
+                continue;
+            };
+            if text.get(range.clone()) != Some(expected) {
+                continue;
+            }
+            edits
+                .entry(path.clone())
+                .or_default()
+                .push(TextEdit::new((*range).clone(), to.as_str()));
+        }
+    }
+    let files = edits
+        .into_iter()
+        .filter_map(|(path, edits)| {
+            snapshot.files.get(&path).map(|file| FileTextEdits {
+                path,
+                revision: file.revision.clone(),
+                edits,
+            })
+        })
+        .collect();
+    Ok(RenamePlan {
+        subject,
+        to: to.clone(),
+        files,
+    })
+}
+
+pub fn find_references<'a>(snapshot: &'a SemanticSnapshot, target: &Target) -> Vec<&'a Usage> {
+    snapshot.references(target).iter().collect()
+}
