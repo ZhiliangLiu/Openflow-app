@@ -30,6 +30,11 @@ use super::{
     PlaybackMetadata, PlaybackRate, PlaybackSnapshot, PlaybackStatus, SeekMode, SessionId,
     VideoMetadata, VideoPixels, valid_extraction_request,
 };
+use crate::contracts::{
+    AudioFacts, ExtractedFrame, FrameExtractionRequest, FrameSchedule, MediaFactRequest,
+    MediaFacts, MediaFactsBackend, MediaKind,
+};
+use types::CancellationToken;
 
 const MAIN_LOOP_ACTIVE: Duration = Duration::from_millis(10);
 const MAIN_LOOP_IDLE: Duration = Duration::from_millis(200);
@@ -1130,6 +1135,146 @@ pub(super) fn backend(sink: PlaybackEventSink) -> Result<Arc<dyn PlaybackBackend
     }))
 }
 
+pub(super) fn facts_backend() -> Result<Arc<dyn MediaFactsBackend>, PlaybackError> {
+    Ok(Arc::new(MacFactsBackend))
+}
+
+struct MacFactsBackend;
+
+impl MediaFactsBackend for MacFactsBackend {
+    fn probe_facts(
+        &self,
+        request: &MediaFactRequest,
+        cancel: &CancellationToken,
+    ) -> Result<MediaFacts, PlaybackError> {
+        if cancel.is_cancelled() {
+            return Err(PlaybackError::Cancelled);
+        }
+        let size_bytes = std::fs::metadata(request.path())
+            .map_err(|error| local_media_error(error.kind()))?
+            .len();
+        let asset = local_asset(request.path())?;
+        let metadata = read_metadata(asset.as_super());
+        let video = video_track(asset.as_super());
+        let audio = audio_track(asset.as_super());
+        let is_image = video.as_ref().is_some_and(|track| {
+            (unsafe { track.nominalFrameRate() }) <= 0.0
+                && metadata.duration.is_none_or(|duration| duration.is_zero())
+        });
+        let kind = match (is_image, video.is_some(), audio.is_some()) {
+            (true, ..) => Some(MediaKind::Image),
+            (false, true, _) => Some(MediaKind::Video),
+            (false, false, true) => Some(MediaKind::Audio),
+            (false, false, false) => None,
+        };
+        let duration = match kind {
+            Some(MediaKind::Image) => None,
+            Some(MediaKind::Video) | Some(MediaKind::Audio) | None => metadata.duration,
+        };
+        let mut facts = MediaFacts::new().with_size_bytes(size_bytes);
+        if let Some(mime_type) = mime_type(request.path()) {
+            facts = facts.with_mime_type(mime_type);
+        }
+        if let Some(kind) = kind {
+            facts = facts.with_kind(kind);
+        }
+        if let Some(duration) = duration {
+            facts = facts.with_duration(duration);
+        }
+        if let Some(video) = video.as_ref() {
+            facts = facts.with_dimensions(oriented_size(video));
+        }
+        if let Some(frame_rate) = metadata.video.as_ref().and_then(|video| video.frame_rate) {
+            facts = facts.with_frame_rate(frame_rate);
+        }
+        if let Some(audio) = metadata.audio.as_ref() {
+            let mut audio_facts = AudioFacts::new();
+            if let Some(sample_rate) = audio.sample_rate {
+                audio_facts = audio_facts.with_sample_rate(sample_rate);
+            }
+            if let Some(channels) = audio.channels {
+                audio_facts = audio_facts.with_channels(channels);
+            }
+            facts = facts.with_audio(audio_facts);
+        }
+        if request.requirements().frame_schedule() && kind == Some(MediaKind::Video) {
+            let times = frame_times(asset.as_super())?;
+            let schedule = FrameSchedule::from_presentation_times(times, duration)
+                .map_err(|_| PlaybackError::CorruptMedia)?;
+            facts = facts.with_frame_schedule(schedule);
+        }
+        if cancel.is_cancelled() {
+            return Err(PlaybackError::Cancelled);
+        }
+        Ok(facts)
+    }
+
+    fn extract_frame(
+        &self,
+        request: &FrameExtractionRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ExtractedFrame, PlaybackError> {
+        if cancel.is_cancelled() {
+            return Err(PlaybackError::Cancelled);
+        }
+        let asset = local_asset(request.path())?;
+        let generator = image_generator(asset.as_super(), request.max_size())?;
+        if cancel.is_cancelled() {
+            return Err(PlaybackError::Cancelled);
+        }
+        let (presentation_time, frame) =
+            generate_image(&generator, request.presentation_time(), request.max_size())?;
+        let media_time = presentation_time.saturating_add(request.timeline_origin());
+        Ok(ExtractedFrame::new(presentation_time, media_time, frame))
+    }
+}
+
+fn local_media_error(kind: std::io::ErrorKind) -> PlaybackError {
+    match kind {
+        std::io::ErrorKind::NotFound => PlaybackError::FileMissing,
+        std::io::ErrorKind::PermissionDenied => PlaybackError::PermissionDenied,
+        std::io::ErrorKind::InvalidInput => PlaybackError::InvalidRequest,
+        std::io::ErrorKind::TimedOut => PlaybackError::TimedOut,
+        _ => PlaybackError::CorruptMedia,
+    }
+}
+
+fn local_asset(path: &Path) -> Result<Retained<AVURLAsset>, PlaybackError> {
+    let metadata = std::fs::metadata(path).map_err(|error| local_media_error(error.kind()))?;
+    if !metadata.is_file() {
+        return Err(PlaybackError::FileMissing);
+    }
+    let path = path.to_str().ok_or(PlaybackError::InvalidRequest)?;
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+    if !unsafe { asset.isPlayable() } {
+        return Err(PlaybackError::UnsupportedCodec);
+    }
+    Ok(asset)
+}
+
+fn mime_type(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "ogg" | "opus" => "audio/ogg",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "heic" | "heif" => "image/heic",
+        _ => return None,
+    };
+    Some(mime.to_owned())
+}
+
 fn playback_loop(
     receiver: mpsc::Receiver<Command>,
     commands: mpsc::Sender<Command>,
@@ -1457,14 +1602,12 @@ fn format_description(track: &AVAssetTrack) -> Option<CFRetained<CMFormatDescrip
     Some(unsafe { CFRetained::retain(pointer) })
 }
 
-fn read_frame_times(asset: &AVAsset) -> Vec<Duration> {
+fn frame_times(asset: &AVAsset) -> Result<Vec<Duration>, PlaybackError> {
     let Some(track) = video_track(asset) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(reader) = (unsafe { AVAssetReader::initWithAsset_error(AVAssetReader::alloc(), asset) })
-    else {
-        return Vec::new();
-    };
+    let reader = unsafe { AVAssetReader::initWithAsset_error(AVAssetReader::alloc(), asset) }
+        .map_err(|_| PlaybackError::CorruptMedia)?;
     let output = unsafe {
         AVAssetReaderTrackOutput::initWithTrack_outputSettings(
             AVAssetReaderTrackOutput::alloc(),
@@ -1476,7 +1619,7 @@ fn read_frame_times(asset: &AVAsset) -> Vec<Duration> {
         reader.addOutput(output.as_super());
     }
     if !unsafe { reader.startReading() } {
-        return Vec::new();
+        return Err(PlaybackError::CorruptMedia);
     }
     let mut times = Vec::new();
     while let Some(sample) = unsafe { output.copyNextSampleBuffer() } {
@@ -1488,6 +1631,11 @@ fn read_frame_times(asset: &AVAsset) -> Vec<Duration> {
     }
     times.sort_unstable();
     times.dedup();
+    Ok(times)
+}
+
+fn read_frame_times(asset: &AVAsset) -> Vec<Duration> {
+    let mut times = frame_times(asset).unwrap_or_default();
     if let Some(first) = times.first().copied() {
         for time in &mut times {
             *time = time.saturating_sub(first);

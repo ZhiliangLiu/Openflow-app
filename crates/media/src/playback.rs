@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::contracts::MediaFactsBackend;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -21,9 +23,15 @@ use self::windows as platform;
 mod platform {
     use std::sync::Arc;
 
+    use crate::contracts::MediaFactsBackend;
+
     use super::{PlaybackBackend, PlaybackError, PlaybackEventSink};
 
     pub fn backend(_sink: PlaybackEventSink) -> Result<Arc<dyn PlaybackBackend>, PlaybackError> {
+        Err(PlaybackError::BackendUnavailable)
+    }
+
+    pub fn facts_backend() -> Result<Arc<dyn MediaFactsBackend>, PlaybackError> {
         Err(PlaybackError::BackendUnavailable)
     }
 }
@@ -259,6 +267,10 @@ pub enum PlaybackWork {
 
 pub fn native_backend(sink: PlaybackEventSink) -> Result<Arc<dyn PlaybackBackend>, PlaybackError> {
     platform::backend(sink)
+}
+
+pub fn native_facts_backend() -> Result<Arc<dyn MediaFactsBackend>, PlaybackError> {
+    platform::facts_backend()
 }
 
 #[derive(Default)]

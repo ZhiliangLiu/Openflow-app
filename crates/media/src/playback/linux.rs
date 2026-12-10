@@ -12,8 +12,14 @@ use gstreamer as gst;
 use gstreamer_app::{AppSink, AppSinkCallbacks};
 use gstreamer_audio as gst_audio;
 use gstreamer_pbutils::prelude::*;
-use gstreamer_pbutils::{Discoverer, DiscovererResult};
+use gstreamer_pbutils::{Discoverer, DiscovererInfo, DiscovererResult};
 use gstreamer_video as gst_video;
+use types::CancellationToken;
+
+use crate::contracts::{
+    AudioFacts, ExtractedFrame, FrameExtractionRequest, FrameSchedule, MediaFactRequest,
+    MediaFacts, MediaFactsBackend, MediaKind,
+};
 
 use super::{
     AudioMetadata, BgraFrame, ExtractionId, ExtractionRequest, ExtractionResult, FrameStep,
@@ -29,6 +35,7 @@ const SEEK_TIMEOUT: Duration = Duration::from_secs(5);
 const SEEK_ACK_TOLERANCE: Duration = Duration::from_millis(500);
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(5);
+const FACTS_SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONVERSION_WAIT: Duration = Duration::from_millis(100);
 const DISCOVERY_TIMEOUT_SECONDS: u64 = 5;
 const DEFAULT_FRAME_PERIOD: Duration = Duration::from_millis(40);
@@ -74,6 +81,280 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+trait CancellationCheck {
+    fn is_cancelled(&self) -> bool;
+}
+
+impl CancellationCheck for AtomicBool {
+    fn is_cancelled(&self) -> bool {
+        self.load(Ordering::Acquire)
+    }
+}
+
+impl CancellationCheck for CancellationToken {
+    fn is_cancelled(&self) -> bool {
+        CancellationToken::is_cancelled(self)
+    }
+}
+
+pub(super) fn facts_backend() -> Result<Arc<dyn MediaFactsBackend>, PlaybackError> {
+    gst::init().map_err(|_| PlaybackError::BackendUnavailable)?;
+    Ok(Arc::new(GStreamerFactsBackend))
+}
+
+struct GStreamerFactsBackend;
+
+impl MediaFactsBackend for GStreamerFactsBackend {
+    fn probe_facts(
+        &self,
+        request: &MediaFactRequest,
+        cancel: &CancellationToken,
+    ) -> Result<MediaFacts, PlaybackError> {
+        let stamp = source_stamp(request.path())?;
+        if cancel.is_cancelled() {
+            return Err(PlaybackError::Cancelled);
+        }
+        let result = probe_facts(request, cancel);
+        finish_with_source_check(request.path(), stamp, result)
+    }
+
+    fn extract_frame(
+        &self,
+        request: &FrameExtractionRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ExtractedFrame, PlaybackError> {
+        let stamp = source_stamp(request.path())?;
+        if !super::valid_frame_size(request.max_size()) {
+            return Err(PlaybackError::InvalidRequest);
+        }
+        let metadata = discover(request.path())?;
+        let source = metadata.video.as_ref().and_then(|video| video.size);
+        let session = DecodeSession::open(
+            request.path(),
+            DecodeKind::Video,
+            frame_caps(output_caps(source, Some(request.max_size())))?,
+        )?;
+        let raw = frame_at(&session, request.presentation_time(), cancel)?;
+        let (media_time, frame) = convert_frame(raw)?;
+        let presentation_time = media_time.saturating_sub(request.timeline_origin());
+        let result = ExtractedFrame::new(presentation_time, media_time, frame);
+        finish_with_source_check(request.path(), stamp, Ok(result))
+    }
+}
+
+fn probe_facts(
+    request: &MediaFactRequest,
+    cancel: &CancellationToken,
+) -> Result<MediaFacts, PlaybackError> {
+    let info = discover_info(request.path())?;
+    let metadata = metadata_from_info(&info);
+    let streams = info.video_streams();
+    let video = streams
+        .iter()
+        .find(|stream| !stream.is_image())
+        .or_else(|| streams.first());
+    let is_image = !streams.is_empty() && streams.iter().all(|stream| stream.is_image());
+    let kind = match (is_image, video.is_some(), metadata.audio.is_some()) {
+        (true, ..) => Some(MediaKind::Image),
+        (false, true, _) => Some(MediaKind::Video),
+        (false, false, true) => Some(MediaKind::Audio),
+        (false, false, false) => None,
+    };
+    let size_bytes = std::fs::metadata(request.path())
+        .map_err(|error| io_error(error.kind()))?
+        .len();
+    let duration = match kind {
+        Some(MediaKind::Image) => None,
+        Some(MediaKind::Video) | Some(MediaKind::Audio) | None => metadata.duration,
+    };
+    let mut facts = MediaFacts::new().with_size_bytes(size_bytes);
+    if let Some(mime_type) = container_mime(&info) {
+        facts = facts.with_mime_type(mime_type);
+    }
+    if let Some(kind) = kind {
+        facts = facts.with_kind(kind);
+    }
+    if let Some(duration) = duration {
+        facts = facts.with_duration(duration);
+    }
+    if let Some(video) = video {
+        facts = facts.with_dimensions(stream_size(video, &info));
+    }
+    if let Some(frame_rate) = metadata.video.as_ref().and_then(|video| video.frame_rate) {
+        facts = facts.with_frame_rate(frame_rate);
+    }
+    if let Some(audio) = metadata.audio.as_ref() {
+        let mut audio_facts = AudioFacts::new();
+        if let Some(sample_rate) = audio.sample_rate {
+            audio_facts = audio_facts.with_sample_rate(sample_rate);
+        }
+        if let Some(channels) = audio.channels {
+            audio_facts = audio_facts.with_channels(channels);
+        }
+        facts = facts.with_audio(audio_facts);
+    }
+    if request.requirements().frame_schedule() && kind == Some(MediaKind::Video) {
+        facts = facts.with_frame_schedule(scan_frame_schedule(request.path(), duration, cancel)?);
+    }
+    Ok(facts)
+}
+
+fn finish_with_source_check<T>(
+    path: &Path,
+    stamp: SourceStamp,
+    result: Result<T, PlaybackError>,
+) -> Result<T, PlaybackError> {
+    match source_stamp(path) {
+        Ok(current) if current == stamp => result,
+        Ok(_) => Err(PlaybackError::FileChanged),
+        Err(error) => Err(error),
+    }
+}
+
+fn container_mime(info: &DiscovererInfo) -> Option<String> {
+    let caps = info.stream_info().and_then(|stream| stream.caps())?;
+    caps.structure(0)
+        .map(|structure| structure.name().as_str().to_owned())
+}
+
+fn stream_size(
+    stream: &gstreamer_pbutils::DiscovererVideoInfo,
+    info: &DiscovererInfo,
+) -> PixelSize {
+    let rotation = orientation_swaps(stream) || container_orientation_swaps(info);
+    let width = display_width(stream);
+    let height = stream.height();
+    match rotation {
+        true => PixelSize(height, width),
+        false => PixelSize(width, height),
+    }
+}
+
+fn scan_frame_schedule(
+    path: &Path,
+    duration: Option<Duration>,
+    cancel: &CancellationToken,
+) -> Result<FrameSchedule, PlaybackError> {
+    if cancel.is_cancelled() {
+        return Err(PlaybackError::Cancelled);
+    }
+    let pipeline = gst::Pipeline::new();
+    let filesrc = gst::ElementFactory::make("filesrc")
+        .build()
+        .map_err(|_| PlaybackError::BackendUnavailable)?;
+    let parsebin = gst::ElementFactory::make("parsebin")
+        .build()
+        .map_err(|_| PlaybackError::BackendUnavailable)?;
+    let appsink = AppSink::builder()
+        .max_buffers(8)
+        .drop(false)
+        .sync(false)
+        .enable_last_sample(false)
+        .build();
+    let appsink_element = appsink.clone().upcast::<gst::Element>();
+    filesrc.set_property("location", path.to_string_lossy().as_ref());
+    pipeline
+        .add_many([&filesrc, &parsebin, &appsink_element])
+        .map_err(|_| PlaybackError::BackendUnavailable)?;
+    filesrc
+        .link(&parsebin)
+        .map_err(|_| PlaybackError::BackendUnavailable)?;
+    let sink_pad = appsink
+        .static_pad("sink")
+        .ok_or(PlaybackError::BackendUnavailable)?;
+    let link_error = Arc::new(Mutex::new(None));
+    parsebin.connect_pad_added({
+        let sink_pad = sink_pad.clone();
+        let link_error = link_error.clone();
+        move |_parsebin, pad| {
+            if sink_pad.is_linked() {
+                return;
+            }
+            let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));
+            let Some(structure) = caps.structure(0) else {
+                return;
+            };
+            let name = structure.name();
+            if !name.starts_with("video/") && !name.starts_with("image/") {
+                return;
+            }
+            if pad.link(&sink_pad).is_err() {
+                *link_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(PlaybackError::BackendUnavailable);
+            }
+        }
+    });
+    if pipeline.set_state(gst::State::Playing).is_err() {
+        stop_pipeline(
+            pipeline.upcast_ref::<gst::Element>(),
+            "media.facts.teardown",
+        );
+        return Err(PlaybackError::Interrupted);
+    }
+    let result = collect_schedule_samples(&pipeline, &appsink, &link_error, path, duration, cancel);
+    stop_pipeline(
+        pipeline.upcast_ref::<gst::Element>(),
+        "media.facts.teardown",
+    );
+    result
+}
+
+fn collect_schedule_samples(
+    pipeline: &gst::Pipeline,
+    appsink: &AppSink,
+    link_error: &Mutex<Option<PlaybackError>>,
+    path: &Path,
+    duration: Option<Duration>,
+    cancel: &CancellationToken,
+) -> Result<FrameSchedule, PlaybackError> {
+    let deadline = Instant::now() + FACTS_SCAN_TIMEOUT;
+    let mut times = Vec::new();
+    loop {
+        if cancel.is_cancelled() {
+            return Err(PlaybackError::Cancelled);
+        }
+        if let Some(error) = link_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            return Err(error);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(PlaybackError::TimedOut);
+        }
+        if let Some(sample) = appsink.try_pull_sample(clock(remaining.min(CONVERSION_WAIT))) {
+            if let Some(buffer) = sample.buffer()
+                && let Some(pts) = buffer.pts()
+            {
+                times.push(Duration::from(pts));
+            }
+            continue;
+        }
+        if appsink.is_eos() {
+            break;
+        }
+        if let Some(error) = poll_pipeline_error(pipeline, path) {
+            return Err(error);
+        }
+    }
+    FrameSchedule::from_presentation_times(times, duration).map_err(|_| PlaybackError::CorruptMedia)
+}
+
+fn poll_pipeline_error(pipeline: &gst::Pipeline, path: &Path) -> Option<PlaybackError> {
+    let bus = pipeline.bus()?;
+    let mut classified = None;
+    while let Some(message) = bus.pop() {
+        if let Some(error) = classify_bus_message(&message, None, path) {
+            classified = Some(error);
+        }
+    }
+    classified
 }
 
 struct Control {
@@ -1448,6 +1729,11 @@ fn file_error(path: &Path) -> PlaybackError {
 }
 
 fn discover(path: &Path) -> Result<PlaybackMetadata, PlaybackError> {
+    let info = discover_info(path)?;
+    Ok(metadata_from_info(&info))
+}
+
+fn discover_info(path: &Path) -> Result<DiscovererInfo, PlaybackError> {
     let uri = file_uri(path)?;
     let discoverer = Discoverer::new(gst::ClockTime::from_seconds(DISCOVERY_TIMEOUT_SECONDS))
         .map_err(|_| PlaybackError::BackendUnavailable)?;
@@ -1462,20 +1748,17 @@ fn discover(path: &Path) -> Result<PlaybackMetadata, PlaybackError> {
         DiscovererResult::UriInvalid | DiscovererResult::Error => return Err(file_error(path)),
         _ => return Err(PlaybackError::CorruptMedia),
     }
+    Ok(info)
+}
+
+fn metadata_from_info(info: &DiscovererInfo) -> PlaybackMetadata {
     let duration = info.duration().map(Duration::from);
-    let container_swaps = container_orientation_swaps(&info);
     let video = info
         .video_streams()
         .into_iter()
         .find(|stream| !stream.is_image())
         .map(|stream| {
-            let rotation = orientation_swaps(&stream) || container_swaps;
-            let width = display_width(&stream);
-            let height = stream.height();
-            let size = match rotation {
-                true => PixelSize(height, width),
-                false => PixelSize(width, height),
-            };
+            let size = stream_size(&stream, info);
             let frame_rate = {
                 let rate = stream.framerate();
                 if rate.denom() > 0 && rate.numer() > 0 {
@@ -1499,11 +1782,11 @@ fn discover(path: &Path) -> Result<PlaybackMetadata, PlaybackError> {
             channels: u16::try_from(stream.channels()).ok(),
             codec: codec_name(&stream),
         });
-    Ok(PlaybackMetadata {
+    PlaybackMetadata {
         duration,
         video,
         audio,
-    })
+    }
 }
 
 fn display_width(stream: &gstreamer_pbutils::DiscovererVideoInfo) -> u32 {
@@ -1804,7 +2087,7 @@ impl ExtractionQueue {
 fn run_extraction_worker(queue: Arc<ExtractionQueue>, control: Arc<Control>, wake: Receiver<()>) {
     while wake.recv().is_ok() {
         while let Some((job, cancel)) = queue.next() {
-            let result = execute_extraction(&job, &cancel);
+            let result = execute_extraction(&job, cancel.as_ref());
             let cancelled = queue.finish(job.id);
             let result = match cancelled {
                 true => Err(PlaybackError::Cancelled),
@@ -1817,7 +2100,7 @@ fn run_extraction_worker(queue: Arc<ExtractionQueue>, control: Arc<Control>, wak
 
 fn execute_extraction(
     job: &ExtractionJob,
-    cancel: &AtomicBool,
+    cancel: &impl CancellationCheck,
 ) -> Result<ExtractionResult, PlaybackError> {
     let stamp = source_stamp(&job.path)?;
     let result = match &job.request {
@@ -1843,7 +2126,7 @@ fn execute_extraction(
 fn extract_poster(
     path: &Path,
     max_size: PixelSize,
-    cancel: &AtomicBool,
+    cancel: &impl CancellationCheck,
 ) -> Result<(Duration, BgraFrame), PlaybackError> {
     let metadata = discover(path)?;
     let source = metadata.video.as_ref().and_then(|video| video.size);
@@ -1881,7 +2164,7 @@ fn extract_scrub(
     path: &Path,
     count: u16,
     max_size: PixelSize,
-    cancel: &AtomicBool,
+    cancel: &impl CancellationCheck,
 ) -> Result<Vec<(Duration, BgraFrame)>, PlaybackError> {
     let metadata = discover(path)?;
     let source = metadata.video.as_ref().and_then(|video| video.size);
@@ -1918,7 +2201,7 @@ fn extract_scrub(
 fn extract_waveform(
     path: &Path,
     bins: u16,
-    cancel: &AtomicBool,
+    cancel: &impl CancellationCheck,
 ) -> Result<Arc<[f32]>, PlaybackError> {
     let metadata = discover(path)?;
     let bins = usize::from(bins).max(1);
@@ -2035,7 +2318,10 @@ impl Waveform {
     }
 }
 
-fn count_audio_frames(path: &Path, cancel: &AtomicBool) -> Result<(u32, u64, u32), PlaybackError> {
+fn count_audio_frames(
+    path: &Path,
+    cancel: &impl CancellationCheck,
+) -> Result<(u32, u64, u32), PlaybackError> {
     let session = DecodeSession::open(path, DecodeKind::Audio, audio_caps())?;
     session.play()?;
     let mut channels = 0u32;
@@ -2093,7 +2379,7 @@ fn convert_frame(raw: RawFrame) -> Result<(Duration, BgraFrame), PlaybackError> 
 fn frame_at(
     session: &DecodeSession,
     target: Duration,
-    cancel: &AtomicBool,
+    cancel: &impl CancellationCheck,
 ) -> Result<RawFrame, PlaybackError> {
     let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     session.seek(target, deadline, cancel)?;
@@ -2132,7 +2418,7 @@ fn find_step_target(
     anchor: Duration,
     step: FrameStep,
     duration: Option<Duration>,
-    cancel: &AtomicBool,
+    cancel: &impl CancellationCheck,
 ) -> Result<Duration, PlaybackError> {
     let caps = frame_caps(output_caps(source_size, Some(PixelSize(64, 64))))?;
     let session = DecodeSession::open(path, DecodeKind::Video, caps)?;
@@ -2238,7 +2524,7 @@ impl DecodeSession {
         &self,
         target: Duration,
         deadline: Instant,
-        cancel: &AtomicBool,
+        cancel: &impl CancellationCheck,
     ) -> Result<(), PlaybackError> {
         while self
             .appsink
@@ -2259,7 +2545,7 @@ impl DecodeSession {
             return Err(PlaybackError::Interrupted);
         }
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.is_cancelled() {
                 return Err(PlaybackError::Cancelled);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -2295,10 +2581,10 @@ impl DecodeSession {
     fn preroll(
         &self,
         deadline: Instant,
-        cancel: &AtomicBool,
+        cancel: &impl CancellationCheck,
     ) -> Result<Option<RawFrame>, PlaybackError> {
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.is_cancelled() {
                 return Err(PlaybackError::Cancelled);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -2322,7 +2608,7 @@ impl DecodeSession {
     fn sample(
         &self,
         deadline: Instant,
-        cancel: &AtomicBool,
+        cancel: &impl CancellationCheck,
     ) -> Result<Option<RawFrame>, PlaybackError> {
         match self.pull_sample(deadline, cancel)? {
             Some(sample) => {
@@ -2336,10 +2622,10 @@ impl DecodeSession {
     fn pull_sample(
         &self,
         deadline: Instant,
-        cancel: &AtomicBool,
+        cancel: &impl CancellationCheck,
     ) -> Result<Option<gst::Sample>, PlaybackError> {
         loop {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.is_cancelled() {
                 return Err(PlaybackError::Cancelled);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
