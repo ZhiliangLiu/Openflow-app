@@ -8,9 +8,6 @@ tasks.title:
 tasks.empty:
   en: 'No background tasks'
   zh-CN: '暂无后台任务'
-tasks.row.unnamed:
-  en: 'Background task'
-  zh-CN: '后台任务'
 tasks.type.image_generation:
   en: 'Image generation'
   zh-CN: '图片生成'
@@ -50,9 +47,6 @@ tasks.type.provider_setup:
 tasks.type.update:
   en: 'App update'
   zh-CN: '应用更新'
-tasks.type.connector:
-  en: 'Connector'
-  zh-CN: '连接器'
 tasks.type.other:
   en: 'Background task'
   zh-CN: '后台任务'

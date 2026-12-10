@@ -99,6 +99,15 @@ fn retry_available(state: &TaskState, retry: &Option<TaskRetryInput>) -> bool {
     }
 }
 
+fn retry_inputs_available(retry: &TaskRetryInput) -> bool {
+    match retry {
+        TaskRetryInput::Generation(_) | TaskRetryInput::CanvasRun { .. } => true,
+        TaskRetryInput::AssetImport { sources, .. } => sources
+            .iter()
+            .all(|source| std::fs::metadata(source).is_ok()),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ApprovalKind {
     Agent,
@@ -304,6 +313,9 @@ impl AppHandle {
             descriptor.source,
         ));
         display.retryable = retryable;
+        if is_terminal_state(&initial_state) {
+            display.finished_at = Some(display.started_at);
+        }
         let snapshot = TaskSnapshot {
             id: task_id.clone(),
             display,
@@ -938,7 +950,7 @@ impl AppHandle {
     }
 
     pub fn retry(&self, task: &TaskId) -> Result<TaskId, AppError> {
-        let (state, retry) = {
+        let (task_state, retry) = {
             let state = self.state();
             let Some(record) = state.tasks.tasks.get(task) else {
                 return Err(app_error("app.task_not_found"));
@@ -955,27 +967,69 @@ impl AppHandle {
             };
             (record.snapshot.state.clone(), retry)
         };
-        match retry {
-            TaskRetryInput::Generation(request) => match state {
-                TaskState::ResultUnknown(_) => self
+        match task_state {
+            TaskState::ResultUnknown(_) => {
+                return self
                     .resume_generation(task)
-                    .map(|handle| handle.id().clone()),
-                TaskState::Failed(_)
-                | TaskState::Interrupted
-                | TaskState::Queued
-                | TaskState::Running
-                | TaskState::Succeeded
-                | TaskState::Cancelled => self
-                    .generate((*request).clone())
-                    .map(|handle| handle.id().clone()),
-            },
+                    .map(|handle| handle.id().clone());
+            }
+            TaskState::Failed(_) | TaskState::Interrupted => {}
+            TaskState::Queued
+            | TaskState::Running
+            | TaskState::Succeeded
+            | TaskState::Cancelled => {
+                return Err(app_error("app.task_not_retryable"));
+            }
+        }
+        if !retry_inputs_available(&retry) {
+            return Err(app_error("app.not_found"));
+        }
+        if !self.take_task_retry(task) {
+            return Err(app_error("app.task_not_retryable"));
+        }
+        let result = match &retry {
+            TaskRetryInput::Generation(request) => self
+                .generate((**request).clone())
+                .map(|handle| handle.id().clone()),
             TaskRetryInput::CanvasRun { canvas, scope } => self
-                .run_canvas(&canvas, scope)
+                .run_canvas(canvas, scope.clone())
                 .map(|handle| handle.id().clone()),
             TaskRetryInput::AssetImport { sources, directory } => self
-                .import_assets(sources, directory)
+                .import_assets(sources.clone(), directory.clone())
                 .map(|handle| handle.id().clone()),
+        };
+        if result.is_err() {
+            self.restore_task_retry(task, retry);
         }
+        result
+    }
+
+    fn take_task_retry(&self, task: &TaskId) -> bool {
+        let mut state = self.state();
+        let Some(record) = state.tasks.tasks.get_mut(task) else {
+            return false;
+        };
+        if record.retry.take().is_none() {
+            return false;
+        }
+        record.snapshot.display.retryable = false;
+        let snapshot = record.snapshot.clone();
+        state.emit(AppEvent::TaskChanged { task: snapshot });
+        true
+    }
+
+    fn restore_task_retry(&self, task: &TaskId, retry: TaskRetryInput) {
+        let mut state = self.state();
+        let Some(record) = state.tasks.tasks.get_mut(task) else {
+            return;
+        };
+        if record.retry.is_some() || record.snapshot.display.retryable {
+            return;
+        }
+        record.retry = Some(retry);
+        record.snapshot.display.retryable = retry_available(&record.snapshot.state, &record.retry);
+        let snapshot = record.snapshot.clone();
+        state.emit(AppEvent::TaskChanged { task: snapshot });
     }
 
     pub fn open_result(&self, task: &TaskId) -> Result<Option<TaskResult>, AppError> {
@@ -1370,6 +1424,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_consumes_the_original_inputs_once() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let task_id = TaskId::new();
+        let descriptor =
+            TaskDescriptor::new(TaskType::AssetImport).with_retry(TaskRetryInput::AssetImport {
+                sources: Vec::new(),
+                directory: AssetPath::root(),
+            });
+        let registration =
+            handle.register_task_with(task_id.clone(), None, TaskState::Running, descriptor, None);
+        handle.finish_task_execution(
+            &task_id,
+            registration.execution_id,
+            TaskState::Failed(app_error("app.worker_failed")),
+        );
+        let retried = handle.retry(&task_id).expect("retry");
+        assert!(!handle.task(&task_id).expect("task").retryable());
+        let error = handle.retry(&task_id).expect_err("second retry rejected");
+        assert_eq!(error.code().as_str(), "app.task_not_retryable");
+        handle.cancel(&retried).expect("cancel retried task");
+    }
+
+    #[tokio::test]
+    async fn retry_reports_a_missing_import_source_without_consuming_the_inputs() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let task_id = TaskId::new();
+        let descriptor =
+            TaskDescriptor::new(TaskType::AssetImport).with_retry(TaskRetryInput::AssetImport {
+                sources: vec![temp.path().join("missing.png")],
+                directory: AssetPath::root(),
+            });
+        let registration =
+            handle.register_task_with(task_id.clone(), None, TaskState::Running, descriptor, None);
+        handle.finish_task_execution(
+            &task_id,
+            registration.execution_id,
+            TaskState::Failed(app_error("app.worker_failed")),
+        );
+        let error = handle.retry(&task_id).expect_err("missing source");
+        assert_eq!(error.code().as_str(), "app.not_found");
+        assert!(handle.task(&task_id).expect("task").retryable());
+    }
+
+    #[tokio::test]
+    async fn a_failed_retry_keeps_the_original_inputs() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let task_id = TaskId::new();
+        let descriptor =
+            TaskDescriptor::new(TaskType::CanvasRun).with_retry(TaskRetryInput::CanvasRun {
+                canvas: CanvasId(3),
+                scope: RunScope::All,
+            });
+        let registration =
+            handle.register_task_with(task_id.clone(), None, TaskState::Running, descriptor, None);
+        handle.finish_task_execution(
+            &task_id,
+            registration.execution_id,
+            TaskState::Failed(app_error("app.worker_failed")),
+        );
+        handle.retry(&task_id).expect_err("canvas is not open");
+        assert!(handle.task(&task_id).expect("task").retryable());
+    }
+
+    #[tokio::test]
+    async fn tasks_registered_in_a_terminal_state_have_a_frozen_elapsed() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let registration = handle.register_task(TaskId::new(), None, TaskState::Succeeded, None);
+        let snapshot = handle.task(&registration.task_id).expect("finished task");
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+        assert_eq!(snapshot.elapsed(later), std::time::Duration::ZERO);
+    }
+
+    #[tokio::test]
     async fn retry_rejects_tasks_without_original_inputs() {
         let temp = tempfile::tempdir().expect("temp");
         let (_app, handle) = test_app(&temp).await;
@@ -1427,7 +1558,7 @@ mod tests {
         let snapshot = handle.task(&task_id).expect("resumed task");
         assert_eq!(snapshot.name(), "Canvas");
         assert_eq!(snapshot.task_type(), TaskType::CanvasRun);
-        assert_eq!(snapshot.source().canvas(), Some(&CanvasId(4)));
+        assert_eq!(snapshot.source().canvas, Some(CanvasId(4)));
         assert!(!snapshot.retryable());
         handle.cancel(&task_id).expect("cancel resumed");
         assert!(second.execution_id > first.execution_id);

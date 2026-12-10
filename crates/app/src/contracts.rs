@@ -941,7 +941,6 @@ pub enum TaskType {
     Quote,
     ProviderSetup,
     Update,
-    Connector,
     #[default]
     Other,
 }
@@ -986,16 +985,8 @@ impl TaskSource {
         self
     }
 
-    pub fn project_id(&self) -> Option<u64> {
-        self.project_id
-    }
-
     pub fn project_name(&self) -> Option<&str> {
         self.project_name.as_deref()
-    }
-
-    pub fn canvas(&self) -> Option<&CanvasId> {
-        self.canvas.as_ref()
     }
 
     pub fn node(&self) -> Option<&NodeId> {
@@ -1129,14 +1120,6 @@ impl TaskSnapshot {
 
     pub fn source(&self) -> &TaskSource {
         &self.display.source
-    }
-
-    pub fn started_at(&self) -> Instant {
-        self.display.started_at
-    }
-
-    pub fn finished_at(&self) -> Option<Instant> {
-        self.display.finished_at
     }
 
     pub fn elapsed(&self, now: Instant) -> Duration {

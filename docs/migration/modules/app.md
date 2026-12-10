@@ -641,8 +641,6 @@ impl TaskSnapshot {
     pub fn name(&self) -> &str;
     pub fn task_type(&self) -> TaskType;
     pub fn source(&self) -> &TaskSource;
-    pub fn started_at(&self) -> Instant;
-    pub fn finished_at(&self) -> Option<Instant>;
     pub fn elapsed(&self, now: Instant) -> Duration;
     pub fn retryable(&self) -> bool;
     pub fn result(&self) -> Option<&TaskResult>;
@@ -666,7 +664,6 @@ pub enum TaskType {
     Quote,
     ProviderSetup,
     Update,
-    Connector,
     Other,
 }
 
@@ -677,9 +674,7 @@ impl TaskSource {
     pub fn with_node(self, canvas: CanvasId, node: NodeId) -> Self;
     pub fn with_node_label(self, label: impl Into<String>) -> Self;
     pub fn with_asset(self, asset: AssetPath) -> Self;
-    pub fn project_id(&self) -> Option<u64>;
     pub fn project_name(&self) -> Option<&str>;
-    pub fn canvas(&self) -> Option<&CanvasId>;
     pub fn node(&self) -> Option<&NodeId>;
     pub fn node_label(&self) -> Option<&str>;
     pub fn asset(&self) -> Option<&AssetPath>;
@@ -749,8 +744,8 @@ pub enum UpdateStatus {
 }
 ```
 
-- `TaskSnapshot` provides the latest progress, cancellation state and terminal summary, plus the display name, task type, source, start and finish instants, retry availability and result reference for the task center. `elapsed(now)` is computed from the instants at render time and is never stored as a growing value. `Failed` and `ResultUnknown` carry an `AppError`. `PendingQuestion` and `PendingApproval` provide the request ID, the owning object and the form or approval content. `CanvasSaveState` provides the canvas ID, whether the current edit is unsaved, the latest save error and the verified external change. `None` in a change event means the previous change notice has been cleared, and re-subscription can read the latest state from the snapshot.
-- `retry` accepts a failed, interrupted or result-unknown task only while its registration still holds the original inputs and the task still belongs to the current project. It starts a new execution through the normal entry point and returns the new task ID; a result-unknown generation is retried through `resume_generation` with the original task ID. Tasks registered without inputs return `app.task_not_retryable`.
+- `TaskSnapshot` provides the latest progress, cancellation state and terminal summary, plus the display name, task type, source, elapsed time, retry availability and result reference for the task center. `elapsed(now)` is computed from the stored start and finish instants at render time and is never stored as a growing value; a task registered directly in a terminal state reports zero elapsed. `Failed` and `ResultUnknown` carry an `AppError`. `PendingQuestion` and `PendingApproval` provide the request ID, the owning object and the form or approval content. `CanvasSaveState` provides the canvas ID, whether the current edit is unsaved, the latest save error and the verified external change. `None` in a change event means the previous change notice has been cleared, and re-subscription can read the latest state from the snapshot.
+- `retry` accepts a failed, interrupted or result-unknown task only while its registration still holds the original inputs and the task still belongs to the current project. It starts a new execution through the normal entry point and returns the new task ID; a result-unknown generation is retried through `resume_generation` with the original task ID. A started retry consumes the stored inputs, so the same snapshot cannot be retried twice; a retry attempt that fails to start keeps them. Tasks registered without inputs return `app.task_not_retryable`.
 - `open_result` returns the media targets recorded by a succeeded task so the UI can open them in the media viewer; a running, failed or cancelled task returns `app.task_not_finished`, and a succeeded task whose kind produces no result returns `None`.
 - The arguments, failure boundaries and `ConnectorOperationResult` of the five connector methods are defined by [connectors](connectors.md#host-assembly-contract) and listed and implemented by `app` here; `ConnectorOperation` additionally includes `ImportLegacySettings`, and the result additionally includes `LegacyImport(LegacyImportReport)`. `ConnectorSettingsSnapshot::view()` returns a typed projection without credentials; the UI modifies MCP servers, A2A registrations, browser, search and fetch settings through `ConnectorSettingsCommand` and does not assemble `connectors` private JSON. `ConnectorSettingsChange` is kept for internal migration and contract tests.
 - `CredentialStore` is the system credential backend port held by `app`; the default implementation uses `keyring`, and `TestAppHarness` injects an in-memory stand-in. Provider keys appear in settings only as `apiKeyRef`.
