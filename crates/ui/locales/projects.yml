@@ -27,7 +27,7 @@ projects.filter.all:
   en: 'All'
   zh-CN: '全部'
 projects.filter.current:
-  en: 'Open project'
+  en: 'Current project'
   zh-CN: '当前项目'
 projects.sort.recent:
   en: 'Last opened'
