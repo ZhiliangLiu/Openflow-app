@@ -1522,6 +1522,10 @@ pub trait ExecutionHost: Send + Sync {
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>>;
 
+    fn supports_managed_patch(&self) -> bool {
+        false
+    }
+
     fn read_managed<'a>(
         &'a self,
         _request: ExecutionRequest,

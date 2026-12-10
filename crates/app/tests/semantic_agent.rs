@@ -1,0 +1,800 @@
+mod common;
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app::{
+    AgentMessage, AgentTurnKey, AppHandle, CreativeDefaults, FileRevision, ModelSelection,
+    NewSemanticProject, ProjectPatch, ProjectTransaction, RunOptions, RunOutcome, SessionDelivery,
+    SessionMessageRole, UserMessage, WorkspacePath,
+};
+use providers::Protocol;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use types::CancellationToken;
+
+struct ScriptedResponse {
+    chunks: Vec<String>,
+}
+
+impl ScriptedResponse {
+    fn sse(chunks: Vec<String>) -> Self {
+        Self { chunks }
+    }
+}
+
+struct FakeProviderServer {
+    base_url: String,
+    request_count: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeProviderServer {
+    fn start(responses: Vec<ScriptedResponse>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+        let address = listener.local_addr().expect("local addr");
+        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let queue_clone = Arc::clone(&queue);
+        let count_clone = Arc::clone(&request_count);
+        let requests_clone = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let body = read_http_request(&mut stream);
+                count_clone.fetch_add(1, Ordering::SeqCst);
+                requests_clone
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(body);
+                let next = queue_clone
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .pop_front();
+                let Some(response) = next else {
+                    drop(stream.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\n{}",
+                    ));
+                    continue;
+                };
+                std::thread::spawn(move || {
+                    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                    if stream.write_all(header.as_bytes()).is_err() {
+                        return;
+                    }
+                    drop(stream.flush());
+                    for chunk in response.chunks {
+                        if stream.write_all(chunk.as_bytes()).is_err() {
+                            return;
+                        }
+                        drop(stream.flush());
+                    }
+                    drop(stream.write_all(b"data: [DONE]\n\n"));
+                    drop(stream.flush());
+                });
+            }
+        });
+        Self {
+            base_url: format!("http://{address}/v1"),
+            request_count,
+            requests,
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.request_count.load(Ordering::SeqCst)
+    }
+
+    fn recorded_requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    drop(stream.set_read_timeout(Some(Duration::from_secs(5))));
+    let mut buffer = Vec::new();
+    let mut temp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+    while let Ok(read) = stream.read(&mut temp) {
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&temp[..read]);
+        if header_end.is_none()
+            && let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+        {
+            header_end = Some(position + 4);
+            let headers = String::from_utf8_lossy(&buffer[..position]);
+            for line in headers.lines() {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                    && let Ok(length) = value.trim().parse::<usize>()
+                {
+                    content_length = length;
+                }
+            }
+        }
+        if let Some(end) = header_end
+            && buffer.len() >= end + content_length
+        {
+            break;
+        }
+    }
+    if let Some(end) = header_end {
+        String::from_utf8_lossy(&buffer[end..]).into_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn sse_data(payload: Value) -> String {
+    format!("data: {payload}\n\n")
+}
+
+fn sse_text_response(text: &str) -> ScriptedResponse {
+    ScriptedResponse::sse(vec![
+        sse_data(json!({
+            "id": "chatcmpl-1",
+            "choices": [{
+                "index": 0,
+                "delta": { "content": text },
+                "finish_reason": null
+            }]
+        })),
+        sse_data(json!({
+            "id": "chatcmpl-1",
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+        })),
+    ])
+}
+
+fn sse_tool_call_response(call_id: &str, tool_name: &str, arguments: Value) -> ScriptedResponse {
+    ScriptedResponse::sse(vec![
+        sse_data(json!({
+            "id": "chatcmpl-tool",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": tool_name,
+                            "arguments": arguments.to_string()
+                        }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        })),
+        sse_data(json!({
+            "id": "chatcmpl-tool",
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })),
+    ])
+}
+
+fn provider_setting(base_url: &str) -> Value {
+    json!({
+        "id": "local-test",
+        "apiUrl": base_url,
+        "protocol": "openai-completions",
+        "apiKey": "test-key",
+        "models": [{
+            "id": "test-model",
+            "label": "Test Model",
+            "contextWindow": 128000,
+            "maxOutputTokens": 4096
+        }]
+    })
+}
+
+async fn configure_provider(handle: &AppHandle, base_url: &str) -> ModelSelection {
+    let current = handle.settings().await.expect("read settings");
+    let setting = provider_setting(base_url);
+    let patch =
+        app::SettingsPatch::default().with_value("providers", Value::Array(vec![setting.clone()]));
+    handle
+        .update_settings(current.revision().clone(), patch)
+        .await
+        .expect("update provider settings");
+    let (config, secret) = providers::provider_config_from_value(&setting).expect("parse provider");
+    let revision = compute_connection_digest(&config, secret.expose());
+    ModelSelection::new(
+        "local-test",
+        Protocol::OpenAiCompletions,
+        "test-model",
+        128000,
+        4096,
+    )
+    .with_connection_revision(revision)
+}
+
+fn compute_connection_digest(config: &providers::ProviderConfig, api_key: &str) -> String {
+    let mut input = String::new();
+    push_part(&mut input, &config.id);
+    push_part(&mut input, config.protocol.as_str());
+    push_part(&mut input, config.api_url.as_str());
+    push_part(&mut input, api_key);
+    let mut headers: Vec<(&str, &str)> = config
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    headers.sort_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(right.1)));
+    for (name, value) in headers {
+        push_part(&mut input, name);
+        push_part(&mut input, value);
+    }
+    if let Ok(extra) = serde_json::to_string(&config.extra) {
+        push_part(&mut input, &extra);
+    }
+    Sha256Digest::digest(input.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+}
+
+fn push_part(input: &mut String, value: &str) {
+    input.push_str(&value.len().to_string());
+    input.push(':');
+    input.push_str(value);
+    input.push('\n');
+}
+
+struct Sha256Digest;
+
+impl Sha256Digest {
+    fn digest(bytes: &[u8]) -> [u8; 32] {
+        const INITIAL: [u32; 8] = [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+            0x5be0cd19,
+        ];
+        const ROUND: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2,
+        ];
+        let mut state = INITIAL;
+        let bit_length = (bytes.len() as u64).wrapping_mul(8);
+        let mut padded = Vec::with_capacity(bytes.len() + 72);
+        padded.extend_from_slice(bytes);
+        padded.push(0x80);
+        while padded.len() % 64 != 56 {
+            padded.push(0);
+        }
+        padded.extend_from_slice(&bit_length.to_be_bytes());
+        for chunk in padded.as_chunks::<64>().0 {
+            let mut words = [0u32; 64];
+            for (word, quad) in words.iter_mut().take(16).zip(chunk.as_chunks::<4>().0) {
+                *word = u32::from_be_bytes(*quad);
+            }
+            for index in 16..64 {
+                let first = words[index - 15];
+                let second = words[index - 2];
+                let small_zero = first.rotate_right(7) ^ first.rotate_right(18) ^ (first >> 3);
+                let small_one = second.rotate_right(17) ^ second.rotate_right(19) ^ (second >> 10);
+                words[index] = words[index - 16]
+                    .wrapping_add(small_zero)
+                    .wrapping_add(words[index - 7])
+                    .wrapping_add(small_one);
+            }
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+            for index in 0..64 {
+                let big_one = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let choose = (e & f) ^ (!e & g);
+                let first = h
+                    .wrapping_add(big_one)
+                    .wrapping_add(choose)
+                    .wrapping_add(ROUND[index])
+                    .wrapping_add(words[index]);
+                let big_zero = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let majority = (a & b) ^ (a & c) ^ (b & c);
+                let second = big_zero.wrapping_add(majority);
+                h = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(first);
+                d = c;
+                c = b;
+                b = a;
+                a = first.wrapping_add(second);
+            }
+            state[0] = state[0].wrapping_add(a);
+            state[1] = state[1].wrapping_add(b);
+            state[2] = state[2].wrapping_add(c);
+            state[3] = state[3].wrapping_add(d);
+            state[4] = state[4].wrapping_add(e);
+            state[5] = state[5].wrapping_add(f);
+            state[6] = state[6].wrapping_add(g);
+            state[7] = state[7].wrapping_add(h);
+        }
+        let mut digest = [0u8; 32];
+        for (index, word) in state.iter().enumerate() {
+            digest[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        digest
+    }
+}
+
+async fn create_semantic_project(
+    handle: &AppHandle,
+    temp: &TempDir,
+    name: &str,
+) -> std::path::PathBuf {
+    let directory = temp.path().join(name);
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.clone(), name)
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    directory
+}
+
+fn workspace_path(text: &str) -> WorkspacePath {
+    WorkspacePath::parse(text).expect("workspace path")
+}
+
+fn revision(bytes: &[u8]) -> FileRevision {
+    FileRevision::from_bytes(bytes)
+}
+
+async fn run_agent(handle: &AppHandle, selection: ModelSelection) -> (app::RunId, String) {
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let (_, mut events) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("subscribe session");
+    let request = AgentMessage::new(
+        session.clone(),
+        UserMessage::new("Use the semantic tools"),
+        RunOptions::new(selection),
+    );
+    let task = handle
+        .send_agent_message(request)
+        .await
+        .expect("send message");
+    let output = task.result().await.expect("task result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    while let Ok(Some(SessionDelivery::Event { .. })) =
+        tokio::time::timeout(Duration::from_millis(100), events.next()).await
+    {}
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("snapshot");
+    let message_id = snapshot
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    (output.run_id().clone(), message_id)
+}
+
+fn entity(id: &str, name: &str) -> String {
+    format!(
+        "<entity id=\"{id}\" kind=\"character\" name=\"{name}\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>"
+    )
+}
+
+#[tokio::test]
+async fn semantic_query_and_write_returns_are_bounded() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "entities/hero.xml",
+                "content": entity("hero", "Hero"),
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response("call-query", "semantic_query", json!({"search": "hero"})),
+        sse_tool_call_response("call-read", "read", json!({"path": "entities/hero.xml"})),
+        sse_tool_call_response(
+            "call-diagnostics",
+            "semantic_query",
+            json!({"diagnosticsPath": "entities/hero.xml"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "query").await;
+
+    run_agent(&handle, selection).await;
+
+    assert_eq!(server.count(), 5);
+    let recorded = server.recorded_requests();
+    assert!(recorded[2].contains("selectors"));
+    assert!(recorded[3].contains("entities/hero.xml"));
+    assert!(recorded[4].contains("snapshotVersion"));
+    let bytes = std::fs::read(directory.join("entities/hero.xml")).expect("read entity");
+    assert_eq!(bytes, entity("hero", "Hero").into_bytes());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn write_edit_and_patch_preserve_source_bytes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let original = "\u{feff}<entity id=\"hero\" kind=\"character\" name=\"Hero\">\r\n  <variant id=\"default\" name=\"Base\"><desc>A &amp; B</desc></variant>\r\n</entity>".to_owned();
+    let observed = revision(original.as_bytes());
+    let expected = original.replacen("A &amp; B", "A &amp; C", 1);
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "entities/hero.xml",
+                "content": original,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-edit",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "A &amp; B",
+                "newText": "A &amp; C",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "bytes").await;
+    run_agent(&handle, selection).await;
+    let bytes = std::fs::read(directory.join("entities/hero.xml")).expect("read entity");
+    assert_eq!(bytes, expected.into_bytes());
+    assert!(server.recorded_requests()[2].contains("entities/hero.xml"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn file_tools_protect_paths_and_manifest_fields() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = create_semantic_project(&handle, &temp, "paths").await;
+    let manifest_bytes = std::fs::read(directory.join("openflow.toml")).expect("read manifest");
+    let manifest_revision = revision(&manifest_bytes);
+    let manifest_text = String::from_utf8(manifest_bytes).expect("manifest utf8");
+    let tampered = manifest_text.replacen("id = \"", "id = \"0", 1);
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-agent",
+            "write",
+            json!({
+                "path": ".agent/secret.txt",
+                "content": "secret",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-results",
+            "write",
+            json!({
+                "path": "results/cover.xml",
+                "content": "secret",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response("call-read", "read", json!({"path": "openflow.toml"})),
+        sse_tool_call_response(
+            "call-manifest",
+            "write",
+            json!({
+                "path": "openflow.toml",
+                "content": tampered,
+                "expectedRevision": manifest_revision.as_str()
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    run_agent(&handle, selection).await;
+    assert!(!directory.join(".agent/secret.txt").exists());
+    assert!(!directory.join("results/cover.xml").exists());
+    let recorded = server.recorded_requests();
+    assert!(recorded[1].contains("protected_path"));
+    assert!(recorded[2].contains("protected_path"));
+    assert!(recorded[4].contains("invalid_manifest"));
+    let unchanged = std::fs::read(directory.join("openflow.toml")).expect("manifest");
+    assert_eq!(unchanged, manifest_text.into_bytes());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn rename_checks_unopened_canvases_and_concurrent_sources() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-rename",
+            "semantic_rename",
+            json!({"from": "hero", "to": "hero2"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "rename").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let hero = entity("hero", "Hero");
+    let doc = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero} and @{hero/default}\n";
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone())
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/hero.xml"),
+                    hero.clone().into_bytes(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("docs/script.md"),
+                    doc.as_bytes().to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    run_agent(&handle, selection).await;
+    assert!(!directory.join("entities/hero.xml").exists());
+    assert!(directory.join("entities/hero2.xml").exists());
+    let renamed = std::fs::read_to_string(directory.join("docs/script.md")).expect("doc");
+    assert!(renamed.contains("@{hero2}"));
+    assert!(server.recorded_requests()[1].contains("transaction"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn project_description_and_cards_freeze_at_send() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = create_semantic_project(&handle, &temp, "freeze").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let hero = entity("hero", "Hero");
+    let doc = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero} and @{hero/default} and @{hero#name}\n";
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone())
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/hero.xml"),
+                    hero.into_bytes(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("docs/script.md"),
+                    doc.as_bytes().to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let context = handle.agent_project_context();
+    let frozen = context
+        .freeze(
+            session.clone(),
+            UserMessage::new("Look at @{hero} and @{hero/default} and @{hero#name} and @{missing}"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("freeze")
+        .expect("semantic context");
+    assert!(frozen.cheat_sheet().len() <= 320);
+    assert!(frozen.cards().len() <= 20);
+    assert_eq!(frozen.cards().len(), 3);
+    assert_eq!(frozen.overview()["counts"]["entity"], Value::from(1));
+    let description = frozen.overview()["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(description.len() <= 512);
+    let total = frozen
+        .cards()
+        .iter()
+        .filter_map(|card| card["description"].as_str())
+        .map(str::len)
+        .sum::<usize>();
+    assert!(total <= 2_000);
+    std::fs::write(
+        directory.join("entities/hero.xml"),
+        entity("hero", "Changed"),
+    )
+    .expect("mutate entity");
+    let second = context
+        .freeze(
+            session.clone(),
+            UserMessage::new("Look at @{hero}"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("freeze")
+        .expect("semantic context");
+    assert_eq!(second.cards().len(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn semantic_edit_rejects_unknown_revision_and_keeps_bytes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "entities/hero.xml",
+                "content": entity("hero", "Hero"),
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-edit",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "Hero",
+                "newText": "Other",
+                "expectedRevision": "0000000000000000000000000000000000000000000000000000000000000000"
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "stale").await;
+    run_agent(&handle, selection).await;
+    let bytes = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("read");
+    assert_eq!(bytes, entity("hero", "Hero"));
+    assert!(server.recorded_requests()[2].contains("semantic_edit.read_required"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn undo_groups_published_writes_by_user_turn() {
+    let temp = tempfile::tempdir().expect("temp");
+    let original = entity("hero", "Hero");
+    let observed = revision(original.as_bytes());
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "entities/hero.xml",
+                "content": original,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-edit",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "name=\"Hero\"",
+                "newText": "name=\"Heroine\"",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "undo").await;
+    let (run_id, message_id) = run_agent(&handle, selection).await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .finish_agent_turn(&epoch, &AgentTurnKey::new(run_id, message_id))
+        .await
+        .expect("finish turn");
+    let changed = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity");
+    assert!(changed.contains("Heroine"));
+    handle.undo_project().await.expect("undo").expect("step");
+    assert!(!directory.join("entities/hero.xml").exists());
+    handle.redo_project().await.expect("redo").expect("step");
+    let restored = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity");
+    assert!(restored.contains("Heroine"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn hand_root_id_change_repairs_through_semantic_rename() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = create_semantic_project(&handle, &temp, "repair").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let lantern = entity("lantern", "Lantern");
+    let doc =
+        "---\nid: script\nkind: script\nname: Script\n---\n\n@{lantern} and @{lantern#name}\n";
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/lantern.xml"),
+                    lantern.clone().into_bytes(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("docs/script.md"),
+                    doc.as_bytes().to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    let observed = revision(lantern.as_bytes());
+    let renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
+    let renamed_revision = revision(renamed.as_bytes());
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-read", "read", json!({"path": "entities/lantern.xml"})),
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "entities/lantern.xml",
+                "content": renamed,
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-repair",
+            "semantic_rename",
+            json!({
+                "repairLast": {
+                    "path": "entities/lantern.xml",
+                    "revision": renamed_revision.as_str()
+                }
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    run_agent(&handle, selection).await;
+    assert!(!directory.join("entities/lantern.xml").exists());
+    assert!(directory.join("entities/lantern2.xml").exists());
+    let repaired = std::fs::read_to_string(directory.join("docs/script.md")).expect("doc");
+    assert!(repaired.contains("@{lantern2}"));
+    assert!(repaired.contains("@{lantern2#name}"));
+    let recorded = server.recorded_requests();
+    assert!(recorded[2].contains("repairLast"));
+    assert!(recorded[3].contains("transaction"));
+    app.shutdown().await.expect("shutdown");
+}

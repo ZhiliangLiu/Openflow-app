@@ -39,6 +39,7 @@ mod tool_provider;
 
 mod adapters {
     pub(crate) use crate::attachment_store;
+    pub(crate) use crate::session_store;
 }
 
 use attachment_store::{WorkspaceAttachmentStore, sha256_hex};

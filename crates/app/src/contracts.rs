@@ -2189,6 +2189,152 @@ impl SemanticRunOutcome {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct SemanticAgentFix {
+    start: usize,
+    end: usize,
+    replacement: String,
+}
+
+impl SemanticAgentFix {
+    pub fn new(start: usize, end: usize, replacement: impl Into<String>) -> Self {
+        Self {
+            start,
+            end,
+            replacement: replacement.into(),
+        }
+    }
+
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    pub fn end(&self) -> usize {
+        self.end
+    }
+
+    pub fn replacement(&self) -> &str {
+        &self.replacement
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct SemanticAgentDiagnostic {
+    path: String,
+    revision: String,
+    line: usize,
+    column: usize,
+    code: String,
+    message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range_end: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fix: Option<SemanticAgentFix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    severity: Option<String>,
+    #[serde(default)]
+    pending: bool,
+}
+
+impl SemanticAgentDiagnostic {
+    pub fn new(
+        path: String,
+        revision: String,
+        line: usize,
+        column: usize,
+        code: String,
+        message: String,
+    ) -> Self {
+        Self {
+            path,
+            revision,
+            line,
+            column,
+            code,
+            message,
+            range_start: None,
+            range_end: None,
+            fix: None,
+            severity: None,
+            pending: false,
+        }
+    }
+
+    pub fn with_byte_range(mut self, start: usize, end: usize) -> Self {
+        self.range_start = Some(start);
+        self.range_end = Some(end);
+        self
+    }
+
+    pub fn with_fix(mut self, fix: SemanticAgentFix) -> Self {
+        self.fix = Some(fix);
+        self
+    }
+
+    pub fn with_severity(mut self, severity: impl Into<String>) -> Self {
+        self.severity = Some(severity.into());
+        self
+    }
+
+    pub fn with_pending(mut self, pending: bool) -> Self {
+        self.pending = pending;
+        self
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    pub fn column(&self) -> usize {
+        self.column
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub fn byte_range(&self) -> Option<(usize, usize)> {
+        self.range_start.zip(self.range_end)
+    }
+
+    pub fn fix(&self) -> Option<&SemanticAgentFix> {
+        self.fix.as_ref()
+    }
+
+    pub fn severity(&self) -> Option<&str> {
+        self.severity.as_deref()
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
+    pub fn summary_line(&self) -> String {
+        format!(
+            "{}:{}:{} [{}] {}",
+            self.path, self.line, self.column, self.code, self.message
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RunSummary {
