@@ -919,6 +919,15 @@ impl WorkspaceShell {
     }
 
     fn arm_save_badge_settle(&mut self, cx: &mut Context<Self>) {
+        let modified = self
+            .tabs
+            .active_target()
+            .is_some_and(|target| self.target_modified(target, cx));
+        if modified {
+            self.save_badge_settle = None;
+            cx.notify();
+            return;
+        }
         let now = cx.background_executor().now();
         let Some(saved_at) = self.active_saved_at(cx) else {
             self.save_badge_settle = None;
@@ -937,6 +946,7 @@ impl WorkspaceShell {
                 this.update(cx, |_, cx| cx.notify());
             }
         }));
+        cx.notify();
     }
 
     fn render_save_badge(&self, badge: &SaveBadge, cx: &mut Context<Self>) -> AnyElement {

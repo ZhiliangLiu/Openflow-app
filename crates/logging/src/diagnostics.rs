@@ -227,10 +227,8 @@ fn write_bundle(
     }
     query.to_id = highest_id;
     let mut truncated = false;
-    let mut target_records = 0u64;
-    if highest_id.is_some() {
+    let target_records = if highest_id.is_some() {
         let total = reader.count(&query).map_err(|_| LogError::Export)?;
-        target_records = total.min(range.max_records());
         if total > range.max_records() {
             let offset = range.max_records().saturating_sub(1);
             if let Some(lower) = reader
@@ -241,7 +239,10 @@ fn write_bundle(
                 truncated = true;
             }
         }
-    }
+        total.min(range.max_records())
+    } else {
+        0
+    };
     on_progress(0.05);
     check_cancel(should_cancel)?;
     let mut logs = output.create("logs.jsonl")?;
