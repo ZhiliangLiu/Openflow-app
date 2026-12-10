@@ -259,7 +259,7 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | Item | Content |
 | --- | --- |
 | Purpose | Undoable bulk destructive actions |
-| API | `HoldToConfirmButton::new(id, label)`, `on_confirm`, `on_cancel` |
+| API | `HoldToConfirmButton::new(id, label)`, `.icon(icon)`, `on_confirm`, `on_cancel` |
 | Tokens | `status.danger`, `danger_surface()`, `motion.hold`, `spring_control`, `motion.confirm_hold` |
 | Logic and tests | Unit-test the `HoldProgress` state machine (press time, release, Esc, losing focus): it triggers only after the full `motion.hold` and only once; releasing early does not trigger; under reduced motion the full hold duration is still required |
 

@@ -248,7 +248,9 @@ impl Render for Demo {
                         DetailLevel::Full
                     }
                 })
-                .node_renderer(|id, level, _window, cx| node_content(id, level, cx))
+                .node_renderer(|id, level, _zoom, _hovered, _selected, _window, cx| {
+                    node_content(id, level, cx)
+                })
                 .on_event(move |event, _window, cx| {
                     entity.update(cx, |demo, cx| demo.apply_event(event, cx));
                 }),

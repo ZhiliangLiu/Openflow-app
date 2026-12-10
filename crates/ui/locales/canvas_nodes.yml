@@ -26,12 +26,30 @@ node.type.scene:
 node.type.group:
   en: 'Group'
   zh-CN: '分组'
+node.type.other:
+  en: 'Node'
+  zh-CN: '节点'
 node.action.refresh:
   en: 'Refresh node'
   zh-CN: '刷新节点'
 node.action.remove:
-  en: 'Remove node'
-  zh-CN: '移除节点'
+  en: 'Delete 1 node “%{name}”'
+  zh-CN: '删除 1 个节点「%{name}」'
+node.action.deleted:
+  en: 'Deleted “%{name}”'
+  zh-CN: '已删除「%{name}」'
+node.action.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+node.action.undo_changed:
+  en: 'The canvas has changed. Use canvas history to undo.'
+  zh-CN: '画布已变更。请通过画布历史记录撤销。'
+node.action.running_disabled:
+  en: 'Wait for this node to finish running'
+  zh-CN: '请等待此节点运行结束'
+node.action.unavailable:
+  en: 'This action is unavailable for this node'
+  zh-CN: '此节点暂不支持该操作'
 node.action.more:
   en: 'More actions'
   zh-CN: '更多操作'
@@ -92,6 +110,30 @@ node.run.failed:
 node.run.blocked:
   en: 'Blocked'
   zh-CN: '受阻'
+node.run.preparing:
+  en: 'Preparing…'
+  zh-CN: '正在准备…'
+node.run.skipped:
+  en: 'Skipped'
+  zh-CN: '已跳过'
+node.run.result_unknown_next:
+  en: 'Check the task entry for details.'
+  zh-CN: '请在任务入口查看详情。'
+node.generation.idle:
+  en: 'Run this node to generate a result'
+  zh-CN: '运行此节点以生成结果'
+node.generation.viewer_unavailable:
+  en: 'The media viewer is unavailable'
+  zh-CN: '暂时无法打开媒体查看器'
+node.media.unavailable:
+  en: 'Media playback is unavailable in this node'
+  zh-CN: '此节点暂不支持媒体播放'
+node.scene.unavailable:
+  en: 'Scene preview is unavailable in this node'
+  zh-CN: '此节点暂不支持场景预览'
+node.truman_map.unavailable:
+  en: 'Truman Map preview is unavailable in this node'
+  zh-CN: '此节点暂不支持楚门地图预览'
 node.run.result_unknown_body:
   en: 'It is not confirmed whether the provider received the request.'
   zh-CN: '供应商是否收到请求尚未确认。'

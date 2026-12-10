@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::rc::Weak;
 
 use gpui_kit::App;
 use gpui_kit::Hitbox;
@@ -28,6 +29,7 @@ use crate::contracts::GraphTarget;
 use crate::contracts::GraphTool;
 use crate::contracts::NodeId;
 use crate::contracts::Point;
+use crate::contracts::PortDirection;
 use crate::contracts::PortRef;
 use crate::contracts::Rect;
 use crate::contracts::Selection;
@@ -36,11 +38,18 @@ use crate::contracts::Viewport;
 use crate::data::GraphData;
 use crate::element::ConnectionValidator;
 use crate::element::EventHandler;
+use crate::viewport::Alignment;
+use crate::viewport::AlignmentCandidate;
+use crate::viewport::AlignmentGuide;
+use crate::viewport::GuideAxis;
 use crate::viewport::ZoomRange;
+use crate::viewport::alignment_for;
 use crate::viewport::pan_by;
 use crate::viewport::pinch_zoom_factor;
 use crate::viewport::screen_to_world;
+use crate::viewport::snap_for_drag;
 use crate::viewport::snap_point;
+use crate::viewport::visible_world_rect;
 use crate::viewport::wheel_zoom_factor;
 use crate::viewport::world_to_screen;
 use crate::viewport::zoom_at;
@@ -58,6 +67,10 @@ pub(crate) struct Interaction {
     preview: Preview,
     state: GestureState,
     hovered_node: Option<NodeId>,
+    hovered_edge: Option<EdgeId>,
+    space_pan: bool,
+    drag_alt: bool,
+    last_world: Option<Point>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -66,6 +79,7 @@ pub(crate) struct Preview {
     pub(crate) resized: Option<(NodeId, Size)>,
     pub(crate) connection: Option<ConnectionPreview>,
     pub(crate) marquee: Option<Rect>,
+    pub(crate) guides: Vec<AlignmentGuide>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +99,13 @@ pub(crate) struct FrameInputs {
     pub(crate) on_event: Option<EventHandler>,
     pub(crate) validator: Option<ConnectionValidator>,
     pub(crate) edge_presentation: EdgePresentation,
+    pub(crate) interaction: Option<Weak<RefCell<Interaction>>>,
+}
+
+impl FrameInputs {
+    pub(crate) fn live_interaction(&self) -> Option<Rc<RefCell<Interaction>>> {
+        self.interaction.as_ref().and_then(Weak::upgrade)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -119,6 +140,7 @@ enum PressTarget {
 
 #[derive(Clone, Debug, PartialEq)]
 struct DraggingNodes {
+    primary: NodeId,
     start_world: Point,
     nodes: Vec<(NodeId, Point)>,
 }
@@ -158,6 +180,22 @@ impl Interaction {
         !matches!(self.state, GestureState::Idle | GestureState::Pressed(_))
     }
 
+    pub(crate) fn space_pan(&self) -> bool {
+        self.space_pan
+    }
+
+    pub(crate) fn is_panning(&self) -> bool {
+        matches!(self.state, GestureState::Panning(_))
+    }
+
+    pub(crate) fn hovered_edge(&self) -> Option<&EdgeId> {
+        self.hovered_edge.as_ref()
+    }
+
+    pub(crate) fn hovered_node(&self) -> Option<&NodeId> {
+        self.hovered_node.as_ref()
+    }
+
     pub(crate) fn clear_hovered_if_missing(&mut self, exists: impl Fn(&NodeId) -> bool) -> bool {
         if self.hovered_node.as_ref().is_some_and(|id| !exists(id)) {
             self.hovered_node = None;
@@ -166,6 +204,111 @@ impl Interaction {
             false
         }
     }
+
+    pub(crate) fn clear_hovered_edge_if_missing(
+        &mut self,
+        exists: impl Fn(&EdgeId) -> bool,
+    ) -> bool {
+        if self.hovered_edge.as_ref().is_some_and(|id| !exists(id)) {
+            self.hovered_edge = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(crate) fn cancel_gesture(interaction: &Rc<RefCell<Interaction>>, window: &mut Window) -> bool {
+    let cancelled = reset_gesture(interaction);
+    if cancelled {
+        trace!("graph interaction cancelled");
+        window.refresh();
+    }
+    cancelled
+}
+
+fn reset_gesture(interaction: &Rc<RefCell<Interaction>>) -> bool {
+    let mut state = interaction.borrow_mut();
+    let active = !matches!(state.state, GestureState::Idle);
+    state.state = GestureState::Idle;
+    state.preview = Preview::default();
+    state.space_pan = false;
+    state.drag_alt = false;
+    active
+}
+
+pub(crate) fn set_space_pan(
+    interaction: &Rc<RefCell<Interaction>>,
+    held: bool,
+    window: &mut Window,
+) {
+    let changed = {
+        let mut state = interaction.borrow_mut();
+        let changed = state.space_pan != held;
+        state.space_pan = held;
+        changed
+    };
+    if changed {
+        window.refresh();
+    }
+}
+
+pub(crate) fn update_drag_modifiers(
+    inputs: &FrameInputs,
+    interaction: &Rc<RefCell<Interaction>>,
+    alt: bool,
+    window: &mut Window,
+    cx: &App,
+) {
+    let (dragging, world) = {
+        let state = interaction.borrow();
+        let Some(world) = state.last_world else {
+            return;
+        };
+        match &state.state {
+            GestureState::DraggingNodes(dragging) => (dragging.clone(), world),
+            _ => return,
+        }
+    };
+    if interaction.borrow().drag_alt == alt {
+        return;
+    }
+    interaction.borrow_mut().drag_alt = alt;
+    update_drag_at(interaction, inputs, &dragging, world, alt, window, cx);
+}
+
+pub(crate) fn nudge_selection(
+    inputs: &FrameInputs,
+    interaction: &Rc<RefCell<Interaction>>,
+    delta: Point,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if interaction.borrow().is_gesture_active() {
+        return false;
+    }
+    let moves = {
+        let graph = inputs.graph.read(cx);
+        inputs
+            .selection
+            .nodes()
+            .iter()
+            .filter_map(|id| {
+                let node = graph.node(id)?;
+                node.draggable.then(|| {
+                    (
+                        id.clone(),
+                        Point::new(node.position.x + delta.x, node.position.y + delta.y),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    if moves.is_empty() {
+        return false;
+    }
+    emit(inputs, GraphEvent::NodesMoved(moves), window, cx);
+    true
 }
 
 pub(crate) fn register_listeners(
@@ -178,7 +321,7 @@ pub(crate) fn register_listeners(
     let down_inputs = inputs.clone();
     let down_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-        if !phase.bubble() || !down_hitbox.is_hovered(window) {
+        if !phase.bubble() || !down_hitbox.is_hovered(window) || window.default_prevented() {
             return;
         }
         handle_mouse_down(&down_interaction, &down_inputs, event, window, cx);
@@ -201,7 +344,16 @@ pub(crate) fn register_listeners(
         if !phase.bubble() {
             return;
         }
-        let had_hover = exit_interaction.borrow_mut().hovered_node.take().is_some();
+        let (had_hover, had_edge_hover) = {
+            let mut interaction = exit_interaction.borrow_mut();
+            (
+                interaction.hovered_node.take().is_some(),
+                interaction.hovered_edge.take().is_some(),
+            )
+        };
+        if had_edge_hover {
+            window.refresh();
+        }
         if had_hover {
             emit(&exit_inputs, GraphEvent::NodeHovered(None), window, cx);
         }
@@ -268,10 +420,25 @@ fn handle_mouse_down(
     cx: &mut App,
 ) {
     let world = pointer_world(inputs, event.position);
+    interaction.borrow_mut().hovered_edge = None;
+    if event.button == MouseButton::Left && interaction.borrow().space_pan {
+        {
+            let mut state = interaction.borrow_mut();
+            state.state = GestureState::Panning(Panning {
+                start_screen: event.position,
+                start_viewport: inputs.viewport,
+            });
+            state.preview = Preview::default();
+            state.last_world = Some(world);
+        }
+        window.refresh();
+        return;
+    }
     let target = {
         let graph = inputs.graph.read(cx);
         hit_target(inputs, graph, &inputs.selection, event.position, world)
     };
+    interaction.borrow_mut().last_world = Some(world);
     match event.button {
         MouseButton::Right => {
             let target = match target {
@@ -363,6 +530,7 @@ fn handle_mouse_move(
                 state.state = GestureState::Idle;
                 state.preview = Preview::default();
             }
+            state.last_world = Some(world);
             cancelled
         };
         if cancelled {
@@ -374,19 +542,37 @@ fn handle_mouse_move(
         } else {
             None
         };
-        let changed = {
-            let mut state = interaction.borrow_mut();
-            if state.hovered_node == next {
-                false
-            } else {
-                state.hovered_node = next.clone();
-                true
-            }
+        let edge = if inside && next.is_none() {
+            hover_edge(inputs, world, cx)
+        } else {
+            None
         };
-        if changed {
+        let (node_changed, edge_changed) = {
+            let mut state = interaction.borrow_mut();
+            let node_changed = state.hovered_node != next;
+            if node_changed {
+                state.hovered_node = next.clone();
+            }
+            let edge_changed = state.hovered_edge != edge;
+            if edge_changed {
+                state.hovered_edge = edge;
+            }
+            (node_changed, edge_changed)
+        };
+        if node_changed {
             emit(inputs, GraphEvent::NodeHovered(next), window, cx);
         }
+        if edge_changed {
+            window.refresh();
+        }
         return;
+    }
+    {
+        let mut state = interaction.borrow_mut();
+        state.last_world = Some(world);
+        if !matches!(state.state, GestureState::Idle) {
+            state.hovered_edge = None;
+        }
     }
     let gesture = interaction.borrow().state.clone();
     match gesture {
@@ -408,7 +594,7 @@ fn handle_mouse_move(
             );
         }
         GestureState::DraggingNodes(dragging) => {
-            update_drag(interaction, inputs, &dragging, world, window);
+            update_drag(interaction, inputs, &dragging, world, window, cx);
         }
         GestureState::ResizingNode(resizing) => {
             update_resize(interaction, inputs, &resizing, event.position, window);
@@ -462,6 +648,17 @@ fn handle_mouse_up(
     cx: &mut App,
 ) {
     let gesture = interaction.borrow().state.clone();
+    if event.button != MouseButton::Left
+        && matches!(
+            &gesture,
+            GestureState::DraggingNodes(_)
+                | GestureState::ResizingNode(_)
+                | GestureState::Connecting(_)
+                | GestureState::Marquee(_)
+        )
+    {
+        return;
+    }
     let action = match &gesture {
         GestureState::Idle => return,
         GestureState::Pressed(pressed) => {
@@ -485,12 +682,29 @@ fn handle_mouse_up(
             }
         }
         (GestureState::DraggingNodes(dragging), ReleaseAction::DragNodes) => {
+            let world = pointer_world(inputs, event.position);
+            update_drag_at(
+                interaction,
+                inputs,
+                &dragging,
+                world,
+                event.modifiers.alt,
+                window,
+                cx,
+            );
             let preview = interaction.borrow().preview.moved.clone();
             let positions: Vec<(NodeId, Point)> = dragging
                 .nodes
                 .iter()
-                .filter_map(|(id, _)| preview.get(id).map(|position| (id.clone(), *position)))
+                .filter_map(|(id, start)| {
+                    let position = preview.get(id)?;
+                    (position != start).then(|| (id.clone(), *position))
+                })
                 .collect();
+            {
+                let mut state = interaction.borrow_mut();
+                state.preview = Preview::default();
+            }
             if !positions.is_empty() {
                 events.push(GraphEvent::NodesMoved(positions));
             }
@@ -502,37 +716,29 @@ fn handle_mouse_up(
         }
         (GestureState::Connecting(connecting), ReleaseAction::Connect) => {
             let world = pointer_world(inputs, event.position);
-            let candidate = {
+            let resolved = {
                 let graph = inputs.graph.read(cx);
-                graph.nearest_port(
-                    world,
-                    world_connection_radius(inputs),
-                    Some(&connecting.from),
-                )
+                resolve_port(inputs, graph, &connecting.from, world)
             };
-            let target = candidate.and_then(|hit| {
-                let target = hit.port;
-                let valid = match &inputs.validator {
-                    Some(validator) => validator(&connecting.from, &target),
-                    None => true,
-                };
-                if valid { Some(target) } else { None }
-            });
-            if let Some(to) = target {
-                events.push(GraphEvent::Connected {
-                    from: connecting.from,
-                    to,
-                });
-            } else {
-                let on_node = {
-                    let graph = inputs.graph.read(cx);
-                    graph.node_at(world, &inputs.selection).is_some()
-                };
-                if !on_node {
-                    events.push(GraphEvent::ConnectionDropped {
-                        from: connecting.from,
-                        position: world,
+            match resolved {
+                Some(resolved) if resolved.valid => {
+                    events.push(GraphEvent::Connected {
+                        from: resolved.canonical.0,
+                        to: resolved.canonical.1,
                     });
+                }
+                Some(_) => {}
+                None => {
+                    let on_node = {
+                        let graph = inputs.graph.read(cx);
+                        graph.node_at(world, &inputs.selection).is_some()
+                    };
+                    if !on_node {
+                        events.push(GraphEvent::ConnectionDropped {
+                            from: connecting.from,
+                            position: world,
+                        });
+                    }
                 }
             }
         }
@@ -596,19 +802,23 @@ fn begin_gesture(
             {
                 let mut state = interaction.borrow_mut();
                 state.state = GestureState::DraggingNodes(DraggingNodes {
+                    primary: id.clone(),
                     start_world: pressed.start_world,
                     nodes: dragged.clone(),
                 });
+                state.drag_alt = window.modifiers().alt;
             }
             update_drag(
                 interaction,
                 inputs,
                 &DraggingNodes {
+                    primary: id,
                     start_world: pressed.start_world,
                     nodes: dragged,
                 },
                 world,
                 window,
+                cx,
             );
         }
         PressTarget::Port(from) => {
@@ -705,25 +915,153 @@ fn update_drag(
     dragging: &DraggingNodes,
     world: Point,
     window: &mut Window,
+    cx: &App,
 ) {
+    let alt = window.modifiers().alt;
+    interaction.borrow_mut().drag_alt = alt;
+    update_drag_at(interaction, inputs, dragging, world, alt, window, cx);
+}
+
+pub(crate) fn update_drag_at(
+    interaction: &Rc<RefCell<Interaction>>,
+    inputs: &FrameInputs,
+    dragging: &DraggingNodes,
+    world: Point,
+    alt: bool,
+    window: &mut Window,
+    cx: &App,
+) {
+    let primary_start = dragging
+        .nodes
+        .iter()
+        .find(|(id, _)| id == &dragging.primary)
+        .map(|(_, start)| *start)
+        .unwrap_or_default();
     let delta = Point::new(
         world.x - dragging.start_world.x,
         world.y - dragging.start_world.y,
     );
-    let mut moved = HashMap::new();
-    for (id, start) in &dragging.nodes {
-        moved.insert(
-            id.clone(),
-            snap_point(
-                Point::new(start.x + delta.x, start.y + delta.y),
-                inputs.config.snap,
-            ),
-        );
+    let raw_primary = Point::new(primary_start.x + delta.x, primary_start.y + delta.y);
+    let grid = snap_for_drag(inputs.config.snap, alt);
+    let snapped = snap_point(raw_primary, grid);
+    let primary_size = {
+        let graph = inputs.graph.read(cx);
+        graph
+            .node(&dragging.primary)
+            .and_then(|node| node.size)
+            .unwrap_or_default()
+    };
+    let (alignment, candidates) =
+        alignment_candidates(inputs, &dragging.nodes, &dragging.primary, raw_primary, cx);
+    let mut final_primary = snapped;
+    if let Some((correction, _)) = alignment.x {
+        final_primary.x = raw_primary.x + correction;
     }
+    if let Some((correction, _)) = alignment.y {
+        final_primary.y = raw_primary.y + correction;
+    }
+    let primary_delta = Point::new(
+        final_primary.x - primary_start.x,
+        final_primary.y - primary_start.y,
+    );
+    let moved: HashMap<NodeId, Point> = dragging
+        .nodes
+        .iter()
+        .map(|(id, start)| {
+            (
+                id.clone(),
+                Point::new(start.x + primary_delta.x, start.y + primary_delta.y),
+            )
+        })
+        .collect();
+    let corrected = Rect::new(final_primary, primary_size);
+    let guides = build_guides(corrected, &alignment, &candidates);
     let mut state = interaction.borrow_mut();
     state.preview.moved = moved;
+    state.preview.guides = guides;
+    state.last_world = Some(world);
     drop(state);
     window.refresh();
+}
+
+fn alignment_candidates(
+    inputs: &FrameInputs,
+    moving: &[(NodeId, Point)],
+    primary: &NodeId,
+    raw_primary: Point,
+    cx: &App,
+) -> (Alignment, Vec<AlignmentCandidate>) {
+    let view_size = Size::new(
+        f32::from(inputs.bounds.size.width),
+        f32::from(inputs.bounds.size.height),
+    );
+    let visible = visible_world_rect(inputs.viewport, view_size, 0.0);
+    let mut candidates = Vec::new();
+    let alignment = {
+        let graph = inputs.graph.read(cx);
+        let Some(primary_rect) = graph.node_rect(primary) else {
+            return (Alignment::default(), Vec::new());
+        };
+        for id in graph.nodes_in(visible) {
+            if id == *primary || moving.iter().any(|(candidate, _)| *candidate == id) {
+                continue;
+            }
+            let Some(node) = graph.node(&id) else {
+                continue;
+            };
+            if node.size.is_none() || node.size_is_provisional {
+                continue;
+            }
+            let Some(rect) = graph.node_rect(&id) else {
+                continue;
+            };
+            let Some(sequence) = graph.node_sequence(&id) else {
+                continue;
+            };
+            candidates.push(AlignmentCandidate { rect, sequence });
+        }
+        alignment_for(Rect::new(raw_primary, primary_rect.size), &candidates)
+    };
+    (alignment, candidates)
+}
+
+fn build_guides(
+    moving: Rect,
+    alignment: &Alignment,
+    candidates: &[AlignmentCandidate],
+) -> Vec<AlignmentGuide> {
+    let mut guides = Vec::new();
+    if let Some((_, guide)) = alignment.x {
+        let mut top = moving.origin.y;
+        let mut bottom = moving.bottom();
+        for candidate in candidates {
+            if candidate.rect.origin.x <= guide && guide <= candidate.rect.right() {
+                top = top.min(candidate.rect.origin.y);
+                bottom = bottom.max(candidate.rect.bottom());
+            }
+        }
+        guides.push(AlignmentGuide {
+            axis: GuideAxis::Vertical,
+            start: Point::new(guide, top),
+            end: Point::new(guide, bottom),
+        });
+    }
+    if let Some((_, guide)) = alignment.y {
+        let mut left = moving.origin.x;
+        let mut right = moving.right();
+        for candidate in candidates {
+            if candidate.rect.origin.y <= guide && guide <= candidate.rect.bottom() {
+                left = left.min(candidate.rect.origin.x);
+                right = right.max(candidate.rect.right());
+            }
+        }
+        guides.push(AlignmentGuide {
+            axis: GuideAxis::Horizontal,
+            start: Point::new(left, guide),
+            end: Point::new(right, guide),
+        });
+    }
+    guides
 }
 
 fn update_resize(
@@ -753,23 +1091,12 @@ fn update_connection(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let candidate = {
+    let resolved = {
         let graph = inputs.graph.read(cx);
-        graph.nearest_port(
-            world,
-            world_connection_radius(inputs),
-            Some(&connecting.from),
-        )
+        resolve_port(inputs, graph, &connecting.from, world)
     };
-    let (target, valid) = match candidate {
-        Some(hit) => {
-            let target = hit.port;
-            let valid = match &inputs.validator {
-                Some(validator) => validator(&connecting.from, &target),
-                None => true,
-            };
-            (Some(target), valid)
-        }
+    let (target, valid) = match resolved {
+        Some(resolved) => (Some(resolved.target), resolved.valid),
         None => (None, false),
     };
     let mut state = interaction.borrow_mut();
@@ -785,6 +1112,98 @@ fn update_connection(
     }
     drop(state);
     window.refresh();
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ResolvedPort {
+    pub(crate) canonical: (PortRef, PortRef),
+    pub(crate) target: PortRef,
+    pub(crate) valid: bool,
+}
+
+fn port_direction(graph: &GraphData, reference: &PortRef) -> Option<PortDirection> {
+    graph
+        .node(&reference.node)?
+        .ports
+        .iter()
+        .find(|port| port.id == reference.port)
+        .map(|port| port.direction)
+}
+
+pub(crate) fn resolve_port(
+    inputs: &FrameInputs,
+    graph: &GraphData,
+    from: &PortRef,
+    world: Point,
+) -> Option<ResolvedPort> {
+    resolve_port_with(
+        graph,
+        from,
+        world,
+        world_connection_radius(inputs),
+        inputs.validator.as_deref(),
+    )
+}
+
+pub(crate) fn resolve_port_with(
+    graph: &GraphData,
+    from: &PortRef,
+    world: Point,
+    radius: f32,
+    validator: Option<&ConnectionValidator>,
+) -> Option<ResolvedPort> {
+    let from_direction = port_direction(graph, from)?;
+    let hit = graph.nearest_port_if(world, radius, Some(from), |candidate| {
+        if candidate.node == from.node {
+            return false;
+        }
+        match (from_direction, port_direction(graph, candidate)) {
+            (PortDirection::Output, Some(PortDirection::Input)) => true,
+            (PortDirection::Input, Some(PortDirection::Output)) => true,
+            (PortDirection::Output, Some(PortDirection::Output))
+            | (PortDirection::Input, Some(PortDirection::Input))
+            | (_, None) => false,
+        }
+    })?;
+    let (canonical_from, canonical_to) = match from_direction {
+        PortDirection::Output => (from.clone(), hit.port.clone()),
+        PortDirection::Input => (hit.port.clone(), from.clone()),
+    };
+    let valid = match validator {
+        Some(validator) => validator(&canonical_from, &canonical_to),
+        None => true,
+    };
+    Some(ResolvedPort {
+        canonical: (canonical_from, canonical_to),
+        target: hit.port,
+        valid,
+    })
+}
+
+fn hover_edge(inputs: &FrameInputs, world: Point, cx: &mut App) -> Option<EdgeId> {
+    let graph = inputs.graph.read(cx);
+    let zoom = inputs.viewport.zoom;
+    if graph
+        .nearest_port(world, PORT_HIT_RADIUS_PX / zoom, None)
+        .is_some()
+    {
+        return None;
+    }
+    if graph.node_at(world, &inputs.selection).is_some() {
+        return None;
+    }
+    let tolerance = EDGE_HIT_TOLERANCE_PX / zoom;
+    if inputs.edge_presentation.visible() {
+        graph.edge_at(world, tolerance)
+    } else {
+        let presentation = &inputs.edge_presentation;
+        graph.edge_at_if(world, tolerance, |edge| {
+            inputs.selection.contains_edge(&edge.id)
+                || inputs.selection.contains_node(&edge.from.node)
+                || inputs.selection.contains_node(&edge.to.node)
+                || presentation.highlighted_edges().contains(&edge.id)
+        })
+    }
 }
 
 fn world_connection_radius(inputs: &FrameInputs) -> f32 {
@@ -1054,5 +1473,123 @@ pub(crate) fn event_count(event: &GraphEvent) -> usize {
         GraphEvent::MiniMapNodeClicked(_) => 1,
         GraphEvent::MiniMapNodeActivated(_) => 1,
         GraphEvent::MiniMapNodeHovered(node) => usize::from(node.is_some()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::GraphNode;
+    use crate::contracts::GraphPort;
+    use crate::contracts::PortId;
+    use crate::contracts::PortSide;
+
+    fn node(id: &str, x: f32, direction: PortDirection, side: PortSide) -> GraphNode {
+        let mut node = GraphNode::default();
+        node.id = NodeId::new(id);
+        node.position = Point::new(x, 0.0);
+        node.size = Some(Size::new(100.0, 50.0));
+        node.size_is_provisional = false;
+        node.resizable = true;
+        node.draggable = true;
+        let mut port = GraphPort::default();
+        port.id = PortId::new(match direction {
+            PortDirection::Output => "output",
+            PortDirection::Input => "input",
+        });
+        port.side = side;
+        port.direction = direction;
+        port.offset = 25.0;
+        port.offset_from_end = false;
+        node.ports = vec![port];
+        node
+    }
+
+    fn reference(id: &str, port: &str) -> PortRef {
+        PortRef {
+            node: NodeId::new(id),
+            port: PortId::new(port),
+        }
+    }
+
+    #[test]
+    fn valid_port_outranks_closer_incompatible_port() {
+        let graph = GraphData::new(
+            vec![
+                node("source", 0.0, PortDirection::Input, PortSide::Left),
+                node("near", 150.0, PortDirection::Input, PortSide::Left),
+                node("far", 400.0, PortDirection::Input, PortSide::Left),
+                node("out", 800.0, PortDirection::Output, PortSide::Right),
+            ],
+            Vec::new(),
+        );
+        let from = reference("source", "input");
+        let near = Point::new(150.0, 25.0);
+        let far = Point::new(400.0, 25.0);
+        let output = Point::new(800.0, 25.0);
+
+        let resolved = resolve_port_with(&graph, &from, near, 260.0, None).expect("resolved");
+        assert_eq!(resolved.target, far);
+        assert_eq!(
+            resolved.canonical,
+            (far.clone(), from.clone()),
+            "dragging from an input is reported as Output to Input"
+        );
+        assert_eq!(
+            resolve_port_with(&graph, &from, near, 260.0, None).map(|resolved| resolved.target),
+            Some(far.clone()),
+            "the closer same-direction port is skipped"
+        );
+
+        let rejected = |_: &PortRef, _: &PortRef| false;
+        let validator: ConnectionValidator = Rc::new(rejected);
+        let invalid =
+            resolve_port_with(&graph, &from, output, 20.0, Some(&validator)).expect("hit");
+        assert_eq!(invalid.target, reference("out", "output"));
+        assert!(!invalid.valid);
+
+        let seen = std::cell::RefCell::new(Vec::new());
+        let recorder: ConnectionValidator = Rc::new(|left: &PortRef, right: &PortRef| {
+            seen.borrow_mut().push((left.clone(), right.clone()));
+            true
+        });
+        let forward = resolve_port_with(&graph, &from, output, 20.0, Some(&recorder)).expect("hit");
+        assert_eq!(
+            seen.borrow().as_slice(),
+            std::slice::from_ref(&forward.canonical),
+            "the validator sees the canonical Output to Input pair once"
+        );
+        assert_eq!(
+            forward.canonical,
+            (reference("out", "output"), from.clone())
+        );
+
+        let reverse = resolve_port_with(
+            &graph,
+            &reference("out", "output"),
+            Point::new(0.0, 25.0),
+            20.0,
+            None,
+        )
+        .expect("resolved");
+        assert_eq!(
+            reverse.canonical,
+            (reference("out", "output"), from.clone())
+        );
+
+        let mut both = node("both", 0.0, PortDirection::Output, PortSide::Right);
+        let mut input = GraphPort::default();
+        input.id = PortId::new("input");
+        input.side = PortSide::Left;
+        input.direction = PortDirection::Input;
+        input.offset = 25.0;
+        both.ports.push(input);
+        let same_node = GraphData::new(vec![both], Vec::new());
+        let source = reference("both", "output");
+        assert_eq!(
+            resolve_port_with(&same_node, &source, Point::new(10.0, 25.0), 100.0, None),
+            None,
+            "a node cannot connect to itself"
+        );
     }
 }

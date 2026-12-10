@@ -1,9 +1,12 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::Hsla;
+use theme::Category;
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -171,6 +174,7 @@ pub struct GraphNode {
     pub ports: Vec<GraphPort>,
     pub resizable: bool,
     pub draggable: bool,
+    fixed_size: bool,
 }
 
 impl Default for GraphNode {
@@ -184,7 +188,19 @@ impl Default for GraphNode {
             ports: Vec::new(),
             resizable: false,
             draggable: true,
+            fixed_size: false,
         }
+    }
+}
+
+impl GraphNode {
+    pub fn with_fixed_size(mut self, fixed: bool) -> Self {
+        self.fixed_size = fixed;
+        self
+    }
+
+    pub fn fixed_size(&self) -> bool {
+        self.fixed_size
     }
 }
 
@@ -213,6 +229,7 @@ pub struct GraphPort {
     pub direction: PortDirection,
     pub offset: f32,
     pub offset_from_end: bool,
+    category: Option<Category>,
 }
 
 impl Default for GraphPort {
@@ -223,7 +240,19 @@ impl Default for GraphPort {
             direction: PortDirection::Output,
             offset: 0.0,
             offset_from_end: false,
+            category: None,
         }
+    }
+}
+
+impl GraphPort {
+    pub fn with_category(mut self, category: Category) -> Self {
+        self.category = Some(category);
+        self
+    }
+
+    pub fn category(&self) -> Option<Category> {
+        self.category
     }
 }
 
@@ -370,6 +399,8 @@ pub struct EdgePresentation {
     visible: bool,
     active_color: Option<Hsla>,
     highlighted_edges: Arc<HashSet<EdgeId>>,
+    running_edges: Arc<HashSet<EdgeId>>,
+    run_starts: Arc<HashMap<EdgeId, Instant>>,
     animated: bool,
     reduced_motion: bool,
 }
@@ -380,6 +411,8 @@ impl Default for EdgePresentation {
             visible: true,
             active_color: None,
             highlighted_edges: Arc::new(HashSet::new()),
+            running_edges: Arc::new(HashSet::new()),
+            run_starts: Arc::new(HashMap::new()),
             animated: false,
             reduced_motion: false,
         }
@@ -406,6 +439,16 @@ impl EdgePresentation {
         self
     }
 
+    pub fn with_running_edges(mut self, edges: Arc<HashSet<EdgeId>>) -> Self {
+        self.running_edges = edges;
+        self
+    }
+
+    pub fn with_run_starts(mut self, starts: Arc<HashMap<EdgeId, Instant>>) -> Self {
+        self.run_starts = starts;
+        self
+    }
+
     pub fn with_animated(mut self, animated: bool) -> Self {
         self.animated = animated;
         self
@@ -426,6 +469,14 @@ impl EdgePresentation {
 
     pub fn highlighted_edges(&self) -> &Arc<HashSet<EdgeId>> {
         &self.highlighted_edges
+    }
+
+    pub fn running_edges(&self) -> &Arc<HashSet<EdgeId>> {
+        &self.running_edges
+    }
+
+    pub fn run_starts(&self) -> &Arc<HashMap<EdgeId, Instant>> {
+        &self.run_starts
     }
 
     pub fn animated(&self) -> bool {

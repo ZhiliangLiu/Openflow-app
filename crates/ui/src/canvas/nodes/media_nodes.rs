@@ -1,27 +1,21 @@
 use gpui_kit::base::v_flex;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
-use crate::canvas::projection::{NodeViewModel, ZoomTier};
+use crate::canvas::projection::NodeViewModel;
+use crate::design::typography;
 
-pub fn render(_view: &NodeViewModel, tier: ZoomTier, cx: &mut App) -> AnyElement {
-    if tier != ZoomTier::Full {
-        return div().into_any_element();
-    }
+pub fn body(_view: &NodeViewModel, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
     v_flex()
-        .gap_1()
+        .w_full()
+        .min_w_0()
         .child(
-            Label::new(t!("node.unavailable", module = "media"))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground),
+            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(Label::new(t!("node.media.unavailable"))),
         )
         .into_any_element()
 }
-
-pub struct VideoNodeView;
-
-pub struct AudioNodeView;
-
-pub struct FrameAnalysisNodeView;

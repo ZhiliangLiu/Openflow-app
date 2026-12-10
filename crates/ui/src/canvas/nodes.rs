@@ -4,10 +4,7 @@ pub mod media_nodes;
 pub mod scene_nodes;
 pub mod truman_map;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::*;
-
-use crate::canvas::projection::{NodeViewModel, ZoomTier};
+use theme::Category;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -22,29 +19,16 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
-    pub fn icon(self) -> IconName {
+    pub fn label_key(self) -> &'static str {
         match self {
-            NodeKind::Text => IconName::FileText,
-            NodeKind::Llm => IconName::Bot,
-            NodeKind::Image => IconName::Image,
-            NodeKind::Video => IconName::Play,
-            NodeKind::Audio => IconName::Mic,
-            NodeKind::Scene => IconName::Box,
-            NodeKind::Group => IconName::Frame,
-            NodeKind::Other => IconName::File,
-        }
-    }
-
-    pub fn label_key(self) -> Option<&'static str> {
-        match self {
-            NodeKind::Text => Some("node.type.text"),
-            NodeKind::Llm => Some("node.type.llm"),
-            NodeKind::Image => Some("node.type.image"),
-            NodeKind::Video => Some("node.type.video"),
-            NodeKind::Audio => Some("node.type.audio"),
-            NodeKind::Scene => Some("node.type.scene"),
-            NodeKind::Group => Some("node.type.group"),
-            NodeKind::Other => None,
+            NodeKind::Text => "node.type.text",
+            NodeKind::Llm => "node.type.llm",
+            NodeKind::Image => "node.type.image",
+            NodeKind::Video => "node.type.video",
+            NodeKind::Audio => "node.type.audio",
+            NodeKind::Scene => "node.type.scene",
+            NodeKind::Group => "node.type.group",
+            NodeKind::Other => "node.type.other",
         }
     }
 }
@@ -76,33 +60,24 @@ pub fn classify_node(node_type: &str) -> NodeKind {
     }
 }
 
-pub fn render_node_body(
-    node_type: &str,
-    view: &NodeViewModel,
-    tier: ZoomTier,
-    cx: &mut App,
-) -> AnyElement {
-    if node_type.contains("imageGeneration")
-        || node_type.contains("videoGeneration")
-        || node_type.contains("audioGeneration")
-    {
-        return generation::render(view, tier, cx);
+pub fn is_generation_node(node_type: &str) -> bool {
+    let node_type = node_type.to_ascii_lowercase();
+    node_type.contains("generation")
+}
+
+pub fn typed_port_category(kind: NodeKind) -> Option<Category> {
+    match kind {
+        NodeKind::Text | NodeKind::Llm => Some(Category::Text),
+        NodeKind::Image => Some(Category::Image),
+        NodeKind::Video => Some(Category::Video),
+        NodeKind::Audio => Some(Category::Audio),
+        NodeKind::Scene | NodeKind::Group | NodeKind::Other => None,
     }
-    if node_type.contains("video") || node_type.contains("audio") || node_type.contains("frame") {
-        return media_nodes::render(view, tier, cx);
-    }
-    if node_type.contains("truman") {
-        return truman_map::render(view, tier, cx);
-    }
-    if node_type.contains("scene") || node_type.contains("panorama") {
-        return scene_nodes::render(view, tier, cx);
-    }
-    basic::render(node_type, view, tier, cx)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{NodeKind, classify_node};
+    use super::{NodeKind, classify_node, is_generation_node, typed_port_category};
 
     #[test]
     fn node_types_map_to_their_kind() {
@@ -116,5 +91,26 @@ mod tests {
         assert_eq!(classify_node("remote-trumanMap"), NodeKind::Scene);
         assert_eq!(classify_node("canvasGroup"), NodeKind::Group);
         assert_eq!(classify_node("plugin-node"), NodeKind::Other);
+    }
+
+    #[test]
+    fn generation_nodes_are_case_insensitive() {
+        assert!(is_generation_node("remote-imageGenerationNode"));
+        assert!(is_generation_node("REMOTE-VIDEOGENERATIONNODE"));
+        assert!(is_generation_node("audio-generation"));
+        assert!(!is_generation_node("remote-videoNode"));
+    }
+
+    #[test]
+    fn typed_ports_carry_known_categories() {
+        assert_eq!(
+            typed_port_category(NodeKind::Text),
+            Some(theme::Category::Text)
+        );
+        assert_eq!(
+            typed_port_category(NodeKind::Image),
+            Some(theme::Category::Image)
+        );
+        assert_eq!(typed_port_category(NodeKind::Other), None);
     }
 }
