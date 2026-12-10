@@ -513,7 +513,10 @@ impl WorkspaceShell {
             | SnapshotOverlay::SettingsLogsExport
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
-            | SnapshotOverlay::ProjectsRename => Err(format!(
+            | SnapshotOverlay::ProjectsRename
+            | SnapshotOverlay::MediaViewer
+            | SnapshotOverlay::MediaViewerCompare
+            | SnapshotOverlay::TaskCenter => Err(format!(
                 "{} is not a workspace file overlay",
                 overlay.slug()
             )),

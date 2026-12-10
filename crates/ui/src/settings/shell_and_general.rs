@@ -834,7 +834,10 @@ impl SettingsShell {
             | SnapshotOverlay::WorkspaceFileDeleteConfirm
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
-            | SnapshotOverlay::ProjectsRename => {
+            | SnapshotOverlay::ProjectsRename
+            | SnapshotOverlay::MediaViewer
+            | SnapshotOverlay::MediaViewerCompare
+            | SnapshotOverlay::TaskCenter => {
                 Err(format!("{} is not a settings overlay", overlay.slug()))
             }
         }

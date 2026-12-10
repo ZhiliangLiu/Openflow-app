@@ -665,6 +665,27 @@ impl TestAppHarness {
         Err(app_error("app.logging_unavailable"))
     }
 
+    pub fn seed_snapshot_tasks(&self) {
+        let snapshots = vec![
+            snapshot_task(TaskState::Running, "providers.downloading", Some(0.35)),
+            snapshot_task(TaskState::Running, "providers.polling", Some(0.7)),
+            snapshot_task(TaskState::Queued, "providers.submitting", None),
+            snapshot_task(TaskState::Succeeded, "app.asset_import", Some(1.0)),
+            snapshot_task(
+                TaskState::Failed(AppError::new(ErrorCode::from_static(
+                    "providers.request_failed",
+                ))),
+                "app.text_search",
+                Some(0.45),
+            ),
+        ];
+        self.handle.state().tasks.seed_snapshot_tasks(snapshots);
+    }
+
+    pub fn clear_snapshot_tasks(&self) {
+        self.handle.state().tasks.clear_snapshot_tasks();
+    }
+
     pub async fn shutdown(mut self) -> Result<FlushOutcome, AppError> {
         let mut app = self
             .app
@@ -674,6 +695,20 @@ impl TestAppHarness {
             Some(runtime) => runtime.block_on(app.shutdown()),
             None => app.shutdown().await,
         }
+    }
+}
+
+fn snapshot_task(state: TaskState, stage: &'static str, fraction: Option<f64>) -> TaskSnapshot {
+    let id = TaskId::new();
+    let mut progress = TaskProgress::new(id.clone()).with_stage(StageCode::from_static(stage));
+    if let Some(fraction) = fraction {
+        progress = progress.with_fraction(fraction);
+    }
+    TaskSnapshot {
+        id,
+        progress: Some(progress),
+        cancellation_requested: false,
+        state,
     }
 }
 
