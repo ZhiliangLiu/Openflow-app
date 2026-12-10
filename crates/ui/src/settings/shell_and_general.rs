@@ -20,10 +20,11 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::status::StatusTone;
 use crate::design::{
-    AppDialog, AppSidebar, ChoiceCard, ColorSwatch, DialogActions, DialogSize, DialogVariant,
-    EmptyState, EmptyStateVariant, Field, FormActions, InlineAlert, NavItem, NavSection,
-    PageScaffold, PageWidth, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, Surface,
-    SurfaceVariant, ThemePreview, action_button, link_button, selection_switch, typography,
+    AppDialog, AppSidebar, BrandBackdrop, ChoiceCard, ColorSwatch, DialogActions, DialogSize,
+    DialogVariant, EmptyState, EmptyStateVariant, Field, FormActions, InlineAlert, NavItem,
+    NavSection, PageScaffold, PageWidth, SectionHeader, SegmentedControl, SegmentedItem,
+    SettingRow, Surface, SurfaceVariant, ThemePreview, action_button, link_button,
+    selection_switch, typography,
 };
 use crate::format;
 use crate::i18n::{LocalePreference, LocalizedError, localize_error};
@@ -2230,52 +2231,66 @@ impl SettingsShell {
             .child(update_rows)
             .child(SettingRow::new(t!("settings.about.github")).control(repository))
             .child(SettingRow::new(t!("settings.about.data_dir")).control(data_control));
-        let brand = surface_card(cx).child(
-            h_flex()
-                .items_center()
-                .gap(theme.style.space.section_gap)
-                .child(
-                    Surface::new()
-                        .variant(SurfaceVariant::Inset)
-                        .child(crate::assets::logo_mark(64.0, window, cx)),
-                )
-                .child(
-                    v_flex()
-                        .gap(theme.style.space.control_gap)
-                        .child(
-                            typography(
-                                div(),
-                                TypographyRole::PageTitle,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .child("Openflow"),
-                        )
-                        .child(
-                            typography(
-                                div(),
-                                TypographyRole::Metadata,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .text_color(theme.colors.text.secondary)
-                            .child(t!(
-                                "settings.about.version",
-                                version = env!("CARGO_PKG_VERSION")
-                            )),
-                        )
-                        .child(
-                            typography(
-                                div(),
-                                TypographyRole::Caption,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .text_color(theme.colors.text.muted)
-                            .child(t!("settings.about.license")),
+        let brand = Surface::new()
+            .variant(SurfaceVariant::Card)
+            .w_full()
+            .padding(Pixels::ZERO)
+            .child(
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .rounded(theme.style.radius.card)
+                    .child(
+                        BrandBackdrop::new().child(
+                            div().p(theme.style.space.panel_padding).child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(theme.style.space.section_gap)
+                                    .child(
+                                        Surface::new()
+                                            .variant(SurfaceVariant::Inset)
+                                            .child(crate::assets::logo_mark(64.0, window, cx)),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap(theme.style.space.control_gap)
+                                            .child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::PageTitle,
+                                                    theme.style.default_size,
+                                                    cx,
+                                                )
+                                                .child("Openflow"),
+                                            )
+                                            .child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Metadata,
+                                                    theme.style.default_size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.secondary)
+                                                .child(t!(
+                                                    "settings.about.version",
+                                                    version = env!("CARGO_PKG_VERSION")
+                                                )),
+                                            )
+                                            .child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    theme.style.default_size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.muted)
+                                                .child(t!("settings.about.license")),
+                                            ),
+                                    ),
+                            ),
                         ),
-                ),
-        );
+                    ),
+            );
         let information = surface_card(cx)
             .child(SectionHeader::new(t!("settings.about.information")))
             .child(information_rows);
