@@ -913,8 +913,9 @@ impl Render for LogsDiagnosticsPage {
         );
         let row_count = self.table.read(cx).delegate().rows.len();
         let metrics = theme.style.size_metrics(theme.style.default_size);
-        let body_height =
-            metrics.table_row_height * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32);
+        let body_height = metrics.table_row_height
+            * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32)
+            + metrics.table_row_height * 0.5;
         let body = if self.unavailable {
             div()
                 .p(theme.style.space.panel_padding)

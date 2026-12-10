@@ -30,10 +30,10 @@ use crate::settings::{
 };
 use crate::state::{AppState, ErrorCenter};
 
-const TEXT_PROVIDER_COLUMN: Pixels = px(120.);
+const TEXT_PROVIDER_COLUMN: Pixels = px(160.);
 const TEXT_CONTEXT_COLUMN: Pixels = px(96.);
 const TEXT_MAX_OUTPUT_COLUMN: Pixels = px(96.);
-const TEXT_REASONING_COLUMN: Pixels = px(130.);
+const TEXT_REASONING_COLUMN: Pixels = px(170.);
 const MEDIA_PROVIDER_COLUMN: Pixels = px(120.);
 const MEDIA_TYPE_COLUMN: Pixels = px(100.);
 const MEDIA_STATUS_COLUMN: Pixels = px(110.);
@@ -2483,7 +2483,6 @@ impl MediaModelsPage {
         let toolbar = h_flex()
             .w_full()
             .min_w_0()
-            .flex_wrap()
             .items_center()
             .gap(theme.style.space.control_gap)
             .child(provider_filter)

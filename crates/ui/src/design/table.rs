@@ -308,6 +308,7 @@ impl RenderOnce for SimpleTable {
                     pad_x,
                     styled_text(div(), TypographyRole::Caption, size, cx)
                         .text_color(theme.colors.text.secondary)
+                        .truncate()
                         .child(column.title.clone()),
                 )
                 .id(column.key.clone())
@@ -341,9 +342,11 @@ impl RenderOnce for SimpleTable {
                     Some(cell) => styled_text(div(), role, size, cx)
                         .when(index == 0, |cell| cell.font_weight(FontWeight::MEDIUM))
                         .text_color(theme.colors.text.primary)
+                        .truncate()
                         .child(cell),
                     None => styled_text(div(), role, size, cx)
                         .text_color(theme.colors.text.muted)
+                        .truncate()
                         .child(MISSING_CELL),
                 };
                 cell_elements.push(cell_box(width, align, pad_x, content));
