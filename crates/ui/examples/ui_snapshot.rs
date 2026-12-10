@@ -47,6 +47,7 @@ const MINIMUM_WINDOW_SIZE: WindowSize = WindowSize {
 const FRAME_STEP_DELAY: Duration = Duration::from_millis(16);
 const INITIAL_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const ROUTE_SETTLE_DELAY: Duration = Duration::from_millis(120);
+const GALLERY_BOTTOM_MARGIN: f32 = 32.;
 const INITIAL_FRAMES: usize = 3;
 const PRE_SETTLE_FRAMES: usize = 2;
 const POST_SETTLE_FRAMES: usize = 3;
@@ -1533,13 +1534,8 @@ fn capture_all_snapshots(
         if !options.galleries.is_empty() {
             cx.update(|cx| cx.set_reduce_motion(false));
             for spec in &options.galleries {
-                let (gallery_handle, gallery_view) = open_gallery_window(
-                    handle.clone(),
-                    options.window_size,
-                    spec.page,
-                    spec.style,
-                    cx,
-                )?;
+                let (gallery_handle, gallery_view) =
+                    open_gallery_window(handle.clone(), options.window_size, spec.page, cx)?;
                 pump_frames(gallery_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
                 settle(cx, INITIAL_SETTLE_DELAY);
                 capture_gallery(
@@ -1652,7 +1648,6 @@ fn open_gallery_window(
     handle: AppHandle,
     window_size: WindowSize,
     page: GalleryPage,
-    style: StyleTheme,
     cx: &mut HeadlessAppContext,
 ) -> Result<(AnyWindowHandle, Entity<GalleryView>), String> {
     cx.update(|cx| {
@@ -1660,7 +1655,7 @@ fn open_gallery_window(
             "Openflow design gallery",
             WindowSize {
                 width: window_size.width,
-                height: page.height(style),
+                height: window_size.height.max(DEFAULT_WINDOW_SIZE.height),
             },
         );
         let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -1723,6 +1718,20 @@ fn capture_gallery(
     });
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    let content_bottom = cx
+        .update(|cx| view.read(cx).content_bottom())
+        .ok_or_else(|| format!("gallery content did not lay out for {}", spec.slug))?;
+    let height = content_bottom + px(GALLERY_BOTTOM_MARGIN);
+    let scale_factor = cx
+        .update_window(window_handle, |_, window, _| window.scale_factor())
+        .map_err(|error| format!("window unavailable for {}: {error}", spec.slug))?;
+    cx.update_window(window_handle, |_, window, cx| {
+        window.resize(size(px(options.window_size.width as f32), height));
+        cx.refresh_windows();
+    })
+    .map_err(|error| format!("failed to resize {}: {error}", spec.slug))?;
+    cx.simulate_window_scale_factor_change(window_handle, scale_factor);
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     save_capture(window_handle, &output_path, spec.slug, cx)
 }
