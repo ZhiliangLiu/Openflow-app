@@ -454,6 +454,16 @@ impl GraphData {
         self.port_grid.nearest(point, radius, exclude)
     }
 
+    pub(crate) fn nearest_port_if(
+        &self,
+        point: Point,
+        radius: f32,
+        exclude: Option<&PortRef>,
+        predicate: impl Fn(&PortRef) -> bool,
+    ) -> Option<PortHit> {
+        self.port_grid.nearest_if(point, radius, exclude, predicate)
+    }
+
     pub fn fully_measured(&self) -> bool {
         self.nodes
             .iter()
@@ -559,12 +569,14 @@ impl GraphData {
             .iter()
             .find(|port| port.id == edge.to.port)?;
         let to_size = to_record.node.size?;
-        Some(EdgeGeometry::compute(
+        Some(EdgeGeometry::compute_between(
             edge.style,
             port_anchor(from_record.node.position, from_size, from_port),
             from_port.side,
             port_anchor(to_record.node.position, to_size, to_port),
             to_port.side,
+            Some(from_record.rect),
+            Some(to_record.rect),
         ))
     }
 
@@ -679,26 +691,26 @@ mod tests {
     use crate::contracts::{EdgeStyle, GraphPort, PortDirection, PortSide};
 
     fn node(id: &str, x: f32, y: f32, width: f32, height: f32) -> GraphNode {
-        GraphNode {
-            id: NodeId::new(id),
-            position: Point::new(x, y),
-            size: Some(Size::new(width, height)),
-            size_is_provisional: false,
-            layer: 0,
-            ports: Vec::new(),
-            resizable: false,
-            draggable: true,
-        }
+        let mut node = GraphNode::default();
+        node.id = NodeId::new(id);
+        node.position = Point::new(x, y);
+        node.size = Some(Size::new(width, height));
+        node.size_is_provisional = false;
+        node.layer = 0;
+        node.ports = Vec::new();
+        node.resizable = false;
+        node.draggable = true;
+        node
     }
 
     fn port(id: &str, side: PortSide) -> GraphPort {
-        GraphPort {
-            id: PortId::new(id),
-            side,
-            direction: PortDirection::Output,
-            offset: 25.0,
-            offset_from_end: false,
-        }
+        let mut port = GraphPort::default();
+        port.id = PortId::new(id);
+        port.side = side;
+        port.direction = PortDirection::Output;
+        port.offset = 25.0;
+        port.offset_from_end = false;
+        port
     }
 
     fn edge(id: &str, from: (&str, &str), to: (&str, &str)) -> GraphEdge {
@@ -713,6 +725,7 @@ mod tests {
                 port: PortId::new(to.1),
             },
             style: EdgeStyle::Bezier,
+            ..GraphEdge::default()
         }
     }
 

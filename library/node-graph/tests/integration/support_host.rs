@@ -104,6 +104,7 @@ impl Host {
                 GraphEvent::NodeResized(id, size) | GraphEvent::NodeMeasured(id, size) => {
                     if let Some(node) = self.nodes.iter_mut().find(|node| node.id == id) {
                         node.size = Some(size);
+                        node.size_is_provisional = false;
                     }
                 }
                 GraphEvent::Connected { from, to } => {
@@ -160,7 +161,7 @@ impl Render for Host {
                     DetailLevel::Full
                 }
             })
-            .node_renderer(move |id, level, _window, _cx| {
+            .node_renderer(move |id, level, _zoom, _hovered, _selected, _window, _cx| {
                 rendered.borrow_mut().push(id.clone());
                 levels.borrow_mut().push((id.clone(), level));
                 let label = format!("node-{}", id.as_str());
@@ -278,6 +279,12 @@ pub fn node_with_port(
     let mut graph_port = node_graph::GraphPort::default();
     graph_port.id = PortId::new(port);
     graph_port.side = side;
+    graph_port.direction = match side {
+        node_graph::PortSide::Left => node_graph::PortDirection::Input,
+        node_graph::PortSide::Top | node_graph::PortSide::Right | node_graph::PortSide::Bottom => {
+            node_graph::PortDirection::Output
+        }
+    };
     graph_port.offset = offset;
     node.ports = vec![graph_port];
     let mut port_ref = PortRef::default();

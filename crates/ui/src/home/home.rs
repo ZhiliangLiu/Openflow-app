@@ -1575,11 +1575,7 @@ impl HomeView {
         };
         let canvases = overview
             .map(|overview| {
-                t!(
-                    "projects.card.canvases",
-                    count = format::integer(overview.canvas_count() as i64)
-                )
-                .into_owned()
+                crate::i18n::localize_count("projects.card.canvases", overview.canvas_count())
             })
             .unwrap_or_else(|| "\u{2014}".to_owned());
         let opened_ms = overview.and_then(|overview| overview.last_opened_ms());
@@ -2096,8 +2092,24 @@ impl Render for TrumanMapHomeView {
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
         };
         let available = f32::from((viewport.width - padding_x * 2.).min(layout.wide_width));
-        let (preview_width, preview_height) =
-            preview_size(available, f32::from(viewport.height), self.ratio.value());
+        let padding_top = match HeightClass::from_height(viewport.height) {
+            HeightClass::Short => layout.page_padding_top_compact,
+            HeightClass::Regular => layout.page_padding_top,
+        };
+        let title = style
+            .typography(TypographyRole::PageTitle, size)
+            .line_height;
+        let body_height = f32::from(viewport.height)
+            - f32::from(padding_top)
+            - f32::from(layout.page_padding_bottom)
+            - f32::from(layout.section_gap)
+            - f32::from(title);
+        let (preview_width, preview_height) = preview_size(
+            available,
+            body_height,
+            truman_preview_overhead(&theme),
+            self.ratio.value(),
+        );
         let focused = self
             .description
             .read(cx)
@@ -2197,8 +2209,38 @@ impl Render for TrumanMapHomeView {
     }
 }
 
-fn preview_size(available_width: f32, viewport_height: f32, ratio: f32) -> (f32, f32) {
-    let max_height = viewport_height * 0.5;
+const MIN_TRUMAN_PREVIEW_HEIGHT: f32 = 120.0;
+
+fn truman_preview_overhead(theme: &AppTheme) -> f32 {
+    let style = &theme.style;
+    let size = style.default_size;
+    let metrics = style.size_metrics(size);
+    let label = f32::from(
+        style
+            .typography(TypographyRole::FieldLabel, size)
+            .line_height,
+    );
+    let body_line = f32::from(style.typography(TypographyRole::Body, size).line_height);
+    let caption = f32::from(style.typography(TypographyRole::Caption, size).line_height);
+    let gap = f32::from(style.space.control_gap);
+    let textarea = body_line * 3.0 + f32::from(metrics.input_padding_x) * 2.0;
+    let field = |control: f32| label + gap + control;
+    let alert = f32::from(style.space.control_height) + gap * 2.0;
+    let form = f32::from(style.space.panel_padding) * 2.0
+        + field(textarea)
+        + field(f32::from(metrics.tab_height))
+        + field(f32::from(metrics.tab_height))
+        + alert
+        + f32::from(metrics.button_height)
+        + f32::from(style.space.section_gap) * 4.0;
+    let margin =
+        f32::from(style.space.control_height) + f32::from(style.space.section_gap) + gap * 3.0;
+    form + caption + gap * 2.0 + margin
+}
+
+fn preview_size(available_width: f32, body_height: f32, overhead: f32, ratio: f32) -> (f32, f32) {
+    let remaining = (body_height - overhead).max(MIN_TRUMAN_PREVIEW_HEIGHT);
+    let max_height = (body_height * 0.5).min(remaining);
     let width = (max_height * ratio).min(available_width).max(1.);
     (width, (width / ratio).min(max_height))
 }
@@ -2423,10 +2465,11 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ATTACHMENT_LIMIT_CODE, HomeView, MAX_ATTACHMENTS, PreviewRatio, RevealStart, StartBlock,
-        StartInput, TrumanMapHomeView, attachment_rejection, checklist_visible,
-        generation_milestone_available, greeting_key, preview_size, reveal_cancelled, reveal_start,
-        start_block_reason, task_needs_attention,
+        ATTACHMENT_LIMIT_CODE, HomeView, MAX_ATTACHMENTS, MIN_TRUMAN_PREVIEW_HEIGHT, PreviewRatio,
+        RevealStart, StartBlock, StartInput, TrumanMapHomeView, attachment_rejection,
+        checklist_visible, generation_milestone_available, greeting_key, preview_size,
+        reveal_cancelled, reveal_start, start_block_reason, task_needs_attention,
+        truman_preview_overhead,
     };
     use crate::state::{AppState, UiPreferences};
 
@@ -2522,8 +2565,10 @@ mod tests {
     }
 
     #[test]
-    fn truman_preview_contains_every_ratio_at_both_sizes() {
-        for (available, height) in [(1280.0_f32, 800.0_f32), (960.0, 700.0)] {
+    fn truman_preview_contains_every_ratio_and_leaves_room_for_the_form() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let overhead = truman_preview_overhead(&theme);
+        for body in [648.0_f32, 572.0] {
             for ratio in [
                 PreviewRatio::Wide,
                 PreviewRatio::Portrait,
@@ -2532,14 +2577,20 @@ mod tests {
                 PreviewRatio::Classic,
             ] {
                 let ratio_value = ratio.value();
-                let (width, preview_height) = preview_size(available, height, ratio_value);
+                let (width, preview_height) = preview_size(1280.0, body, overhead, ratio_value);
                 assert!((width / preview_height - ratio_value).abs() < 1e-4);
-                assert!(width <= available);
-                assert!(preview_height <= height * 0.5);
+                assert!(width <= 1280.0);
+                assert!(preview_height <= body * 0.5);
+                if overhead + MIN_TRUMAN_PREVIEW_HEIGHT <= body {
+                    assert!(
+                        preview_height + overhead <= body,
+                        "the form action must fit below the preview"
+                    );
+                }
             }
         }
         let (portrait_width, portrait_height) =
-            preview_size(1280.0, 800.0, PreviewRatio::Portrait.value());
+            preview_size(1280.0, 648.0, overhead, PreviewRatio::Portrait.value());
         assert!(portrait_height > portrait_width);
         assert_eq!(PreviewRatio::default(), PreviewRatio::Wide);
     }

@@ -4,13 +4,18 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::LazyLock;
 
-use app::{CanvasChange, CanvasDocument, EdgeId, Node, NodeId, NodeRunState};
+use app::{CanvasChange, CanvasDocument, EdgeId, Node, NodeId, NodeRunState, WorkspacePath};
 use gpui_kit::SharedString;
 use node_graph::{
     DetailLevel, EdgeStyle, GraphData, GraphEdge, GraphNode, GraphPort, Point, PortDirection,
     PortId, PortRef, PortSide, Size,
 };
+use theme::Category;
 
+use crate::canvas::nodes::{NodeKind, classify_node, typed_port_category};
+use crate::design::media::frame::{MediaItem, MediaSource, MediaState};
+use crate::design::media::generation::GenerationStatus;
+use crate::design::status::StatusTone;
 use crate::perf::WorkloadCounters;
 
 pub(crate) const COLOR_BLOCK_MAX_ZOOM: f32 = 0.25;
@@ -25,6 +30,14 @@ pub enum ZoomTier {
 }
 
 #[derive(Clone, Debug)]
+pub struct NodeMedia {
+    pub item: MediaItem,
+    pub aspect: Option<f32>,
+    pub has_result: bool,
+    pub outer_width: Option<f32>,
+}
+
+#[derive(Clone, Debug)]
 pub struct NodeViewModel {
     pub id: NodeId,
     pub node_type: SharedString,
@@ -33,8 +46,47 @@ pub struct NodeViewModel {
     pub detail_meta: Option<SharedString>,
     pub run_state: Option<NodeRunState>,
     pub quote_label: Option<SharedString>,
-    pub has_image: bool,
-    pub image_key: Option<SharedString>,
+    pub category: Category,
+    pub status: StatusTone,
+    pub generation: Option<GenerationStatus>,
+    pub media: Option<NodeMedia>,
+    pub revision: u64,
+    pub running: bool,
+    pub deletable: bool,
+    pub title_is_default: bool,
+}
+
+pub fn status_tone(state: Option<&NodeRunState>) -> StatusTone {
+    match state {
+        Some(NodeRunState::Running { .. }) => StatusTone::Running,
+        Some(NodeRunState::Succeeded) => StatusTone::Success,
+        Some(NodeRunState::Failed(_)) => StatusTone::Danger,
+        Some(NodeRunState::Blocked) | Some(NodeRunState::ResultUnknown { .. }) => {
+            StatusTone::Warning
+        }
+        Some(NodeRunState::Waiting)
+        | Some(NodeRunState::Cancelled)
+        | Some(NodeRunState::Skipped)
+        | Some(_)
+        | None => StatusTone::Neutral,
+    }
+}
+
+pub fn generation_status(
+    state: Option<&NodeRunState>,
+    has_result: bool,
+) -> Option<GenerationStatus> {
+    match state {
+        Some(NodeRunState::Waiting) => Some(GenerationStatus::Queued),
+        Some(NodeRunState::Running { .. }) => Some(GenerationStatus::Running),
+        Some(NodeRunState::Succeeded) => Some(GenerationStatus::Succeeded),
+        Some(NodeRunState::Failed(_)) => Some(GenerationStatus::Failed),
+        Some(NodeRunState::ResultUnknown { .. }) => Some(GenerationStatus::ResultUnknown),
+        Some(NodeRunState::Cancelled) => Some(GenerationStatus::Cancelled),
+        Some(NodeRunState::Blocked) | Some(NodeRunState::Skipped) | Some(_) => None,
+        None if has_result => Some(GenerationStatus::Succeeded),
+        None => None,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,6 +147,7 @@ impl ReferenceIndex {
             }
             index.ordered_refs.insert(node.id().clone(), ordered);
         }
+        index.fingerprint = fingerprint(doc);
         index
     }
 
@@ -104,6 +157,22 @@ impl ReferenceIndex {
             .into_iter()
             .flatten()
             .chain(self.outgoing.get(node).into_iter().flatten())
+    }
+
+    pub fn related_running_edges<'a>(
+        &'a self,
+        running: &'a HashSet<NodeId>,
+    ) -> impl Iterator<Item = &'a EdgeId> {
+        self.incoming
+            .iter()
+            .filter(|(node, _)| running.contains(node))
+            .flat_map(|(_, edges)| edges)
+            .chain(
+                self.outgoing
+                    .iter()
+                    .filter(|(node, _)| running.contains(node))
+                    .flat_map(|(_, edges)| edges),
+            )
     }
 
     pub fn related_nodes(&self, node: &NodeId) -> &HashSet<NodeId> {
@@ -119,6 +188,79 @@ impl ReferenceIndex {
 
     pub fn fingerprint(&self) -> u64 {
         self.fingerprint
+    }
+}
+
+#[derive(Default)]
+pub struct RunEdgeStarts {
+    seeded: bool,
+    starts: HashMap<EdgeId, std::time::Instant>,
+}
+
+impl RunEdgeStarts {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn seed(
+        &mut self,
+        running: HashSet<NodeId>,
+        references: &ReferenceIndex,
+        now: std::time::Instant,
+        expired_after: std::time::Duration,
+    ) {
+        self.starts.clear();
+        let expired = now.checked_sub(expired_after).unwrap_or(now);
+        for edge in references.related_running_edges(&running) {
+            self.starts.insert(edge.clone(), expired);
+        }
+        self.seeded = true;
+    }
+
+    pub fn update(
+        &mut self,
+        running: HashSet<NodeId>,
+        references: &ReferenceIndex,
+        now: std::time::Instant,
+    ) -> bool {
+        let active: HashSet<EdgeId> = references
+            .related_running_edges(&running)
+            .cloned()
+            .collect();
+        let seeded = std::mem::replace(&mut self.seeded, true);
+        let mut changed = false;
+        self.starts.retain(|edge, _| {
+            let keep = active.contains(edge);
+            changed |= !keep;
+            keep
+        });
+        if seeded {
+            for edge in &active {
+                if !self.starts.contains_key(edge) {
+                    self.starts.insert(edge.clone(), now);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn running(&self) -> Arc<HashSet<node_graph::EdgeId>> {
+        Arc::new(
+            self.starts
+                .keys()
+                .map(|edge| node_graph::EdgeId::new(edge.as_str()))
+                .collect(),
+        )
+    }
+
+    pub fn starts(&self) -> Arc<HashMap<node_graph::EdgeId, std::time::Instant>> {
+        Arc::new(
+            self.starts
+                .iter()
+                .map(|(edge, start)| (node_graph::EdgeId::new(edge.as_str()), *start))
+                .collect(),
+        )
     }
 }
 
@@ -174,20 +316,31 @@ pub struct CanvasProjection {
     edges: usize,
     edge_fingerprint: u64,
     port_inset: f32,
+    revision: u64,
 }
 
 impl CanvasProjection {
     pub fn new(counters: Arc<WorkloadCounters>, node_padding: f32) -> Self {
+        Self::with_port_inset(counters, node_padding + PORT_ROW_INSET)
+    }
+
+    pub fn with_port_inset(counters: Arc<WorkloadCounters>, port_inset: f32) -> Self {
         Self {
             counters,
-            port_inset: node_padding + PORT_ROW_INSET,
+            port_inset,
             nodes: HashMap::new(),
             order: Vec::new(),
             references: ReferenceIndex::default(),
             measured: HashMap::new(),
             edges: 0,
             edge_fingerprint: 0,
+            revision: 0,
         }
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.revision = self.revision.wrapping_add(1).max(1);
+        self.revision
     }
 
     pub fn counters(&self) -> &Arc<WorkloadCounters> {
@@ -222,7 +375,8 @@ impl CanvasProjection {
                 }
                 continue;
             }
-            let mut view = view_model(node, measured);
+            let revision = self.next_revision();
+            let mut view = view_model(node, revision);
             let graph_node = graph_node(node, measured, self.port_inset);
             if existing
                 .as_ref()
@@ -235,6 +389,13 @@ impl CanvasProjection {
             if let Some(existing) = &existing {
                 view.run_state = existing.view.run_state.clone();
             }
+            let has_result = view.media.as_ref().is_some_and(|media| media.has_result);
+            view.status = status_tone(view.run_state.as_ref());
+            view.generation = generation_status(view.run_state.as_ref(), has_result);
+            view.running = view
+                .run_state
+                .as_ref()
+                .is_some_and(|state| matches!(state, NodeRunState::Running { .. }));
             next.insert(
                 id,
                 CachedNode {
@@ -328,20 +489,36 @@ impl CanvasProjection {
             if !touched.contains(id) {
                 continue;
             }
-            let previous = self.nodes.get(id);
-            if previous.is_some_and(|previous| previous.node.fields() == node.fields()) {
-                continue;
-            }
             let measured = self.measured.get(id).copied();
             let graph_node = graph_node(node, measured, self.port_inset);
-            if previous.is_none_or(|previous| previous.graph != graph_node) {
+            let (previous_run_state, geometry_moved) = {
+                let previous = self.nodes.get(id);
+                if previous.is_some_and(|previous| previous.node.fields() == node.fields()) {
+                    continue;
+                }
+                (
+                    previous.map(|previous| previous.view.run_state.clone()),
+                    previous.is_none_or(|previous| previous.graph != graph_node),
+                )
+            };
+            if geometry_moved {
                 geometry_changed = true;
             }
             rebuilt += 1;
             self.counters.node_view_model_rebuilt();
-            let mut view = view_model(node, measured);
-            if let Some(previous) = previous {
-                view.run_state = previous.view.run_state.clone();
+            let revision = self.next_revision();
+            let mut view = view_model(node, revision);
+            if let Some(run_state) = previous_run_state {
+                view.run_state = run_state;
+                view.generation = generation_status(
+                    view.run_state.as_ref(),
+                    view.media.as_ref().is_some_and(|media| media.has_result),
+                );
+                view.status = status_tone(view.run_state.as_ref());
+                view.running = view
+                    .run_state
+                    .as_ref()
+                    .is_some_and(|state| matches!(state, NodeRunState::Running { .. }));
             }
             self.nodes.insert(
                 id.clone(),
@@ -360,10 +537,36 @@ impl CanvasProjection {
         for (id, state) in updates {
             if let Some(node) = self.nodes.get_mut(id) {
                 node.view.run_state = Some(state.clone());
+                let has_result = node
+                    .view
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.has_result);
+                node.view.status = status_tone(node.view.run_state.as_ref());
+                node.view.generation = generation_status(Some(state), has_result);
+                node.view.running = matches!(state, NodeRunState::Running { .. });
                 changed = true;
             }
         }
         changed
+    }
+
+    pub fn running_nodes(&self) -> HashSet<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|(_, cached)| cached.view.running)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn category(&self, node: &NodeId) -> Option<Category> {
+        self.nodes.get(node).map(|cached| cached.view.category)
+    }
+
+    pub fn media(&self, node: &NodeId) -> Option<&NodeMedia> {
+        self.nodes
+            .get(node)
+            .and_then(|cached| cached.view.media.as_ref())
     }
 
     pub fn apply_node_measured(
@@ -376,6 +579,9 @@ impl CanvasProjection {
         let Some(cached) = self.nodes.get_mut(node) else {
             return false;
         };
+        if cached.graph.fixed_size() {
+            return false;
+        }
         let changed = graph.update(cx, |data, cx| {
             let changed = data.set_node_measured_size(&cached.graph.id, size);
             if changed {
@@ -464,19 +670,20 @@ impl CanvasProjection {
     }
 }
 
-fn view_model(node: &Node, _size: Option<Size>) -> NodeViewModel {
+fn view_model(node: &Node, revision: u64) -> NodeViewModel {
     let data = node.data();
     let node_type = node.node_type().unwrap_or("text").to_owned();
-    let title = data
+    let kind = classify_node(&node_type);
+    let label = data
         .and_then(|data| data.get("label"))
         .and_then(serde_json::Value::as_str)
         .or_else(|| {
             node.fields()
                 .get("label")
                 .and_then(serde_json::Value::as_str)
-        })
-        .unwrap_or(&node_type)
-        .to_owned();
+        });
+    let title_is_default = label.is_none();
+    let title = label.unwrap_or(&node_type).to_owned();
     let summary = data
         .and_then(|data| {
             data.get("textSnapshot")
@@ -487,27 +694,123 @@ fn view_model(node: &Node, _size: Option<Size>) -> NodeViewModel {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
     let summary = summary.chars().take(200).collect::<String>();
-    let has_image = data
-        .and_then(|data| data.get("outputs"))
-        .and_then(|outputs| outputs.get("image"))
-        .is_some();
-    let image_key = data
-        .and_then(|data| data.get("outputs"))
-        .and_then(|outputs| outputs.get("image"))
-        .and_then(|output| output.get("value"))
-        .and_then(|value| value.get("url"))
-        .and_then(serde_json::Value::as_str)
-        .map(SharedString::from);
+    let explicit = explicit_size(node);
+    let media = if matches!(kind, NodeKind::Image | NodeKind::Video | NodeKind::Audio) {
+        node_media(node, &node_type, kind, revision).map(|mut media| {
+            media.outer_width = explicit.map(|size| size.width);
+            media
+        })
+    } else {
+        None
+    };
+    let run_state: Option<NodeRunState> = None;
+    let has_result = media.as_ref().is_some_and(|media| media.has_result);
     NodeViewModel {
         id: node.id().clone(),
         node_type: SharedString::from(node_type),
         title: SharedString::from(title),
         summary: SharedString::from(summary),
         detail_meta: None,
-        run_state: None,
+        run_state: run_state.clone(),
         quote_label: None,
-        has_image,
-        image_key,
+        category: crate::design::icons::node_kind(kind).1,
+        status: status_tone(run_state.as_ref()),
+        generation: generation_status(run_state.as_ref(), has_result),
+        media,
+        revision,
+        running: false,
+        deletable: !forbidden(node, "deletable"),
+        title_is_default,
+    }
+}
+
+fn forbidden(node: &Node, key: &str) -> bool {
+    node.fields().get(key).and_then(serde_json::Value::as_bool) == Some(false)
+}
+
+fn output_url(data: Option<&serde_json::Value>, output: &str) -> Option<String> {
+    data.and_then(|data| data.get("outputs"))
+        .and_then(|outputs| outputs.get(output))
+        .and_then(|output| output.get("value"))
+        .and_then(|value| value.get("url"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
+pub fn node_media(
+    node: &Node,
+    node_type: &str,
+    kind: NodeKind,
+    revision: u64,
+) -> Option<NodeMedia> {
+    if !matches!(kind, NodeKind::Image | NodeKind::Video | NodeKind::Audio) {
+        return None;
+    }
+    let data = node.data();
+    let output = match kind {
+        NodeKind::Image => "image",
+        NodeKind::Video => "video",
+        NodeKind::Audio => "audio",
+        NodeKind::Text | NodeKind::Llm | NodeKind::Scene | NodeKind::Group | NodeKind::Other => {
+            return None;
+        }
+    };
+    let raw = output_url(data, output).or_else(|| {
+        data.and_then(|data| data.get("mediaSource"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    });
+    let asset_type = match kind {
+        NodeKind::Image => app::AssetType::Image,
+        NodeKind::Video => app::AssetType::Video,
+        NodeKind::Audio => app::AssetType::Audio,
+        NodeKind::Text | NodeKind::Llm | NodeKind::Scene | NodeKind::Group | NodeKind::Other => {
+            app::AssetType::Other
+        }
+    };
+    let item = MediaItem::new(
+        node.id().as_str().to_owned(),
+        SharedString::from(node_type.to_owned()),
+        asset_type,
+        media_source(raw.as_deref()),
+    )
+    .revision(revision);
+    let has_result = raw.is_some();
+    let aspect = data
+        .and_then(|data| data.get("width").and_then(serde_json::Value::as_f64))
+        .zip(data.and_then(|data| data.get("height").and_then(serde_json::Value::as_f64)))
+        .and_then(|(width, height)| {
+            (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+                .then(|| (width / height) as f32)
+        });
+    Some(NodeMedia {
+        item,
+        aspect,
+        has_result,
+        outer_width: None,
+    })
+}
+
+pub fn media_source(raw: Option<&str>) -> MediaSource {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return MediaSource::Placeholder(MediaState::Missing);
+    };
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return MediaSource::Placeholder(MediaState::RemoteBlocked);
+    }
+    if raw.starts_with("file://") || raw.starts_with('/') || raw.contains("://") {
+        return MediaSource::Placeholder(MediaState::NoPermission);
+    }
+    if raw
+        .split('/')
+        .any(|segment| segment == ".." || segment == ".")
+    {
+        return MediaSource::Placeholder(MediaState::Broken);
+    }
+    match WorkspacePath::parse(raw) {
+        Ok(path) if !path.as_str().is_empty() => MediaSource::ProjectFile(path),
+        Ok(_) => MediaSource::Placeholder(MediaState::Missing),
+        Err(_) => MediaSource::Placeholder(MediaState::Broken),
     }
 }
 
@@ -516,11 +819,13 @@ fn graph_node(node: &Node, measured: Option<Size>, port_inset: f32) -> GraphNode
         .position()
         .map(|position| Point::new(position.x() as f32, position.y() as f32))
         .unwrap_or_default();
+    let kind = classify_node(node.node_type().unwrap_or_default());
+    let explicit = explicit_size(node);
     let mut graph = GraphNode::default();
     graph.id = node_graph::NodeId::new(node.id().as_str());
     graph.position = position;
-    graph.size = Some(measured.unwrap_or(COLOR_BLOCK_SIZE));
-    graph.size_is_provisional = measured.is_none();
+    graph.size = Some(explicit.or(measured).unwrap_or(COLOR_BLOCK_SIZE));
+    graph.size_is_provisional = measured.is_none() && explicit.is_none();
     graph.layer = node
         .fields()
         .get("zIndex")
@@ -539,10 +844,38 @@ fn graph_node(node: &Node, measured: Option<Size>, port_inset: f32) -> GraphNode
     output.direction = PortDirection::Output;
     output.offset = port_inset;
     output.offset_from_end = true;
+    if let Some(category) = typed_port_category(kind) {
+        output = output.with_category(category);
+    }
     graph.ports = vec![input, output];
     graph.resizable = node.node_type() != Some("canvasGroup");
     graph.draggable = true;
+    graph = graph.with_fixed_size(explicit_size(node).is_some());
     graph
+}
+
+pub fn explicit_size(node: &Node) -> Option<Size> {
+    let width = node
+        .fields()
+        .get("style")
+        .and_then(|style| style.get("width"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(px_value);
+    let height = node
+        .fields()
+        .get("style")
+        .and_then(|style| style.get("height"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(px_value);
+    width
+        .zip(height)
+        .map(|(width, height)| Size::new(width, height))
+}
+
+fn px_value(text: &str) -> Option<f32> {
+    let value = text.trim().strip_suffix("px")?;
+    let value = value.parse::<f32>().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
 }
 
 pub fn edge_ref(node: &NodeId, port: &str) -> PortRef {
@@ -564,9 +897,12 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        COLOR_BLOCK_SIZE, CachedNode, CanvasProjection, PORT_ROW_INSET, Size, graph_node,
-        view_model,
+        COLOR_BLOCK_SIZE, CachedNode, CanvasProjection, PORT_ROW_INSET, ReferenceIndex,
+        RunEdgeStarts, Size, generation_status, graph_node, media_source, node_media, view_model,
     };
+    use crate::canvas::nodes::NodeKind;
+    use crate::design::media::frame::{MediaSource, MediaState};
+    use crate::design::media::generation::GenerationStatus;
     use crate::perf::WorkloadCounters;
 
     fn canvas(labels: &[&str]) -> CanvasDocument {
@@ -599,7 +935,7 @@ mod tests {
                 id.clone(),
                 CachedNode {
                     node: Arc::clone(node),
-                    view: view_model(node, None),
+                    view: view_model(node, 1),
                     graph: graph_node(node, None, PORT_ROW_INSET),
                 },
             );
@@ -620,6 +956,135 @@ mod tests {
         assert_eq!(measured_node.size, Some(measured));
         assert!(!measured_node.size_is_provisional);
         Ok(())
+    }
+
+    #[test]
+    fn node_media_source_is_project_gated() {
+        assert!(matches!(
+            media_source(Some("assets/node/image.png")),
+            MediaSource::ProjectFile(_)
+        ));
+        assert_eq!(
+            media_source(None),
+            MediaSource::Placeholder(MediaState::Missing)
+        );
+        assert_eq!(
+            media_source(Some("   ")),
+            MediaSource::Placeholder(MediaState::Missing)
+        );
+        assert_eq!(
+            media_source(Some("https://example.com/image.png")),
+            MediaSource::Placeholder(MediaState::RemoteBlocked)
+        );
+        assert_eq!(
+            media_source(Some("/tmp/image.png")),
+            MediaSource::Placeholder(MediaState::NoPermission)
+        );
+        assert_eq!(
+            media_source(Some("file://localhost/tmp/image.png")),
+            MediaSource::Placeholder(MediaState::NoPermission)
+        );
+        assert_eq!(
+            media_source(Some("../secret.png")),
+            MediaSource::Placeholder(MediaState::Broken)
+        );
+        assert_eq!(
+            media_source(Some("./assets/image.png")),
+            MediaSource::Placeholder(MediaState::Broken)
+        );
+    }
+
+    #[test]
+    fn generation_status_prefers_live_state_and_falls_back_to_result() {
+        assert_eq!(generation_status(None, false), None);
+        assert_eq!(
+            generation_status(None, true),
+            Some(GenerationStatus::Succeeded)
+        );
+        assert_eq!(
+            generation_status(
+                Some(&app::NodeRunState::Running {
+                    task: None,
+                    progress: None
+                }),
+                true
+            ),
+            Some(GenerationStatus::Running)
+        );
+        assert_eq!(
+            generation_status(Some(&app::NodeRunState::Waiting), true),
+            Some(GenerationStatus::Queued)
+        );
+        assert_eq!(
+            generation_status(Some(&app::NodeRunState::Blocked), true),
+            None
+        );
+        assert_eq!(
+            generation_status(Some(&app::NodeRunState::Skipped), true),
+            None
+        );
+    }
+
+    #[test]
+    fn node_media_keeps_node_identity_and_advances_the_revision() {
+        let document = CanvasDocument::parse(
+            br#"{"openflowCanvas":true,"nodes":[{"id":"a","type":"remote-imageNode","position":{"x":0,"y":0},"data":{"outputs":{"image":{"value":{"url":"assets/a.png"}}}}},{"id":"b","type":"remote-imageNode","position":{"x":0,"y":0},"data":{"outputs":{"image":{"value":{"url":"assets/b.png"}}}}}],"edges":[],"viewport":{"x":0,"y":0,"zoom":1}}"#,
+        )
+        .expect("canvas document");
+        let first = document.nodes().first().expect("first node");
+        let second = document.nodes().get(1).expect("second node");
+        let first_media =
+            node_media(first, "remote-imageNode", NodeKind::Image, 1).expect("first media");
+        let same = node_media(first, "remote-imageNode", NodeKind::Image, 2).expect("revision");
+        let other =
+            node_media(second, "remote-imageNode", NodeKind::Image, 1).expect("second media");
+        assert_eq!(first_media.item.id(), same.item.id());
+        assert_ne!(first_media.item.revision_tag(), same.item.revision_tag());
+        assert_ne!(first_media.item.id(), other.item.id());
+    }
+
+    #[test]
+    fn edge_starts_follow_new_run_edges_without_progress_replay() {
+        let document = CanvasDocument::parse(
+            br#"{"openflowCanvas":true,"nodes":[{"id":"a","type":"testNode","position":{"x":0,"y":0},"data":{"label":"a"}},{"id":"b","type":"testNode","position":{"x":100,"y":0},"data":{"label":"b"}}],"edges":[{"id":"e","source":"a","target":"b"}],"viewport":{"x":0,"y":0,"zoom":1}}"#,
+        )
+        .expect("canvas document");
+        let references = ReferenceIndex::rebuild(&document);
+        let mut starts = RunEdgeStarts::new();
+        let start = std::time::Instant::now();
+        let a = app::NodeId::parse("a").expect("a");
+        let b = app::NodeId::parse("b").expect("b");
+        let mut running = std::collections::HashSet::new();
+        running.insert(a.clone());
+        let seeded = starts.update(running.clone(), &references, start);
+        assert!(!seeded);
+        assert!(
+            starts.starts().is_empty(),
+            "the initial seed paints no dots"
+        );
+
+        let edge = references.related_edges(&a).next().cloned().expect("edge");
+        let edge_key = node_graph::EdgeId::new(edge.as_str());
+        running.insert(b.clone());
+        assert!(starts.update(running.clone(), &references, start));
+        let first_start = starts.starts().get(&edge_key).copied().expect("started");
+        assert_eq!(first_start, start);
+
+        let later = start + std::time::Duration::from_millis(120);
+        assert!(!starts.update(running.clone(), &references, later));
+        assert_eq!(
+            starts.starts().get(&edge_key).copied(),
+            Some(start),
+            "progress on an already-active edge does not restart it"
+        );
+
+        running.clear();
+        assert!(starts.update(running.clone(), &references, later));
+        assert!(starts.starts().is_empty());
+
+        running.insert(b.clone());
+        assert!(starts.update(running, &references, later));
+        assert_eq!(starts.starts().get(&edge_key).copied(), Some(later));
     }
 
     #[test]

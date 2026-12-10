@@ -12,6 +12,9 @@ use gpui_kit::{
 };
 use theme::{AppTheme, Category, CubicBezier, MotionTokens};
 
+pub const FIRST_PROJECT: &str = "canvas-first-project";
+pub const FIRST_GENERATION: &str = "canvas-first-generation";
+
 const CELEBRATION_SPACING: Duration = Duration::new(10, 0);
 const BURST_COUNT: usize = 8;
 const BURST_NEAR: f32 = 16.0;
@@ -24,6 +27,17 @@ pub struct CelebrationGate {
 }
 
 impl Global for CelebrationGate {}
+
+pub fn celebrate_first_generation(
+    celebrated: bool,
+    gate: &mut CelebrationGate,
+    now: Instant,
+) -> bool {
+    if celebrated {
+        return false;
+    }
+    gate.try_start(ElementId::Name(FIRST_GENERATION.into()), now)
+}
 
 impl CelebrationGate {
     pub fn new() -> Self {
@@ -325,7 +339,7 @@ fn burst_palette(theme: &AppTheme) -> [Hsla; 6] {
 
 #[cfg(test)]
 mod tests {
-    use super::{CelebrationGate, glow_opacity, glow_total};
+    use super::{CelebrationGate, celebrate_first_generation, glow_opacity, glow_total};
     use gpui_kit::ElementId;
     use std::time::{Duration, Instant};
     use theme::MotionTokens;
@@ -361,6 +375,29 @@ mod tests {
         assert!(!gate.try_start(object("generation:1"), start + Duration::from_millis(9_999)));
         assert!(gate.try_start(object("generation:1"), start + Duration::from_secs(10)));
         assert!(!gate.try_start(object("generation:1"), start + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn first_generation_particle_fires_once_across_gate_restarts() {
+        let start = Instant::now();
+        let mut gate = CelebrationGate::new();
+        assert!(celebrate_first_generation(false, &mut gate, start));
+        assert!(!celebrate_first_generation(
+            false,
+            &mut gate,
+            start + Duration::from_secs(30)
+        ));
+        let mut restarted = CelebrationGate::new();
+        assert!(!celebrate_first_generation(
+            true,
+            &mut restarted,
+            start + Duration::from_secs(60)
+        ));
+        assert!(!celebrate_first_generation(
+            true,
+            &mut restarted,
+            start + Duration::from_secs(120)
+        ));
     }
 
     #[test]

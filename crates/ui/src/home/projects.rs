@@ -14,11 +14,12 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::canvas::node_card::{ThumbnailCache, ThumbnailKey};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
 use crate::design::icons::{Concept, concept};
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::{
     AppMenu, AppMenuItem, CoverArt, EmptyState, EmptyStateVariant, FeatureRow, Field, FilterBar,
     InlineAlert, InteractiveSurface, Row, SearchField, SectionHeader, SegmentedControl,
@@ -35,7 +36,6 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 const GRID_VIEW: &str = "grid";
 const MAX_IN_FLIGHT_DETAILS: usize = 4;
 const MAX_FEATURE_RESULTS: usize = 5;
-const THUMBNAIL_BUCKET_PX: f32 = 64.0;
 const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,7 +289,8 @@ impl ProjectsView {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("projects.search.placeholder").into_owned())
         });
-        let thumbnails = cx.new(|_| ThumbnailCache::new(THUMBNAIL_CACHE_BYTES));
+        let handle = app_state.read(cx).handle().clone();
+        let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_CACHE_BYTES));
         let initial_registry = if app_state.read(cx).projects().is_empty() {
             InitialRegistry::Pending
         } else {
@@ -983,35 +984,59 @@ impl ProjectsView {
     }
 
     fn cover_image(
-        &mut self,
+        &self,
         cover: Option<&Path>,
         display: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        height: Pixels,
+        window: &Window,
+        cx: &App,
     ) -> Option<ImageSource> {
+        let request = self.cover_request(cover, display, height, window.scale_factor())?;
+        let presentation = self.thumbnails.read(cx).presentation(&request);
+        presentation.image().cloned().map(ImageSource::Render)
+    }
+
+    fn cover_request(
+        &self,
+        cover: Option<&Path>,
+        width: Pixels,
+        height: Pixels,
+        scale: f32,
+    ) -> Option<ThumbnailRequest> {
         let cover = cover?;
-        let bucket = thumbnail_bucket(display, window.scale_factor());
-        let key = ThumbnailKey {
-            path: SharedString::from(cover.to_string_lossy().into_owned()),
-            revision_tag: SharedString::from(format!(
-                "{}:{}",
-                self.registry_generation,
-                cover.to_string_lossy()
-            )),
-            bucket_px: bucket,
-        };
-        let cached = self.thumbnails.read(cx).peek(&key);
-        if cached.is_none() {
-            let path = cover.to_path_buf();
-            let cache = self.thumbnails.clone();
-            let request = key.clone();
-            window.defer(cx, move |_, cx| {
-                cache.update(cx, |cache, cx| {
-                    let _image = cache.request(request, path, cx);
-                });
-            });
-        }
-        cached.map(ImageSource::Render)
+        let label = cover
+            .file_name()
+            .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let item = MediaItem::new(
+            ElementId::Name(SharedString::from(format!(
+                "project-cover-{}",
+                cover.display()
+            ))),
+            label,
+            app::AssetType::Image,
+            MediaSource::LocalFile(cover.to_path_buf()),
+        )
+        .revision(self.registry_generation);
+        Some(ThumbnailRequest::new(
+            item,
+            Size::new(width, height),
+            scale,
+            MediaFit::Cover,
+            DecodeTier::Thumbnail,
+        ))
+    }
+
+    fn cover_request_for(
+        &self,
+        index: usize,
+        width: Pixels,
+        height: Pixels,
+        scale: f32,
+        cx: &App,
+    ) -> Option<ThumbnailRequest> {
+        let data = self.card_data(index, cx)?;
+        self.cover_request(data.cover.as_deref(), width, height, scale)
     }
 
     fn card_data(&self, index: usize, cx: &App) -> Option<CardData> {
@@ -1039,11 +1064,7 @@ impl ProjectsView {
         };
         let canvases = overview
             .map(|overview| {
-                t!(
-                    "projects.card.canvases",
-                    count = integer(overview.canvas_count() as i64)
-                )
-                .into_owned()
+                crate::i18n::localize_count("projects.card.canvases", overview.canvas_count())
             })
             .unwrap_or_else(|| "\u{2014}".to_owned());
         let opened = overview
@@ -1074,7 +1095,13 @@ impl ProjectsView {
             return div().into_any_element();
         };
         self.ensure_detail(&data.directory, window, cx);
-        let image = self.cover_image(data.cover.as_deref(), metrics.cover_display, window, cx);
+        let image = self.cover_image(
+            data.cover.as_deref(),
+            metrics.cover_display,
+            metrics.cover_height,
+            window,
+            cx,
+        );
         self.render_card(
             data,
             image,
@@ -1121,7 +1148,13 @@ impl ProjectsView {
                     return div().into_any_element();
                 };
                 self.ensure_detail(&data.directory, window, cx);
-                let image = self.cover_image(data.cover.as_deref(), metrics.peer_width, window, cx);
+                let image = self.cover_image(
+                    data.cover.as_deref(),
+                    metrics.peer_width,
+                    metrics.peer_cover,
+                    window,
+                    cx,
+                );
                 self.render_card(
                     data,
                     image,
@@ -1445,12 +1478,6 @@ fn matches_missing(details: Option<&ProjectDetails>) -> bool {
         Some(ProjectDetails::Loading | ProjectDetails::Ready(_) | ProjectDetails::Unavailable)
         | None => false,
     }
-}
-
-fn thumbnail_bucket(display: Pixels, scale_factor: f32) -> u16 {
-    let physical = f32::from(display) * scale_factor;
-    let bucket = (physical / THUMBNAIL_BUCKET_PX).ceil() * THUMBNAIL_BUCKET_PX;
-    bucket.clamp(1.0, f32::from(u16::MAX)) as u16
 }
 
 async fn pick_directory(prompt: String, cx: &mut AsyncApp) -> Option<PathBuf> {
@@ -2160,6 +2187,16 @@ impl ProjectsView {
         cx: &mut Context<Self>,
         metrics: GridMetrics,
     ) -> Vec<AnyElement> {
+        let requests =
+            self.visible_cover_interest(entries, &range, metrics, window.scale_factor(), cx);
+        if !requests.is_empty() {
+            let cache = self.thumbnails.clone();
+            window.defer(cx, move |window, cx| {
+                cache.update(cx, |cache, cx| {
+                    cache.replace_interest(requests, Vec::new(), window, cx);
+                });
+            });
+        }
         entries
             .iter()
             .take(range.end)
@@ -2184,6 +2221,56 @@ impl ProjectsView {
                 }
             })
             .collect()
+    }
+
+    fn visible_cover_interest(
+        &self,
+        entries: &[GridEntry],
+        range: &Range<usize>,
+        metrics: GridMetrics,
+        scale: f32,
+        cx: &App,
+    ) -> Vec<ThumbnailRequest> {
+        let mut requests = Vec::new();
+        for entry in entries.iter().take(range.end).skip(range.start) {
+            match entry {
+                GridEntry::Feature { feature, peers } => {
+                    let width = if peers.is_empty() {
+                        metrics.single_feature_width
+                    } else {
+                        metrics.peer_width * 2. + metrics.gutter
+                    };
+                    requests.extend(self.cover_request_for(
+                        *feature,
+                        width,
+                        metrics.feature_cover,
+                        scale,
+                        cx,
+                    ));
+                    for peer in peers {
+                        requests.extend(self.cover_request_for(
+                            *peer,
+                            metrics.peer_width,
+                            metrics.peer_cover,
+                            scale,
+                            cx,
+                        ));
+                    }
+                }
+                GridEntry::Row(indices) => {
+                    for index in indices {
+                        requests.extend(self.cover_request_for(
+                            *index,
+                            metrics.cover_display,
+                            metrics.cover_height,
+                            scale,
+                            cx,
+                        ));
+                    }
+                }
+            }
+        }
+        requests
     }
 
     fn render_list_entries(

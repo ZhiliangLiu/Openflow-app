@@ -7,14 +7,12 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _, h_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, ParentElement, Pixels, SharedString, Styled as _,
-    Window, div, px,
+    Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use super::row::styled_text;
-
-const SHORT_VIEWPORT: Pixels = px(760.);
 
 type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
 type DialogCancel = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -81,11 +79,6 @@ impl DialogActions {
     fn element(self, id: &ElementId, destructive: bool, cx: &App) -> Div {
         let theme = cx.global::<AppTheme>();
         let metrics = theme.style.size_metrics(Size::Medium);
-        let horizontal = theme
-            .style
-            .size_metrics(theme.style.default_size)
-            .button_padding_x
-            * 2.;
         let primary_disabled = self.primary_disabled;
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
             .outline()
@@ -117,7 +110,6 @@ impl DialogActions {
             .items_center()
             .gap(metrics.gap)
             .py(theme.style.space.panel_padding)
-            .px(horizontal)
             .bg(theme.colors.surface.sunken)
             .border_t(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
@@ -237,7 +229,6 @@ impl AppDialog {
             v_flex()
                 .w_full()
                 .gap(theme.style.space.section_gap)
-                .px(theme.style.layout.page_padding_top_compact)
                 .py(theme.style.size_metrics(Size::XSmall).button_height)
                 .when_some(subtitle, |body, subtitle| {
                     body.child(
@@ -256,13 +247,11 @@ impl AppDialog {
             .bg(theme.colors.surface.raised)
             .rounded(theme.style.radius.overlay)
             .shadow(theme.floating_shadow(Elevation::Overlay))
-            .px(Pixels::ZERO)
+            .px(theme.style.space.panel_padding)
+            .pb(Pixels::ZERO)
             .footer(footer)
             .when_some(title, |dialog, title| dialog.title(title))
-            .when_some(body, |dialog, body| dialog.child(body))
-            .when(viewport.height < SHORT_VIEWPORT && has_body, |dialog| {
-                dialog.h(short_dialog_capacity(&theme, viewport.height))
-            });
+            .when_some(body, |dialog, body| dialog.child(body));
         let clean_cancel = on_cancel.clone();
         let pending = discard_pending.clone();
         dialog
@@ -337,7 +326,8 @@ impl AppDialog {
             .bg(theme.colors.surface.raised)
             .rounded(theme.style.radius.overlay)
             .shadow(theme.floating_shadow(Elevation::Overlay))
-            .px(Pixels::ZERO)
+            .px(theme.style.space.panel_padding)
+            .pb(Pixels::ZERO)
             .footer(footer)
             .when_some(title, |alert, title| alert.title(title))
             .when_some(subtitle, |alert, subtitle| alert.description(subtitle))
@@ -477,10 +467,6 @@ fn dialog_top_margin(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
         .max(viewport_height * 0.15)
 }
 
-fn short_dialog_capacity(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
-    (viewport_height - theme.style.layout.page_padding_x_compact * 2.).max(Pixels::ZERO)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CancelOutcome {
     Close,
@@ -502,7 +488,7 @@ mod tests {
 
     use super::{
         AppDialog, AppDialogWindowExt, CancelOutcome, DialogActions, DialogSize, cancel_outcome,
-        clamp_dialog_width, short_dialog_capacity,
+        clamp_dialog_width,
     };
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
@@ -543,14 +529,6 @@ mod tests {
             clamp_dialog_width(&theme, DialogSize::Large, px(400.)),
             px(400.) - margin * 2.
         );
-    }
-
-    #[test]
-    fn short_dialog_budget_is_viewport_minus_sixty_four() {
-        let theme = theme();
-        let margin = theme.style.layout.page_padding_x_compact * 2.;
-        assert_eq!(short_dialog_capacity(&theme, px(700.)), px(700.) - margin);
-        assert_eq!(short_dialog_capacity(&theme, px(600.)), px(600.) - margin);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,10 +44,11 @@ pub enum MediaState {
     RemoteBlocked,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MediaSource {
     Asset(AssetPath),
     ProjectFile(WorkspacePath),
+    LocalFile(PathBuf),
     Encoded(Arc<[u8]>),
     Placeholder(MediaState),
 }
@@ -220,7 +222,9 @@ impl MediaSource {
         match self {
             Self::Placeholder(state) => state.clone(),
             Self::Encoded(bytes) if bytes.is_empty() => MediaState::Broken,
-            Self::Encoded(_) | Self::Asset(_) | Self::ProjectFile(_) => MediaState::Loading,
+            Self::Encoded(_) | Self::Asset(_) | Self::ProjectFile(_) | Self::LocalFile(_) => {
+                MediaState::Loading
+            }
         }
     }
 }

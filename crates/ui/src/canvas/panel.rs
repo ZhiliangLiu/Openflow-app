@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -20,16 +21,26 @@ use node_graph::{
 use rust_i18n::t;
 use theme::TypographyRole;
 
-use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, ThumbnailCache, run_state_color};
-use crate::canvas::nodes::NodeKind;
-use crate::canvas::projection::{COLOR_BLOCK_MAX_ZOOM, CanvasProjection, ReferenceIndex};
+use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer};
+use crate::canvas::nodes::{NodeKind, is_generation_node};
+use crate::canvas::projection::{
+    COLOR_BLOCK_MAX_ZOOM, CanvasProjection, NodeMedia, ReferenceIndex, RunEdgeStarts,
+};
 use crate::design::icons::{Concept, concept, node_kind};
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::frame::MediaFit;
+use crate::design::media::generation::GenerationStatus;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, Celebration, CelebrationGate, EmptyState, EmptyStateVariant,
-    FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface, SurfaceVariant,
-    ToolbarSeparator, action_button, input_style, typography,
+    FIRST_PROJECT, FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface,
+    SurfaceVariant, ToolbarSeparator, action_button, celebrate_first_generation, input_style,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+
+const MEDIA_CACHE_BUDGET: usize = 256 << 20;
+const NUDGE_STEP: f32 = 1.0;
+const NUDGE_FAST: f32 = 10.0;
 
 actions!(
     openflow_canvas,
@@ -54,6 +65,9 @@ pub struct CanvasPanel {
     viewport: Viewport,
 
     node_card: NodeCardRenderer,
+    thumbnails: Entity<ThumbnailCache>,
+    media_signature: Rc<RefCell<Option<u64>>>,
+    run_edges: RunEdgeStarts,
     focus_handle: FocusHandle,
     has_canvas: bool,
     viewport_moving: bool,
@@ -73,6 +87,7 @@ pub struct CanvasPanel {
     highlight_cache: HighlightCache,
     hovered: Option<app::NodeId>,
     selected_edge: Option<app::EdgeId>,
+    space_blur: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,26 +103,30 @@ impl CanvasPanel {
         let has_canvas = view.is_some();
         let doc = view.as_ref().map(|view| view.shared_document());
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
-        let thumbnails = cx.new(|_| ThumbnailCache::new(256usize << 20));
-        let project_root = app_state
-            .read(cx)
-            .project()
-            .map(|project| project.directory().to_path_buf());
+        let handle = app_state.read(cx).handle().clone();
+        let thumbnails = cx.new(|_| ThumbnailCache::new(handle.clone(), MEDIA_CACHE_BUDGET));
+        let focus_handle = cx.focus_handle().tab_stop(true);
         let panel_handle = cx.weak_entity();
-        let mut node_card = NodeCardRenderer::new(thumbnails.clone()).with_actions(Rc::new(
-            move |action, node_id, window, cx| {
+        let node_card = NodeCardRenderer::new(thumbnails.clone(), handle, focus_handle.clone())
+            .with_actions(Rc::new(move |action, node_id, window, cx| {
                 if let Some(panel) = panel_handle.upgrade() {
                     panel.update(cx, |panel, cx| {
                         panel.handle_node_action(action, node_id, window, cx);
                     });
                 }
-            },
-        ));
-        if let Some(project_root) = project_root {
-            node_card = node_card.with_project_root(project_root);
-        }
-        let node_padding = f32::from(cx.global::<theme::AppTheme>().style.space.node_padding);
-        let mut projection = CanvasProjection::new(counters.clone(), node_padding);
+            }));
+        let theme = cx.global::<theme::AppTheme>();
+        let node_padding = f32::from(theme.style.space.node_padding);
+        let small = theme.style.size_metrics(gpui_kit::component::Size::XSmall);
+        let caption = theme
+            .style
+            .typography(TypographyRole::Caption, theme.style.default_size)
+            .line_height;
+        let port_inset = node_padding
+            + f32::from(small.button_height) * 1.5
+            + f32::from(theme.style.space.control_gap) * 2.0
+            + f32::from(caption);
+        let mut projection = CanvasProjection::with_port_inset(counters.clone(), port_inset);
         if let Some(doc) = doc.as_deref() {
             projection.sync_full(doc, &graph, cx);
         }
@@ -123,7 +142,6 @@ impl CanvasPanel {
             .unwrap_or_default();
         let zoom = cx.new(|_| ZoomPercent::new(percent_of(viewport.zoom)));
         let add_node_menu = cx.new(|_| AddNodeMenu::new());
-        let focus_handle = cx.focus_handle().tab_stop(true);
         cx.bind_keys([
             KeyBinding::new("tab", CanvasAddNode, Some("Canvas")),
             KeyBinding::new("delete", CanvasDelete, Some("Canvas")),
@@ -159,6 +177,9 @@ impl CanvasPanel {
             selection: Selection::default(),
             viewport,
             node_card,
+            thumbnails,
+            media_signature: Rc::new(RefCell::new(None)),
+            run_edges: RunEdgeStarts::new(),
             focus_handle,
             has_canvas,
             viewport_moving: false,
@@ -178,12 +199,16 @@ impl CanvasPanel {
             highlight_cache: HighlightCache::default(),
             hovered: None,
             selected_edge: None,
+            space_blur: None,
             _subscriptions: Vec::new(),
         };
         let mut panel = panel;
+        panel.seed_run_edges(cx);
         let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             this.handle_state_event(event, cx);
         });
+        panel._subscriptions.push(subscription);
+        let subscription = cx.observe(&panel.thumbnails, |_, _, cx| cx.notify());
         panel._subscriptions.push(subscription);
         let subscription = cx.subscribe(&add_node_menu, |this, _, event: &AddNodePicked, cx| {
             this.add_node(event.node_type, event.label.clone(), cx);
@@ -212,10 +237,19 @@ impl CanvasPanel {
                         cx,
                     );
                     self.has_canvas = true;
+                    self.refresh_run_edges(cx);
                     cx.notify();
                 }
             }
             AppStateEvent::NodeRunBatchUpdated { canvas, nodes } if *canvas == self.canvas_id => {
+                let previous = nodes
+                    .iter()
+                    .filter_map(|node| {
+                        let projection = self.projection.borrow();
+                        let view = projection.view_model(node)?;
+                        Some((node.clone(), view.generation))
+                    })
+                    .collect::<Vec<_>>();
                 if let Ok(states) = self
                     .app_state
                     .read(cx)
@@ -227,17 +261,13 @@ impl CanvasPanel {
                         .filter(|(node, _)| nodes.contains(node))
                         .collect::<Vec<_>>();
                     if self.projection.borrow_mut().apply_run_states(&updates) {
+                        self.refresh_run_edges(cx);
+                        self.celebrate_completed_generation(&previous, nodes, cx);
                         cx.notify();
                     }
                 }
             }
             AppStateEvent::SnapshotReplaced | AppStateEvent::ProjectChanged => {
-                let project_root = self
-                    .app_state
-                    .read(cx)
-                    .project()
-                    .map(|project| project.directory().to_path_buf());
-                self.node_card.set_project_root(project_root);
                 if let Ok(view) = self
                     .app_state
                     .read(cx)
@@ -248,14 +278,43 @@ impl CanvasPanel {
                         .borrow_mut()
                         .sync_full(view.document(), &self.graph, cx);
                     self.has_canvas = true;
+                    self.seed_run_edges(cx);
+                    self.reset_media_cache(cx);
                     cx.notify();
                 } else {
                     self.has_canvas = false;
+                    self.reset_media_cache(cx);
                     cx.notify();
                 }
             }
             _ => {}
         }
+    }
+
+    fn seed_run_edges(&mut self, cx: &mut Context<Self>) {
+        let running = self.projection.borrow().running_nodes();
+        let now = cx.background_executor().now();
+        let expired_after = app_theme(cx).style.motion.emphasis;
+        let projection = self.projection.borrow();
+        self.run_edges
+            .seed(running, projection.references(), now, expired_after);
+    }
+
+    fn refresh_run_edges(&mut self, cx: &mut Context<Self>) {
+        let running = self.projection.borrow().running_nodes();
+        let now = cx.background_executor().now();
+        let projection = self.projection.borrow();
+        self.run_edges.update(running, projection.references(), now);
+    }
+
+    fn reset_media_cache(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        *self.media_signature.borrow_mut() = None;
+        self.thumbnails = cx.new(|_| ThumbnailCache::new(handle, MEDIA_CACHE_BUDGET));
+        self.node_card.set_cache(self.thumbnails.clone());
+        let subscription = cx.observe(&self.thumbnails, |_, _, cx| cx.notify());
+        self._subscriptions.push(subscription);
+        cx.notify();
     }
 
     pub fn focus_node(
@@ -326,11 +385,63 @@ impl CanvasPanel {
         if self.app_state.read(cx).projects().len() != 1 {
             return;
         }
-        if CelebrationGate::trigger("canvas-first-project", window, cx) {
+        if CelebrationGate::trigger(FIRST_PROJECT, window, cx) {
             self.celebrated = true;
             self.prefs
                 .update(cx, |prefs, cx| prefs.set_first_project_celebrated(true, cx));
             cx.notify();
+        }
+    }
+
+    fn celebrate_completed_generation(
+        &self,
+        previous: &[(app::NodeId, Option<GenerationStatus>)],
+        nodes: &[app::NodeId],
+        cx: &mut Context<Self>,
+    ) {
+        let completed = nodes.iter().any(|node| {
+            let projection = self.projection.borrow();
+            let Some(view) = projection.view_model(node) else {
+                return false;
+            };
+            if view.generation != Some(GenerationStatus::Succeeded)
+                || !is_generation_node(&view.node_type)
+            {
+                return false;
+            }
+            let before = previous
+                .iter()
+                .find(|(id, _)| id == node)
+                .and_then(|(_, status)| *status);
+            before != Some(GenerationStatus::Succeeded)
+        });
+        if !completed {
+            return;
+        }
+        let Some(window) = cx.active_window() else {
+            return;
+        };
+        let prefs = self.prefs.clone();
+        if prefs.read(cx).first_generation_celebrated() {
+            return;
+        }
+        let result = window.update(cx, |_, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            let now = cx.background_executor().now();
+            if !cx.has_global::<CelebrationGate>() {
+                cx.set_global(CelebrationGate::new());
+            }
+            let celebrated = prefs.read(cx).first_generation_celebrated();
+            if celebrate_first_generation(celebrated, cx.global_mut::<CelebrationGate>(), now) {
+                prefs.update(cx, |prefs, cx| {
+                    prefs.set_first_generation_celebrated(true, cx)
+                });
+            }
+        });
+        if let Err(error) = result {
+            logging::warn!(reason = ?error, "generation celebration window unavailable");
         }
     }
 
@@ -636,9 +747,80 @@ impl CanvasPanel {
     ) {
         match action {
             NodeCardAction::Refresh => self.run_node(node, cx),
-            NodeCardAction::Remove => self.delete_nodes(vec![node.clone()], cx),
+            NodeCardAction::Remove => self.remove_node(node, window, cx),
             NodeCardAction::More => self.open_node_context_menu(node, window, cx),
         }
+    }
+
+    fn remove_node(&mut self, node: &app::NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let canvas = self.canvas_id;
+        let Ok(view) = handle.canvas_view(&canvas) else {
+            return;
+        };
+        let expected_revision = view.content_revision() + 1;
+        let title = self
+            .projection
+            .borrow()
+            .view_model(node)
+            .map(crate::canvas::node_card::display_title)
+            .unwrap_or_default();
+        let ids = vec![node.clone()];
+        let name = title.as_ref();
+        let message = t!("node.action.deleted", name = name).into_owned();
+        let undo_label = t!("node.action.undo").into_owned();
+        let changed_label = t!("node.action.undo_changed").into_owned();
+        cx.spawn_in(window, async move |panel, cx| {
+            let result = handle
+                .apply_canvas(&canvas, app::CanvasCommand::DeleteNodes { ids })
+                .await;
+            if let Err(error) = result {
+                if let Err(report) = panel.update_in(cx, |_panel, _window, cx| {
+                    ErrorCenter::report("canvas.delete", error, cx);
+                }) {
+                    logging::debug!(reason = ?report, "canvas delete report dropped");
+                }
+                return;
+            }
+            let undo_handle = handle.clone();
+            let undo_canvas = canvas;
+            let undo_panel = panel.clone();
+            if let Err(error) = panel.update_in(cx, move |_panel, window, cx| {
+                crate::design::toast::Toast::success(message)
+                    .action(undo_label, move |window, cx| {
+                        let revision = undo_panel
+                            .read_with(cx, |panel, cx| {
+                                panel
+                                    .app_state
+                                    .read(cx)
+                                    .handle()
+                                    .canvas_view(&undo_canvas)
+                                    .ok()
+                                    .map(|view| view.content_revision())
+                            })
+                            .ok()
+                            .flatten();
+                        if revision != Some(expected_revision) {
+                            crate::design::toast::Toast::error(changed_label.clone())
+                                .push(window, cx);
+                            return;
+                        }
+                        let handle = undo_handle.clone();
+                        let canvas = undo_canvas;
+                        cx.spawn(async move |_cx| {
+                            if let Err(error) = handle.undo(&canvas).await {
+                                logging::warn!(reason = ?error, "canvas undo failed");
+                            }
+                        })
+                        .detach();
+                    })
+                    .push(window, cx);
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "canvas toast dropped");
+            }
+        })
+        .detach();
     }
 
     fn run_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
@@ -822,6 +1004,8 @@ impl CanvasPanel {
             .with_visible(true)
             .with_active_color(active_color)
             .with_highlighted_edges(highlighted)
+            .with_running_edges(self.run_edges.running())
+            .with_run_starts(self.run_edges.starts())
             .with_animated(animated)
             .with_reduced_motion(cx.reduce_motion())
     }
@@ -829,7 +1013,11 @@ impl CanvasPanel {
     fn graph_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let projection = Rc::clone(&self.projection);
         let color_projection = Rc::clone(&self.projection);
-        let zoom = self.viewport.zoom;
+        let category_projection = Rc::clone(&self.projection);
+        let request_projection = Rc::clone(&self.projection);
+        let media_signature = Rc::clone(&self.media_signature);
+        let thumbnails = self.thumbnails.clone();
+        let panel_weak = cx.weak_entity();
         let node_card = self.node_card.clone();
         let mut config = GraphConfig::default();
         config.min_zoom = 0.2;
@@ -849,16 +1037,57 @@ impl CanvasPanel {
         .config(config)
         .controller(&self.controller)
         .detail_level(CanvasProjection::detail_level)
+        .measure_full_detail_only(true)
         .edge_presentation(presentation)
         .far_zoom_blocks(COLOR_BLOCK_MAX_ZOOM, move |id, cx| {
-            let projection = color_projection.borrow();
-            let run_state = app::NodeId::parse(id.as_str())
+            let category = app::NodeId::parse(id.as_str())
                 .ok()
-                .and_then(|id| projection.view_model(&id))
-                .and_then(|view| view.run_state.as_ref());
-            run_state_color(cx.global::<theme::AppTheme>(), run_state)
+                .and_then(|id| color_projection.borrow().category(&id))
+                .unwrap_or(theme::Category::Tool);
+            app_theme(cx).category(category)
         })
-        .node_renderer(move |id, _detail, window, cx| {
+        .node_category(move |id, _cx| {
+            app::NodeId::parse(id.as_str())
+                .ok()
+                .and_then(|id| category_projection.borrow().category(&id))
+        })
+        .on_visible_nodes(move |visible, overscan, zoom, window, cx| {
+            let padding = f32::from(app_theme(cx).style.space.node_padding);
+            let cache_read = thumbnails.read(cx);
+            let (visible_requests, overscan_requests) = media_requests_from(
+                &request_projection,
+                visible,
+                overscan,
+                zoom,
+                padding,
+                cache_read,
+                window,
+            );
+            let signature = media_signature_of(&visible_requests, &overscan_requests, zoom, window);
+            if *media_signature.borrow() == Some(signature) {
+                return;
+            }
+            *media_signature.borrow_mut() = Some(signature);
+            let cache = thumbnails.clone();
+            let cache_id = cache.entity_id();
+            let panel = panel_weak.clone();
+            window.defer(cx, move |window, cx| {
+                let expected = Some(signature);
+                let still_current = panel
+                    .read_with(cx, |panel, _| {
+                        panel.thumbnails.entity_id() == cache_id
+                            && *panel.media_signature.borrow() == expected
+                    })
+                    .unwrap_or(false);
+                if !still_current {
+                    return;
+                }
+                cache.update(cx, |cache, cx| {
+                    cache.replace_interest(visible_requests, overscan_requests, window, cx);
+                });
+            });
+        })
+        .node_renderer(move |id, _detail, zoom, hovered, selected, window, cx| {
             let Ok(app_id) = app::NodeId::parse(id.as_str()) else {
                 return div().into_any_element();
             };
@@ -867,7 +1096,8 @@ impl CanvasPanel {
                 return div().into_any_element();
             };
             let tier = CanvasProjection::zoom_tier(zoom);
-            node_card.render_card(&view, tier, window, cx)
+            let state = crate::canvas::node_card::NodeCardState::new(hovered, selected);
+            node_card.render_card(&view, tier, zoom, state, window, cx)
         })
         .on_event(move |event, window, cx| {
             if let Some(this) = this.upgrade() {
@@ -909,20 +1139,73 @@ impl CanvasPanel {
             }))
             .on_action(cx.listener(|this, _: &CanvasUndo, _, cx| this.undo_recent(cx)))
             .on_action(cx.listener(|this, _: &CanvasRedo, _, cx| this.redo_recent(cx)))
-            .on_key_down(cx.listener(|this, event, _window, cx| {
-                this.handle_key(event, cx);
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.handle_key(event, window, cx);
             }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                if event.keystroke.key == "space" {
+                    this.controller.set_space_pan(false, window);
+                    cx.notify();
+                }
+            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    this.controller
+                        .update_drag_modifiers(event.modifiers.alt, window, cx);
+                }),
+            )
             .child(graph)
             .into_any_element()
     }
 
-    fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" {
-            self.add_node_open = false;
-            self.add_node_at = None;
-            self.context_menu = None;
-            self.selected_edge = None;
-            cx.notify();
+    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.controller.cancel_gesture(window);
+                self.add_node_open = false;
+                self.add_node_at = None;
+                self.context_menu = None;
+                self.selected_edge = None;
+                cx.notify();
+            }
+            "space" => {
+                if !self.focus_handle.is_focused(window) {
+                    return;
+                }
+                if !keystroke.modifiers.modified() && !event.is_held {
+                    if self.space_blur.is_none() {
+                        self.space_blur =
+                            Some(cx.on_blur(&self.focus_handle, window, |this, window, _| {
+                                this.controller.set_space_pan(false, window);
+                            }));
+                    }
+                    self.controller.set_space_pan(true, window);
+                }
+            }
+            "left" | "right" | "up" | "down" => {
+                if !self.focus_handle.is_focused(window)
+                    || keystroke.modifiers.modified()
+                    || event.is_held
+                {
+                    return;
+                }
+                let step = if keystroke.modifiers.shift {
+                    crate::canvas::panel::NUDGE_FAST
+                } else {
+                    crate::canvas::panel::NUDGE_STEP
+                };
+                let delta = match keystroke.key.as_str() {
+                    "left" => node_graph::Point::new(-step, 0.0),
+                    "right" => node_graph::Point::new(step, 0.0),
+                    "up" => node_graph::Point::new(0.0, -step),
+                    _ => node_graph::Point::new(0.0, step),
+                };
+                if self.controller.nudge_selection(delta, window, cx) {
+                    cx.notify();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1304,7 +1587,7 @@ impl Render for CanvasPanel {
                         .items_center()
                         .justify_center()
                         .child(
-                            Celebration::burst("canvas-first-project", point(px(120.0), px(80.0)))
+                            Celebration::burst(FIRST_PROJECT, point(px(120.0), px(80.0)))
                                 .child(self.empty_canvas(window, cx)),
                         ),
                 )
@@ -1784,6 +2067,62 @@ impl HighlightCache {
         self.edges = Arc::new(edges);
         Arc::clone(&self.edges)
     }
+}
+
+fn media_requests_from(
+    projection: &Rc<RefCell<CanvasProjection>>,
+    visible: &[node_graph::NodeId],
+    overscan: &[node_graph::NodeId],
+    zoom: f32,
+    padding: f32,
+    cache: &ThumbnailCache,
+    window: &Window,
+) -> (Vec<ThumbnailRequest>, Vec<ThumbnailRequest>) {
+    let scale = window.scale_factor();
+    let projection = projection.borrow();
+    let requests = |ids: &[node_graph::NodeId]| {
+        ids.iter()
+            .filter_map(|id| {
+                let id = app::NodeId::parse(id.as_str()).ok()?;
+                let media: NodeMedia = projection.media(&id).cloned()?;
+                if !matches!(media.item.asset_type(), app::AssetType::Image) {
+                    return None;
+                }
+                let width_world = crate::canvas::node_card::media_world_width(&media, padding);
+                let aspect = crate::canvas::node_card::cached_image_aspect(
+                    cache, &media, zoom, padding, scale,
+                );
+                let (width, height) =
+                    crate::canvas::node_card::image_frame_size_for(aspect, zoom, width_world);
+                Some(ThumbnailRequest::new(
+                    media.item.clone(),
+                    size(px(width), px(height)),
+                    scale,
+                    MediaFit::Contain,
+                    DecodeTier::Thumbnail,
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    (requests(visible), requests(overscan))
+}
+
+fn media_signature_of(
+    visible: &[ThumbnailRequest],
+    overscan: &[ThumbnailRequest],
+    zoom: f32,
+    window: &Window,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    zoom.to_bits().hash(&mut hasher);
+    window.scale_factor().to_bits().hash(&mut hasher);
+    for request in visible.iter().chain(overscan.iter()) {
+        request.item.id().hash(&mut hasher);
+        request.item.revision_tag().hash(&mut hasher);
+        request.frame.width.as_f32().to_bits().hash(&mut hasher);
+        request.frame.height.as_f32().to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 fn percent_of(zoom: f32) -> u32 {

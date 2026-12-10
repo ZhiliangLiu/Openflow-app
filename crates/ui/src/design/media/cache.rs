@@ -708,7 +708,7 @@ fn fallback_state(item: &MediaItem) -> MediaState {
     match item.source() {
         MediaSource::Placeholder(state) => state.clone(),
         MediaSource::Encoded(_) => MediaState::Loading,
-        MediaSource::Asset(_) | MediaSource::ProjectFile(_) => {
+        MediaSource::Asset(_) | MediaSource::ProjectFile(_) | MediaSource::LocalFile(_) => {
             default_placeholder(item.asset_type())
         }
     }
@@ -718,7 +718,7 @@ fn decodable(item: &MediaItem) -> bool {
     match item.source() {
         MediaSource::Placeholder(_) => false,
         MediaSource::Encoded(_) => true,
-        MediaSource::Asset(_) | MediaSource::ProjectFile(_) => {
+        MediaSource::Asset(_) | MediaSource::ProjectFile(_) | MediaSource::LocalFile(_) => {
             item.asset_type() == AssetType::Image
         }
     }
@@ -811,6 +811,7 @@ async fn load_and_decode(
             }
             JobInput::Path(source.absolute_path().to_path_buf())
         }
+        MediaSource::LocalFile(path) => JobInput::Path(path.clone()),
         MediaSource::ProjectFile(path) => {
             let source = app
                 .project_file_source(path)

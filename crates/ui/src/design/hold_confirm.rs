@@ -396,6 +396,7 @@ fn fill_for(
 pub struct HoldToConfirmButton {
     id: ElementId,
     label: SharedString,
+    icon: Option<Icon>,
     on_confirm: Option<HoldCallback>,
     on_cancel: Option<HoldCallback>,
     size: Option<Size>,
@@ -407,11 +408,17 @@ impl HoldToConfirmButton {
         Self {
             id: id.into(),
             label: label.into(),
+            icon: None,
             on_confirm: None,
             on_cancel: None,
             size: None,
             disabled: false,
         }
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
     }
 
     pub fn on_confirm(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -535,6 +542,10 @@ impl RenderOnce for HoldToConfirmButton {
         let check = Icon::new(concept(Concept::Copied))
             .with_size(Size::Size(icon_size))
             .text_color(danger);
+        let leading = self.icon.clone().map(|icon| {
+            icon.with_size(Size::Size(icon_size))
+                .text_color(if enabled { danger } else { disabled_text })
+        });
         let label_text = role_text(div(), TypographyRole::Button, size, cx).child(label.clone());
         let entity = state.downgrade();
         let live_confirm = self.on_confirm.clone();
@@ -545,7 +556,10 @@ impl RenderOnce for HoldToConfirmButton {
             .justify_center()
             .gap(gap)
             .when(confirmed, |row| row.child(check))
-            .when(!confirmed, |row| row.child(label_text))
+            .when(!confirmed, |row| {
+                row.when_some(leading, |row, icon| row.child(icon))
+                    .child(label_text)
+            })
             .on_children_prepainted(move |_, window, cx| {
                 ignore_dropped(entity.update(cx, |state, cx| {
                     state.enabled = enabled;

@@ -146,12 +146,12 @@ fn moved_node_is_hit_at_new_position(cx: &mut TestAppContext) {
         });
         host.update(cx, |host, _| host.events.borrow_mut().clear());
         cx.simulate_mouse_down(
-            host_point(480.0, 40.0),
+            host_point(480.0, 70.0),
             MouseButton::Left,
             Modifiers::default(),
         );
         cx.simulate_mouse_up(
-            host_point(480.0, 40.0),
+            host_point(480.0, 70.0),
             MouseButton::Left,
             Modifiers::default(),
         );
