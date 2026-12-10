@@ -6,7 +6,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, point, px,
     size,
 };
@@ -31,8 +31,22 @@ use super::{
     TaskCenterButton, TaskCenterPopover, ThemePreview, action_button, typography,
 };
 
-pub const GALLERY_HEIGHT: u32 = 6000;
-pub const CELEBRATION_ID: &str = "design-gallery-celebration";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GalleryPage {
+    One,
+    Two,
+}
+
+impl GalleryPage {
+    pub fn height(self) -> u32 {
+        match self {
+            GalleryPage::One => 2200,
+            GalleryPage::Two => 3600,
+        }
+    }
+}
+
+const CELEBRATION_ID: &str = "design-gallery-celebration";
 const MEDIA_READY_WIDTH: u32 = SNAPSHOT_MEDIA_WIDTH;
 const MEDIA_READY_HEIGHT: u32 = SNAPSHOT_MEDIA_HEIGHT;
 const ART_TILE: f32 = 44.;
@@ -40,6 +54,7 @@ const MEDIA_TILE_WIDTH: f32 = 132.;
 const MEDIA_TILE_HEIGHT: f32 = 96.;
 
 pub struct GalleryView {
+    page: GalleryPage,
     search: Entity<InputState>,
     search_focused: Entity<InputState>,
     cache: Entity<ThumbnailCache>,
@@ -48,9 +63,18 @@ pub struct GalleryView {
 }
 
 impl GalleryView {
-    pub fn new(handle: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx));
-        let search_focused = cx.new(|cx| InputState::new(window, cx));
+    pub fn new(
+        handle: AppHandle,
+        page: GalleryPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("assets.search.placeholder").into_owned())
+        });
+        let search_focused = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("assets.search.placeholder").into_owned())
+        });
         let cache = cx.new(|_| ThumbnailCache::new(handle, 16 << 20));
         let ready_item = MediaItem::new(
             "gallery-media-ready",
@@ -73,11 +97,19 @@ impl GalleryView {
         let focus = search_focused.read(cx).focus_handle(cx);
         focus.focus(window, cx);
         Self {
+            page,
             search,
             search_focused,
             cache,
             ready_request,
             _cache_observation: cache_observation,
+        }
+    }
+
+    pub fn set_page(&mut self, page: GalleryPage, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            cx.notify();
         }
     }
 
@@ -124,22 +156,25 @@ impl Render for GalleryView {
                         mode_label(&theme)
                     ))),
             );
-        let sections = vec![
-            action_section(cx, &theme).into_any_element(),
-            icon_section(cx, &theme).into_any_element(),
-            input_section(cx, &theme, window, &self.search, &self.search_focused)
-                .into_any_element(),
-            status_section(cx, &theme).into_any_element(),
-            form_section(cx, &theme).into_any_element(),
-            progression_section(cx, &theme).into_any_element(),
-            surface_section(cx, &theme).into_any_element(),
-            collection_section(cx, &theme).into_any_element(),
-            layout_section(cx, &theme, window, &self.search).into_any_element(),
-            empty_section(cx, &theme).into_any_element(),
-            expressiveness_section(cx, &theme).into_any_element(),
-            generative_section(cx, &theme).into_any_element(),
-            media_section(cx, &theme, ready).into_any_element(),
-        ];
+        let sections: Vec<AnyElement> = match self.page {
+            GalleryPage::One => vec![
+                action_section(cx, &theme).into_any_element(),
+                icon_section(cx, &theme).into_any_element(),
+                input_section(cx, &theme, &self.search, &self.search_focused).into_any_element(),
+                status_section(cx, &theme).into_any_element(),
+                form_section(cx, &theme).into_any_element(),
+            ],
+            GalleryPage::Two => vec![
+                progression_section(cx, &theme).into_any_element(),
+                surface_section(cx, &theme).into_any_element(),
+                collection_section(cx, &theme).into_any_element(),
+                layout_section(cx, &theme, window, &self.search).into_any_element(),
+                empty_section(cx, &theme).into_any_element(),
+                expressiveness_section(cx, &theme).into_any_element(),
+                generative_section(cx, &theme).into_any_element(),
+                media_section(cx, &theme, ready).into_any_element(),
+            ],
+        };
         v_flex()
             .size_full()
             .min_h_0()
@@ -386,24 +421,14 @@ fn icon_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
 fn input_section(
     cx: &mut App,
     theme: &AppTheme,
-    window: &mut Window,
     search: &Entity<InputState>,
     search_focused: &Entity<InputState>,
 ) -> impl IntoElement {
-    let placeholder = t!("assets.search.placeholder").into_owned();
-    let search_field = SearchField::new(search).placeholder(placeholder.clone(), window, cx);
-    let focused = SearchField::new(search_focused)
-        .placeholder(placeholder.clone(), window, cx)
-        .clearable(true);
-    let disabled = SearchField::new(search)
-        .placeholder(placeholder.clone(), window, cx)
-        .disabled(true);
-    let small_search = SearchField::new(search)
-        .placeholder(placeholder.clone(), window, cx)
-        .with_size(Size::Small);
-    let large_search = SearchField::new(search)
-        .placeholder(placeholder, window, cx)
-        .with_size(Size::Large);
+    let search_field = SearchField::new(search);
+    let focused = SearchField::new(search_focused).clearable(true);
+    let disabled = SearchField::new(search).disabled(true);
+    let small_search = SearchField::new(search).with_size(Size::Small);
+    let large_search = SearchField::new(search).with_size(Size::Large);
     let mut segmented = SegmentedControl::new("gallery-segmented", "canvas");
     segmented = segmented
         .item(SegmentedItem::text("canvas", "Canvas"))
@@ -1003,7 +1028,7 @@ fn generative_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
             .children(tones.into_iter().map(|tone| {
                 h_flex()
                     .flex_wrap()
-                    .gap(px(4.))
+                    .gap(theme.style.space.control_gap)
                     .children((0..20).map(|seed| {
                         GenerativeArt::new(seed)
                             .tone(tone)
