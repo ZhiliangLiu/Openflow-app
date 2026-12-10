@@ -47,6 +47,20 @@ impl SessionEntry {
     }
 
     pub(crate) fn from_replacement_item(item: Value) -> Option<Self> {
+        if let Some(custom) = item.get("openflowCustomEntry").and_then(Value::as_object) {
+            let mut raw = Map::new();
+            raw.insert(
+                "id".to_owned(),
+                Value::String(uuid::Uuid::new_v4().to_string()),
+            );
+            raw.insert(
+                "timestamp".to_owned(),
+                Value::String("1970-01-01T00:00:00.000Z".to_owned()),
+            );
+            raw.insert("customType".to_owned(), custom.get("customType")?.clone());
+            raw.insert("data".to_owned(), custom.get("data")?.clone());
+            return Self::new(raw, None).ok();
+        }
         let mut raw = Map::new();
         raw.insert(
             "id".to_owned(),
@@ -561,6 +575,38 @@ impl SessionDocument {
             {
                 items.push(item.clone());
             }
+            let Some(custom_type) = entry.custom_type() else {
+                continue;
+            };
+            if custom_type != "openflowProjectContext" {
+                continue;
+            }
+            let Some(message_id) = entry
+                .data()
+                .and_then(|data| data.get("messageId"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let carried = branch
+                .iter()
+                .skip(start)
+                .any(|carried| carried.id == message_id);
+            if !carried {
+                continue;
+            }
+            let mut custom = Map::new();
+            custom.insert(
+                "customType".to_owned(),
+                Value::String(custom_type.to_owned()),
+            );
+            custom.insert(
+                "data".to_owned(),
+                entry.data().cloned().unwrap_or(Value::Null),
+            );
+            let mut item = Map::new();
+            item.insert("openflowCustomEntry".to_owned(), Value::Object(custom));
+            items.push(Value::Object(item));
         }
         items
     }
@@ -1598,6 +1644,47 @@ mod tests {
         assert_eq!(replacement.len(), 2);
         assert_eq!(replacement[0]["content"], json!("summary"));
         assert_eq!(replacement[1]["content"], json!("hello"));
+    }
+
+    #[test]
+    fn compaction_retains_project_context_for_carried_user_entries() {
+        let mut document = document();
+        let user = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        document
+            .append_custom(
+                "openflowProjectContext",
+                json!({
+                    "messageId": user,
+                    "sessionId": "session-id",
+                    "cheatSheet": "cheat",
+                    "overview": null,
+                    "cards": [],
+                }),
+                TS1,
+            )
+            .unwrap();
+        document
+            .append_compaction("summary", &user, 10, None, TS2)
+            .unwrap();
+        let replacement = document.compaction_replacement().unwrap();
+        assert_eq!(replacement.len(), 3);
+        let custom = replacement
+            .iter()
+            .find_map(|item| item.get("openflowCustomEntry"))
+            .expect("custom context");
+        assert_eq!(
+            custom.get("customType").and_then(Value::as_str),
+            Some("openflowProjectContext")
+        );
+        let entry = SessionEntry::from_replacement_item(replacement[2].clone())
+            .expect("replacement custom entry");
+        assert_eq!(entry.custom_type(), Some("openflowProjectContext"));
+        assert_eq!(
+            entry.data().and_then(|data| data.get("messageId")),
+            Some(&json!(user))
+        );
     }
 
     #[test]

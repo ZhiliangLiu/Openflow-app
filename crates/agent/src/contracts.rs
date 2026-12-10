@@ -238,6 +238,64 @@ pub struct ImageReference {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct FrozenProjectContext {
+    #[serde(default)]
+    cheat_sheet: String,
+    #[serde(default)]
+    overview: Value,
+    #[serde(default)]
+    cards: Vec<Value>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    epoch: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<ImageReference>,
+}
+
+impl FrozenProjectContext {
+    pub fn new(cheat_sheet: String, overview: Value, cards: Vec<Value>) -> Self {
+        Self {
+            cheat_sheet,
+            overview,
+            cards,
+            epoch: String::new(),
+            images: Vec::new(),
+        }
+    }
+
+    pub fn cheat_sheet(&self) -> &str {
+        &self.cheat_sheet
+    }
+
+    pub fn overview(&self) -> &Value {
+        &self.overview
+    }
+
+    pub fn cards(&self) -> &[Value] {
+        &self.cards
+    }
+
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    pub fn images(&self) -> &[ImageReference] {
+        &self.images
+    }
+
+    pub fn with_epoch(mut self, epoch: impl Into<String>) -> Self {
+        self.epoch = epoch.into();
+        self
+    }
+
+    pub fn with_images(mut self, images: Vec<ImageReference>) -> Self {
+        self.images = images;
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MentionMedia {
@@ -888,6 +946,7 @@ pub struct ToolContext {
     pub questions: Arc<dyn QuestionSink>,
     plan_active: bool,
     progress: Option<ToolProgress>,
+    turn_id: Option<String>,
 }
 
 impl ToolContext {
@@ -904,6 +963,7 @@ impl ToolContext {
             questions,
             plan_active: false,
             progress: None,
+            turn_id: None,
         }
     }
 
@@ -917,8 +977,17 @@ impl ToolContext {
         self
     }
 
+    pub fn with_turn_id(mut self, message_id: impl Into<String>) -> Self {
+        self.turn_id = Some(message_id.into());
+        self
+    }
+
     pub fn plan_active(&self) -> bool {
         self.plan_active
+    }
+
+    pub fn turn_id(&self) -> Option<&str> {
+        self.turn_id.as_deref()
     }
 
     pub fn progress(&self, update: ToolUpdate) {
@@ -1365,6 +1434,81 @@ impl ExecutionEnvironment {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ManagedFileSnapshot {
+    path: String,
+    bytes: Vec<u8>,
+    revision: String,
+}
+
+impl ManagedFileSnapshot {
+    pub fn new(path: impl Into<String>, bytes: Vec<u8>, revision: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            bytes,
+            revision: revision.into(),
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkspaceFileEdit {
+    Create {
+        path: String,
+        bytes: Vec<u8>,
+    },
+    Replace {
+        path: String,
+        base: Vec<u8>,
+        observed_revision: String,
+        bytes: Vec<u8>,
+    },
+    Delete {
+        path: String,
+        base: Vec<u8>,
+        observed_revision: String,
+    },
+    Move {
+        from: String,
+        to: String,
+        base: Vec<u8>,
+        observed_revision: String,
+        bytes: Vec<u8>,
+    },
+}
+
+impl WorkspaceFileEdit {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Create { path, .. } | Self::Replace { path, .. } | Self::Delete { path, .. } => {
+                path
+            }
+            Self::Move { to, .. } => to,
+        }
+    }
+
+    pub fn source_path(&self) -> Option<&str> {
+        match self {
+            Self::Move { from, .. } => Some(from),
+            Self::Create { .. } | Self::Replace { .. } | Self::Delete { .. } => None,
+        }
+    }
+}
+
 pub trait ExecutionHost: Send + Sync {
     fn environment<'a>(
         &'a self,
@@ -1377,6 +1521,25 @@ pub trait ExecutionHost: Send + Sync {
         workspace: WorkspaceId,
         cancel: CancellationToken,
     ) -> BoxFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>>;
+
+    fn read_managed<'a>(
+        &'a self,
+        _request: ExecutionRequest,
+        _paths: Vec<String>,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<Vec<ManagedFileSnapshot>>, AgentError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn apply_managed_patch<'a>(
+        &'a self,
+        _request: ExecutionRequest,
+        _context: ToolContext,
+        _call_id: String,
+        _changes: Vec<WorkspaceFileEdit>,
+    ) -> BoxFuture<'a, Result<Option<ToolOutput>, ToolError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1885,6 +2048,35 @@ pub trait SessionStore: Send + Sync {
     ) -> BoxFuture<'_, Result<SessionRevision, AgentError>>;
 }
 
+pub trait ProjectAgentContext: Send + Sync {
+    fn freeze<'a>(
+        &'a self,
+        _session: SessionHandle,
+        _message: UserMessage,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<FrozenProjectContext>, AgentError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn finish_turn<'a>(
+        &'a self,
+        _session: SessionHandle,
+        _run: RunId,
+        _message_id: String,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn diagnose_reply<'a>(
+        &'a self,
+        _session: SessionHandle,
+        _text: String,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<Value>, AgentError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 pub trait AttachmentStore: Send + Sync {
     fn snapshot_media(
         &self,
@@ -2193,6 +2385,7 @@ pub struct AgentDependencies {
     pub tool_provider: Arc<dyn ToolProvider>,
     pub environment: HostEnvironment,
     execution_host: Option<Arc<dyn ExecutionHost>>,
+    project_context: Option<Arc<dyn ProjectAgentContext>>,
 }
 
 impl AgentDependencies {
@@ -2229,6 +2422,7 @@ impl AgentDependencies {
             tool_provider,
             environment: HostEnvironment::default(),
             execution_host: None,
+            project_context: None,
         }
     }
 
@@ -2244,6 +2438,15 @@ impl AgentDependencies {
 
     pub fn execution_host(&self) -> Option<&Arc<dyn ExecutionHost>> {
         self.execution_host.as_ref()
+    }
+
+    pub fn with_project_context(mut self, project_context: Arc<dyn ProjectAgentContext>) -> Self {
+        self.project_context = Some(project_context);
+        self
+    }
+
+    pub fn project_context(&self) -> Option<&Arc<dyn ProjectAgentContext>> {
+        self.project_context.as_ref()
     }
 }
 

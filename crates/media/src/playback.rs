@@ -174,6 +174,31 @@ impl BgraFrame {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    pub fn encode_png(&self) -> Result<Vec<u8>, PlaybackError> {
+        let PixelSize(width, height) = self.size;
+        let (pixels, remainder) = self.bytes.as_chunks::<4>();
+        if !remainder.is_empty() {
+            return Err(PlaybackError::InvalidRequest);
+        }
+        let mut rgba = Vec::with_capacity(self.bytes.len());
+        for pixel in pixels {
+            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        }
+        let mut output = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut output, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder
+                .write_header()
+                .map_err(|_| PlaybackError::OutputUnavailable)?;
+            writer
+                .write_image_data(&rgba)
+                .map_err(|_| PlaybackError::OutputUnavailable)?;
+        }
+        Ok(output)
+    }
 }
 
 #[cfg(target_os = "macos")]

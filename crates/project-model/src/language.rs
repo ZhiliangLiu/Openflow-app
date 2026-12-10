@@ -916,6 +916,17 @@ pub fn plan_rename(
     to: &SymbolId,
 ) -> Result<RenamePlan, Diagnostic> {
     let subject = from.clone();
+    parse_id(to.as_str())?;
+    if to.is_base_variant() {
+        return Err(Diagnostic::new(
+            DiagnosticCode::INVALID_SCHEMA,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id")
+        .with_expected("a non-reserved id"));
+    }
     let target = match from {
         RenameSubject::Reference(target) => target.clone(),
         RenameSubject::Canvas(_) => {
@@ -926,7 +937,6 @@ pub fn plan_rename(
             });
         }
     };
-    parse_id(to.as_str())?;
     let root = target.root().ok_or_else(|| {
         Diagnostic::new(
             DiagnosticCode::new("project_model.ref.root_missing"),
@@ -954,16 +964,6 @@ pub fn plan_rename(
             }
         }
         return Err(diagnostic);
-    }
-    if to.is_base_variant() {
-        return Err(Diagnostic::new(
-            DiagnosticCode::INVALID_SCHEMA,
-            Severity::Error,
-            0..0,
-            String::new(),
-        )
-        .with_field("id")
-        .with_expected("a non-reserved id"));
     }
     let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
     let definition_row = if let Some(index) = member_index {
@@ -1052,17 +1052,33 @@ pub fn plan_rename(
     } else {
         root.as_str()
     };
-    if let Some(text) = snapshot.text(definition_row.file())
-        && text.get(definition_row.definition().clone()) == Some(expected)
-    {
-        edits
-            .entry(definition_row.file().to_owned())
-            .or_default()
-            .push(TextEdit::new(
-                definition_row.definition().clone(),
-                to.as_str(),
-            ));
+    let Some(definition_text) = snapshot.text(definition_row.file()) else {
+        return Err(Diagnostic::new(
+            DiagnosticCode::STALE_PLAN,
+            Severity::Error,
+            definition_row.definition().clone(),
+            definition_row.revision().to_owned(),
+        )
+        .with_field("id")
+        .with_expected("the current definition text"));
+    };
+    if definition_text.get(definition_row.definition().clone()) != Some(expected) {
+        return Err(Diagnostic::new(
+            DiagnosticCode::STALE_PLAN,
+            Severity::Error,
+            definition_row.definition().clone(),
+            definition_row.revision().to_owned(),
+        )
+        .with_field("id")
+        .with_expected("the current definition text"));
     }
+    edits
+        .entry(definition_row.file().to_owned())
+        .or_default()
+        .push(TextEdit::new(
+            definition_row.definition().clone(),
+            to.as_str(),
+        ));
     for (path, usages) in &snapshot.file_usages {
         let Some(text) = snapshot.text(path) else {
             continue;
@@ -1071,24 +1087,13 @@ pub fn plan_rename(
             continue;
         }
         for usage in usages {
-            let Usage {
-                target: usage_target,
-                segments,
-                ..
-            } = usage;
-            if usage_target.root() != Some(root) {
-                continue;
-            }
-            let range = match member_index {
-                Some(index) => {
-                    if usage_target.members().get(index) != Some(&target.members()[index]) {
-                        continue;
-                    }
-                    segments.members.get(index)
-                }
-                None => Some(&segments.root),
-            };
-            let Some(range) = range else {
+            let Some(range) = reference_id_range(
+                &usage.target,
+                &usage.segments,
+                root,
+                target.members(),
+                member_index,
+            ) else {
                 continue;
             };
             if text.get(range.clone()) != Some(expected) {
@@ -1097,7 +1102,7 @@ pub fn plan_rename(
             edits
                 .entry(path.clone())
                 .or_default()
-                .push(TextEdit::new((*range).clone(), to.as_str()));
+                .push(TextEdit::new(range.clone(), to.as_str()));
         }
     }
     let files = edits
@@ -1119,6 +1124,165 @@ pub fn plan_rename(
         to: to.clone(),
         files,
     })
+}
+
+fn reference_id_range<'a>(
+    target: &Target,
+    segments: &'a crate::compiler::UsageSegments,
+    from_root: &SymbolId,
+    from_members: &[SymbolId],
+    member_index: Option<usize>,
+) -> Option<&'a Range<usize>> {
+    if target.root() != Some(from_root) {
+        return None;
+    }
+    match member_index {
+        Some(index) => {
+            let prefix_end = index.checked_add(1)?;
+            if target.members().get(..prefix_end) != from_members.get(..prefix_end) {
+                return None;
+            }
+            segments.members.get(index)
+        }
+        None => Some(&segments.root),
+    }
+}
+
+fn repaired_target(target: &Target, root: &SymbolId) -> Target {
+    let mut repaired = Target::symbol(root.clone(), target.members().to_vec());
+    if let Some(selector) = target.selector() {
+        repaired = repaired.with_selector(selector);
+    }
+    repaired
+}
+
+fn relocated_failure(error: &Diagnostic, range: Range<usize>, revision: &str) -> Diagnostic {
+    let mut relocated = Diagnostic::new(error.code(), error.severity(), range, revision);
+    if let Some(field) = error.field() {
+        relocated = relocated.with_field(field);
+    }
+    if let Some(expected) = error.expected() {
+        relocated = relocated.with_expected(expected);
+    }
+    for related in error.related() {
+        relocated = relocated.with_related(related.clone());
+    }
+    relocated
+}
+
+fn root_ambiguity_diagnostic(snapshot: &SemanticSnapshot, root: &SymbolId) -> Diagnostic {
+    let mut diagnostic = Diagnostic::new(
+        DiagnosticCode::new("project_model.ref.root_ambiguous"),
+        Severity::Error,
+        0..0,
+        String::new(),
+    )
+    .with_field("id");
+    if let Some(candidates) = snapshot.duplicate_roots.get(root) {
+        for address in candidates {
+            if let Some(row) = snapshot.rows.get(address) {
+                diagnostic = diagnostic.with_related(crate::contracts::RelatedLocation::in_file(
+                    row.file().to_owned(),
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                ));
+            }
+        }
+    }
+    diagnostic
+}
+
+pub fn plan_reference_repair(
+    snapshot: &SemanticSnapshot,
+    from: &SymbolId,
+    to: &SymbolId,
+) -> Result<Vec<FileTextEdits>, Diagnostic> {
+    if from == to {
+        return Err(Diagnostic::new(
+            DiagnosticCode::INVALID_SCHEMA,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id")
+        .with_expected("a different id"));
+    }
+    if snapshot.duplicate_roots.contains_key(from) {
+        return Err(root_ambiguity_diagnostic(snapshot, from));
+    }
+    if snapshot
+        .root_rows
+        .get(from)
+        .is_some_and(|rows| !rows.is_empty())
+    {
+        return Err(Diagnostic::new(
+            DiagnosticCode::DUPLICATE_ID,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id")
+        .with_expected("an absent old root"));
+    }
+    if snapshot.duplicate_roots.contains_key(to) {
+        return Err(root_ambiguity_diagnostic(snapshot, to));
+    }
+    if !snapshot
+        .root_rows
+        .get(to)
+        .is_some_and(|rows| rows.len() == 1)
+    {
+        return Err(Diagnostic::new(
+            DiagnosticCode::new("project_model.ref.root_missing"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id"));
+    }
+    let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
+    for (path, usages) in &snapshot.raw_usages {
+        let Some(file) = snapshot.files.get(path) else {
+            continue;
+        };
+        if !file.valid {
+            continue;
+        }
+        let Some(text) = snapshot.text(path) else {
+            continue;
+        };
+        for usage in usages {
+            let Some(range) = reference_id_range(&usage.target, &usage.segments, from, &[], None)
+            else {
+                continue;
+            };
+            if text.get(range.clone()) != Some(from.as_str()) {
+                continue;
+            }
+            let repaired = repaired_target(&usage.target, to);
+            if let Err(error) = resolve(snapshot, &repaired) {
+                return Err(relocated_failure(&error, range.clone(), &file.revision));
+            }
+            edits
+                .entry(path.clone())
+                .or_default()
+                .push(TextEdit::new(range.clone(), to.as_str()));
+        }
+    }
+    Ok(edits
+        .into_iter()
+        .map(|(path, mut edits)| {
+            edits.sort_by_key(|edit| std::cmp::Reverse(edit.range().start));
+            (path, edits)
+        })
+        .filter_map(|(path, edits)| {
+            snapshot.files.get(&path).map(|file| FileTextEdits {
+                path,
+                revision: file.revision.clone(),
+                edits,
+            })
+        })
+        .collect())
 }
 
 pub fn find_references<'a>(snapshot: &'a SemanticSnapshot, target: &Target) -> Vec<&'a Usage> {

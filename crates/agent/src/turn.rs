@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::contracts::{
     AgentError, AgentEvent, DeliveryMode, ModelSelection, ToolCallView, ToolStatus, usage_to_value,
 };
-use crate::runtime::{RuntimeInner, SessionState, StreamingMessage, StreamingPart};
+use crate::runtime::{RuntimeInner, SessionState, StreamingMessage, StreamingPart, TurnState};
 use crate::session::now_iso;
 
 const RETRY_DELAYS_MS: [u64; 3] = [2_000, 4_000, 8_000];
@@ -73,7 +73,7 @@ impl RuntimeInner {
         mut request: providers::TextRequest,
         cancel: &types::CancellationToken,
         turn_index: usize,
-        task_id: &mut String,
+        logical: &mut TurnState,
     ) -> Result<Turn, AgentError> {
         let mut attempt = 0usize;
         let mut retry_message: Option<String> = None;
@@ -93,7 +93,7 @@ impl RuntimeInner {
                         && error.retryable()
                         && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
                     {
-                        self.publish_retry(state, turn_index, task_id);
+                        self.publish_retry(state, turn_index, logical.current());
                         logging::debug!(
                             attempt,
                             wait_ms = delay.as_millis(),
@@ -109,7 +109,7 @@ impl RuntimeInner {
                                 delay,
                                 cancel,
                                 &mut request,
-                                task_id,
+                                logical,
                             )
                             .await?
                         {
@@ -132,7 +132,7 @@ impl RuntimeInner {
                     state,
                     run_id,
                     stream,
-                    task_id,
+                    logical.current(),
                     cancel,
                     &mut turn,
                     &mut retry_message,
@@ -143,7 +143,7 @@ impl RuntimeInner {
                 Err(AgentError::Provider(error)) if error.retryable() => {
                     let timestamp = now_iso(self.dependencies.clock.as_ref());
                     let persisted = self
-                        .persist_assistant(state, selection, &turn, task_id, &timestamp, true)
+                        .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
                         .await?;
                     if let Some(message_id) = persisted {
                         retry_message = Some(message_id);
@@ -152,7 +152,7 @@ impl RuntimeInner {
                     if attempt < RETRY_DELAYS_MS.len()
                         && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
                     {
-                        self.publish_retry(state, turn_index, task_id);
+                        self.publish_retry(state, turn_index, logical.current());
                         logging::debug!(
                             attempt,
                             wait_ms = delay.as_millis(),
@@ -168,7 +168,7 @@ impl RuntimeInner {
                                 delay,
                                 cancel,
                                 &mut request,
-                                task_id,
+                                logical,
                             )
                             .await?
                         {
@@ -211,20 +211,20 @@ impl RuntimeInner {
         delay: Duration,
         cancel: &types::CancellationToken,
         request: &mut providers::TextRequest,
-        task_id: &mut String,
+        logical: &mut TurnState,
     ) -> Result<bool, AgentError> {
         match self.retry_wait(state, run_id, delay, cancel).await {
             RetryWake::Elapsed => Ok(true),
             RetryWake::Cancelled => Ok(false),
             RetryWake::Steered => {
                 if let Some(result) = self
-                    .drain_queue(state, run_id, DeliveryMode::Steer, task_id)
+                    .drain_queue(state, run_id, DeliveryMode::Steer, logical)
                     .await
                 {
                     result?;
                 }
                 *request = self
-                    .build_request(state, selection, tools, task_id, cancel)
+                    .build_request(state, selection, tools, logical.current(), cancel)
                     .await?;
                 Ok(true)
             }
@@ -670,18 +670,20 @@ impl RuntimeInner {
         state: &Arc<SessionState>,
         selection: &ModelSelection,
         turn: &Turn,
-        task_id: &str,
         timestamp: &str,
         failed: bool,
+        cancel: &types::CancellationToken,
     ) -> Result<Option<String>, AgentError> {
         if turn.blocks.is_empty() {
             return Ok(None);
         }
         let mut content = Vec::new();
+        let mut reply_text = Vec::new();
         for block in &turn.blocks {
             match block.kind {
                 TurnBlockKind::Text => {
                     if !block.text.is_empty() {
+                        reply_text.push(block.text.clone());
                         content.push(json!({"type": "text", "text": block.text}));
                     }
                 }
@@ -715,6 +717,24 @@ impl RuntimeInner {
         if content.is_empty() {
             return Ok(None);
         }
+        let reply_text = reply_text.join("\n");
+        let annotations = if failed || reply_text.trim().is_empty() {
+            None
+        } else {
+            match self.dependencies.project_context().cloned() {
+                Some(port) => match port
+                    .diagnose_reply(state.handle.clone(), reply_text, cancel.clone())
+                    .await
+                {
+                    Ok(annotations) => annotations,
+                    Err(error) => {
+                        logging::warn!(error.code = error.code(), "agent reply diagnosis failed");
+                        None
+                    }
+                },
+                None => None,
+            }
+        };
         let stop_reason = if failed {
             "error"
         } else {
@@ -757,11 +777,51 @@ impl RuntimeInner {
                 if turn.usage.output > 0 && turn.decode_ms > 0 {
                     document.append_timing(turn.usage.output, turn.decode_ms, &timestamp)?;
                 }
-                let _ = task_id;
+                if let Some(annotations) = annotations {
+                    let annotations = bounded_annotations(annotations);
+                    document.append_custom(
+                        REPLY_DIAGNOSTICS_ENTRY,
+                        json!({
+                            "messageId": entry_id,
+                            "annotations": annotations,
+                        }),
+                        &timestamp,
+                    )?;
+                }
                 Ok(entry_id)
             })
             .await?;
         Ok(Some(entry_id))
+    }
+}
+
+const REPLY_DIAGNOSTICS_ENTRY: &str = "openflowReplyDiagnostics";
+const MAX_REPLY_DIAGNOSTICS_BYTES: usize = 16_384;
+
+fn bounded_annotations(value: Value) -> Value {
+    let Ok(serialized) = serde_json::to_string(&value) else {
+        return Value::Null;
+    };
+    if serialized.len() <= MAX_REPLY_DIAGNOSTICS_BYTES {
+        return value;
+    }
+    let mut limit = MAX_REPLY_DIAGNOSTICS_BYTES / 2;
+    loop {
+        let mut end = limit.min(serialized.len());
+        while end > 0 && !serialized.is_char_boundary(end) {
+            end -= 1;
+        }
+        let candidate = json!({
+            "truncated": true,
+            "preview": &serialized[..end],
+        });
+        let size = serde_json::to_string(&candidate)
+            .map(|text| text.len())
+            .unwrap_or(usize::MAX);
+        if size <= MAX_REPLY_DIAGNOSTICS_BYTES || limit == 0 {
+            return candidate;
+        }
+        limit /= 2;
     }
 }
 

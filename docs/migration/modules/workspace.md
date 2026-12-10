@@ -55,6 +55,7 @@ Internal: `types`, `logging`. Third-party:
 |---|---|---|
 | Root directory capability and atomic publishing | First verify `cap-std` / `cap-fs-ext` and platform file primitives | Must verify rejecting symbolic links and reparse points segment by segment, and operating through relative handles throughout. Only staging schemes that can publish under the target parent directory handle are accepted. On macOS the real name of a directory entry is obtained safely through parent directory enumeration and handle identity matching, without `unsafe` or platform FFI. |
 | Content revision numbers | SHA-256, preferably reusing an existing implementation | Match legacy snapshot revision numbers exactly; algorithm and version selection are in [migration plan §3](../MIGRATION_PLAN.md#3-module-migration-and-dependency-selection). |
+| Source file digests | `blake3` 1.8.9 | BLAKE3 of the exact bytes read under the checked read permit, with metadata and filesystem identity recorded before and after the read; SHA-256 stays for file revisions and protocol compatibility. |
 | Blocking IO, queues and notifications | `tokio` 1 | Reuse the runtime held by `app`, using `spawn_blocking` and synchronization primitives. |
 | Edit leases | `std::fs::File::try_lock` | Use the same verified lock file handle, released by the operating system on close or process exit. |
 | File watching | `notify` | External change notifications for the active project. Platform limitations are confirmed by acceptance tests. |
@@ -198,6 +199,8 @@ impl Workspace {
     pub async fn read(&self, path: &WorkspacePath, cancel: &CancellationToken) -> Result<FileContent, WorkspaceError>;
     pub async fn read_range(&self, path: &WorkspacePath, range: Range<u64>, cancel: &CancellationToken) -> Result<Vec<u8>, WorkspaceError>;
     pub async fn read_limited(&self, path: &WorkspacePath, max_bytes: u64, cancel: &CancellationToken) -> Result<FileContent, WorkspaceError>;
+    pub async fn digest_file(&self, path: &WorkspacePath, cancel: &CancellationToken) -> Result<FileDigest, WorkspaceError>;
+    pub async fn stage_checked_input(&self, path: &WorkspacePath, directory: &PrivateTemporaryDirectory, max_bytes: u64, cancel: &CancellationToken) -> Result<StagedInput, WorkspaceError>;
     pub async fn list(&self, path: &WorkspacePath) -> Result<Vec<DirectoryEntry>, WorkspaceError>;
     pub async fn list_page(&self, path: &WorkspacePath, request: &DirectoryPageRequest, cancel: &CancellationToken) -> Result<DirectoryPage, WorkspaceError>;
     pub async fn stat(&self, path: &WorkspacePath) -> Result<Option<FileInfo>, WorkspaceError>;
@@ -333,6 +336,38 @@ impl FileContent {
     pub fn into_parts(self) -> (Vec<u8>, FileRevision);
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct FileIdentity(String);
+impl FileIdentity {
+    pub fn as_str(&self) -> &str;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileMetadata { }
+impl FileMetadata {
+    pub fn size(&self) -> u64;
+    pub fn modified(&self) -> SystemTime;
+    pub fn identity(&self) -> &FileIdentity;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileDigest { }
+impl FileDigest {
+    pub fn path(&self) -> &WorkspacePath;
+    pub fn blake3(&self) -> &str;
+    pub fn metadata_before(&self) -> &FileMetadata;
+    pub fn metadata_after(&self) -> &FileMetadata;
+    pub fn size(&self) -> u64;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedInput { }
+impl StagedInput {
+    pub fn staged_path(&self) -> &Path;
+    pub fn file_name(&self) -> &str;
+    pub fn digest(&self) -> &FileDigest;
+}
+
 #[derive(Clone, Eq, PartialEq, Hash)]
 pub struct WorkspaceEntryKey { }
 
@@ -433,6 +468,8 @@ impl ProjectEntry {
 
 `WriteOptions` is `#[non_exhaustive]` and implements `Default`: `owner_only` is described in [Atomic writes](#atomic-writes), `with_cancel` checks cancellation before queueing, writing and publishing, and `with_expected_entry` is equivalent to the directory entry key comparison of `write_checked`. `write` and `write_checked` are equivalent to the corresponding default options. `read_limited` behaves like `read` but returns `FileTooLarge` when metadata or read bytes exceed `max_bytes`. The semantics of `list_page` and `DirectoryCursor` are in [Data directory, asset library and private temporary root](#data-directory-asset-library-and-private-temporary-root); `DirectoryPageRequest::new` clamps `limit` to 1 through 50. `open_or_create` and `create_private_directory` return `AlreadyExists` for an existing non-directory and `Symlink` for a link. The `WorkspaceRoot` returned by `open_directory_root` shares the coordinator with the parent root, and `path()` is the parent root display path plus the subpath.
 
+`digest_file` opens the file through the checked relative read path, holds a read permit for the whole read, streams its bytes through BLAKE3, and records `FileMetadata` before and after the read. `blake3` is lowercase hexadecimal over the exact bytes read. `FileIdentity::as_str` is the lowercase hexadecimal device and inode of the opened file separated by `:`, the same shape as `DirectoryManifestEntry::identity`, so the source hash cache can persist it. `stage_checked_input` performs the same checked read while writing an exclusive staged copy into the caller's `PrivateTemporaryDirectory`; the staged name is one generated segment that keeps the source extension, the file and its directory are synced before returning, and any failure removes the partial copy. `StagedInput::digest` is the digest of the source bytes that were copied. A source that is replaced, truncated, extended or has its modification time changed during the read returns `FileChanged`; no digest or staged path is returned in that case. The caller passes the staged path to media decoding and drops the `PrivateTemporaryDirectory` when the task ends.
+
 `remove_stale_temporaries` returns the number of deleted entries; the rules are in [Workspaces and paths](#workspaces-and-paths); `prepare_deletion_expecting` returns `Conflict` when the identity does not match. The rules of `stage_executable_archive`, `inspect_executable_archive`, `export_project_archive` and `project_directory_name` are in the sections of the same names; `ExportOptions` limits can only be tightened, `ArchiveProgress` is called back for each entry and after at least every 1 MiB read, and callbacks must not block. `DirectoryIdentity::parse` validates only the text shape; whether the identity corresponds to an existing directory is compared in `prepare_deletion_expecting` and `inspect_executable_archive`.
 
 `SettingsStore::open` opens the data directory through `WorkspaceRoot::open_or_create`. `SettingsRevision` is the disk revision corresponding to the cached snapshot and is empty when the file does not exist; `SettingsWatcher::next` returns `None` when the backend ends, and dropping it stops watching. The rules of `ProjectRegistry::rename`, `register_scene`, `rename_scene` and `forget_scene` are in [Settings file and project list](#settings-file-and-project-list).
@@ -461,6 +498,7 @@ None. External file import is given by `app` as a regular file selected or autho
 | `Busy` | `workspace.busy` | The path is held by another operation |
 | `ProjectInUse` | `workspace.project_in_use` | The project edit lease in the fixed lock directory is already held by another open handle |
 | `Conflict` | `workspace.revision_conflict` | The file was modified externally and `expected` does not match |
+| `FileChanged` | `workspace.file_changed` | The source file was replaced, resized or rewritten during a checked digest or staged-copy read |
 | `CopyIncomplete` | `workspace.copy_incomplete` | A copy failed midway, the copied part is kept and the error carries the target path |
 | `Protected` | `workspace.protected` | An attempt to modify the root itself, or the delete target, root or approved scope does not match |
 | `SettingsCorrupt` | `workspace.settings_corrupt` | The settings bytes read cannot be parsed as a JSON object; the original is still there |

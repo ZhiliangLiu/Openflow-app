@@ -366,6 +366,9 @@ pub fn plan_run(
         if row.category != SymbolCategory::GenerationNode {
             continue;
         }
+        if let Some(diagnostic) = snapshot.runnable_conflict(&node) {
+            return Err(diagnostic);
+        }
         if row.generation_locked() {
             skipped.push(SkippedNode::new(node.clone(), SkipReason::Locked));
             continue;

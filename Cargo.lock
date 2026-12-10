@@ -400,19 +400,23 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "agent",
+ "blake3",
  "canvas",
  "cargo-packager-updater",
+ "chrono",
  "connectors",
  "futures",
  "keyring",
  "logging",
  "media",
  "minisign",
+ "project-model",
  "providers",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "text",
  "tokio",
  "types",
  "url",
@@ -6459,6 +6463,8 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
+ "png",
+ "tempfile",
  "types",
 ]
 
@@ -8983,6 +8989,8 @@ dependencies = [
  "html5ever 0.27.0",
  "markdown",
  "markup5ever_rcdom",
+ "serde",
+ "serde_json",
  "theme",
  "tracing",
  "unicode-segmentation",
@@ -12347,6 +12355,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "workspace"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cap-fs-ext",
  "cap-std",
  "gix",

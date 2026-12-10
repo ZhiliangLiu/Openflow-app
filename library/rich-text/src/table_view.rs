@@ -1,20 +1,17 @@
-use std::ops::Range;
-
-use gpui_kit::base::text::editor_host::{
-    BlockNode, FlowPosition, ImageNode, InlineNode, LinkMark, Paragraph, RenderContext, TextMark,
-};
+use gpui_kit::base::text::editor_host::{BlockNode, FlowPosition, Paragraph, RenderContext};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, DefiniteLength, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Role, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div,
 };
-use theme::{AppTheme, ColorTokens, ThemePreference, ThemeRegistry};
+use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
-use crate::document::{Atom, BlockId, Leaf, Mark, OBJECT_REPLACEMENT, TableGrid};
+use crate::document::{BlockId, TableGrid};
 use crate::table::{TableMap, table_map};
 
 pub(crate) fn render_table(
     grid: &TableGrid,
+    paragraphs_source: &[Paragraph],
     block: BlockId,
     selected_leaves: &[u32],
     render_context: &RenderContext,
@@ -44,12 +41,10 @@ pub(crate) fn render_table(
                 (false, _) => Role::Cell,
             };
             let mut paragraphs = Vec::new();
-            for (paragraph_index, leaf) in cell.paragraphs.iter().enumerate() {
-                paragraphs.push(BlockNode::Paragraph(paragraph_node(
-                    leaf,
-                    crate::document::leaf_key(block, start + paragraph_index as u32),
-                    colors,
-                )));
+            for paragraph_index in 0..cell.paragraphs.len() {
+                let index = leaf_index as usize + paragraph_index;
+                let paragraph = paragraphs_source.get(index).cloned().unwrap_or_default();
+                paragraphs.push(BlockNode::Paragraph(paragraph));
             }
             let refs: Vec<&BlockNode> = paragraphs.iter().collect();
             let content: Vec<AnyElement> = refs
@@ -116,100 +111,6 @@ fn cell_column(map: &TableMap, row: usize, cell: usize) -> Option<usize> {
     let start = (row * map.width..(row + 1) * map.width)
         .find(|index| map.slots.get(*index) == Some(&(row, cell)))?;
     Some(start - row * map.width)
-}
-
-fn paragraph_node(leaf: &Leaf, key: u64, colors: &ColorTokens) -> Paragraph {
-    let mut paragraph = Paragraph::default();
-    let mut remaining = leaf.text.as_str();
-    let mut base = 0;
-    let mut atom_index = 0;
-    loop {
-        match remaining.find(OBJECT_REPLACEMENT) {
-            Some(index) => {
-                let segment = &remaining[..index];
-                if !segment.is_empty() {
-                    paragraph.push(InlineNode::new(segment.to_string()).marks(marks_in(
-                        leaf,
-                        base..base + index,
-                        colors,
-                    )));
-                }
-                if let Some(atom) = leaf.atoms.get(atom_index) {
-                    paragraph.push(InlineNode::image(image_node(atom)));
-                } else {
-                    paragraph.push(InlineNode::new(OBJECT_REPLACEMENT.to_string()));
-                }
-                atom_index += 1;
-                base += index + OBJECT_REPLACEMENT.len_utf8();
-                remaining = &remaining[index + OBJECT_REPLACEMENT.len_utf8()..];
-            }
-            None => {
-                if !remaining.is_empty() {
-                    paragraph.push(InlineNode::new(remaining.to_string()).marks(marks_in(
-                        leaf,
-                        base..base + remaining.len(),
-                        colors,
-                    )));
-                }
-                break;
-            }
-        }
-    }
-    paragraph.with_leaf_key(key)
-}
-
-fn marks_in(
-    leaf: &Leaf,
-    range: Range<usize>,
-    colors: &ColorTokens,
-) -> Vec<(Range<usize>, TextMark)> {
-    leaf.marks
-        .iter()
-        .filter_map(|span| {
-            let start = span.range.start.max(range.start);
-            let end = span.range.end.min(range.end);
-            if start >= end {
-                return None;
-            }
-            Some((
-                start - range.start..end - range.start,
-                text_mark(&span.mark, colors)?,
-            ))
-        })
-        .collect()
-}
-
-fn text_mark(mark: &Mark, colors: &ColorTokens) -> Option<TextMark> {
-    Some(match mark {
-        Mark::Bold => TextMark::default().bold(),
-        Mark::Italic => TextMark::default().italic(),
-        Mark::Strike => TextMark::default().strikethrough(),
-        Mark::Code => TextMark::default().code(),
-        Mark::Underline => TextMark::default().underline(),
-        Mark::Highlight => TextMark::default().highlight(colors.accent.subtle),
-        Mark::Link { href, title } => TextMark::default().link(LinkMark {
-            url: href.clone().into(),
-            identifier: None,
-            title: title.clone().map(Into::into),
-        }),
-        Mark::Superscript | Mark::Subscript => return None,
-    })
-}
-
-fn image_node(atom: &Atom) -> ImageNode {
-    let mut image = ImageNode::default();
-    image.url = atom.src.clone().into();
-    image.alt = (!atom.alt.is_empty()).then(|| atom.alt.clone().into());
-    image.title = atom.title.clone().map(Into::into);
-    image.width = atom
-        .width
-        .as_deref()
-        .and_then(|width| DefiniteLength::try_from(width).ok());
-    image.height = atom
-        .height
-        .as_deref()
-        .and_then(|height| DefiniteLength::try_from(height).ok());
-    image
 }
 
 fn to_u16(value: usize) -> u16 {

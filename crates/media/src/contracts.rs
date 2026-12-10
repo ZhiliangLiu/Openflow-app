@@ -736,6 +736,278 @@ pub trait MediaFactsBackend: Send + Sync {
     ) -> Result<ExtractedFrame, PlaybackError>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ClipContent {
+    Video {
+        first_frame: u64,
+        frame_count: u64,
+        has_audio: bool,
+    },
+    Audio,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ClipMaterializationRequest {
+    path: PathBuf,
+    revision: String,
+    range: MediaTimeRange,
+    content: ClipContent,
+    clip_start: Duration,
+    clip_end: Duration,
+    media_start: Duration,
+    media_end: Duration,
+    last_frame_presentation: Duration,
+}
+
+impl ClipMaterializationRequest {
+    pub fn video(
+        facts: &MediaFacts,
+        path: PathBuf,
+        revision: impl Into<String>,
+        range: MediaTimeRange,
+    ) -> Result<Self, FrameSelectionError> {
+        let locations = facts.frames_in_range(range)?;
+        let first = locations
+            .first()
+            .copied()
+            .ok_or(FrameSelectionError::NoDisplayableFrame)?;
+        let last = locations
+            .last()
+            .copied()
+            .ok_or(FrameSelectionError::NoDisplayableFrame)?;
+        let frame_count =
+            u64::try_from(locations.len()).map_err(|_| FrameSelectionError::NoDisplayableFrame)?;
+        Ok(Self {
+            path,
+            revision: revision.into(),
+            range,
+            content: ClipContent::Video {
+                first_frame: first.index(),
+                frame_count,
+                has_audio: facts.audio().is_some(),
+            },
+            clip_start: first.presentation_time(),
+            clip_end: last.presentation_time().saturating_add(last.duration()),
+            media_start: first.media_time(),
+            media_end: last.media_time().saturating_add(last.duration()),
+            last_frame_presentation: last.presentation_time(),
+        })
+    }
+
+    pub fn audio(path: PathBuf, revision: impl Into<String>, range: MediaTimeRange) -> Self {
+        Self {
+            path,
+            revision: revision.into(),
+            range,
+            content: ClipContent::Audio,
+            clip_start: range.start(),
+            clip_end: range.end(),
+            media_start: range.start(),
+            media_end: range.end(),
+            last_frame_presentation: range.end(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn range(&self) -> MediaTimeRange {
+        self.range
+    }
+
+    pub fn content(&self) -> ClipContent {
+        self.content
+    }
+
+    pub fn clip_start(&self) -> Duration {
+        self.clip_start
+    }
+
+    pub fn clip_end(&self) -> Duration {
+        self.clip_end
+    }
+
+    pub fn clip_duration(&self) -> Duration {
+        self.clip_end.saturating_sub(self.clip_start)
+    }
+
+    pub fn media_clip_start(&self) -> Duration {
+        self.media_start
+    }
+
+    pub fn media_clip_end(&self) -> Duration {
+        self.media_end
+    }
+
+    pub fn last_frame_presentation(&self) -> Duration {
+        self.last_frame_presentation
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MaterializedClip {
+    bytes: Vec<u8>,
+    mime_type: String,
+    clip_start: Duration,
+    clip_end: Duration,
+    frame_count: u64,
+}
+
+impl MaterializedClip {
+    pub fn new(
+        bytes: Vec<u8>,
+        mime_type: impl Into<String>,
+        clip_start: Duration,
+        clip_end: Duration,
+        frame_count: u64,
+    ) -> Result<Self, ClipMaterializationError> {
+        let mime_type = mime_type.into();
+        if bytes.is_empty() || mime_type.is_empty() || clip_end <= clip_start {
+            return Err(ClipMaterializationError::InvalidRequest);
+        }
+        Ok(Self {
+            bytes,
+            mime_type,
+            clip_start,
+            clip_end,
+            frame_count,
+        })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+
+    pub fn clip_start(&self) -> Duration {
+        self.clip_start
+    }
+
+    pub fn clip_end(&self) -> Duration {
+        self.clip_end
+    }
+
+    pub fn frame_count(&self) -> u64 {
+        self.frame_count
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClipMaterializationError {
+    CapabilityUnavailable,
+    InvalidRequest,
+    Cancelled,
+    InputUnavailable,
+    DecodeFailed,
+    EncodeFailed,
+    ExactBoundaryUnavailable,
+    MissingAudioTrack,
+    TooLarge,
+    TimedOut,
+}
+
+impl ClipMaterializationError {
+    pub fn code(&self) -> types::ErrorCode {
+        match self {
+            Self::CapabilityUnavailable => types::ErrorCode::from_static("media.clip_unavailable"),
+            Self::InvalidRequest => types::ErrorCode::from_static("media.clip_invalid_input"),
+            Self::Cancelled => types::ErrorCode::from_static("media.clip_cancelled"),
+            Self::InputUnavailable => types::ErrorCode::from_static("media.clip_input_unavailable"),
+            Self::DecodeFailed => types::ErrorCode::from_static("media.clip_decode_failed"),
+            Self::EncodeFailed => types::ErrorCode::from_static("media.clip_encode_failed"),
+            Self::ExactBoundaryUnavailable => {
+                types::ErrorCode::from_static("media.clip_exact_boundary_unavailable")
+            }
+            Self::MissingAudioTrack => types::ErrorCode::from_static("media.clip_audio_missing"),
+            Self::TooLarge => types::ErrorCode::from_static("media.clip_too_large"),
+            Self::TimedOut => types::ErrorCode::from_static("media.clip_timeout"),
+        }
+    }
+}
+
+pub trait ClipMaterializer: Send + Sync {
+    fn materialize_clip(
+        &self,
+        request: &ClipMaterializationRequest,
+        cancel: &CancellationToken,
+    ) -> Result<MaterializedClip, ClipMaterializationError>;
+}
+
+#[derive(Default)]
+pub struct FakeClipMaterializer {
+    state: Mutex<FakeClipState>,
+}
+
+#[derive(Default)]
+struct FakeClipState {
+    results: Vec<(PathBuf, Result<MaterializedClip, ClipMaterializationError>)>,
+    requests: Vec<ClipMaterializationRequest>,
+}
+
+impl FakeClipMaterializer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_result(&self, path: PathBuf, clip: MaterializedClip) {
+        let mut state = self.lock();
+        state.results.retain(|(candidate, _)| candidate != &path);
+        state.results.push((path, Ok(clip)));
+    }
+
+    pub fn set_error(&self, path: PathBuf, error: ClipMaterializationError) {
+        let mut state = self.lock();
+        state.results.retain(|(candidate, _)| candidate != &path);
+        state.results.push((path, Err(error)));
+    }
+
+    pub fn requests(&self) -> Vec<ClipMaterializationRequest> {
+        self.lock().requests.clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, FakeClipState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl ClipMaterializer for FakeClipMaterializer {
+    fn materialize_clip(
+        &self,
+        request: &ClipMaterializationRequest,
+        cancel: &CancellationToken,
+    ) -> Result<MaterializedClip, ClipMaterializationError> {
+        if cancel.is_cancelled() {
+            return Err(ClipMaterializationError::Cancelled);
+        }
+        let mut state = self.lock();
+        state.requests.push(request.clone());
+        state
+            .results
+            .iter()
+            .find(|(path, _)| path == request.path())
+            .map(|(_, result)| result.clone())
+            .unwrap_or(Err(ClipMaterializationError::CapabilityUnavailable))
+    }
+}
+
 #[derive(Default)]
 pub struct FakeMediaFactsBackend {
     state: Mutex<FakeMediaFactsState>,

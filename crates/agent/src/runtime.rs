@@ -19,13 +19,13 @@ use crate::codex_tools::{
 use crate::contracts::{
     AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue, AgentStats, AppError,
     Attachment, ClientToolResult, CommandStream, ContextUsage, DeliveryMode, ExecutionMode,
-    InternalRun, MessagePart, ModelSelection, PatchPhase, QueueCommand, QueueOutcome,
-    QueuedMessage, ReportView, RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery,
-    SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary,
-    SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle,
-    TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContext,
-    ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, UserMessage,
-    UserMessageView, usage_from_value,
+    FrozenProjectContext, InternalRun, MessagePart, ModelSelection, PatchPhase, QueueCommand,
+    QueueOutcome, QueuedMessage, ReportView, RunCompletion, RunOptions, RunOutcome, RunSource,
+    SessionDelivery, SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot,
+    SessionSummary, SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents,
+    TemporaryHandle, TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView,
+    ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus,
+    UserMessage, UserMessageView, usage_from_value,
 };
 use crate::modes;
 use crate::turn::{Turn, TurnCall};
@@ -134,6 +134,7 @@ pub(crate) struct LoadedSession {
 struct QueueItem {
     id: String,
     content: String,
+    frozen: Option<FrozenProjectContext>,
 }
 
 #[derive(Default)]
@@ -429,6 +430,64 @@ struct PreparedRun {
     message: UserMessage,
     options: RunOptions,
     kind: RunKind,
+    frozen: Option<FrozenProjectContext>,
+}
+
+#[derive(Default)]
+pub(crate) struct TurnState {
+    active: String,
+    last_finished: Option<String>,
+}
+
+impl TurnState {
+    pub(crate) fn current(&self) -> &str {
+        &self.active
+    }
+
+    fn set(&mut self, message_id: String) {
+        self.active = message_id;
+    }
+
+    pub(crate) async fn finish_active(
+        &mut self,
+        inner: &RuntimeInner,
+        state: &SessionState,
+        run_id: &types::RunId,
+    ) {
+        if self.active.is_empty() {
+            return;
+        }
+        self.finish(inner, state, run_id).await;
+    }
+
+    pub(crate) async fn finish(
+        &mut self,
+        inner: &RuntimeInner,
+        state: &SessionState,
+        run_id: &types::RunId,
+    ) {
+        let Some(port) = inner.dependencies.project_context().cloned() else {
+            return;
+        };
+        let message_id = if self.active.is_empty() {
+            format!("run:{run_id}")
+        } else {
+            self.active.clone()
+        };
+        if self.last_finished.as_deref() == Some(message_id.as_str()) {
+            return;
+        }
+        if let Err(error) = port
+            .finish_turn(state.handle.clone(), run_id.clone(), message_id.clone())
+            .await
+        {
+            logging::warn!(
+                error.code = error.code(),
+                "agent project turn finalization failed"
+            );
+        }
+        self.last_finished = Some(message_id);
+    }
 }
 
 #[derive(Clone)]
@@ -666,6 +725,18 @@ impl AgentRuntime {
     ) -> Result<SendOutcome, AgentError> {
         let state = self.session_state(session)?;
         message.validate()?;
+        let cancel = types::CancellationToken::new();
+        let frozen = if message.content.trim().is_empty()
+            && message.attachments.is_empty()
+            && message.mentions.is_empty()
+            && message.automation.is_none()
+        {
+            None
+        } else {
+            self.inner
+                .freeze_project_context(&state, &message, &cancel)
+                .await?
+        };
         if let Some(active_run) = state.active_run_id() {
             let Some(delivery) = options.delivery else {
                 return Err(AgentError::RunActive);
@@ -687,6 +758,7 @@ impl AgentRuntime {
             let item = QueueItem {
                 id: message_id.clone(),
                 content: message.content.clone(),
+                frozen,
             };
             match delivery {
                 DeliveryMode::Steer => {
@@ -725,7 +797,7 @@ impl AgentRuntime {
             session: session.clone(),
             source: RunSource::User,
         };
-        self.prepare(state, internal, message, options, RunKind::Chat)
+        self.prepare(state, internal, message, options, RunKind::Chat, frozen)
             .map(SendOutcome::Prepared)
     }
 
@@ -928,7 +1000,7 @@ impl AgentRuntime {
                     .clone()
                     .ok_or(AgentError::ModelUnavailable)?;
                 selection.validate()?;
-                let (content, attachments, mentions) = {
+                let (content, attachments, mentions, stored) = {
                     let document = state.document.lock().expect("agent document lock");
                     let entry = document
                         .document
@@ -938,6 +1010,11 @@ impl AgentRuntime {
                         return Err(AgentError::InvalidCommand("message".to_owned()));
                     }
                     let metadata = user_metadata(&document.document, &message_id);
+                    let mut stored_contexts = crate::context::stored_project_contexts(
+                        &document.document,
+                        state.handle.session_id().as_str(),
+                    );
+                    let stored = stored_contexts.remove(&message_id);
                     (
                         metadata
                             .as_ref()
@@ -951,6 +1028,7 @@ impl AgentRuntime {
                             .as_ref()
                             .map(|metadata| metadata.mentions.clone())
                             .unwrap_or_default(),
+                        stored,
                     )
                 };
                 let message = UserMessage {
@@ -958,6 +1036,15 @@ impl AgentRuntime {
                     attachments,
                     mentions,
                     automation: None,
+                };
+                let frozen = match stored {
+                    Some(frozen) => Some(frozen),
+                    None => {
+                        let cancel = types::CancellationToken::new();
+                        self.inner
+                            .freeze_project_context(&state, &message, &cancel)
+                            .await?
+                    }
                 };
                 let internal = InternalRun {
                     run_id: types::RunId::new(),
@@ -973,6 +1060,7 @@ impl AgentRuntime {
                     RunKind::Resend {
                         original_id: message_id,
                     },
+                    frozen,
                 )
                 .map(CommandOutcome::Prepared)
             }
@@ -1023,6 +1111,7 @@ impl AgentRuntime {
                     UserMessage::new(""),
                     options,
                     RunKind::Compact { instructions },
+                    None,
                 )
                 .map(CommandOutcome::Prepared)
             }
@@ -1101,6 +1190,7 @@ impl AgentRuntime {
                     UserMessage::new(content),
                     options,
                     RunKind::GoalStart { id, revision },
+                    None,
                 )
                 .map(CommandOutcome::Prepared)
             }
@@ -1120,8 +1210,10 @@ impl AgentRuntime {
         message: UserMessage,
         options: RunOptions,
         kind: RunKind,
+        frozen: Option<FrozenProjectContext>,
     ) -> Result<RunHandle, AgentError> {
-        self.inner.prepare(state, internal, message, options, kind)
+        self.inner
+            .prepare(state, internal, message, options, kind, frozen)
     }
 
     pub async fn start_automations(&self) -> Result<(), AgentError> {
@@ -1311,6 +1403,7 @@ impl RuntimeInner {
         message: UserMessage,
         options: RunOptions,
         kind: RunKind,
+        frozen: Option<FrozenProjectContext>,
     ) -> Result<RunHandle, AgentError> {
         if state.is_closed() {
             return Err(AgentError::SessionNotFound);
@@ -1357,6 +1450,7 @@ impl RuntimeInner {
             message,
             options,
             kind,
+            frozen,
         };
         let prepared = Arc::new(Mutex::new(Some(prepared)));
         let start_inner = self.clone();
@@ -1421,6 +1515,9 @@ impl RuntimeInner {
 
     async fn start_prepared(self: Arc<Self>, prepared: PreparedRun) {
         if prepared.control.cancel.is_cancelled() {
+            let mut turn = TurnState::default();
+            turn.finish(&self, &prepared.state, &prepared.internal.run_id)
+                .await;
             prepared.control.finish(RunOutcome::Cancelled);
             return;
         }
@@ -1440,7 +1537,12 @@ impl RuntimeInner {
                 let outcome = self.execute_run(prepared).await;
                 control.finish(outcome);
             }
-            Err(error) => prepared.control.finish(RunOutcome::Failed(error)),
+            Err(error) => {
+                let mut turn = TurnState::default();
+                turn.finish(&self, &prepared.state, &prepared.internal.run_id)
+                    .await;
+                prepared.control.finish(RunOutcome::Failed(error));
+            }
         }
     }
 
@@ -1552,6 +1654,19 @@ impl RuntimeInner {
     }
 
     async fn execute_run_inner(self: Arc<Self>, prepared: PreparedRun) -> RunOutcome {
+        let state = prepared.state.clone();
+        let run_id = prepared.internal.run_id.clone();
+        let mut turn = TurnState::default();
+        let result = self.clone().execute_run_body(prepared, &mut turn).await;
+        turn.finish(&self, &state, &run_id).await;
+        result
+    }
+
+    async fn execute_run_body(
+        self: Arc<Self>,
+        prepared: PreparedRun,
+        turn: &mut TurnState,
+    ) -> RunOutcome {
         let PreparedRun {
             state,
             control,
@@ -1559,7 +1674,7 @@ impl RuntimeInner {
             message,
             options,
             kind,
-            ..
+            frozen,
         } = prepared;
         let run_id = internal.run_id.clone();
         let Some(selection) = options.selection.clone() else {
@@ -1645,23 +1760,34 @@ impl RuntimeInner {
                 return RunOutcome::Failed(error);
             }
         }
-        let (mut task_id, view) = if message.content.trim().is_empty()
+        let view = if message.content.trim().is_empty()
             && message.attachments.is_empty()
             && message.mentions.is_empty()
             && message.automation.is_none()
         {
-            (String::new(), None)
+            None
         } else {
+            let frozen = match frozen {
+                Some(frozen) => Some(frozen),
+                None => match self.freeze_project_context(&state, &message, &cancel).await {
+                    Ok(frozen) => frozen,
+                    Err(error) => return RunOutcome::Failed(error),
+                },
+            };
             match self
                 .append_user(
                     &state,
                     message.clone(),
                     RunKind::delivery(&kind),
                     message.automation.clone(),
+                    frozen,
                 )
                 .await
             {
-                Ok((id, view)) => (id, Some(view)),
+                Ok((id, view)) => {
+                    turn.set(id);
+                    Some(view)
+                }
                 Err(error) => return RunOutcome::Failed(error),
             }
         };
@@ -1681,9 +1807,10 @@ impl RuntimeInner {
             match self
                 .start_goal_round(
                     &state,
+                    &run_id,
                     Some((id.as_str(), *revision)),
                     None,
-                    &mut task_id,
+                    turn,
                     &cancel,
                 )
                 .await
@@ -1700,7 +1827,7 @@ impl RuntimeInner {
                 &run_id,
                 &cancel,
                 &tools,
-                &mut task_id,
+                turn,
                 &mut goal_round,
             )
             .await;
@@ -1738,7 +1865,7 @@ impl RuntimeInner {
         run_id: &types::RunId,
         cancel: &types::CancellationToken,
         tools: &[Arc<dyn crate::contracts::Tool>],
-        task_id: &mut String,
+        logical: &mut TurnState,
         goal_round: &mut Option<GoalRoundState>,
     ) -> RunOutcome {
         let mut turn_index = 0usize;
@@ -1748,7 +1875,7 @@ impl RuntimeInner {
                 return RunOutcome::Cancelled;
             }
             if let Some(message_id) = self
-                .drain_queue(state, run_id, DeliveryMode::Steer, task_id)
+                .drain_queue(state, run_id, DeliveryMode::Steer, logical)
                 .await
             {
                 match message_id {
@@ -1757,7 +1884,7 @@ impl RuntimeInner {
                 }
             }
             let request = match self
-                .build_request(state, selection, tools, task_id, cancel)
+                .build_request(state, selection, tools, logical.current(), cancel)
                 .await
             {
                 Ok(request) => request,
@@ -1765,7 +1892,7 @@ impl RuntimeInner {
             };
             let turn = match self
                 .model_turn(
-                    state, run_id, selection, tools, request, cancel, turn_index, task_id,
+                    state, run_id, selection, tools, request, cancel, turn_index, logical,
                 )
                 .await
             {
@@ -1782,7 +1909,7 @@ impl RuntimeInner {
             turn_index += 1;
             let timestamp = now_iso(self.dependencies.clock.as_ref());
             let assistant_id = match self
-                .persist_assistant(state, selection, &turn, task_id, &timestamp, false)
+                .persist_assistant(state, selection, &turn, &timestamp, false, cancel)
                 .await
             {
                 Ok(assistant_id) => assistant_id,
@@ -1796,7 +1923,7 @@ impl RuntimeInner {
                         if turn.all_calls_complete() && !turn.calls.is_empty() =>
                     {
                         if let Some(outcome) = self
-                            .execute_tools(state, run_id, tools, &turn, cancel, task_id)
+                            .execute_tools(state, run_id, tools, &turn, cancel, logical.current())
                             .await
                         {
                             return outcome;
@@ -1822,7 +1949,14 @@ impl RuntimeInner {
             }
             if let Some(round) = goal_round.clone() {
                 match self
-                    .start_goal_round(state, None, Some(round.first_round), task_id, cancel)
+                    .start_goal_round(
+                        state,
+                        run_id,
+                        None,
+                        Some(round.first_round),
+                        logical,
+                        cancel,
+                    )
                     .await
                 {
                     Ok(Some(next)) => {
@@ -1836,7 +1970,7 @@ impl RuntimeInner {
                 }
             }
             if let Some(next) = self
-                .drain_queue(state, run_id, DeliveryMode::FollowUp, task_id)
+                .drain_queue(state, run_id, DeliveryMode::FollowUp, logical)
                 .await
             {
                 if let Err(error) = next {
@@ -1857,11 +1991,13 @@ impl RuntimeInner {
         message: UserMessage,
         delivery: Option<DeliveryMode>,
         automation: Option<crate::contracts::AutomationSource>,
+        frozen: Option<FrozenProjectContext>,
     ) -> Result<(String, UserMessageView), AgentError> {
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         let content = message.content.clone();
         let attachments = message.attachments.clone();
         let mentions = message.mentions.clone();
+        let session_id = state.handle.session_id().as_str().to_owned();
         let metadata = UserMetadata {
             message_id: String::new(),
             content: Some(content.clone()),
@@ -1894,6 +2030,15 @@ impl RuntimeInner {
                     serde_json::to_value(&metadata).map_err(|_| AgentError::SessionInvalid)?,
                     &timestamp,
                 )?;
+                if let Some(frozen) = &frozen {
+                    crate::context::append_project_context(
+                        document,
+                        &entry_id,
+                        &session_id,
+                        frozen,
+                        &timestamp,
+                    )?;
+                }
                 Ok((entry_id, ()))
             })
             .await?;
@@ -1912,15 +2057,17 @@ impl RuntimeInner {
     async fn start_goal_round(
         &self,
         state: &Arc<SessionState>,
+        run_id: &types::RunId,
         start: Option<(&str, u64)>,
         first_round: Option<u32>,
-        task_id: &mut String,
+        logical: &mut TurnState,
         cancel: &types::CancellationToken,
     ) -> Result<Option<GoalRoundState>, AgentError> {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
         let timestamp = now_iso(self.dependencies.clock.as_ref());
+        logical.finish_active(self, state, run_id).await;
         let round = self
             .commit(state, |document| {
                 let round =
@@ -1941,7 +2088,37 @@ impl RuntimeInner {
         let Some((round, entry_id)) = round else {
             return Ok(None);
         };
-        *task_id = entry_id.clone();
+        let frozen = match self
+            .freeze_project_context(state, &UserMessage::new(round.instructions.clone()), cancel)
+            .await
+        {
+            Ok(frozen) => frozen,
+            Err(error) => {
+                logging::warn!(error.code = error.code(), "agent goal context unavailable");
+                None
+            }
+        };
+        if let Some(frozen) = frozen {
+            let session_id = state.handle.session_id().as_str().to_owned();
+            let committed = self
+                .commit(state, |document| {
+                    crate::context::append_project_context(
+                        document,
+                        &entry_id,
+                        &session_id,
+                        &frozen,
+                        &timestamp,
+                    )
+                })
+                .await;
+            if let Err(error) = committed {
+                logging::warn!(
+                    error.code = error.code(),
+                    "agent goal context was not persisted"
+                );
+            }
+        }
+        logical.set(entry_id.clone());
         state.publish(AgentEvent::GoalRound { reply_to: entry_id });
         state.publish(AgentEvent::Goal(modes::read_goal(
             &state.document.lock().expect("agent document lock").document,
@@ -1984,7 +2161,6 @@ impl RuntimeInner {
         cancel: &types::CancellationToken,
         task_id: &str,
     ) -> Option<RunOutcome> {
-        let _ = task_id;
         let plan_active = self.plan_active_for(state);
         let mut index = 0usize;
         while index < turn.calls.len() {
@@ -2008,7 +2184,7 @@ impl RuntimeInner {
                 }
                 let calls = &turn.calls[index..end];
                 let futures = calls.iter().map(|call| {
-                    self.execute_one_tool(state, run_id, tools, call, plan_active, cancel)
+                    self.execute_one_tool(state, run_id, tools, call, plan_active, cancel, task_id)
                 });
                 let results = futures::future::join_all(futures).await;
                 for (call, execution) in calls.iter().zip(results) {
@@ -2023,7 +2199,7 @@ impl RuntimeInner {
             } else {
                 let call = &turn.calls[index];
                 let execution = self
-                    .execute_one_tool(state, run_id, tools, call, plan_active, cancel)
+                    .execute_one_tool(state, run_id, tools, call, plan_active, cancel, task_id)
                     .await;
                 if let Some(outcome) = self
                     .finish_tool_execution(state, call, execution, cancel)
@@ -2037,6 +2213,10 @@ impl RuntimeInner {
         None
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "tool execution needs the explicit run state"
+    )]
     async fn execute_one_tool(
         &self,
         state: &Arc<SessionState>,
@@ -2045,6 +2225,7 @@ impl RuntimeInner {
         call: &TurnCall,
         plan_active: bool,
         cancel: &types::CancellationToken,
+        task_id: &str,
     ) -> ToolExecution {
         let Some(tool) = tools
             .iter()
@@ -2071,7 +2252,8 @@ impl RuntimeInner {
                 inner: self.dependencies.questions.clone(),
             }),
         )
-        .with_plan_active(plan_active);
+        .with_plan_active(plan_active)
+        .with_turn_id(task_id);
         let invocation = ToolInvocation {
             call_id: call.id.clone(),
             name: call.name.clone(),
@@ -2229,7 +2411,7 @@ impl RuntimeInner {
         state: &Arc<SessionState>,
         run_id: &types::RunId,
         mode: DeliveryMode,
-        task_id: &mut String,
+        logical: &mut TurnState,
     ) -> Option<Result<(), AgentError>> {
         let items = {
             let mut queue = state.queue.lock().expect("agent queue lock");
@@ -2254,10 +2436,14 @@ impl RuntimeInner {
         let queue_view = state.queue.lock().expect("agent queue lock").view();
         state.publish(AgentEvent::Queue(queue_view));
         for item in items {
+            logical.finish_active(self, state, run_id).await;
             let message = UserMessage::new(item.content);
-            match self.append_user(state, message, Some(mode), None).await {
+            match self
+                .append_user(state, message, Some(mode), None, item.frozen)
+                .await
+            {
                 Ok((entry_id, view)) => {
-                    *task_id = entry_id;
+                    logical.set(entry_id);
                     state.publish(AgentEvent::UserMessage(view));
                 }
                 Err(error) => return Some(Err(error)),

@@ -19,9 +19,9 @@ pub use graph::{DependencyGraph, Freshness, RunLayers, SkipReason, SkippedNode, 
 pub use language::{
     CompletionItem, CompletionMatch, CompletionQuery, FileTextEdits, HoverData, RenamePlan,
     RenameSubject, Repair, RepairAction, SearchForms, code_actions, complete, definition,
-    find_references, hover, plan_rename,
+    find_references, hover, plan_reference_repair, plan_rename,
 };
-pub use manifest::{parse_manifest, update_manifest};
+pub use manifest::{check_manifest_agent_write, parse_manifest, update_manifest};
 pub use schema::{
     AliasViolation, DuplicateSearchName, ENTITY_FILE_EXTENSION, Entity, EntityKind,
     GENERATION_NODE_FILE_EXTENSION, GenerationKind, GenerationNode, GenerationParams, IdLocation,

@@ -878,6 +878,7 @@ async fn run_child(
         UserMessage::new(prompt),
         options,
         RunKind::Chat,
+        None,
     ) {
         Ok(handle) => handle,
         Err(error) => {
@@ -1452,6 +1453,7 @@ impl crate::contracts::Tool for AgentMessageTool {
                 UserMessage::new(String::new()),
                 options,
                 RunKind::Chat,
+                None,
             ) {
                 Ok(handle) => handle,
                 Err(AgentError::RunActive) => {

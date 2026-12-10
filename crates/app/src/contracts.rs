@@ -6,9 +6,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
+use types::CancellationToken;
 
 pub use agent::{
     AgentCommand, AgentEvent, Attachment, CommandApproval, EventStream, PatchApproval,
@@ -25,8 +26,10 @@ pub use agent::{
     SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
 };
 pub use canvas::{
-    ArrangeScope, CanvasChange, CanvasCommand, CanvasDocument, Edge, EdgeId, NewConnection, Node,
-    NodeId, NodeStyle, Point, Size, Viewport,
+    ArrangeScope, CanvasChange, CanvasCommand, CanvasDocument, CanvasDocumentV2, CanvasNode,
+    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, Edge, EdgeId, GroupContent,
+    GroupStyle, MediaContent, NewConnection, Node, NodeId, NodeStyle, NoteContent, Point,
+    ReferenceView, Size, TrumanMapContent, ViewPatch, Viewport,
 };
 pub use connectors::{
     A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
@@ -34,22 +37,37 @@ pub use connectors::{
     McpBundleRuntime, McpBundleRuntimeKind, McpServerId, McpTestReport, McpTool,
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
+pub use project_model::{
+    CompilePlan, CompileResult, CreativeDefaults, Diagnostic, Freshness, FreshnessInput,
+    ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema, ModelTask,
+    NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RunLayers, SkipReason,
+    SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target, Usage, code_actions, complete,
+    definition, hover,
+};
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
-    MediaInput, MediaInputSource, MediaProviderConfig, MediaRequest, MediaSelection, MediaSource,
-    MediaTimeouts, MediaType, ModelConfig, Protocol, ProviderBalance, ProviderConfig,
-    ProviderDescriptor, ProviderModel, ProviderModelType, ProviderPrice, ReasoningEfforts,
-    ReferenceMode, ReferenceSlot, ThinkingLevel, VideoMode, VideoRequest,
+    MediaInput, MediaInputSource, MediaProviderConfig, MediaProviderPlugin, MediaRequest,
+    MediaSelection, MediaSource, MediaTimeouts, MediaType, ModelConfig, Protocol, ProviderBalance,
+    ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, ProviderPrice,
+    ReasoningEfforts, ReferenceMode, ReferenceSlot, ThinkingLevel, VideoMode, VideoRequest,
 };
 pub use types::{
     AppError, ErrorCode, ErrorId, ExternalMessage, ParamValue, RunId, SessionId, StageCode, TaskId,
     TaskProgress,
 };
-pub use workspace::{EntryType, ExportSummary, FileRevision, SettingsRevision, WorkspacePath};
+pub use workspace::{
+    BlobId, CheckpointSummary as CommitSummary, CommitId, EntryType, ExportSummary, FileRevision,
+    RepositoryAuthor, RepositoryCommit, SettingsRevision, WorkspacePath,
+};
+
+use crate::project_history::RepositoryStatus;
 
 pub use crate::asset_library::AssetPath;
 pub use crate::project_overview::project_export_file_name;
 
+use crate::AppHandle;
+use crate::project_transaction::{ProjectEpoch, TransactionReceipt};
+use crate::semantic_run::{RunQuoteBinding, generation_not_ready};
 use workspace::DirectoryEntry;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,6 +417,8 @@ pub struct PlatformPorts {
     url_opener: Option<Arc<dyn UrlOpener>>,
     notifications: Option<Arc<dyn Notifications>>,
     clipboard: Option<Arc<dyn ClipboardAccess>>,
+    semantic_media_facts: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
+    semantic_media_provider: Option<Arc<dyn MediaProviderPlugin>>,
 }
 
 impl PlatformPorts {
@@ -427,6 +447,19 @@ impl PlatformPorts {
         self
     }
 
+    pub fn with_semantic_media_facts(
+        mut self,
+        facts: Arc<dyn media::contracts::MediaFactsBackend>,
+    ) -> Self {
+        self.semantic_media_facts = Some(facts);
+        self
+    }
+
+    pub fn with_semantic_media_provider(mut self, provider: Arc<dyn MediaProviderPlugin>) -> Self {
+        self.semantic_media_provider = Some(provider);
+        self
+    }
+
     pub fn dialogs(&self) -> Option<&Arc<dyn Dialogs>> {
         self.dialogs.as_ref()
     }
@@ -446,6 +479,64 @@ impl PlatformPorts {
     pub fn clipboard(&self) -> Option<&Arc<dyn ClipboardAccess>> {
         self.clipboard.as_ref()
     }
+
+    pub fn semantic_media_facts(&self) -> Option<&Arc<dyn media::contracts::MediaFactsBackend>> {
+        self.semantic_media_facts.as_ref()
+    }
+
+    pub fn semantic_media_provider(&self) -> Option<&Arc<dyn MediaProviderPlugin>> {
+        self.semantic_media_provider.as_ref()
+    }
+}
+
+impl AppHandle {
+    pub fn preview_compilation(
+        &self,
+        _node: SymbolId,
+    ) -> Result<TaskHandle<CompileResult>, AppError> {
+        Err(generation_not_ready())
+    }
+
+    pub fn plan_semantic_run(
+        &self,
+        _targets: Vec<SymbolId>,
+    ) -> Result<TaskHandle<RunQuote>, AppError> {
+        Err(generation_not_ready())
+    }
+
+    pub fn plan_semantic_node(&self, _node: SymbolId) -> Result<TaskHandle<RunQuote>, AppError> {
+        Err(generation_not_ready())
+    }
+
+    pub fn run_semantic_plan(
+        &self,
+        _quote: RunQuote,
+        _mode: CascadeMode,
+    ) -> Result<TaskHandle<RunSummary>, AppError> {
+        Err(generation_not_ready())
+    }
+
+    pub fn semantic_candidate_takes(
+        &self,
+        _node: SymbolId,
+    ) -> Result<TaskHandle<Vec<CandidateTake>>, AppError> {
+        Err(generation_not_ready())
+    }
+
+    pub fn resume_semantic_generation(
+        &self,
+        _task: TaskId,
+    ) -> Result<TaskHandle<Vec<CandidateTake>>, AppError> {
+        Err(generation_not_ready())
+    }
+
+    pub async fn adopt_semantic_take(
+        &self,
+        _request: AdoptSemanticTake,
+        _cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        Err(generation_not_ready())
+    }
 }
 
 pub struct ProjectLocation(pub(crate) PathBuf);
@@ -460,15 +551,28 @@ impl ProjectLocation {
 pub struct ProjectSummary {
     pub(crate) directory: PathBuf,
     pub(crate) name: String,
+    pub(crate) project_id: Option<String>,
 }
 
 impl ProjectSummary {
+    pub(crate) fn new(directory: PathBuf, name: String, project_id: Option<String>) -> Self {
+        Self {
+            directory,
+            name,
+            project_id,
+        }
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
     }
 }
 
@@ -720,6 +824,33 @@ pub enum AppEvent {
         node: NodeId,
         state: NodeRunState,
     },
+    SemanticSnapshotChanged {
+        project: ProjectId,
+        version: u64,
+        snapshot: Arc<crate::semantic::SemanticSnapshot>,
+        paths: Vec<WorkspacePath>,
+        symbols: Vec<SymbolId>,
+    },
+    ProjectHistoryChanged {
+        project: ProjectId,
+        version: u64,
+        can_undo: bool,
+        can_redo: bool,
+    },
+    ProjectEditConflict {
+        project: ProjectId,
+        transaction: String,
+        paths: Vec<WorkspacePath>,
+    },
+    RepositoryChanged {
+        project: ProjectId,
+        head: Option<CommitId>,
+        status: RepositoryStatus,
+    },
+    ProjectTrashChanged {
+        project: ProjectId,
+        version: u64,
+    },
 }
 
 type TaskCancel = Arc<dyn Fn() + Send + Sync>;
@@ -815,6 +946,10 @@ impl PendingQuestion {
 }
 
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a requote approval carries the complete run quote by design"
+)]
 #[non_exhaustive]
 pub enum ApprovalRequest {
     ProcessLaunch {
@@ -848,6 +983,14 @@ pub enum ApprovalRequest {
         total: f64,
         price: String,
         reminder: CostReminder,
+    },
+    SemanticGenerationGate {
+        quote: TaskId,
+        layer: usize,
+        candidates: Vec<CandidateTake>,
+    },
+    SemanticGenerationRequote {
+        quote: RunQuote,
     },
 }
 
@@ -1276,6 +1419,109 @@ impl NewProject {
     }
 }
 
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct NewSemanticProject {
+    pub(crate) directory: PathBuf,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) creative_defaults: CreativeDefaults,
+    pub(crate) message: Option<PendingAgentMessage>,
+}
+
+impl Default for NewSemanticProject {
+    fn default() -> Self {
+        Self {
+            directory: PathBuf::new(),
+            name: String::new(),
+            description: None,
+            creative_defaults: CreativeDefaults::default(),
+            message: None,
+        }
+    }
+}
+
+impl NewSemanticProject {
+    pub fn new(directory: PathBuf, name: impl Into<String>) -> Self {
+        Self {
+            directory,
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_description(mut self, description: Option<String>) -> Self {
+        self.description = description;
+        self
+    }
+
+    pub fn with_creative_defaults(mut self, creative_defaults: CreativeDefaults) -> Self {
+        self.creative_defaults = creative_defaults;
+        self
+    }
+
+    pub fn with_message(mut self, message: PendingAgentMessage) -> Self {
+        self.message = Some(message);
+        self
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn creative_defaults(&self) -> &CreativeDefaults {
+        &self.creative_defaults
+    }
+
+    pub fn message(&self) -> Option<&PendingAgentMessage> {
+        self.message.as_ref()
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticProjectOverview {
+    pub(crate) project_id: String,
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) directory: PathBuf,
+    pub(crate) cover: Option<WorkspacePath>,
+}
+
+impl SemanticProjectOverview {
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn cover(&self) -> Option<&WorkspacePath> {
+        self.cover.as_ref()
+    }
+
+    pub fn cover_seed(&self) -> &str {
+        &self.project_id
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct ProjectDirectoryStatus {
@@ -1452,6 +1698,487 @@ pub struct GenerationOutput {
 impl GenerationOutput {
     pub fn media(&self) -> &[GeneratedMedia] {
         &self.media
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CascadeMode {
+    Single,
+    #[default]
+    Automatic,
+    StepWithGate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CandidateTakeId {
+    task: TaskId,
+    output_index: u32,
+}
+
+impl CandidateTakeId {
+    pub fn new(task: TaskId, output_index: u32) -> Self {
+        Self { task, output_index }
+    }
+
+    pub fn task(&self) -> &TaskId {
+        &self.task
+    }
+
+    pub fn output_index(&self) -> u32 {
+        self.output_index
+    }
+}
+
+impl fmt::Display for CandidateTakeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.task, self.output_index)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct CandidateCost {
+    total: Option<f64>,
+    price: String,
+}
+
+impl CandidateCost {
+    pub fn new(total: Option<f64>, price: impl Into<String>) -> Self {
+        Self {
+            total: total.filter(|total| total.is_finite() && *total >= 0.0),
+            price: price.into(),
+        }
+    }
+
+    pub fn total(&self) -> Option<f64> {
+        self.total
+    }
+
+    pub fn price(&self) -> &str {
+        &self.price
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CandidateTakePreview {
+    Media {
+        media_type: MediaType,
+        mime_type: String,
+        size_bytes: u64,
+        width: Option<u32>,
+        height: Option<u32>,
+        duration_milliseconds: Option<u64>,
+    },
+    Text {
+        characters: usize,
+        excerpt: String,
+    },
+}
+
+impl CandidateTakePreview {
+    pub fn media(media_type: MediaType, mime_type: impl Into<String>, size_bytes: u64) -> Self {
+        Self::Media {
+            media_type,
+            mime_type: mime_type.into(),
+            size_bytes,
+            width: None,
+            height: None,
+            duration_milliseconds: None,
+        }
+    }
+
+    pub fn text(characters: usize, excerpt: impl Into<String>) -> Self {
+        Self::Text {
+            characters,
+            excerpt: excerpt.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CandidateTake {
+    id: CandidateTakeId,
+    project: ProjectId,
+    node: SymbolId,
+    preview: CandidateTakePreview,
+    created_at_milliseconds: u64,
+    cost: Option<CandidateCost>,
+    trash_expires_at_milliseconds: Option<i64>,
+}
+
+impl CandidateTake {
+    #[expect(
+        dead_code,
+        reason = "the semantic delivery implementation constructs candidate takes during task 3C"
+    )]
+    pub(crate) fn new(
+        id: CandidateTakeId,
+        project: ProjectId,
+        node: SymbolId,
+        preview: CandidateTakePreview,
+        created_at_milliseconds: u64,
+    ) -> Self {
+        Self {
+            id,
+            project,
+            node,
+            preview,
+            created_at_milliseconds,
+            cost: None,
+            trash_expires_at_milliseconds: None,
+        }
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the semantic delivery implementation records candidate cost during task 3C"
+    )]
+    pub(crate) fn with_cost(mut self, cost: CandidateCost) -> Self {
+        self.cost = Some(cost);
+        self
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the semantic delivery implementation records trash expiry during task 3C"
+    )]
+    pub(crate) fn with_trash_expiry(mut self, expires_at_milliseconds: i64) -> Self {
+        self.trash_expires_at_milliseconds = Some(expires_at_milliseconds);
+        self
+    }
+
+    pub fn id(&self) -> &CandidateTakeId {
+        &self.id
+    }
+
+    pub fn project(&self) -> &ProjectId {
+        &self.project
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn preview(&self) -> &CandidateTakePreview {
+        &self.preview
+    }
+
+    pub fn created_at_milliseconds(&self) -> u64 {
+        self.created_at_milliseconds
+    }
+
+    pub fn cost(&self) -> Option<&CandidateCost> {
+        self.cost.as_ref()
+    }
+
+    pub fn trash_expires_at_milliseconds(&self) -> Option<i64> {
+        self.trash_expires_at_milliseconds
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AdoptSemanticTake {
+    epoch: ProjectEpoch,
+    node: SymbolId,
+    take: CandidateTakeId,
+    expected_snapshot_version: u64,
+    stale_confirmation: Option<u64>,
+}
+
+impl AdoptSemanticTake {
+    pub fn new(
+        epoch: ProjectEpoch,
+        node: SymbolId,
+        take: CandidateTakeId,
+        expected_snapshot_version: u64,
+    ) -> Self {
+        Self {
+            epoch,
+            node,
+            take,
+            expected_snapshot_version,
+            stale_confirmation: None,
+        }
+    }
+
+    pub fn with_stale_confirmation(mut self) -> Self {
+        self.stale_confirmation = Some(self.expected_snapshot_version);
+        self
+    }
+
+    pub fn epoch(&self) -> &ProjectEpoch {
+        &self.epoch
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn take(&self) -> &CandidateTakeId {
+        &self.take
+    }
+
+    pub fn expected_snapshot_version(&self) -> u64 {
+        self.expected_snapshot_version
+    }
+
+    pub fn stale_confirmation(&self) -> Option<u64> {
+        self.stale_confirmation
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunQuoteReason {
+    Scheduled { prerequisite: bool },
+    Reused { locked: bool },
+    Skipped { reason: SkipReason },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum RunQuoteState {
+    PendingUpstream,
+    Unknown,
+    Known(ProviderPrice),
+}
+
+impl RunQuoteState {
+    pub fn price(&self) -> Option<&ProviderPrice> {
+        match self {
+            Self::PendingUpstream | Self::Unknown => None,
+            Self::Known(price) => Some(price),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RunQuoteEntry {
+    node: SymbolId,
+    reason: RunQuoteReason,
+    version: u64,
+    diagnostics: Vec<Diagnostic>,
+    quote: RunQuoteState,
+}
+
+impl RunQuoteEntry {
+    #[expect(
+        dead_code,
+        reason = "the semantic scheduling implementation constructs quote entries during task 3C"
+    )]
+    pub(crate) fn new(
+        node: SymbolId,
+        reason: RunQuoteReason,
+        version: u64,
+        quote: RunQuoteState,
+    ) -> Self {
+        Self {
+            node,
+            reason,
+            version,
+            diagnostics: Vec::new(),
+            quote,
+        }
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the semantic scheduling implementation attaches diagnostics during task 3C"
+    )]
+    pub(crate) fn with_diagnostics(mut self, diagnostics: Vec<Diagnostic>) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn reason(&self) -> RunQuoteReason {
+        self.reason
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn quote(&self) -> &RunQuoteState {
+        &self.quote
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct RunQuote {
+    id: TaskId,
+    epoch: ProjectEpoch,
+    snapshot_version: u64,
+    layers: Vec<Vec<SymbolId>>,
+    entries: Vec<RunQuoteEntry>,
+    #[expect(
+        dead_code,
+        reason = "the semantic scheduling implementation reads the quote binding during task 3C"
+    )]
+    binding: RunQuoteBinding,
+}
+
+impl RunQuote {
+    #[expect(
+        dead_code,
+        reason = "the semantic scheduling implementation mints quotes during task 3C"
+    )]
+    pub(crate) fn new(
+        id: TaskId,
+        epoch: ProjectEpoch,
+        snapshot_version: u64,
+        layers: Vec<Vec<SymbolId>>,
+        entries: Vec<RunQuoteEntry>,
+        binding: RunQuoteBinding,
+    ) -> Self {
+        Self {
+            id,
+            epoch,
+            snapshot_version,
+            layers,
+            entries,
+            binding,
+        }
+    }
+
+    pub fn id(&self) -> &TaskId {
+        &self.id
+    }
+
+    pub fn epoch(&self) -> &ProjectEpoch {
+        &self.epoch
+    }
+
+    pub fn snapshot_version(&self) -> u64 {
+        self.snapshot_version
+    }
+
+    pub fn layers(&self) -> &[Vec<SymbolId>] {
+        &self.layers
+    }
+
+    pub fn entries(&self) -> &[RunQuoteEntry] {
+        &self.entries
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunDisposition {
+    Reused,
+    Locked,
+    Blocked,
+    Ready,
+    Adopted,
+    Failed,
+    Cancelled,
+    ResultUnknown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SemanticRunOutcome {
+    node: SymbolId,
+    disposition: RunDisposition,
+    candidates: Vec<CandidateTakeId>,
+    adopted: Option<CandidateTakeId>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl SemanticRunOutcome {
+    #[expect(
+        dead_code,
+        reason = "the semantic run coordinator constructs outcomes during task 3C"
+    )]
+    pub(crate) fn new(node: SymbolId, disposition: RunDisposition) -> Self {
+        Self {
+            node,
+            disposition,
+            candidates: Vec::new(),
+            adopted: None,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the semantic run coordinator records candidates during task 3C"
+    )]
+    pub(crate) fn with_candidates(mut self, candidates: Vec<CandidateTakeId>) -> Self {
+        self.candidates = candidates;
+        self
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the semantic run coordinator records the adopted take during task 3C"
+    )]
+    pub(crate) fn with_adopted(mut self, adopted: CandidateTakeId) -> Self {
+        self.adopted = Some(adopted);
+        self
+    }
+
+    #[expect(
+        dead_code,
+        reason = "the semantic run coordinator attaches diagnostics during task 3C"
+    )]
+    pub(crate) fn with_diagnostics(mut self, diagnostics: Vec<Diagnostic>) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn disposition(&self) -> RunDisposition {
+        self.disposition
+    }
+
+    pub fn candidates(&self) -> &[CandidateTakeId] {
+        &self.candidates
+    }
+
+    pub fn adopted(&self) -> Option<&CandidateTakeId> {
+        self.adopted.as_ref()
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RunSummary {
+    outcomes: Vec<SemanticRunOutcome>,
+}
+
+impl RunSummary {
+    #[expect(
+        dead_code,
+        reason = "the semantic run coordinator constructs run summaries during task 3C"
+    )]
+    pub(crate) fn new(outcomes: Vec<SemanticRunOutcome>) -> Self {
+        Self { outcomes }
+    }
+
+    pub fn outcomes(&self) -> &[SemanticRunOutcome] {
+        &self.outcomes
     }
 }
 
@@ -3129,6 +3856,25 @@ mod tests {
         let _ = contract_size::<ApprovalId>();
         let _ = contract_size::<PendingQuestion>();
         let _ = contract_size::<ApprovalRequest>();
+        let _ = contract_size::<CascadeMode>();
+        let _ = contract_size::<CandidateTakeId>();
+        let _ = contract_size::<CandidateCost>();
+        let _ = contract_size::<CandidateTakePreview>();
+        let _ = contract_size::<CandidateTake>();
+        let _ = contract_size::<AdoptSemanticTake>();
+        let _ = contract_size::<RunQuoteReason>();
+        let _ = contract_size::<RunQuoteState>();
+        let _ = contract_size::<RunQuoteEntry>();
+        let _ = contract_size::<RunQuote>();
+        let _ = contract_size::<RunDisposition>();
+        let _ = contract_size::<SemanticRunOutcome>();
+        let _ = contract_size::<RunSummary>();
+        assert_send_sync::<CandidateTakeId>();
+        assert_send_sync::<CandidateTake>();
+        assert_send_sync::<AdoptSemanticTake>();
+        assert_send_sync::<RunQuote>();
+        assert_send_sync::<RunQuoteEntry>();
+        assert_send_sync::<RunSummary>();
         let _ = contract_size::<ApprovalDecision>();
         let _ = contract_size::<ConnectorGrantScope>();
         let _ = contract_size::<ConnectorGrant>();

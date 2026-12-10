@@ -1,14 +1,18 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::ops::Range;
 
 use gpui_kit::base::UndoHistory;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::contracts::EditError;
+use crate::contracts::{EditError, ReferenceCatalog, SearchMode};
 use crate::document::{
-    BlockContent, BlockId, Leaf, Mark, MarkSpan, Position, Selection, SourceDocument,
+    BlockContent, BlockId, Leaf, LeafProjection, Mark, MarkSpan, Position, Selection,
+    SourceDocument, heading_anchor, project_leaf,
 };
-use crate::editing::{self, Direction, EditOperation, Transaction};
+use crate::editing::{self, Direction, EditOperation, Granularity, Transaction, move_position};
 use crate::markdown_writer::serialize;
+use crate::search::{self, SearchMatch, SearchQuery};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Splice {
@@ -21,6 +25,7 @@ pub(crate) struct Splice {
 pub(crate) enum SessionChange {
     Unchanged,
     Selection,
+    Projection,
     Display(BlockId),
     Content(Vec<Splice>),
 }
@@ -43,6 +48,11 @@ pub(crate) struct EditSession {
     read_only: bool,
     serialized: String,
     edited: bool,
+    references: ReferenceCatalog,
+    source_mode: bool,
+    project_id: Option<String>,
+    revision: u64,
+    revealed: HashSet<(BlockId, u32, u32)>,
 }
 
 impl EditSession {
@@ -64,6 +74,11 @@ impl EditSession {
             read_only: false,
             serialized,
             edited,
+            references: ReferenceCatalog::default(),
+            source_mode: false,
+            project_id: None,
+            revision: 0,
+            revealed: HashSet::new(),
         })
     }
 
@@ -75,19 +90,517 @@ impl EditSession {
         self.selection
     }
 
-    pub(crate) fn set_selection(&mut self, selection: Selection) -> SessionChange {
-        if selection == self.selection {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn source_mode(&self) -> bool {
+        self.source_mode
+    }
+
+    pub(crate) fn set_source_mode(&mut self, source_mode: bool) -> SessionChange {
+        if source_mode == self.source_mode {
             return SessionChange::Unchanged;
         }
+        self.source_mode = source_mode;
+        self.revealed.clear();
+        if !source_mode {
+            self.selection = self.normalized_selection(self.selection);
+        }
+        SessionChange::Projection
+    }
+
+    pub(crate) fn set_references(&mut self, references: ReferenceCatalog) -> SessionChange {
+        if references == self.references {
+            return SessionChange::Unchanged;
+        }
+        self.references = references;
+        self.revealed.clear();
+        if !self.source_mode {
+            self.selection = self.normalized_selection(self.selection);
+        }
+        SessionChange::Projection
+    }
+
+    pub(crate) fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
+    }
+
+    pub(crate) fn set_project_id(&mut self, project_id: Option<String>) {
+        self.project_id = project_id;
+    }
+
+    pub(crate) fn serialized(&self) -> &str {
+        &self.serialized
+    }
+
+    pub(crate) fn projection(&self, block: BlockId, leaf: u32) -> Option<LeafProjection> {
+        let display = self.display_leaf(block, leaf)?;
+        let content = &self.document.block(block)?.content;
+        let heading = matches!(content, BlockContent::Heading { .. });
+        let code = matches!(content, BlockContent::CodeBlock { .. });
+        let revealed = &self.revealed;
+        Some(project_leaf(
+            &display,
+            heading,
+            code,
+            &self.references,
+            self.source_mode,
+            move |ordinal| revealed.contains(&(block, leaf, ordinal as u32)),
+        ))
+    }
+
+    pub(crate) fn coordinate_text(&self, block: BlockId, leaf: u32) -> Option<String> {
+        Some(self.projection(block, leaf)?.text)
+    }
+
+    pub(crate) fn display_text(&self, block: BlockId, leaf: u32) -> Option<String> {
+        Some(self.projection(block, leaf)?.visual)
+    }
+
+    pub(crate) fn normalized_selection(&self, selection: Selection) -> Selection {
+        if self.source_mode {
+            return selection;
+        }
+        if selection.is_collapsed() {
+            return Selection::caret(self.snap_position(selection.head));
+        }
+        let Some((start, end)) = self.document.ordered(&selection) else {
+            return selection;
+        };
+        let start = self.expand_endpoint(start, true);
+        let end = self.expand_endpoint(end, false);
+        let (start, end) = if start == end {
+            (self.snap_position(start), self.snap_position(end))
+        } else {
+            (start, end)
+        };
+        match self.document.compare(selection.anchor, selection.head) {
+            Some(std::cmp::Ordering::Greater) => Selection {
+                anchor: end,
+                head: start,
+            },
+            _ => Selection {
+                anchor: start,
+                head: end,
+            },
+        }
+    }
+
+    fn expand_endpoint(&self, position: Position, leading: bool) -> Position {
+        let Some(projection) = self.projection(position.block, position.leaf) else {
+            return position;
+        };
+        for reference in &projection.references {
+            if reference.anchor {
+                if position.offset > reference.source.start
+                    && position.offset <= reference.source.end
+                {
+                    return Position {
+                        offset: reference.source.start,
+                        ..position
+                    };
+                }
+                continue;
+            }
+            if position.offset > reference.source.start && position.offset < reference.source.end {
+                let offset = if leading {
+                    reference.source.start
+                } else {
+                    reference.source.end
+                };
+                return Position { offset, ..position };
+            }
+        }
+        position
+    }
+
+    fn snap_position(&self, position: Position) -> Position {
+        let Some(projection) = self.projection(position.block, position.leaf) else {
+            return position;
+        };
+        let mut offset = position.offset;
+        for reference in &projection.references {
+            if reference.anchor {
+                if offset > reference.source.start && offset <= reference.source.end {
+                    offset = reference.source.start;
+                }
+                continue;
+            }
+            if offset > reference.source.start && offset < reference.source.end {
+                let from_start = offset - reference.source.start;
+                let from_end = reference.source.end - offset;
+                offset = if from_start <= from_end {
+                    reference.source.start
+                } else {
+                    reference.source.end
+                };
+            }
+        }
+        Position { offset, ..position }
+    }
+
+    pub(crate) fn atomic_position(
+        &self,
+        position: Position,
+        direction: Direction,
+    ) -> Option<Position> {
+        if self.source_mode {
+            return None;
+        }
+        let projection = self.projection(position.block, position.leaf)?;
+        let offset = projection.atomic_step(position.offset, direction)?;
+        Some(Position { offset, ..position })
+    }
+
+    fn full_projection(&self, block: BlockId, leaf: u32) -> Option<LeafProjection> {
+        let display = self.display_leaf(block, leaf)?;
+        let content = &self.document.block(block)?.content;
+        let heading = matches!(content, BlockContent::Heading { .. });
+        let code = matches!(content, BlockContent::CodeBlock { .. });
+        Some(project_leaf(
+            &display,
+            heading,
+            code,
+            &self.references,
+            false,
+            |_| false,
+        ))
+    }
+
+    fn reference_ordinal_at(&self, position: Position) -> Option<usize> {
+        let projection = self.full_projection(position.block, position.leaf)?;
+        projection
+            .references
+            .iter()
+            .filter(|reference| !reference.anchor)
+            .position(|reference| {
+                position.offset >= reference.source.start && position.offset <= reference.source.end
+            })
+    }
+
+    pub(crate) fn reference_source_at(&self, position: Position) -> Option<String> {
+        let projection = self.full_projection(position.block, position.leaf)?;
+        let ordinal = self.reference_ordinal_at(position)?;
+        projection
+            .references
+            .iter()
+            .filter(|reference| !reference.anchor)
+            .nth(ordinal)
+            .map(|reference| reference.raw.clone())
+    }
+
+    pub(crate) fn selected_reference_source(&self) -> Option<String> {
+        if self.source_mode || self.selection.is_collapsed() {
+            return None;
+        }
+        let (start, end) = self.document.ordered(&self.selection)?;
+        if start.block != end.block || start.leaf != end.leaf {
+            return None;
+        }
+        let projection = self.projection(start.block, start.leaf)?;
+        projection
+            .references
+            .iter()
+            .find(|reference| {
+                !reference.anchor
+                    && reference.source.start == start.offset
+                    && reference.source.end == end.offset
+            })
+            .map(|reference| reference.raw.clone())
+    }
+
+    pub(crate) fn replace_reference_source(
+        &mut self,
+        position: Position,
+        source: &str,
+    ) -> Result<SessionChange, EditError> {
+        let projection = self
+            .full_projection(position.block, position.leaf)
+            .ok_or(EditError::InvalidEdit)?;
+        let ordinal = self
+            .reference_ordinal_at(position)
+            .ok_or(EditError::InvalidEdit)?;
+        let reference = projection
+            .references
+            .iter()
+            .filter(|reference| !reference.anchor)
+            .nth(ordinal)
+            .ok_or(EditError::InvalidEdit)?;
+        let range = reference.source.clone();
+        self.selection = Selection::caret(position);
+        self.edit(EditOperation::ReplaceRange {
+            block: position.block,
+            leaf: position.leaf,
+            range,
+            text: source.to_string(),
+        })
+    }
+
+    pub(crate) fn toggle_reference_source(&mut self, position: Position) -> SessionChange {
+        if self.source_mode {
+            return SessionChange::Unchanged;
+        }
+        let Some(ordinal) = self.reference_ordinal_at(position) else {
+            return SessionChange::Unchanged;
+        };
+        let key = (position.block, position.leaf, ordinal as u32);
+        if !self.revealed.remove(&key) {
+            self.revealed.insert(key);
+        }
+        SessionChange::Projection
+    }
+
+    pub(crate) fn selected_source_text(&self) -> String {
+        editing::selected_text(&self.document, &self.selection)
+    }
+
+    pub(crate) fn selected_display_text(&self) -> String {
+        let mut output = String::new();
+        let mut previous_block = None;
+        for (block, leaf, range) in editing::selection_ranges(&self.document, &self.selection) {
+            let Some(projection) = self.projection(block, leaf) else {
+                continue;
+            };
+            let visual = projection.visual_range_for_source(&range);
+            let Some(text) = projection.visual.get(visual) else {
+                continue;
+            };
+            match previous_block {
+                Some(previous) if previous == block => output.push('\n'),
+                Some(_) => output.push_str("\n\n"),
+                None => {}
+            }
+            output.extend(
+                text.chars()
+                    .filter(|character| *character != crate::document::OBJECT_REPLACEMENT),
+            );
+            previous_block = Some(block);
+        }
+        output
+    }
+
+    pub(crate) fn search_matches(&self, query: &SearchQuery) -> Vec<SearchMatch> {
+        match query.mode {
+            SearchMode::Source => search::find(&self.document, query),
+            SearchMode::Displayed => {
+                let mut matches = Vec::new();
+                for block in &self.document.blocks {
+                    let leaves = block.content.leaves();
+                    for (leaf_index, _) in leaves.iter().enumerate() {
+                        let Some(projection) = self.projection(block.id, leaf_index as u32) else {
+                            continue;
+                        };
+                        for visual in search::find_in_text(&projection.visual, query) {
+                            let candidate = SearchMatch {
+                                block: block.id,
+                                leaf: leaf_index as u32,
+                                range: projection.source_range_for_visual(&visual),
+                            };
+                            if matches.last() != Some(&candidate) {
+                                matches.push(candidate);
+                            }
+                        }
+                    }
+                }
+                matches
+            }
+        }
+    }
+
+    pub(crate) fn is_protected_match(&self, candidate: &SearchMatch) -> bool {
+        if self.source_mode {
+            return false;
+        }
+        let Some(projection) = self.projection(candidate.block, candidate.leaf) else {
+            return false;
+        };
+        projection.references.iter().any(|reference| {
+            candidate.range.start < reference.source.end
+                && candidate.range.end > reference.source.start
+        })
+    }
+
+    pub(crate) fn plan_replace(
+        &self,
+        query: &SearchQuery,
+        matches: &[SearchMatch],
+        replacement: &str,
+    ) -> Result<Option<Transaction>, EditError> {
+        if query.mode == SearchMode::Source {
+            return search::plan_replace(
+                &self.document,
+                &self.selection,
+                query,
+                matches,
+                replacement,
+            )
+            .map(Some);
+        }
+        let fresh = self.search_matches(query);
+        if matches
+            .iter()
+            .any(|candidate| !fresh.iter().any(|existing| existing == candidate))
+        {
+            return Err(EditError::InvalidEdit);
+        }
+        let kept: Vec<SearchMatch> = matches
+            .iter()
+            .filter(|candidate| !self.is_protected_match(candidate))
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            return Ok(None);
+        }
+        search::plan_replace_at(&self.document, &self.selection, &kept, replacement).map(Some)
+    }
+
+    pub(crate) fn set_selection(&mut self, selection: Selection) -> SessionChange {
         if self.composition.is_some()
             && let Err(error) = self.commit_composition(None)
         {
             tracing::trace!(error = %error, "rich text composition commit failed");
         }
+        let selection = self.normalized_selection(selection);
+        if selection == self.selection {
+            return SessionChange::Unchanged;
+        }
         self.selection = selection;
         self.stored_marks = None;
         self.typing_end = None;
         SessionChange::Selection
+    }
+
+    fn adjust_operation(&mut self, operation: EditOperation) -> EditOperation {
+        if self.source_mode {
+            return operation;
+        }
+        let selected = self.normalized_selection(self.selection);
+        if selected != self.selection {
+            self.selection = selected;
+        }
+        match &operation {
+            EditOperation::Delete(direction, granularity) => {
+                if self.selection.is_collapsed()
+                    && let Some(replacement) = self.atomic_delete(*direction, *granularity)
+                {
+                    return replacement;
+                }
+                operation
+            }
+            EditOperation::ReplaceRange {
+                block,
+                leaf,
+                range,
+                text,
+            } => {
+                let Some(projection) = self.projection(*block, *leaf) else {
+                    return operation;
+                };
+                let range = atomic_replace_range(&projection, range);
+                EditOperation::ReplaceRange {
+                    block: *block,
+                    leaf: *leaf,
+                    range,
+                    text: text.clone(),
+                }
+            }
+            _ => operation,
+        }
+    }
+
+    fn atomic_delete(
+        &mut self,
+        direction: Direction,
+        granularity: Granularity,
+    ) -> Option<EditOperation> {
+        let position = self.selection.head;
+        let projection = self.projection(position.block, position.leaf)?;
+        for reference in &projection.references {
+            if !reference.anchor {
+                continue;
+            }
+            match direction {
+                Direction::Backward
+                    if position.offset > reference.source.start
+                        && position.offset <= reference.source.end =>
+                {
+                    self.selection = Selection::caret(Position {
+                        offset: reference.source.start,
+                        ..position
+                    });
+                    return None;
+                }
+                Direction::Forward
+                    if position.offset >= reference.source.start
+                        && position.offset < reference.source.end =>
+                {
+                    self.selection = Selection::caret(Position {
+                        offset: reference.source.end,
+                        ..position
+                    });
+                    return Some(EditOperation::ReplaceRange {
+                        block: position.block,
+                        leaf: position.leaf,
+                        range: position.offset..position.offset,
+                        text: String::new(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        match direction {
+            Direction::Backward => {
+                if let Some(reference) = projection
+                    .references
+                    .iter()
+                    .find(|reference| !reference.anchor && reference.source.end == position.offset)
+                {
+                    return Some(EditOperation::ReplaceRange {
+                        block: position.block,
+                        leaf: position.leaf,
+                        range: reference.source.clone(),
+                        text: String::new(),
+                    });
+                }
+            }
+            Direction::Forward => {
+                if let Some(reference) = projection.references.iter().find(|reference| {
+                    !reference.anchor && reference.source.start == position.offset
+                }) {
+                    return Some(EditOperation::ReplaceRange {
+                        block: position.block,
+                        leaf: position.leaf,
+                        range: reference.source.clone(),
+                        text: String::new(),
+                    });
+                }
+            }
+        }
+        if granularity == Granularity::Grapheme {
+            return None;
+        }
+        let moved = move_position(&self.document, position, direction, granularity);
+        if moved.block != position.block || moved.leaf != position.leaf {
+            return None;
+        }
+        let range = if moved.offset < position.offset {
+            moved.offset..position.offset
+        } else if moved.offset > position.offset {
+            position.offset..moved.offset
+        } else {
+            return None;
+        };
+        let expanded = projection.expand_source_range(&range);
+        if expanded == range {
+            return None;
+        }
+        Some(EditOperation::ReplaceRange {
+            block: position.block,
+            leaf: position.leaf,
+            range: expanded,
+            text: String::new(),
+        })
     }
 
     pub(crate) fn read_only(&self) -> bool {
@@ -112,6 +625,7 @@ impl EditSession {
         if self.composition.is_some() {
             self.commit_composition(None)?;
         }
+        let operation = self.adjust_operation(operation);
         if let EditOperation::ToggleMark(mark) = &operation
             && self.selection.is_collapsed()
         {
@@ -222,11 +736,13 @@ impl EditSession {
             editing::apply(&mut self.document, transaction, false)?;
         }
         if let Some(first) = transactions.last() {
-            self.selection = first.selection_before;
+            self.selection = self.normalized_selection(first.selection_before);
         }
         self.serialized = serialize(&self.document)?;
         self.edited = self.serialized != self.document.original;
+        self.revealed.clear();
         self.typing_end = None;
+        self.revision = self.revision.wrapping_add(1);
         let splices = transactions
             .iter()
             .map(|transaction| Splice {
@@ -257,11 +773,13 @@ impl EditSession {
             editing::apply(&mut self.document, transaction, true)?;
         }
         if let Some(last) = transactions.last() {
-            self.selection = last.selection_after;
+            self.selection = self.normalized_selection(last.selection_after);
         }
         self.serialized = serialize(&self.document)?;
         self.edited = self.serialized != self.document.original;
+        self.revealed.clear();
         self.typing_end = None;
+        self.revision = self.revision.wrapping_add(1);
         let splices = transactions
             .iter()
             .map(|transaction| Splice {
@@ -298,6 +816,14 @@ impl EditSession {
         let (start, end) = self
             .document
             .ordered(&self.selection)
+            .ok_or(EditError::InvalidEdit)?;
+        let normalized = self.normalized_selection(Selection {
+            anchor: start,
+            head: end,
+        });
+        let (start, end) = self
+            .document
+            .ordered(&normalized)
             .ok_or(EditError::InvalidEdit)?;
         let same_leaf = start.block == end.block && start.leaf == end.leaf;
         self.selection = Selection::caret(start);
@@ -431,6 +957,10 @@ impl EditSession {
             return Ok(SessionChange::Selection);
         }
         editing::apply(&mut self.document, &transaction, true)?;
+        self.revealed.clear();
+        if !self.source_mode {
+            preserve_heading_anchors(&mut self.document, &transaction);
+        }
         let serialized = match serialize(&self.document) {
             Ok(serialized) => serialized,
             Err(error) => {
@@ -448,14 +978,88 @@ impl EditSession {
         } else {
             self.history.push(transaction.clone());
         }
-        self.selection = transaction.selection_after;
+        self.selection = self.normalized_selection(transaction.selection_after);
         self.serialized = serialized;
         self.edited = self.serialized != self.document.original;
+        self.revision = self.revision.wrapping_add(1);
         Ok(SessionChange::Content(vec![Splice {
             at: transaction.at,
             removed: transaction.removed.len(),
             inserted: transaction.inserted.len(),
         }]))
+    }
+}
+
+fn atomic_replace_range(projection: &LeafProjection, range: &Range<usize>) -> Range<usize> {
+    let mut start = range.start;
+    let mut end = range.end;
+    for reference in &projection.references {
+        if reference.anchor {
+            if start < reference.source.end && end > reference.source.start {
+                start = start.min(reference.source.start);
+                end = end.min(reference.source.start);
+            }
+            continue;
+        }
+        if start < reference.source.end && end > reference.source.start {
+            start = start.min(reference.source.start);
+            end = end.max(reference.source.end);
+        }
+        let collapsed_inside =
+            start == end && start > reference.source.start && start < reference.source.end;
+        if collapsed_inside {
+            start = reference.source.start;
+            end = reference.source.end;
+        }
+    }
+    start..end
+}
+
+fn preserve_heading_anchors(document: &mut SourceDocument, transaction: &Transaction) {
+    for (offset, inserted) in transaction.inserted.iter().enumerate() {
+        let Some(removed) = transaction
+            .removed
+            .iter()
+            .find(|block| block.id == inserted.id)
+        else {
+            continue;
+        };
+        let BlockContent::Heading {
+            text: removed_text, ..
+        } = &removed.content
+        else {
+            continue;
+        };
+        let Some(anchor_range) = heading_anchor(&removed_text.text) else {
+            continue;
+        };
+        let Some(anchor) = removed_text.text.get(anchor_range) else {
+            continue;
+        };
+        let Some(block) = document.blocks.get_mut(transaction.at + offset) else {
+            continue;
+        };
+        if block.id != inserted.id {
+            continue;
+        }
+        let BlockContent::Heading { text, .. } = &mut block.content else {
+            continue;
+        };
+        if heading_anchor(&text.text).is_some_and(|range| text.text.get(range) == Some(anchor)) {
+            continue;
+        }
+        if let Some(range) = heading_anchor(&text.text) {
+            text.text.replace_range(range, "");
+        }
+        while let Some(found) = text.text.find(anchor) {
+            text.text.replace_range(found..found + anchor.len(), "");
+        }
+        let trimmed = text.text.trim_end().len();
+        text.text.truncate(trimmed);
+        if !text.text.is_empty() {
+            text.text.push(' ');
+        }
+        text.text.push_str(anchor);
     }
 }
 
@@ -539,6 +1143,20 @@ mod tests {
             .first()
             .map(|leaf| leaf.text.clone())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn references_project_through_the_session() {
+        let mut session = session("甲 @{linxiao} 乙\n");
+        let catalog = ReferenceCatalog::from_spans([crate::contracts::ReferenceSpan::new(
+            "@{linxiao}",
+            crate::contracts::ReferenceDisplay::new("林霄"),
+        )]);
+        assert_eq!(session.set_references(catalog), SessionChange::Projection);
+        let block = session.document().blocks[0].id;
+        let projection = session.projection(block, 0).expect("projection");
+        assert_eq!(projection.text, "甲 \u{FFFC} 乙");
+        assert_eq!(projection.visual, "甲 林霄 乙");
     }
 
     #[test]
@@ -920,5 +1538,38 @@ mod tests {
         );
         assert_eq!(session.selection().head.leaf as usize, leaves.len() - 1);
         assert_eq!(session.selection().head.offset, last.len());
+    }
+
+    #[test]
+    fn partial_reference_selection_expands_for_copy_and_delete() {
+        let mut session = session("甲 @{linxiao} 乙\n");
+        let catalog = ReferenceCatalog::from_spans([crate::contracts::ReferenceSpan::new(
+            "@{linxiao}",
+            crate::contracts::ReferenceDisplay::new("林霄"),
+        )]);
+        session.set_references(catalog);
+        let block = session.document().blocks[0].id;
+        let selection = Selection {
+            anchor: Position {
+                block,
+                leaf: 0,
+                offset: 3,
+            },
+            head: Position {
+                block,
+                leaf: 0,
+                offset: 6,
+            },
+        };
+        session.set_selection(selection);
+        assert_eq!(session.selected_source_text(), " @{linxiao}");
+        assert_eq!(session.selected_display_text(), " 林霄");
+        session
+            .edit(EditOperation::Delete(
+                Direction::Backward,
+                Granularity::Grapheme,
+            ))
+            .expect("delete applies");
+        assert_eq!(session.edited_source(), Some("甲 乙\n"));
     }
 }

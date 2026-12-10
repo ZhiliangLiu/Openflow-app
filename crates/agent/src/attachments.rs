@@ -47,6 +47,12 @@ impl RuntimeInner {
             }
         }
         let text = output.text_content();
+        if let Some(details) = &output.details
+            && let Some(details_text) = tool_details_text(details, &text)
+        {
+            content.push(json!({"type": "text", "text": details_text}));
+        }
+        let details = merge_interrupted(output.details.clone(), interrupted);
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         let call_id = call.id.clone();
         let call_name = call.name.clone();
@@ -56,16 +62,81 @@ impl RuntimeInner {
             message.insert("toolCallId".to_owned(), Value::String(call_id));
             message.insert("toolName".to_owned(), Value::String(call_name));
             message.insert("content".to_owned(), Value::Array(content));
-            message.insert("isError".to_owned(), Value::Bool(failed));
-            if failed {
+            message.insert("isError".to_owned(), Value::Bool(failed || output.failed));
+            if failed || output.failed {
                 message.insert("errorMessage".to_owned(), Value::String(text));
             }
-            if interrupted {
-                message.insert("details".to_owned(), json!({"openflowInterrupted": true}));
+            if let Some(details) = details {
+                message.insert("details".to_owned(), details);
             }
             document.append_message_map(message, &timestamp)?;
             Ok(())
         })
         .await
+    }
+}
+
+const MAX_TOOL_DETAILS_TEXT_BYTES: usize = 16_384;
+
+fn merge_interrupted(details: Option<Value>, interrupted: bool) -> Option<Value> {
+    if !interrupted {
+        return details;
+    }
+    let mut object = details
+        .and_then(|details| details.as_object().cloned())
+        .unwrap_or_default();
+    object.insert("openflowInterrupted".to_owned(), Value::Bool(true));
+    Some(Value::Object(object))
+}
+
+fn tool_details_text(details: &Value, existing_text: &str) -> Option<String> {
+    let object = details.as_object()?;
+    if object.is_empty() || object.keys().all(|key| key == "openflowInterrupted") {
+        return None;
+    }
+    let serialized = serde_json::to_string(details).ok()?;
+    if existing_text.contains(&serialized) {
+        return None;
+    }
+    let mut end = serialized.len().min(MAX_TOOL_DETAILS_TEXT_BYTES);
+    while end > 0 && !serialized.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut text = format!("详情：{}", &serialized[..end]);
+    if end < serialized.len() {
+        text.push('…');
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_marker_is_merged_into_existing_details() {
+        let details =
+            merge_interrupted(Some(json!({"diagnostics": ["x"]})), true).expect("details");
+        assert_eq!(details.get("diagnostics"), Some(&json!(["x"])));
+        assert_eq!(details.get("openflowInterrupted"), Some(&json!(true)));
+        let details =
+            merge_interrupted(Some(json!({"diagnostics": ["x"]})), false).expect("details");
+        assert_eq!(details.get("openflowInterrupted"), None);
+    }
+
+    #[test]
+    fn marker_only_details_do_not_repeat_in_text() {
+        assert_eq!(
+            tool_details_text(&json!({"openflowInterrupted": true}), ""),
+            None
+        );
+        assert!(
+            tool_details_text(
+                &json!({"diagnostics": [{"code": "project_model.broken_ref"}]}),
+                ""
+            )
+            .unwrap_or_default()
+            .contains("project_model.broken_ref")
+        );
     }
 }
