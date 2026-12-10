@@ -1,16 +1,5 @@
 src/agent/cards.rs format 1
-src/agent/cards.rs icon_concept 2
-src/agent/cards.rs theme_read 4
-src/agent/cards.rs type_size 17
-src/agent/composer.rs icon_concept 1
-src/agent/composer.rs shadow 1
-src/agent/composer.rs type_size 1
-src/agent/panel.rs clickable 2
-src/agent/panel.rs duration_const 2
-src/agent/panel.rs icon_concept 4
-src/agent/panel.rs state_style 2
-src/agent/panel.rs theme_read 8
-src/agent/panel.rs type_size 14
+src/agent/panel.rs duration_const 1
 src/agent/transcript.rs format 1
 src/canvas/node_card.rs duration 1
 src/canvas/node_card.rs icon_concept 2

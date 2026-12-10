@@ -1,23 +1,29 @@
-use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::ProgressCircle;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{Disableable as _, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use crate::design::check_menu_item;
-use crate::design::{action_button, textarea_style, wrap_text};
+use crate::design::wrap_text;
+use crate::design::{
+    ActionState, MultiStateButton, action_button, check_menu_item, textarea_style,
+};
+use crate::format;
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 8;
+const CONTEXT_WARNING_PERCENT: f64 = 80.;
+
+fn context_warning(percent: f64) -> bool {
+    percent >= CONTEXT_WARNING_PERCENT
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnterAction {
@@ -359,14 +365,23 @@ impl Composer {
 
     fn render_context_usage(&self, cx: &mut App) -> Option<AnyElement> {
         let usage = self.context_usage.as_ref()?;
-        let percent = format!("{:.0}", usage.percent);
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let percent_value = usage.percent.clamp(0., 100.);
+        let percent = format::percentage(percent_value.round() as u32);
+        let warning = context_warning(usage.percent);
         let accessibility_label = t!(
             "agent.context.label",
             percent = percent,
-            used = usage.tokens,
-            limit = usage.context_window
+            used = format::tokens(usage.tokens),
+            limit = format::tokens(usage.context_window)
         )
         .into_owned();
+        let readout_color = if warning {
+            theme.colors.status.warning
+        } else {
+            theme.colors.text.muted
+        };
         Some(
             h_flex()
                 .items_center()
@@ -375,38 +390,44 @@ impl Composer {
                 .child(
                     ProgressCircle::new("agent-composer-context")
                         .small()
-                        .value(usage.percent as f32)
+                        .value(percent_value as f32)
+                        .color(readout_color)
                         .accessibility_label(accessibility_label),
                 )
                 .child(
-                    Label::new(t!("agent.context.percent", percent = percent).into_owned())
-                        .text_xs()
-                        .text_color(cx.global::<AppTheme>().colors.text.muted),
+                    typography(div(), TypographyRole::Metadata, size, cx)
+                        .text_color(readout_color)
+                        .child(SharedString::from(percent)),
                 )
                 .into_any_element(),
         )
     }
 
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.running {
-            action_button("agent-composer-stop", true, cx)
-                .danger()
-                .outline()
-                .icon(Icon::new(IconName::Square))
-                .label(t!("agent.composer.stop"))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop)))
-                .into_any_element()
+        let running = self.running;
+        let has_text = !self.input.read(cx).value().trim().is_empty();
+        let state = if running {
+            ActionState::Running { progress: None }
         } else {
-            action_button(
-                "agent-composer-send",
-                !self.input.read(cx).value().trim().is_empty(),
-                cx,
+            ActionState::Idle
+        };
+        MultiStateButton::new("agent-composer-send", state)
+            .variant(ButtonVariant::Primary)
+            .with_size(Size::Medium)
+            .label(ActionState::Idle, t!("agent.composer.send"))
+            .label(
+                ActionState::Running { progress: None },
+                t!("agent.composer.stop"),
             )
-            .primary()
-            .label(t!("agent.composer.send"))
-            .on_click(cx.listener(|composer, _, window, cx| composer.submit(window, cx)))
+            .disabled(!running && !has_text)
+            .on_click(cx.listener(|composer, _, window, cx| {
+                if composer.running {
+                    cx.emit(ComposerEvent::Stop);
+                } else {
+                    composer.submit(window, cx);
+                }
+            }))
             .into_any_element()
-        }
     }
 }
 
@@ -449,14 +470,9 @@ impl Render for Composer {
                     .border(theme.style.border.width)
                     .border_color(composer_border)
                     .when(focused, |composer| {
-                        composer.shadow(vec![BoxShadow {
-                            color: composer_border,
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(0.),
-                            spread_radius: theme.style.focus_ring_width()
-                                - theme.style.border.width,
-                            inset: true,
-                        }])
+                        composer.shadow(
+                            theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken),
+                        )
                     })
                     .child(
                         textarea_style(Textarea::new(&self.input), true, false, false, cx)
@@ -476,42 +492,28 @@ impl Render for Composer {
                                 }
                             });
                         }
-                    })
+                    }),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
                     .child(
                         h_flex()
-                            .justify_end()
-                            .px_2()
-                            .pb_2()
-                            .child(self.render_action(cx)),
-                    ),
-            )
-            .when(
-                !self.models.is_empty() || self.context_usage.is_some(),
-                |composer| {
-                    composer.child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
                             .items_center()
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .items_center()
-                                    .when(!self.models.is_empty(), |row| {
-                                        row.child(self.render_model_selector(cx))
-                                    })
-                                    .when_some(
-                                        self.render_reasoning_selector(cx),
-                                        |row, selector| row.child(selector),
-                                    ),
-                            )
-                            .when_some(self.render_context_usage(cx), |row, usage| {
-                                row.child(usage)
+                            .when(!self.models.is_empty(), |row| {
+                                row.child(self.render_model_selector(cx))
+                            })
+                            .when_some(self.render_reasoning_selector(cx), |row, selector| {
+                                row.child(selector)
                             }),
                     )
-                },
+                    .when_some(self.render_context_usage(cx), |row, usage| row.child(usage))
+                    .child(self.render_action(cx)),
             )
     }
 }
@@ -543,7 +545,14 @@ mod tests {
 
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{Composer, ComposerEvent, EnterAction, enter_action};
+    use super::{Composer, ComposerEvent, EnterAction, context_warning, enter_action};
+
+    #[test]
+    fn context_usage_warns_from_eighty_percent() {
+        assert!(!context_warning(79.9));
+        assert!(context_warning(80.));
+        assert!(context_warning(100.));
+    }
 
     #[test]
     fn enter_sends_and_shift_enter_inserts_a_newline() {
