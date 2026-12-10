@@ -8,6 +8,11 @@ publish.workspace = true
 [lib]
 path = "src/project_model.rs"
 
+[[bench]]
+name = "references"
+path = "benches/references.rs"
+harness = false
+
 [dev-dependencies]
 roxmltree = "=0.21.2"
 serde.workspace = true
