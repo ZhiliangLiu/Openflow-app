@@ -21,8 +21,8 @@ tasks.type.canvas_run:
   en: 'Canvas run'
   zh-CN: '画布运行'
 tasks.type.agent_run:
-  en: 'Agent run'
-  zh-CN: '智能体运行'
+  en: 'Assistant run'
+  zh-CN: 'AI 助手运行'
 tasks.type.asset_import:
   en: 'Asset import'
   zh-CN: '素材导入'
