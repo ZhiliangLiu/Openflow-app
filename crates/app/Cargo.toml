@@ -11,6 +11,7 @@ path = "src/app.rs"
 [dependencies]
 logging.workspace = true
 types.workspace = true
+media.workspace = true
 canvas.workspace = true
 workspace.workspace = true
 agent.workspace = true
