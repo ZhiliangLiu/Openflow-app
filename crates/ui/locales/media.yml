@@ -218,3 +218,81 @@ media.info.collapse:
 media.info.copy:
   en: 'Copy prompt'
   zh-CN: '复制提示词'
+media.viewer.title:
+  en: 'Media viewer'
+  zh-CN: '媒体查看器'
+media.viewer.counter:
+  en: '%{index} / %{total}'
+  zh-CN: '%{index} / %{total}'
+media.viewer.close:
+  en: 'Close viewer'
+  zh-CN: '关闭查看器'
+media.viewer.previous:
+  en: 'Previous item'
+  zh-CN: '上一项'
+media.viewer.next:
+  en: 'Next item'
+  zh-CN: '下一项'
+media.viewer.first:
+  en: 'This is the first item'
+  zh-CN: '已是第一项'
+media.viewer.last:
+  en: 'This is the last item'
+  zh-CN: '已是最后一项'
+media.viewer.info:
+  en: 'File info'
+  zh-CN: '文件信息'
+media.viewer.compare:
+  en: 'Compare images'
+  zh-CN: '对比图片'
+media.viewer.compare_unavailable:
+  en: 'Two images are required to compare'
+  zh-CN: '需要两张图片才能对比'
+media.viewer.exit_compare:
+  en: 'Exit comparison'
+  zh-CN: '退出对比'
+media.viewer.side_by_side:
+  en: 'Side by side'
+  zh-CN: '并排'
+media.viewer.slider:
+  en: 'Slider'
+  zh-CN: '滑动对比'
+media.viewer.original:
+  en: 'Original'
+  zh-CN: '原图'
+media.viewer.result:
+  en: 'Result'
+  zh-CN: '结果'
+media.viewer.divider:
+  en: 'Comparison divider'
+  zh-CN: '对比分隔线'
+media.viewer.waiting_for_images:
+  en: 'Both images must load before using the divider'
+  zh-CN: '两张图片加载后即可拖动分隔线'
+media.viewer.backdrop:
+  en: 'Backdrop · %{mode}'
+  zh-CN: '背景 · %{mode}'
+media.viewer.dark:
+  en: 'Dark'
+  zh-CN: '深色'
+media.viewer.light:
+  en: 'Light'
+  zh-CN: '浅色'
+media.viewer.gray:
+  en: 'Gray'
+  zh-CN: '灰色'
+media.viewer.checker:
+  en: 'Checkerboard'
+  zh-CN: '棋盘格'
+media.viewer.reveal:
+  en: 'Show in file manager'
+  zh-CN: '在文件管理器中显示'
+media.viewer.reveal_unavailable:
+  en: 'No local file is available'
+  zh-CN: '没有可显示的本地文件'
+media.viewer.reveal_failed:
+  en: 'Couldn’t show this file in the file manager'
+  zh-CN: '无法在文件管理器中显示此文件'
+media.viewer.no_playback:
+  en: 'Playback is unavailable here'
+  zh-CN: '此处无法播放'
