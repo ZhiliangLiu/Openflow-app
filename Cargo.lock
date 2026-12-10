@@ -6462,6 +6462,8 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
+ "png",
+ "tempfile",
  "types",
 ]
 
@@ -12350,6 +12352,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "workspace"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "cap-fs-ext",
  "cap-std",
  "gix",

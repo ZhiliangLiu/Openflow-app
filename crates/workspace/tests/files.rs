@@ -7,6 +7,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use types::CancellationToken;
+use workspace::PrivateTemporaryRoot;
 use workspace::Workspace;
 use workspace::WorkspaceError;
 use workspace::WorkspacePath;
@@ -602,4 +603,170 @@ async fn killed_writer_leaves_target_intact() {
         assert!(!temporary.exists());
     }
     assert_eq!(std::fs::read(&target).expect("target"), bytes);
+}
+
+#[tokio::test]
+async fn digest_file_reports_blake3_with_stable_metadata() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let media = WorkspacePath::parse("media").expect("directory");
+    workspace
+        .create_directory(&media)
+        .await
+        .expect("create directory");
+    let path = WorkspacePath::parse("media/clip.mp4").expect("path");
+    let bytes = b"openflow media bytes";
+    workspace
+        .write(&path, bytes, WriteMode::CreateNew)
+        .await
+        .expect("write");
+
+    let digest = workspace
+        .digest_file(&path, &CancellationToken::new())
+        .await
+        .expect("digest");
+
+    assert_eq!(digest.path(), &path);
+    assert_eq!(digest.blake3(), blake3::hash(bytes).to_hex().as_str());
+    assert_eq!(digest.size(), bytes.len() as u64);
+    assert_eq!(digest.metadata_before(), digest.metadata_after());
+    assert_eq!(digest.metadata_after().size(), bytes.len() as u64);
+    assert!(!digest.metadata_after().identity().as_str().is_empty());
+}
+
+#[tokio::test]
+async fn digest_file_reports_missing_and_symlinked_entries() {
+    let (directory, workspace) = temporary_workspace().await;
+    let missing = WorkspacePath::parse("missing.mp4").expect("path");
+    assert!(matches!(
+        workspace
+            .digest_file(&missing, &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::NotFound)
+    ));
+
+    let target = directory.path().join("target.mp4");
+    std::fs::write(&target, b"bytes").expect("target");
+    std::os::unix::fs::symlink(&target, directory.path().join("link.mp4")).expect("symlink");
+    let link = WorkspacePath::parse("link.mp4").expect("path");
+    assert!(matches!(
+        workspace
+            .digest_file(&link, &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::Symlink)
+    ));
+}
+
+#[tokio::test]
+async fn digest_file_honors_cancellation_before_reading() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let path = WorkspacePath::parse("clip.wav").expect("path");
+    workspace
+        .write(&path, b"bytes", WriteMode::CreateNew)
+        .await
+        .expect("write");
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        workspace.digest_file(&path, &cancel).await,
+        Err(WorkspaceError::Cancelled)
+    ));
+}
+
+#[tokio::test]
+async fn staged_input_copies_verified_bytes_into_the_private_directory() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+    let workspace = Workspace::new(root.clone());
+    let private = PrivateTemporaryRoot::open(&root)
+        .await
+        .expect("private root");
+    let staging = private.create_directory("decoder").await.expect("staging");
+    let media = WorkspacePath::parse("media").expect("directory");
+    workspace
+        .create_directory(&media)
+        .await
+        .expect("create directory");
+    let path = WorkspacePath::parse("media/clip.mp4").expect("path");
+    let bytes = b"checked media input";
+    workspace
+        .write(&path, bytes, WriteMode::CreateNew)
+        .await
+        .expect("write");
+
+    let staged = workspace
+        .stage_checked_input(&path, &staging, 1024, &CancellationToken::new())
+        .await
+        .expect("stage");
+
+    assert!(staged.staged_path().starts_with(staging.path()));
+    assert_eq!(
+        staged
+            .staged_path()
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some(staged.file_name())
+    );
+    assert!(
+        staged.file_name().ends_with(".mp4"),
+        "{}",
+        staged.file_name()
+    );
+    assert_eq!(
+        std::fs::read(staged.staged_path()).expect("read staged"),
+        bytes
+    );
+    assert_eq!(staged.digest().path(), &path);
+    assert_eq!(
+        staged.digest().blake3(),
+        blake3::hash(bytes).to_hex().as_str()
+    );
+    assert_eq!(staged.digest().size(), bytes.len() as u64);
+    assert_eq!(
+        staged.digest().metadata_before(),
+        staged.digest().metadata_after()
+    );
+}
+
+#[tokio::test]
+async fn staged_input_rejects_oversized_and_cancelled_sources_without_artifacts() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+    let workspace = Workspace::new(root.clone());
+    let private = PrivateTemporaryRoot::open(&root)
+        .await
+        .expect("private root");
+    let staging = private.create_directory("decoder").await.expect("staging");
+    let path = WorkspacePath::parse("clip.wav").expect("path");
+    let bytes = b"a longer media input";
+    workspace
+        .write(&path, bytes, WriteMode::CreateNew)
+        .await
+        .expect("write");
+
+    assert!(matches!(
+        workspace
+            .stage_checked_input(&path, &staging, 4, &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::FileTooLarge)
+    ));
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        workspace
+            .stage_checked_input(&path, &staging, 1024, &cancel)
+            .await,
+        Err(WorkspaceError::Cancelled)
+    ));
+    let missing = WorkspacePath::parse("missing.wav").expect("path");
+    assert!(matches!(
+        workspace
+            .stage_checked_input(&missing, &staging, 1024, &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::NotFound)
+    ));
+
+    let entries = std::fs::read_dir(staging.path())
+        .expect("staging listing")
+        .count();
+    assert_eq!(entries, 1);
 }

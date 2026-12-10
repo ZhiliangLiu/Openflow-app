@@ -9,6 +9,7 @@ publish.workspace = true
 path = "src/workspace.rs"
 
 [dependencies]
+blake3.workspace = true
 cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
 gix = { version = "=0.91.0", default-features = false, features = ["index", "sha1", "unstable"] }

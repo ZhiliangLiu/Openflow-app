@@ -897,6 +897,7 @@ pub struct MediaFacts { }
 pub struct MediaFactRequest { }
 pub struct Diagnostic { }
 pub struct RenamePlan { }
+pub struct FileTextEdits { }
 pub struct FreshnessInput { }
 
 #[non_exhaustive]
@@ -955,6 +956,8 @@ pub fn resolve(snapshot: &SemanticSnapshot, target: &Target) -> Result<ResolvedT
 pub fn reference_effect(target: &ResolvedTarget, form: &Target, consumer: Consumer, model: &ModelSchema) -> ReferenceEffect;
 pub fn compile(snapshot: &SemanticSnapshot, node: &SymbolId, schema: &ModelSchema, facts: &MediaFacts) -> CompileResult;
 pub fn plan_rename(snapshot: &SemanticSnapshot, from: &RenameSubject, to: &SymbolId) -> Result<RenamePlan, Diagnostic>;
+pub fn plan_reference_repair(snapshot: &SemanticSnapshot, from: &SymbolId, to: &SymbolId) -> Result<Vec<FileTextEdits>, Diagnostic>;
+pub fn check_manifest_agent_write(before: &str, after: &str, revision: &str) -> Result<(), Vec<Diagnostic>>;
 pub fn plan_run(snapshot: &SemanticSnapshot, targets: &[SymbolId]) -> Result<RunLayers, Diagnostic>;
 ```
 
@@ -972,6 +975,9 @@ pub fn plan_run(snapshot: &SemanticSnapshot, targets: &[SymbolId]) -> Result<Run
 | `ReferenceEffect` | Outputs `PromptPart` text or slot fragments, candidate slots with their fallback order, parameter effects and diagnostics. A candidate slot carries its role, source identity, transformation and whether it is required. |
 | `CompilePlan` | `node(&self) -> &SymbolId`, `fingerprint(&self) -> &str`, `content_bound(&self) -> bool`, `prompt(&self) -> &[PromptPart]`, `slots(&self) -> &[BoundSlot]`, `params(&self) -> &TypedParams`, `diagnostics(&self) -> &[Diagnostic]`. A slot contains its index, role, source chain, transformation and expected digest. `content_bound` is true only when every selected media and text output contributed its observed content identity to the fingerprint. |
 | `Diagnostic` | The diagnostic code, severity, UTF-8 half-open range, file revision, related items and an optional point fix. The tool layer converts this to 1-based line and column. |
+
+- `check_manifest_agent_write` compares only the root app-owned manifest values (`schema_version`, `id`, `created_at`, `created_with`) by typed semantics. A removed, duplicated, nested-shadowed or changed app-owned field returns `manifest.read_only_field` with its field span. A parseable manifest with invalid editable content passes and is reported by `parse_manifest`; unparseable text fails closed with the TOML diagnostic and an explicit protected-field verification reason.
+- `plan_reference_repair` returns source edits for every raw usage of the replaced root ID, including usages that no longer resolve, while preserving selectors and exact byte ranges. It rewrites only when the old root is absent, the new root is unique and the relocated target resolves; ambiguous or stale roots return a diagnostic and no edits.
 
 ```rust
 impl AppHandle {
