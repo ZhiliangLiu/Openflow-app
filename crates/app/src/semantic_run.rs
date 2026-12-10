@@ -3,19 +3,34 @@
     reason = "the semantic generation parts implement these interfaces during task 3C"
 )]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::future::Future;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent::ModelSelection;
 use project_model::{
-    BoundSlot, CompilePlan, Diagnostic, PromptPart, SelectorValue, SlotTransform, SymbolId,
-    TypedParams,
+    BoundSlot, CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind,
+    PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SlotTransform, SymbolCategory,
+    SymbolId, TypedParams, plan_run,
 };
-use providers::{MediaRequest, MediaType, PriceRequest, TextRequest};
+use providers::{
+    MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
+    TaskCheckpointSink, TextRequest,
+};
 use types::{CancellationToken, RunId, TaskId};
-use workspace::{FileRevision, Workspace, WorkspacePath};
+use workspace::{FileRevision, Workspace, WorkspacePath, WorkspaceRoot};
 
+use crate::adapters::media_provider_plugin::{
+    assemble_media_registry, load_or_create_connection_key,
+};
+use crate::canvas_run::price_cached;
+use crate::tasks::TaskDescriptor;
 use crate::*;
+
+const SEMANTIC_MAX_CONCURRENCY: usize = 4;
+const SEMANTIC_QUOTE_TTL_MILLIS: u64 = 10 * 60 * 1000;
+const ADMITTED_QUOTE_LIMIT: usize = 512;
 
 pub(crate) fn generation_not_ready() -> AppError {
     crate::app_error("generation.not_ready")
@@ -604,4 +619,1242 @@ impl AppHandle {
     ) -> Result<Vec<CandidateTake>, AppError> {
         Err(generation_not_ready())
     }
+}
+
+struct SemanticCheckpointSink;
+
+impl TaskCheckpointSink for SemanticCheckpointSink {
+    fn save<'a>(
+        &'a self,
+        _task_id: &'a TaskId,
+        _checkpoint: &'a MediaCheckpoint,
+    ) -> crate::PortFuture<'a, Result<(), providers::ProviderError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct SemanticLayers {
+    layers: Vec<Vec<SymbolId>>,
+    reused: Vec<SymbolId>,
+    skipped: Vec<SkippedNode>,
+}
+
+impl SemanticLayers {
+    fn scheduled(&self) -> Vec<SymbolId> {
+        self.layers.iter().flatten().cloned().collect()
+    }
+
+    fn closure(&self) -> Vec<SymbolId> {
+        let mut nodes = BTreeSet::new();
+        for node in self.layers.iter().flatten() {
+            nodes.insert(node.clone());
+        }
+        for node in &self.reused {
+            nodes.insert(node.clone());
+        }
+        for node in &self.skipped {
+            nodes.insert(node.node().clone());
+        }
+        nodes.into_iter().collect()
+    }
+}
+
+static ADMITTED_QUOTES: OnceLock<StdMutex<(HashSet<TaskId>, VecDeque<TaskId>)>> = OnceLock::new();
+
+fn admit_semantic_quote(id: &TaskId) -> bool {
+    let holder = ADMITTED_QUOTES.get_or_init(|| StdMutex::new((HashSet::new(), VecDeque::new())));
+    let mut state = holder.lock().unwrap_or_else(|error| error.into_inner());
+    if !state.0.insert(id.clone()) {
+        return false;
+    }
+    state.1.push_back(id.clone());
+    while state.1.len() > ADMITTED_QUOTE_LIMIT {
+        if let Some(oldest) = state.1.pop_front() {
+            state.0.remove(&oldest);
+        }
+    }
+    true
+}
+
+fn now_milliseconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn plan_diagnostic_error(diagnostic: Diagnostic) -> AppError {
+    match diagnostic.code().as_str() {
+        "dependency_cycle" => app_error("project_model.dependency_cycle"),
+        "duplicate_id" => app_error("project_model.duplicate_id"),
+        "output_owner_conflict" => app_error("project_model.output_owner_conflict"),
+        "ref.root_missing" | "project_model.ref.root_missing" => {
+            app_error("project_model.ref.root_missing")
+        }
+        _ => app_error("project_model.invalid_parameter"),
+    }
+}
+
+fn diagnostic_from_error(error: &AppError) -> Diagnostic {
+    let code = match error.code().as_str() {
+        "project_model.stale_plan" => DiagnosticCode::STALE_PLAN,
+        "project_model.output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
+        "project_model.revision_conflict" => DiagnosticCode::new("revision_conflict"),
+        "project_model.media_purged" => DiagnosticCode::new("media_purged"),
+        _ => DiagnosticCode::INVALID_PARAMETER,
+    };
+    Diagnostic::new(code, Severity::Error, 0..0, String::new())
+}
+
+fn output_record_path(node: &SymbolId, kind: GenerationKind) -> Result<WorkspacePath, AppError> {
+    let name = match kind {
+        GenerationKind::Text => format!("results/{}.md", node.as_str()),
+        GenerationKind::Image | GenerationKind::Video | GenerationKind::Audio => {
+            format!("results/{}.json", node.as_str())
+        }
+        _ => format!("results/{}.json", node.as_str()),
+    };
+    WorkspacePath::parse(&name).map_err(AppError::from)
+}
+
+fn normalize_price(price: Option<ProviderPrice>) -> Option<ProviderPrice> {
+    price.filter(|price| match price.total_amount {
+        Some(total) => total.is_finite() && total >= 0.0,
+        None => true,
+    })
+}
+
+fn is_pending_upstream(diagnostics: &[Diagnostic]) -> bool {
+    !diagnostics.is_empty()
+        && diagnostics.iter().all(|diagnostic| {
+            let code = diagnostic.code().as_str();
+            code == "missing_output"
+                || code == "project_model.missing_output"
+                || code == "output_unverified"
+                || code == "project_model.output_unverified"
+        })
+}
+
+fn quote_state(price: Option<ProviderPrice>) -> RunQuoteState {
+    match price {
+        Some(price) => RunQuoteState::Known(price),
+        None => RunQuoteState::Unknown,
+    }
+}
+
+fn price_total(state: &RunQuoteState) -> Option<f64> {
+    state.price().and_then(|price| price.total_amount)
+}
+
+fn semantic_price_cache_key(identity: &SemanticProviderIdentity, request: &PriceRequest) -> String {
+    let kind = match request.kind {
+        Some(media_type) => format!("{media_type:?}"),
+        None => String::new(),
+    };
+    let mut key = format!(
+        "semantic|{}|{}|{}|{}|",
+        identity.provider_id(),
+        request.model,
+        kind,
+        identity.connection_revision()
+    );
+    key.push_str(&serde_json::to_string(&request.parameters).unwrap_or_default());
+    for (name, references) in &request.references {
+        for reference in references {
+            key.push_str(&format!(
+                "|{name}:{}:{}:{:?}:{:?}:{:?}:{:?}",
+                reference.mime_type,
+                reference.size_bytes,
+                reference.width,
+                reference.height,
+                reference.duration,
+                reference.frame_rate
+            ));
+        }
+    }
+    key
+}
+
+fn price_authorization(entries: &[RunQuoteEntry]) -> SemanticPriceAuthorization {
+    let mut per_node_maximums = BTreeMap::new();
+    let mut cumulative_cap: Option<f64> = Some(0.0);
+    for entry in entries {
+        if !matches!(entry.reason(), RunQuoteReason::Scheduled { .. }) {
+            continue;
+        }
+        let total = price_total(entry.quote());
+        per_node_maximums.insert(entry.node().clone(), total);
+        match total {
+            Some(total) => {
+                if let Some(cap) = cumulative_cap.as_mut() {
+                    *cap += total;
+                }
+            }
+            None => cumulative_cap = None,
+        }
+    }
+    let authorized_at = now_milliseconds();
+    SemanticPriceAuthorization::new(
+        per_node_maximums,
+        cumulative_cap,
+        authorized_at,
+        Some(authorized_at.saturating_add(SEMANTIC_QUOTE_TTL_MILLIS)),
+    )
+}
+
+fn requoted_quote(quote: &RunQuote, node: &SymbolId, state: RunQuoteState) -> RunQuote {
+    let entries = quote
+        .entries()
+        .iter()
+        .map(|entry| {
+            if entry.node() == node {
+                RunQuoteEntry::new(
+                    entry.node().clone(),
+                    entry.reason(),
+                    entry.version(),
+                    state.clone(),
+                )
+                .with_diagnostics(entry.diagnostics().to_vec())
+            } else {
+                entry.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    let authorization = price_authorization(&entries);
+    let binding = quote.binding();
+    let binding = RunQuoteBinding::new(
+        binding.targets().to_vec(),
+        binding.closure().to_vec(),
+        binding.edges().clone(),
+        binding.source_revisions().clone(),
+        binding.output_baselines().clone(),
+        binding.schema_revisions().clone(),
+        binding.connection_revisions().clone(),
+        Some(authorization),
+    );
+    RunQuote::new(
+        quote.id().clone(),
+        quote.epoch().clone(),
+        quote.snapshot_version(),
+        quote.layers().to_vec(),
+        entries,
+        binding,
+    )
+}
+
+fn within_price_limits(
+    quote: &RunQuote,
+    node: &SymbolId,
+    total: Option<f64>,
+    consumed: f64,
+) -> bool {
+    let Some(authorization) = quote.binding().price_authorization() else {
+        return true;
+    };
+    let Some(total) = total else {
+        return true;
+    };
+    if let Some(Some(maximum)) = authorization.per_node_maximums().get(node)
+        && total > maximum + f64::EPSILON
+    {
+        return false;
+    }
+    if let Some(cap) = authorization.cumulative_cap()
+        && consumed + total > cap + f64::EPSILON
+    {
+        return false;
+    }
+    true
+}
+
+fn source_baselines(binding: &RunQuoteBinding) -> Vec<SemanticFileBaseline> {
+    binding
+        .source_revisions()
+        .iter()
+        .map(|(path, revision)| {
+            SemanticFileBaseline::new(path.clone(), Some(revision.clone()), None)
+        })
+        .collect()
+}
+
+fn failed_outcome(node: &SymbolId, error: &AppError) -> SemanticRunOutcome {
+    SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
+        .with_diagnostics(vec![diagnostic_from_error(error)])
+}
+
+impl AppHandle {
+    pub(crate) fn capture_semantic_scope(&self) -> Result<SemanticRunScope, AppError> {
+        let semantic = self.semantic_project()?;
+        let (workspace, _) = self.semantic_workspace()?;
+        let snapshot = semantic.snapshot();
+        let read_token = SemanticReadToken::new(snapshot.version(), semantic.watch_generation());
+        Ok(SemanticRunScope::new(
+            semantic.epoch().clone(),
+            semantic.epoch().session(),
+            workspace,
+            read_token,
+            snapshot,
+        ))
+    }
+
+    fn spawn_semantic_task<T, F, Fut>(
+        &self,
+        task_type: TaskType,
+        name: &'static str,
+        work: F,
+    ) -> Result<TaskHandle<T>, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(AppHandle, TaskId, u64, CancellationToken) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, AppError>> + Send + 'static,
+    {
+        self.state().available()?;
+        let (project_id, project_name) = {
+            let state = self.state();
+            let project = state.project()?;
+            (project.id, project.summary.name().to_owned())
+        };
+        let descriptor = TaskDescriptor::new(task_type)
+            .named(name)
+            .with_source(TaskSource::project(project_id, project_name));
+        let registration = self.register_task_with(
+            TaskId::new(),
+            Some(project_id),
+            TaskState::Queued,
+            descriptor,
+            None,
+        );
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let handle = self.make_task_handle(&registration, result_rx);
+        let app = self.clone();
+        let task_id = registration.task_id.clone();
+        let execution_id = registration.execution_id;
+        let cancel = registration.cancel.clone();
+        self.0.runtime.spawn(async move {
+            let outcome = work(app.clone(), task_id.clone(), execution_id, cancel.clone()).await;
+            let terminal = if cancel.is_cancelled() {
+                TaskState::Cancelled
+            } else {
+                match &outcome {
+                    Ok(_) => TaskState::Succeeded,
+                    Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+                    Err(error) => TaskState::Failed(error.clone()),
+                }
+            };
+            app.finish_task_execution(&task_id, execution_id, terminal);
+            drop(result_tx.send(outcome));
+        });
+        Ok(handle)
+    }
+
+    async fn preview_compilation_inner(
+        &self,
+        node: SymbolId,
+        cancel: CancellationToken,
+    ) -> Result<CompileResult, AppError> {
+        self.flush_project_edits().await?;
+        let scope = self.capture_semantic_scope()?;
+        let Some(row) = scope.snapshot().core().row(node.as_str()) else {
+            return Ok(CompileResult::Invalid(vec![Diagnostic::new(
+                DiagnosticCode::new("project_model.ref.root_missing"),
+                Severity::Error,
+                0..0,
+                String::new(),
+            )]));
+        };
+        if row.category() != SymbolCategory::GenerationNode {
+            return Ok(CompileResult::Invalid(vec![Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                0..0,
+                String::new(),
+            )]));
+        }
+        match self
+            .prepare_semantic_generation(&scope, &node, &cancel)
+            .await?
+        {
+            PreparedSemanticGeneration::Invalid(diagnostics) => {
+                Ok(CompileResult::Invalid(diagnostics))
+            }
+            PreparedSemanticGeneration::Ready(prepared) => {
+                Ok(CompileResult::Ready(prepared.plan().clone()))
+            }
+        }
+    }
+
+    async fn semantic_media_client(&self) -> Result<MediaClient, AppError> {
+        let root = WorkspaceRoot::open(&self.0.data_directory).await?;
+        let data_workspace = Workspace::new(root.clone());
+        let key = load_or_create_connection_key(&data_workspace).await?;
+        let settings = self.0.settings.as_ref().map(|store| store.snapshot());
+        let hydrated = match settings.as_ref() {
+            Some(settings) => Some(crate::provider_settings::hydrate_media_settings(
+                self, settings,
+            )?),
+            None => None,
+        };
+        let mut plugins = self.0.media.plugins_snapshot();
+        if let Some(provider) = self.0.ports.semantic_media_provider() {
+            let id = provider.descriptor().id;
+            if !plugins.iter().any(|plugin| plugin.descriptor().id == id) {
+                plugins.push(Arc::clone(provider));
+            }
+        }
+        let assembled = assemble_media_registry(&root, hydrated.as_ref(), &key, &plugins).await?;
+        MediaClient::new(
+            assembled.registry,
+            Arc::new(SemanticCheckpointSink) as Arc<dyn TaskCheckpointSink>,
+        )
+        .map_err(AppError::from)
+    }
+
+    async fn price_prepared_request(
+        &self,
+        client: &MediaClient,
+        prepared: &PreparedSemanticRequest,
+        fresh: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Option<ProviderPrice>, AppError> {
+        let Some(request) = prepared.price_request() else {
+            return Ok(None);
+        };
+        let cache_key = semantic_price_cache_key(prepared.provider(), &request);
+        match price_cached(self, client, request, cache_key, fresh, cancel.clone()).await {
+            Ok(price) => Ok(normalize_price(price)),
+            Err(error) if error.code().as_str() == "app.cancelled" => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn capture_source_revisions(
+        &self,
+        scope: &SemanticRunScope,
+        closure: &[SymbolId],
+    ) -> Result<BTreeMap<WorkspacePath, FileRevision>, AppError> {
+        let mut paths = BTreeSet::new();
+        paths.insert(WorkspacePath::parse("openflow.toml")?);
+        for node in closure {
+            if let Ok(path) = WorkspacePath::parse(&node_file(scope, node).unwrap_or_default())
+                && !path.as_str().is_empty()
+            {
+                paths.insert(path);
+            }
+        }
+        let mut revisions = BTreeMap::new();
+        for path in paths {
+            if let Some(revision) = self.semantic_source_revision(&path)? {
+                revisions.insert(path, revision);
+            }
+        }
+        Ok(revisions)
+    }
+
+    async fn capture_output_baselines(
+        &self,
+        scope: &SemanticRunScope,
+        closure: &[SymbolId],
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<SymbolId, SemanticFileBaseline>, AppError> {
+        let mut baselines = BTreeMap::new();
+        for node in closure {
+            let some_node = scope.snapshot().core().row(node.as_str());
+            let kind = some_node
+                .and_then(|row| row.generation_kind())
+                .unwrap_or(GenerationKind::Text);
+            let path = output_record_path(node, kind)?;
+            baselines.insert(node.clone(), output_baseline(scope, &path, cancel).await?);
+        }
+        Ok(baselines)
+    }
+
+    async fn build_semantic_quote(
+        &self,
+        targets: Vec<SymbolId>,
+        single: bool,
+        cancel: CancellationToken,
+    ) -> Result<RunQuote, AppError> {
+        self.flush_project_edits().await?;
+        let scope = self.capture_semantic_scope()?;
+        validate_semantic_targets(&scope, &targets)?;
+        let plan = if single {
+            plan_single_node(&scope, &targets)
+        } else {
+            plan_layered_nodes(&scope, &targets)?
+        };
+        let client = self.semantic_media_client().await?;
+        let scheduled = plan.scheduled();
+        let scheduled_set = scheduled.iter().cloned().collect::<HashSet<_>>();
+        let snapshot_version = scope.snapshot().version();
+        let mut entries = Vec::new();
+        let mut schema_revisions = BTreeMap::new();
+        let mut connection_revisions = BTreeMap::new();
+        for node in &scheduled {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let prerequisite = scope
+                .snapshot()
+                .core()
+                .dependencies(node)
+                .iter()
+                .any(|dependency| scheduled_set.contains(*dependency));
+            let reason = RunQuoteReason::Scheduled { prerequisite };
+            let node_scope = self.capture_semantic_scope()?;
+            match self
+                .prepare_semantic_generation(&node_scope, node, &cancel)
+                .await?
+            {
+                PreparedSemanticGeneration::Invalid(diagnostics) => {
+                    let quote = if prerequisite && is_pending_upstream(&diagnostics) {
+                        RunQuoteState::PendingUpstream
+                    } else {
+                        RunQuoteState::Unknown
+                    };
+                    entries.push(
+                        RunQuoteEntry::new(node.clone(), reason, snapshot_version, quote)
+                            .with_diagnostics(diagnostics),
+                    );
+                }
+                PreparedSemanticGeneration::Ready(prepared) => {
+                    schema_revisions.insert(
+                        node.clone(),
+                        prepared.provider().adapter_identity().to_owned(),
+                    );
+                    connection_revisions.insert(
+                        prepared.provider().provider_id().to_owned(),
+                        prepared.provider().connection_revision().to_owned(),
+                    );
+                    let price = self
+                        .price_prepared_request(&client, &prepared, false, &cancel)
+                        .await?;
+                    entries.push(RunQuoteEntry::new(
+                        node.clone(),
+                        reason,
+                        snapshot_version,
+                        quote_state(price),
+                    ));
+                }
+            }
+        }
+        for node in &plan.reused {
+            entries.push(RunQuoteEntry::new(
+                node.clone(),
+                RunQuoteReason::Reused { locked: false },
+                snapshot_version,
+                RunQuoteState::Unknown,
+            ));
+        }
+        for skipped in &plan.skipped {
+            let reason = match skipped.reason() {
+                SkipReason::Locked => RunQuoteReason::Reused { locked: true },
+                SkipReason::FreshOutput => RunQuoteReason::Reused { locked: false },
+                _ => RunQuoteReason::Skipped {
+                    reason: skipped.reason(),
+                },
+            };
+            entries.push(RunQuoteEntry::new(
+                skipped.node().clone(),
+                reason,
+                snapshot_version,
+                RunQuoteState::Unknown,
+            ));
+        }
+        let closure = plan.closure();
+        let closure_set = closure.iter().cloned().collect::<HashSet<_>>();
+        let mut edges = BTreeMap::new();
+        for node in &closure {
+            let dependencies = scope
+                .snapshot()
+                .core()
+                .dependencies(node)
+                .into_iter()
+                .filter(|dependency| closure_set.contains(*dependency))
+                .cloned()
+                .collect::<Vec<_>>();
+            edges.insert(node.clone(), dependencies);
+        }
+        let source_revisions = self.capture_source_revisions(&scope, &closure).await?;
+        let output_baselines = self
+            .capture_output_baselines(&scope, &closure, &cancel)
+            .await?;
+        let authorization = price_authorization(&entries);
+        let binding = RunQuoteBinding::new(
+            targets.clone(),
+            closure,
+            edges,
+            source_revisions,
+            output_baselines,
+            schema_revisions,
+            connection_revisions,
+            Some(authorization),
+        );
+        Ok(RunQuote::new(
+            TaskId::new(),
+            scope.epoch().clone(),
+            snapshot_version,
+            plan.layers,
+            entries,
+            binding,
+        ))
+    }
+
+    fn validate_quote_sources(&self, quote: &RunQuote) -> Result<(), AppError> {
+        for (path, expected) in quote.binding().source_revisions() {
+            if self.semantic_source_revision(path)?.as_ref() != Some(expected) {
+                return Err(app_error("project_model.stale_plan"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_quote_expiry(&self, quote: &RunQuote) -> Result<(), AppError> {
+        let Some(authorization) = quote.binding().price_authorization() else {
+            return Ok(());
+        };
+        let Some(expires) = authorization.expires_at_milliseconds() else {
+            return Ok(());
+        };
+        if now_milliseconds() > expires {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        Ok(())
+    }
+
+    async fn request_semantic_approval(
+        &self,
+        project_id: u64,
+        project_summary: &ProjectSummary,
+        task_id: &TaskId,
+        execution_id: u64,
+        request: ApprovalRequest,
+    ) -> Result<ApprovalDecision, AppError> {
+        let (_id, receiver) = self.register_agent_approval(
+            Some(project_id),
+            Some(project_summary.clone()),
+            Some(task_id.clone()),
+            Some(execution_id),
+            None,
+            request,
+        );
+        match receiver.await {
+            Ok(Ok(decision)) => Ok(decision),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(app_error("app.request_expired")),
+        }
+    }
+
+    async fn approve_semantic_requote(
+        &self,
+        project_id: u64,
+        project_summary: &ProjectSummary,
+        task_id: &TaskId,
+        execution_id: u64,
+        quote: &RunQuote,
+    ) -> Result<bool, AppError> {
+        let request = ApprovalRequest::SemanticGenerationRequote {
+            quote: quote.clone(),
+        };
+        match self
+            .request_semantic_approval(project_id, project_summary, task_id, execution_id, request)
+            .await
+        {
+            Ok(ApprovalDecision::Approve) => Ok(true),
+            Ok(_) => Ok(false),
+            Err(error) if error.code().as_str() == "app.cancelled" => Err(error),
+            Err(_) => Ok(false),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "price authorization binds the quote, node, approval and ledger scope"
+    )]
+    async fn authorize_semantic_price(
+        &self,
+        quote: &mut RunQuote,
+        node: &SymbolId,
+        actual: Option<ProviderPrice>,
+        unknown_authorized: &mut bool,
+        consumed: &mut f64,
+        project_id: u64,
+        project_summary: &ProjectSummary,
+        task_id: &TaskId,
+        execution_id: u64,
+    ) -> Result<bool, AppError> {
+        let desired = quote_state(actual);
+        let current = quote
+            .entries()
+            .iter()
+            .find(|entry| entry.node() == node)
+            .map(|entry| entry.quote().clone());
+        let total = price_total(&desired);
+        if matches!(desired, RunQuoteState::Unknown) {
+            if current == Some(RunQuoteState::Unknown) && *unknown_authorized {
+                return Ok(true);
+            }
+            let updated = match current {
+                Some(RunQuoteState::Unknown) if !*unknown_authorized => quote.clone(),
+                _ => requoted_quote(quote, node, RunQuoteState::Unknown),
+            };
+            if self
+                .approve_semantic_requote(
+                    project_id,
+                    project_summary,
+                    task_id,
+                    execution_id,
+                    &updated,
+                )
+                .await?
+            {
+                *quote = updated;
+                *unknown_authorized = true;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let unchanged = current.as_ref() == Some(&desired);
+        if unchanged && within_price_limits(quote, node, total, *consumed) {
+            if let Some(total) = total {
+                *consumed += total;
+            }
+            return Ok(true);
+        }
+        let updated = requoted_quote(quote, node, desired);
+        if self
+            .approve_semantic_requote(project_id, project_summary, task_id, execution_id, &updated)
+            .await?
+        {
+            *quote = updated;
+            if let Some(total) = total {
+                *consumed += total;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "node execution binds the scope, approved quote and prepared request"
+    )]
+    async fn execute_semantic_node(
+        &self,
+        scope: &SemanticRunScope,
+        quote: &RunQuote,
+        node: &SymbolId,
+        prepared: PreparedSemanticRequest,
+        request: SemanticProviderRequest,
+        mode: CascadeMode,
+        cancel: CancellationToken,
+    ) -> (SemanticRunOutcome, Vec<CandidateTake>) {
+        let binding = quote.binding();
+        let output_baselines = binding
+            .output_baselines()
+            .get(node)
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let attempt = SemanticAttempt::new(
+            RunId::new(),
+            TaskId::new(),
+            node.clone(),
+            prepared.fingerprint().to_owned(),
+            quote.clone(),
+            source_baselines(binding),
+            output_baselines,
+        );
+        let candidates = match self
+            .execute_semantic_generation(scope, attempt, request, cancel.clone())
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(error) => return (failed_outcome(node, &error), Vec::new()),
+        };
+        let candidate_ids = candidates
+            .iter()
+            .map(|candidate| candidate.id().clone())
+            .collect::<Vec<_>>();
+        if !matches!(mode, CascadeMode::Automatic) {
+            return (
+                SemanticRunOutcome::new(node.clone(), RunDisposition::Ready)
+                    .with_candidates(candidate_ids),
+                candidates,
+            );
+        }
+        let Some(take) = candidates
+            .iter()
+            .min_by_key(|candidate| candidate.id().output_index())
+            .cloned()
+        else {
+            return (
+                SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
+                    .with_candidates(candidate_ids),
+                candidates,
+            );
+        };
+        let adoption = AdoptSemanticTake::new(
+            scope.epoch().clone(),
+            node.clone(),
+            take.id().clone(),
+            scope.snapshot().version(),
+        );
+        let outcome = match self.adopt_semantic_take(adoption, cancel).await {
+            Ok(_) => SemanticRunOutcome::new(node.clone(), RunDisposition::Adopted)
+                .with_candidates(candidate_ids)
+                .with_adopted(take.id().clone()),
+            Err(error) => failed_outcome(node, &error),
+        };
+        (outcome, candidates)
+    }
+
+    async fn node_output_is_adopted(
+        &self,
+        scope: &SemanticRunScope,
+        quote: &RunQuote,
+        node: &SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<bool, AppError> {
+        let Some(baseline) = quote.binding().output_baselines().get(node) else {
+            return Ok(false);
+        };
+        let row = scope.snapshot().core().row(node.as_str());
+        let kind = row
+            .and_then(|row| row.generation_kind())
+            .unwrap_or(GenerationKind::Text);
+        let path = output_record_path(node, kind)?;
+        let current = output_baseline(scope, &path, cancel).await?;
+        Ok(current.revision() != baseline.revision() || current.digest() != baseline.digest())
+    }
+
+    async fn execute_semantic_plan(
+        &self,
+        quote: RunQuote,
+        mode: CascadeMode,
+        task_id: TaskId,
+        execution_id: u64,
+        cancel: CancellationToken,
+    ) -> Result<RunSummary, AppError> {
+        let (project_id, project_summary, epoch) = {
+            let state = self.state();
+            let project = state.project()?;
+            let epoch = project
+                .semantic
+                .as_ref()
+                .map(|semantic| semantic.epoch().clone());
+            (project.id, project.summary.clone(), epoch)
+        };
+        let epoch = epoch.ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
+        if epoch.project() != quote.epoch().project() || epoch.session() != quote.epoch().session()
+        {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        if !admit_semantic_quote(quote.id()) {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        self.validate_quote_sources(&quote)?;
+        self.validate_quote_expiry(&quote)?;
+        let _ = self.update_task_state(&task_id, execution_id, TaskState::Running, None);
+        if !quote.layers().is_empty() && !matches!(mode, CascadeMode::Single) {
+            self.checkpoint_before_cascade(epoch.clone(), cancel.clone())
+                .await?;
+        }
+        let mut current_quote = quote.clone();
+        let mut outcomes: BTreeMap<SymbolId, SemanticRunOutcome> = BTreeMap::new();
+        let mut available: HashSet<SymbolId> = HashSet::new();
+        for entry in quote.entries() {
+            match entry.reason() {
+                RunQuoteReason::Reused { locked } => {
+                    let disposition = if locked {
+                        RunDisposition::Locked
+                    } else {
+                        RunDisposition::Reused
+                    };
+                    outcomes.insert(
+                        entry.node().clone(),
+                        SemanticRunOutcome::new(entry.node().clone(), disposition)
+                            .with_diagnostics(entry.diagnostics().to_vec()),
+                    );
+                    available.insert(entry.node().clone());
+                }
+                RunQuoteReason::Skipped { reason } => {
+                    let disposition = match reason {
+                        SkipReason::Locked => RunDisposition::Locked,
+                        SkipReason::FreshOutput => RunDisposition::Reused,
+                        _ => RunDisposition::Blocked,
+                    };
+                    outcomes.insert(
+                        entry.node().clone(),
+                        SemanticRunOutcome::new(entry.node().clone(), disposition),
+                    );
+                    available.insert(entry.node().clone());
+                }
+                RunQuoteReason::Scheduled { .. } => {}
+            }
+        }
+        let mut blocked: HashSet<SymbolId> = HashSet::new();
+        let mut cancelled = false;
+        let mut unknown_authorized = false;
+        let mut consumed = 0.0_f64;
+        for (layer_index, layer) in quote.layers().iter().enumerate() {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let source_quote = current_quote.clone();
+            let mut runnable = Vec::new();
+            for node in layer {
+                let dependencies = source_quote
+                    .binding()
+                    .edges()
+                    .get(node)
+                    .cloned()
+                    .unwrap_or_default();
+                let dependency_blocked = dependencies
+                    .iter()
+                    .any(|dependency| !available.contains(dependency));
+                if dependency_blocked {
+                    blocked.insert(node.clone());
+                    outcomes.insert(
+                        node.clone(),
+                        SemanticRunOutcome::new(node.clone(), RunDisposition::Blocked),
+                    );
+                } else {
+                    runnable.push(node.clone());
+                }
+            }
+            if runnable.is_empty() {
+                continue;
+            }
+            let scope = self.capture_semantic_scope()?;
+            let mut prepared_nodes: Vec<(SymbolId, PreparedSemanticRequest)> = Vec::new();
+            let mut executable: Vec<(SymbolId, PreparedSemanticRequest, SemanticProviderRequest)> =
+                Vec::new();
+            let client = self.semantic_media_client().await?;
+            for node in &runnable {
+                if cancel.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                let node_scope = self.capture_semantic_scope()?;
+                let prepared = match self
+                    .prepare_semantic_generation(&node_scope, node, &cancel)
+                    .await
+                {
+                    Ok(PreparedSemanticGeneration::Ready(prepared)) => prepared,
+                    Ok(PreparedSemanticGeneration::Invalid(diagnostics)) => {
+                        outcomes.insert(
+                            node.clone(),
+                            SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
+                                .with_diagnostics(diagnostics),
+                        );
+                        blocked.insert(node.clone());
+                        continue;
+                    }
+                    Err(error) if error.code().as_str() == "app.cancelled" => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        outcomes.insert(node.clone(), failed_outcome(node, &error));
+                        blocked.insert(node.clone());
+                        continue;
+                    }
+                };
+                let price = self
+                    .price_prepared_request(&client, &prepared, false, &cancel)
+                    .await?;
+                let authorized = self
+                    .authorize_semantic_price(
+                        &mut current_quote,
+                        node,
+                        price,
+                        &mut unknown_authorized,
+                        &mut consumed,
+                        project_id,
+                        &project_summary,
+                        &task_id,
+                        execution_id,
+                    )
+                    .await?;
+                if !authorized {
+                    cancelled = true;
+                    break;
+                }
+                prepared_nodes.push((node.clone(), prepared));
+            }
+            if cancelled {
+                break;
+            }
+            let materialize_scope = self.capture_semantic_scope()?;
+            for (node, prepared) in prepared_nodes {
+                match self
+                    .materialize_semantic_request(&materialize_scope, &prepared, &cancel)
+                    .await
+                {
+                    Ok(request) => executable.push((node, prepared, request)),
+                    Err(error) => {
+                        outcomes.insert(node.clone(), failed_outcome(&node, &error));
+                        blocked.insert(node);
+                    }
+                }
+            }
+            let mut layer_candidates = Vec::new();
+            for batch in executable.chunks(SEMANTIC_MAX_CONCURRENCY) {
+                let mut join = tokio::task::JoinSet::new();
+                for (node, prepared, request) in batch {
+                    let app = self.clone();
+                    let scope = scope.clone();
+                    let quote = current_quote.clone();
+                    let cancel = cancel.clone();
+                    let node = node.clone();
+                    let prepared = prepared.clone();
+                    let request = request.clone();
+                    join.spawn(async move {
+                        let outcome = app
+                            .execute_semantic_node(
+                                &scope, &quote, &node, prepared, request, mode, cancel,
+                            )
+                            .await;
+                        (node, outcome)
+                    });
+                }
+                while let Some(result) = join.join_next().await {
+                    match result {
+                        Ok((node, (outcome, candidates))) => {
+                            let disposition = outcome.disposition();
+                            if !matches!(
+                                disposition,
+                                RunDisposition::Adopted | RunDisposition::Ready
+                            ) {
+                                blocked.insert(node.clone());
+                            }
+                            layer_candidates.extend(candidates);
+                            outcomes.insert(node, outcome);
+                        }
+                        Err(error) => {
+                            return Err(join_error(error));
+                        }
+                    }
+                }
+            }
+            if matches!(mode, CascadeMode::StepWithGate) {
+                let candidates = layer_candidates;
+                if !candidates.is_empty() {
+                    let request = ApprovalRequest::SemanticGenerationGate {
+                        quote: quote.id().clone(),
+                        layer: layer_index,
+                        candidates,
+                    };
+                    match self
+                        .request_semantic_approval(
+                            project_id,
+                            &project_summary,
+                            &task_id,
+                            execution_id,
+                            request,
+                        )
+                        .await
+                    {
+                        Ok(ApprovalDecision::Approve) => {}
+                        Ok(_) => {
+                            cancelled = true;
+                            break;
+                        }
+                        Err(error) if error.code().as_str() == "app.cancelled" => {
+                            return Err(error);
+                        }
+                        Err(_) => {
+                            cancelled = true;
+                            break;
+                        }
+                    }
+                    for node in layer {
+                        if let Ok(true) = self
+                            .node_output_is_adopted(&scope, &current_quote, node, &cancel)
+                            .await
+                        {
+                            available.insert(node.clone());
+                        }
+                    }
+                }
+            } else {
+                for node in layer {
+                    if outcomes
+                        .get(node)
+                        .is_some_and(|outcome| outcome.disposition() == RunDisposition::Adopted)
+                    {
+                        available.insert(node.clone());
+                    }
+                }
+            }
+        }
+        let final_quote = current_quote;
+        for node in final_quote.layers().iter().flatten() {
+            if outcomes.contains_key(node) {
+                continue;
+            }
+            let disposition = if cancelled || cancel.is_cancelled() {
+                RunDisposition::Cancelled
+            } else {
+                RunDisposition::Blocked
+            };
+            outcomes.insert(
+                node.clone(),
+                SemanticRunOutcome::new(node.clone(), disposition),
+            );
+        }
+        let mut summary = Vec::new();
+        for node in final_quote.layers().iter().flatten() {
+            if let Some(outcome) = outcomes.remove(node) {
+                summary.push(outcome);
+            }
+        }
+        for entry in final_quote.entries() {
+            if let Some(outcome) = outcomes.remove(entry.node()) {
+                summary.push(outcome);
+            }
+        }
+        Ok(RunSummary::new(summary))
+    }
+}
+
+fn node_file(scope: &SemanticRunScope, node: &SymbolId) -> Option<String> {
+    scope
+        .snapshot()
+        .core()
+        .row(node.as_str())
+        .map(|row| row.file().to_owned())
+}
+
+fn validate_semantic_targets(
+    scope: &SemanticRunScope,
+    targets: &[SymbolId],
+) -> Result<(), AppError> {
+    if targets.is_empty() {
+        return Err(app_error("app.node_not_runnable"));
+    }
+    for target in targets {
+        let row = scope
+            .snapshot()
+            .core()
+            .row(target.as_str())
+            .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+        if row.category() != SymbolCategory::GenerationNode {
+            return Err(app_error("app.node_not_runnable"));
+        }
+    }
+    Ok(())
+}
+
+fn plan_layered_nodes(
+    scope: &SemanticRunScope,
+    targets: &[SymbolId],
+) -> Result<SemanticLayers, AppError> {
+    let layers = plan_run(scope.snapshot().core(), targets).map_err(plan_diagnostic_error)?;
+    Ok(SemanticLayers {
+        layers: layers.layers().to_vec(),
+        reused: layers.reused().to_vec(),
+        skipped: layers.skipped().to_vec(),
+    })
+}
+
+fn plan_single_node(scope: &SemanticRunScope, targets: &[SymbolId]) -> SemanticLayers {
+    let mut layers = Vec::new();
+    let mut reused = Vec::new();
+    let mut skipped = Vec::new();
+    for node in targets {
+        let Some(row) = scope.snapshot().core().row(node.as_str()) else {
+            continue;
+        };
+        if row.generation_locked() {
+            skipped.push(SkippedNode::new(node.clone(), SkipReason::Locked));
+        } else if scope.snapshot().core().freshness(node) == Some(Freshness::Fresh) {
+            reused.push(node.clone());
+        } else {
+            layers.push(vec![node.clone()]);
+        }
+    }
+    SemanticLayers {
+        layers,
+        reused,
+        skipped,
+    }
+}
+
+async fn output_baseline(
+    scope: &SemanticRunScope,
+    path: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<SemanticFileBaseline, AppError> {
+    if scope
+        .workspace()
+        .stat(path)
+        .await
+        .map_err(AppError::from)?
+        .is_none()
+    {
+        return Ok(SemanticFileBaseline::absent(path.clone()));
+    }
+    let digest = scope
+        .workspace()
+        .digest_file(path, cancel)
+        .await
+        .map_err(AppError::from)?;
+    let content = scope
+        .workspace()
+        .read(path, cancel)
+        .await
+        .map_err(AppError::from)?;
+    let (_, revision) = content.into_parts();
+    Ok(SemanticFileBaseline::new(
+        path.clone(),
+        Some(revision),
+        Some(digest.blake3().to_owned()),
+    ))
+}
+
+pub(crate) fn spawn_preview_compilation(
+    app: &AppHandle,
+    node: SymbolId,
+) -> Result<TaskHandle<CompileResult>, AppError> {
+    app.spawn_semantic_task(
+        TaskType::Other,
+        "Preview compilation",
+        move |app, _task_id, _execution_id, cancel| async move {
+            app.preview_compilation_inner(node, cancel).await
+        },
+    )
+}
+
+pub(crate) fn spawn_plan_semantic_run(
+    app: &AppHandle,
+    targets: Vec<SymbolId>,
+    single: bool,
+) -> Result<TaskHandle<RunQuote>, AppError> {
+    app.spawn_semantic_task(
+        TaskType::Quote,
+        if single {
+            "Plan semantic node"
+        } else {
+            "Plan semantic run"
+        },
+        move |app, _task_id, _execution_id, cancel| async move {
+            app.build_semantic_quote(targets, single, cancel).await
+        },
+    )
+}
+
+pub(crate) fn spawn_run_semantic_plan(
+    app: &AppHandle,
+    quote: RunQuote,
+    mode: CascadeMode,
+) -> Result<TaskHandle<RunSummary>, AppError> {
+    app.spawn_semantic_task(
+        TaskType::Other,
+        "Semantic run",
+        move |app, task_id, execution_id, cancel| async move {
+            app.execute_semantic_plan(quote, mode, task_id, execution_id, cancel)
+                .await
+        },
+    )
 }
