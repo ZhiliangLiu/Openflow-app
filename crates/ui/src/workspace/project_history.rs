@@ -177,6 +177,7 @@ pub struct ProjectHistoryPanel {
     restored: Option<CommitId>,
     notice: Option<SharedString>,
     error: Option<SharedString>,
+    active: bool,
     load_generation: u64,
     preview_generation: u64,
     focus_handle: FocusHandle,
@@ -207,18 +208,21 @@ impl ProjectHistoryPanel {
             restored: None,
             notice: None,
             error: None,
+            active: false,
             load_generation: 0,
             preview_generation: 0,
             focus_handle,
             _subscriptions: Vec::new(),
         };
         let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(
-                event,
-                AppStateEvent::ProjectChanged
-                    | AppStateEvent::SnapshotReplaced
-                    | AppStateEvent::RepositoryChanged
-            ) {
+            if this.active
+                && matches!(
+                    event,
+                    AppStateEvent::ProjectChanged
+                        | AppStateEvent::SnapshotReplaced
+                        | AppStateEvent::RepositoryChanged
+                )
+            {
                 this.refresh(cx);
             }
             cx.notify();
@@ -237,7 +241,15 @@ impl ProjectHistoryPanel {
         cx.notify();
     }
 
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            self.refresh(cx);
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_generation = self.load_generation.wrapping_add(1);
         if self.app_state.read(cx).project().is_none() {
             self.entries.clear();
             self.next = None;
@@ -247,11 +259,11 @@ impl ProjectHistoryPanel {
             self.diff = None;
             self.loading = false;
             self.previewing = false;
+            self.preview_generation = self.preview_generation.wrapping_add(1);
             cx.notify();
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
-        self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
         self.loading = true;
         self.error = None;
@@ -287,6 +299,11 @@ impl ProjectHistoryPanel {
         self.entries = page.entries().to_vec();
         self.next = page.next().cloned();
         self.error = None;
+        self.plan = None;
+        self.selected_change = None;
+        self.diff = None;
+        self.previewing = false;
+        self.preview_generation = self.preview_generation.wrapping_add(1);
         if let Some(selection) = self.selected.as_ref()
             && !self
                 .entries
@@ -294,9 +311,6 @@ impl ProjectHistoryPanel {
                 .any(|entry| entry.commit().id() == selection.commit())
         {
             self.selected = None;
-            self.plan = None;
-            self.selected_change = None;
-            self.diff = None;
         }
     }
 
@@ -934,9 +948,16 @@ impl Render for ProjectHistoryPanel {
         let selected_change = self.selected_change.clone();
         let title_empty = self.checkpoint_title.read(cx).value().trim().is_empty();
         let checkpoint_enabled = !title_empty && !self.saving_checkpoint;
+        let checkpoint_hint = if checkpoint_enabled {
+            t!("project_history.checkpoint.action").into_owned()
+        } else {
+            t!("project_history.checkpoint.disabled_hint").into_owned()
+        };
         let has_more = self.next.is_some();
         let restored = self.restored.clone();
         let plan = self.plan.clone();
+        let has_plan = plan.is_some();
+        let has_restored = restored.is_some();
         let error = self.error.clone();
         let notice = self.notice.clone();
         let previewing = self.previewing;
@@ -1040,7 +1061,7 @@ impl Render for ProjectHistoryPanel {
                             icon_button(
                                 "project-history-checkpoint",
                                 concept(Concept::Add),
-                                t!("project_history.checkpoint.action").into_owned(),
+                                checkpoint_hint.clone(),
                                 checkpoint_enabled,
                                 cx,
                             )
@@ -1119,13 +1140,16 @@ impl Render for ProjectHistoryPanel {
                                     .text_color(theme.colors.text.primary)
                                     .child(t!("project_history.history.preview_heading")),
                             )
-                            .when(selected.is_none(), |detail| {
-                                detail.child(
-                                    typography(div(), TypographyRole::Caption, size, cx)
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("project_history.history.select_hint")),
-                                )
-                            })
+                            .when(
+                                selected.is_none() || (!previewing && !has_plan && !has_restored),
+                                |detail| {
+                                    detail.child(
+                                        typography(div(), TypographyRole::Caption, size, cx)
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("project_history.history.select_hint")),
+                                    )
+                                },
+                            )
                             .when(previewing, |detail| {
                                 detail.child(
                                     typography(div(), TypographyRole::Caption, size, cx)

@@ -104,6 +104,9 @@ project_history.checkpoint.title:
 project_history.checkpoint.placeholder:
   en: 'Describe this checkpoint'
   zh-CN: '描述此检查点'
+project_history.checkpoint.disabled_hint:
+  en: 'Enter a checkpoint title first.'
+  zh-CN: '请先输入检查点标题。'
 project_history.checkpoint.action:
   en: 'Create checkpoint'
   zh-CN: '创建检查点'

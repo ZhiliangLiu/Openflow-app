@@ -742,6 +742,8 @@ impl WorkspaceShell {
                 self.compact_open = None;
                 self.history_open = false;
                 self.trash_open = false;
+                self.deactivate_history(cx);
+                self.deactivate_trash(cx);
             }
             self.reset_columns(cx);
             cx.notify();
@@ -799,6 +801,8 @@ impl WorkspaceShell {
         self.left.update(cx, |left, cx| left.show_library(cx));
         self.history_open = false;
         self.trash_open = false;
+        self.deactivate_history(cx);
+        self.deactivate_trash(cx);
         if self.is_compact() {
             self.library_overlay = true;
             self.compact_open = None;
@@ -832,6 +836,8 @@ impl WorkspaceShell {
         self.library_overlay = false;
         self.history_open = false;
         self.trash_open = false;
+        self.deactivate_history(cx);
+        self.deactivate_trash(cx);
         self.compact_open = None;
         self.inspector
             .update(cx, |inspector, cx| inspector.select(address, window, cx));
@@ -848,6 +854,8 @@ impl WorkspaceShell {
         self.layout.right_collapsed = false;
         self.history_open = false;
         self.trash_open = false;
+        self.deactivate_history(cx);
+        self.deactivate_trash(cx);
         self.library_overlay = false;
         self.compact_open = None;
         if self.is_compact() {
@@ -864,9 +872,11 @@ impl WorkspaceShell {
         self.compact_open = None;
         self.history_open = true;
         self.history.update(cx, |history, cx| {
-            history.refresh(cx);
+            history.set_active(true, cx);
             history.focus(window, cx);
         });
+        self.trash
+            .update(cx, |trash, cx| trash.set_active(false, cx));
         self.reset_columns(cx);
         cx.notify();
     }
@@ -877,9 +887,11 @@ impl WorkspaceShell {
         self.compact_open = None;
         self.trash_open = true;
         self.trash.update(cx, |trash, cx| {
-            trash.refresh(cx);
+            trash.set_active(true, cx);
             trash.focus(window, cx);
         });
+        self.history
+            .update(cx, |history, cx| history.set_active(false, cx));
         self.reset_columns(cx);
         cx.notify();
     }
@@ -898,6 +910,16 @@ impl WorkspaceShell {
 
     pub fn project_trash_panel(&self) -> &Entity<ProjectTrashPanel> {
         &self.trash
+    }
+
+    fn deactivate_history(&self, cx: &mut Context<Self>) {
+        self.history
+            .update(cx, |history, cx| history.set_active(false, cx));
+    }
+
+    fn deactivate_trash(&self, cx: &mut Context<Self>) {
+        self.trash
+            .update(cx, |trash, cx| trash.set_active(false, cx));
     }
 
     fn needs_left_collapse(&self, cx: &App) -> bool {
@@ -2054,6 +2076,7 @@ impl WorkspaceShell {
                 };
                 workspace.update(cx, |workspace, cx| {
                     workspace.history_open = false;
+                    workspace.deactivate_history(cx);
                     workspace.reset_columns(cx);
                     cx.notify();
                 });
@@ -2082,6 +2105,7 @@ impl WorkspaceShell {
                 };
                 workspace.update(cx, |workspace, cx| {
                     workspace.trash_open = false;
+                    workspace.deactivate_trash(cx);
                     workspace.reset_columns(cx);
                     cx.notify();
                 });
@@ -2494,12 +2518,14 @@ impl Render for WorkspaceShell {
                 }
                 if this.history_open {
                     this.history_open = false;
+                    this.deactivate_history(cx);
                     this.reset_columns(cx);
                     cx.stop_propagation();
                     return;
                 }
                 if this.trash_open {
                     this.trash_open = false;
+                    this.deactivate_trash(cx);
                     this.reset_columns(cx);
                     cx.stop_propagation();
                     return;

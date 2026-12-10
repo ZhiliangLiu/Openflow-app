@@ -28,9 +28,11 @@ pub struct ProjectTrashPanel {
     entries: Vec<TrashEntry>,
     used_bytes: u64,
     digest: String,
+    load_generation: u64,
     selected: Option<TrashId>,
     loading: bool,
     busy: bool,
+    active: bool,
     notice: Option<SharedString>,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
@@ -45,21 +47,25 @@ impl ProjectTrashPanel {
             entries: Vec::new(),
             used_bytes: 0,
             digest: String::new(),
+            load_generation: 0,
             selected: None,
             loading: false,
             busy: false,
+            active: false,
             notice: None,
             error: None,
             focus_handle,
             _subscriptions: Vec::new(),
         };
         let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(
-                event,
-                AppStateEvent::ProjectChanged
-                    | AppStateEvent::SnapshotReplaced
-                    | AppStateEvent::TrashChanged
-            ) {
+            if this.active
+                && matches!(
+                    event,
+                    AppStateEvent::ProjectChanged
+                        | AppStateEvent::SnapshotReplaced
+                        | AppStateEvent::TrashChanged
+                )
+            {
                 this.refresh(cx);
             }
             cx.notify();
@@ -78,7 +84,16 @@ impl ProjectTrashPanel {
         cx.notify();
     }
 
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            self.refresh(cx);
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
         if self.app_state.read(cx).project().is_none() {
             self.entries.clear();
             self.used_bytes = 0;
@@ -98,6 +113,9 @@ impl ProjectTrashPanel {
                 Err(_) => Err(crate::state::runtime::unavailable()),
             };
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.load_generation != generation {
+                    return;
+                }
                 panel.loading = false;
                 match result {
                     Ok(page) => {
