@@ -12,6 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::contracts::{
     Diagnostic, DiagnosticCode, Parsed, RelatedLocation, Severity, SymbolId, TextEdit, is_valid_id,
 };
+use crate::syntax::{TimeMilliseconds, parse_time_literal};
 
 pub const ENTITY_FILE_EXTENSION: &str = "xml";
 pub const GENERATION_NODE_FILE_EXTENSION: &str = "xml";
@@ -428,19 +429,6 @@ impl InputBinding {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TimeMilliseconds(u64);
-
-impl TimeMilliseconds {
-    pub fn from_milliseconds(value: u64) -> Self {
-        Self(value)
-    }
-
-    pub fn as_milliseconds(self) -> u64 {
-        self.0
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MarkerTime {
@@ -625,10 +613,10 @@ impl GenerationNode {
 fn write_marker(writer: &mut XmlWriter, marker: &TimeMarker) {
     let mut attributes = vec![("id", marker.id.as_str()), ("name", marker.name.as_str())];
     let time_attributes: Vec<(&str, String)> = match &marker.time {
-        MarkerTime::Point(point) => vec![("t", format!("{}ms", point.as_milliseconds()))],
+        MarkerTime::Point(point) => vec![("t", format!("{}ms", point.get()))],
         MarkerTime::Interval { start, end } => vec![
-            ("start", format!("{}ms", start.as_milliseconds())),
-            ("end", format!("{}ms", end.as_milliseconds())),
+            ("start", format!("{}ms", start.get())),
+            ("end", format!("{}ms", end.get())),
         ],
     };
     for (name, value) in &time_attributes {
@@ -2626,11 +2614,9 @@ fn parse_marker_time(
             None
         }
         (Some(point), None, None) => {
-            let value = parse_time_milliseconds(point.value());
+            let value = parse_time_literal(point.value());
             match value {
-                Some(value) => Some(MarkerTime::Point(TimeMilliseconds::from_milliseconds(
-                    value,
-                ))),
+                Some(value) => Some(MarkerTime::Point(value)),
                 None => {
                     context.error(
                         DiagnosticCode::INVALID_XML,
@@ -2643,8 +2629,8 @@ fn parse_marker_time(
             }
         }
         (None, Some(start), Some(end)) => {
-            let start_value = parse_time_milliseconds(start.value());
-            let end_value = parse_time_milliseconds(end.value());
+            let start_value = parse_time_literal(start.value());
+            let end_value = parse_time_literal(end.value());
             match (start_value, end_value) {
                 (Some(start_value), Some(end_value)) => {
                     if start_value >= end_value {
@@ -2657,8 +2643,8 @@ fn parse_marker_time(
                         None
                     } else {
                         Some(MarkerTime::Interval {
-                            start: TimeMilliseconds::from_milliseconds(start_value),
-                            end: TimeMilliseconds::from_milliseconds(end_value),
+                            start: start_value,
+                            end: end_value,
                         })
                     }
                 }
@@ -2712,70 +2698,11 @@ fn parse_marker_time(
     }
 }
 
-fn parse_time_milliseconds(value: &str) -> Option<u64> {
-    if let Some(seconds) = value.strip_suffix("ms") {
-        return parse_decimal(seconds);
-    }
-    if let Some((minutes, remainder)) = value.split_once(':') {
-        let minutes = parse_decimal(minutes)?;
-        let (whole, fraction) = split_fraction(remainder)?;
-        if whole.len() != 2 {
-            return None;
-        }
-        let whole = parse_decimal(whole)?;
-        if whole >= 60 {
-            return None;
-        }
-        let milliseconds = fraction_to_milliseconds(fraction)?;
-        return minutes
-            .checked_mul(60_000)?
-            .checked_add(whole.checked_mul(1_000)?)?
-            .checked_add(milliseconds);
-    }
-    let seconds = value.strip_suffix('s')?;
-    let (whole, fraction) = split_fraction(seconds)?;
-    let whole = parse_decimal(whole)?;
-    let milliseconds = fraction_to_milliseconds(fraction)?;
-    whole.checked_mul(1_000)?.checked_add(milliseconds)
-}
-
 fn parse_decimal(value: &str) -> Option<u64> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     value.parse::<u64>().ok()
-}
-
-fn split_fraction(value: &str) -> Option<(&str, Option<&str>)> {
-    match value.split_once('.') {
-        Some((whole, fraction)) => {
-            if fraction.is_empty() || fraction.len() > 3 {
-                None
-            } else {
-                Some((whole, Some(fraction)))
-            }
-        }
-        None => Some((value, None)),
-    }
-}
-
-fn fraction_to_milliseconds(fraction: Option<&str>) -> Option<u64> {
-    match fraction {
-        None => Some(0),
-        Some(fraction) => {
-            if fraction.is_empty()
-                || fraction.len() > 3
-                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                return None;
-            }
-            let mut digits = String::from(fraction);
-            while digits.len() < 3 {
-                digits.push('0');
-            }
-            digits.parse::<u64>().ok()
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

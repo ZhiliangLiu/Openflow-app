@@ -559,6 +559,10 @@ pub fn parse_address(source: &str) -> Reference<'_> {
     }
 }
 
+pub fn parse_time_literal(text: &str) -> Option<TimeMilliseconds> {
+    parse_time_literal_at(text, 0).ok()
+}
+
 pub fn scan_references<'source, 'ranges>(
     source: &'source str,
     ranges: &'ranges [Range<usize>],
@@ -1156,7 +1160,7 @@ impl<'source> BodyParser<'source> {
         let argument_span = start..self.cursor;
         let text = self.text(&argument_span);
         let parsed = match argument {
-            SelectorArgument::Time => parse_time_literal(text, start).map(SelectorValue::Time),
+            SelectorArgument::Time => parse_time_literal_at(text, start).map(SelectorValue::Time),
             SelectorArgument::Frame => parse_frame_literal(text, start).map(SelectorValue::Frame),
             SelectorArgument::Ratio => parse_ratio_literal(text, start).map(SelectorValue::Ratio),
         };
@@ -1201,7 +1205,7 @@ struct LiteralFailure {
     expected: ExpectedToken,
 }
 
-fn parse_time_literal(text: &str, start: usize) -> Result<TimeMilliseconds, LiteralFailure> {
+fn parse_time_literal_at(text: &str, start: usize) -> Result<TimeMilliseconds, LiteralFailure> {
     let bytes = text.as_bytes();
     let length = bytes.len();
     let whole = start..start.saturating_add(length);
