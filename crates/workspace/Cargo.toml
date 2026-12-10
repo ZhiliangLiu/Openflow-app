@@ -11,6 +11,7 @@ path = "src/workspace.rs"
 [dependencies]
 cap-fs-ext = "4.0.3"
 cap-std = "4.0.3"
+gix = { version = "=0.91.0", default-features = false, features = ["index", "sha1", "unstable"] }
 logging.workspace = true
 notify = "9.0.0"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
@@ -23,5 +24,6 @@ uuid = { version = "1", features = ["v4"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+gix = { version = "=0.91.0", default-features = false, features = ["index", "sha1", "unstable"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
