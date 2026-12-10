@@ -1,0 +1,2256 @@
+{
+  "references": [
+    {
+      "name": "conformance_bare_root",
+      "input": "@{linxiao}",
+      "valid": true,
+      "span": [
+        0,
+        10
+      ],
+      "canonical": "@{linxiao}",
+      "root": "linxiao",
+      "members": []
+    },
+    {
+      "name": "conformance_base_variant",
+      "input": "@{linxiao/default}",
+      "valid": true,
+      "span": [
+        0,
+        18
+      ],
+      "canonical": "@{linxiao/default}",
+      "root": "linxiao",
+      "members": [
+        "default"
+      ]
+    },
+    {
+      "name": "conformance_base_variant_name",
+      "input": "@{linxiao/default#name}",
+      "valid": true,
+      "span": [
+        0,
+        23
+      ],
+      "canonical": "@{linxiao/default#name}",
+      "root": "linxiao",
+      "members": [
+        "default"
+      ],
+      "selector": {
+        "form": "name",
+        "keyword_span": [
+          18,
+          22
+        ]
+      }
+    },
+    {
+      "name": "conformance_video_first",
+      "input": "@{shot01#first}",
+      "valid": true,
+      "span": [
+        0,
+        15
+      ],
+      "canonical": "@{shot01#first}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "first",
+        "keyword_span": [
+          9,
+          14
+        ]
+      }
+    },
+    {
+      "name": "conformance_video_last",
+      "input": "@{shot01#last}",
+      "valid": true,
+      "span": [
+        0,
+        14
+      ],
+      "canonical": "@{shot01#last}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "last",
+        "keyword_span": [
+          9,
+          13
+        ]
+      }
+    },
+    {
+      "name": "conformance_entity_media_last",
+      "input": "@{linxiao/default/clip#last}",
+      "valid": true,
+      "span": [
+        0,
+        28
+      ],
+      "canonical": "@{linxiao/default/clip#last}",
+      "root": "linxiao",
+      "members": [
+        "default",
+        "clip"
+      ],
+      "selector": {
+        "form": "last",
+        "keyword_span": [
+          23,
+          27
+        ]
+      }
+    },
+    {
+      "name": "conformance_raw_video_first",
+      "input": "@{media:imports/a.mp4#first}",
+      "valid": true,
+      "span": [
+        0,
+        28
+      ],
+      "canonical": "@{media:imports/a.mp4#first}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a.mp4",
+        "path_span": [
+          8,
+          21
+        ],
+        "decoded_path": "media/imports/a.mp4",
+        "raw_segments": [
+          "a.mp4"
+        ],
+        "decoded_segments": [
+          "a.mp4"
+        ]
+      },
+      "selector": {
+        "form": "first",
+        "keyword_span": [
+          22,
+          27
+        ]
+      }
+    },
+    {
+      "name": "conformance_time_colon",
+      "input": "@{shot01#t=1:02.5}",
+      "valid": true,
+      "span": [
+        0,
+        18
+      ],
+      "canonical": "@{shot01#t=62500ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          17
+        ],
+        "value": 62500
+      }
+    },
+    {
+      "name": "conformance_ratio",
+      "input": "@{shot01#at=0.125}",
+      "valid": true,
+      "span": [
+        0,
+        18
+      ],
+      "canonical": "@{shot01#at=0.125}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "ratio",
+        "keyword_span": [
+          9,
+          12
+        ],
+        "argument_span": [
+          12,
+          17
+        ],
+        "value": 1250
+      }
+    },
+    {
+      "name": "conformance_media_percent",
+      "input": "@{media:imports/A%20B%7D.png}",
+      "valid": true,
+      "span": [
+        0,
+        29
+      ],
+      "canonical": "@{media:imports/A%20B%7D.png}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/A%20B%7D.png",
+        "path_span": [
+          8,
+          28
+        ],
+        "decoded_path": "media/imports/A B}.png",
+        "raw_segments": [
+          "A%20B%7D.png"
+        ],
+        "decoded_segments": [
+          "A B}.png"
+        ]
+      }
+    },
+    {
+      "name": "conformance_entity_summary",
+      "input": "@{linxiao#summary}",
+      "valid": true,
+      "span": [
+        0,
+        18
+      ],
+      "canonical": "@{linxiao#summary}",
+      "root": "linxiao",
+      "members": [],
+      "selector": {
+        "form": "summary",
+        "keyword_span": [
+          10,
+          17
+        ]
+      }
+    },
+    {
+      "name": "conformance_variant_desc",
+      "input": "@{linxiao/default#desc}",
+      "valid": true,
+      "span": [
+        0,
+        23
+      ],
+      "canonical": "@{linxiao/default#desc}",
+      "root": "linxiao",
+      "members": [
+        "default"
+      ],
+      "selector": {
+        "form": "desc",
+        "keyword_span": [
+          18,
+          22
+        ]
+      }
+    },
+    {
+      "name": "conformance_node_output",
+      "input": "@{shot01#output}",
+      "valid": true,
+      "span": [
+        0,
+        16
+      ],
+      "canonical": "@{shot01#output}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "output",
+        "keyword_span": [
+          9,
+          15
+        ]
+      }
+    },
+    {
+      "name": "conformance_media_image",
+      "input": "@{media:imports/a.png#image}",
+      "valid": true,
+      "span": [
+        0,
+        28
+      ],
+      "canonical": "@{media:imports/a.png#image}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a.png",
+        "path_span": [
+          8,
+          21
+        ],
+        "decoded_path": "media/imports/a.png",
+        "raw_segments": [
+          "a.png"
+        ],
+        "decoded_segments": [
+          "a.png"
+        ]
+      },
+      "selector": {
+        "form": "image",
+        "keyword_span": [
+          22,
+          27
+        ]
+      }
+    },
+    {
+      "name": "conformance_ratio_invalid",
+      "input": "@{x#at=1.01}",
+      "valid": false,
+      "span": [
+        0,
+        12
+      ],
+      "canonical": "@{x#at=1.01}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          7,
+          11
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "conformance_unknown_selector",
+      "input": "@{x#foo}",
+      "valid": false,
+      "span": [
+        0,
+        8
+      ],
+      "canonical": "@{x#foo}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "unknown",
+        "keyword_span": [
+          4,
+          7
+        ]
+      },
+      "diagnostic": {
+        "code": "project_model.ref.unknown_selector",
+        "span": [
+          4,
+          7
+        ],
+        "expected": "closing_brace"
+      }
+    },
+    {
+      "name": "conformance_unclosed_member",
+      "input": "@{x/young\n",
+      "valid": false,
+      "span": [
+        0,
+        9
+      ],
+      "canonical": "@{x/young",
+      "root": "x",
+      "members": [
+        "young"
+      ],
+      "diagnostic": {
+        "code": "project_model.ref.unclosed",
+        "span": [
+          0,
+          9
+        ],
+        "expected": "member_separator_or_selector_or_closing_brace"
+      }
+    },
+    {
+      "name": "conformance_doc_section_selector",
+      "input": "@{script/s01#image}",
+      "valid": true,
+      "span": [
+        0,
+        19
+      ],
+      "canonical": "@{script/s01#image}",
+      "root": "script",
+      "members": [
+        "s01"
+      ],
+      "selector": {
+        "form": "image",
+        "keyword_span": [
+          13,
+          18
+        ]
+      }
+    },
+    {
+      "name": "time_seconds_decimal",
+      "input": "@{shot01#t=2.4s}",
+      "valid": true,
+      "span": [
+        0,
+        16
+      ],
+      "canonical": "@{shot01#t=2400ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          15
+        ],
+        "value": 2400
+      }
+    },
+    {
+      "name": "time_milliseconds",
+      "input": "@{shot01#t=3800ms}",
+      "valid": true,
+      "span": [
+        0,
+        18
+      ],
+      "canonical": "@{shot01#t=3800ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          17
+        ],
+        "value": 3800
+      }
+    },
+    {
+      "name": "time_zero_seconds",
+      "input": "@{shot01#t=0s}",
+      "valid": true,
+      "span": [
+        0,
+        14
+      ],
+      "canonical": "@{shot01#t=0ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          13
+        ],
+        "value": 0
+      }
+    },
+    {
+      "name": "time_minutes_seconds",
+      "input": "@{shot01#t=1:02}",
+      "valid": true,
+      "span": [
+        0,
+        16
+      ],
+      "canonical": "@{shot01#t=62000ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          15
+        ],
+        "value": 62000
+      }
+    },
+    {
+      "name": "time_leading_zeros",
+      "input": "@{shot01#t=0001s}",
+      "valid": true,
+      "span": [
+        0,
+        17
+      ],
+      "canonical": "@{shot01#t=1000ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          16
+        ],
+        "value": 1000
+      }
+    },
+    {
+      "name": "time_fraction_one_digit",
+      "input": "@{shot01#t=1.5s}",
+      "valid": true,
+      "span": [
+        0,
+        16
+      ],
+      "canonical": "@{shot01#t=1500ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          15
+        ],
+        "value": 1500
+      }
+    },
+    {
+      "name": "time_fraction_two_digits",
+      "input": "@{shot01#t=1.25s}",
+      "valid": true,
+      "span": [
+        0,
+        17
+      ],
+      "canonical": "@{shot01#t=1250ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          16
+        ],
+        "value": 1250
+      }
+    },
+    {
+      "name": "time_colon_fraction",
+      "input": "@{shot01#t=1:02.123}",
+      "valid": true,
+      "span": [
+        0,
+        20
+      ],
+      "canonical": "@{shot01#t=62123ms}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          19
+        ],
+        "value": 62123
+      }
+    },
+    {
+      "name": "time_seconds_out_of_range",
+      "input": "@{shot01#t=1:60}",
+      "valid": false,
+      "span": [
+        0,
+        16
+      ],
+      "canonical": "@{shot01#t=1:60}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          11,
+          15
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "time_seconds_missing_digit",
+      "input": "@{shot01#t=1:2}",
+      "valid": false,
+      "span": [
+        0,
+        15
+      ],
+      "canonical": "@{shot01#t=1:2}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          11,
+          14
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "time_fraction_too_long",
+      "input": "@{shot01#t=1.2345s}",
+      "valid": false,
+      "span": [
+        0,
+        19
+      ],
+      "canonical": "@{shot01#t=1.2345s}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          11,
+          18
+        ],
+        "expected": "time_unit"
+      }
+    },
+    {
+      "name": "time_missing_unit",
+      "input": "@{shot01#t=5}",
+      "valid": false,
+      "span": [
+        0,
+        13
+      ],
+      "canonical": "@{shot01#t=5}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          11,
+          12
+        ],
+        "expected": "time_unit"
+      }
+    },
+    {
+      "name": "time_bad_unit",
+      "input": "@{shot01#t=5x}",
+      "valid": false,
+      "span": [
+        0,
+        14
+      ],
+      "canonical": "@{shot01#t=5x}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          11,
+          13
+        ],
+        "expected": "time_unit"
+      }
+    },
+    {
+      "name": "time_overflow",
+      "input": "@{shot01#t=18446744073709551616ms}",
+      "valid": false,
+      "span": [
+        0,
+        34
+      ],
+      "canonical": "@{shot01#t=18446744073709551616ms}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.numeric_overflow",
+        "span": [
+          11,
+          31
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "time_seconds_overflow",
+      "input": "@{shot01#t=18446744073709551615s}",
+      "valid": false,
+      "span": [
+        0,
+        33
+      ],
+      "canonical": "@{shot01#t=18446744073709551615s}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.numeric_overflow",
+        "span": [
+          11,
+          32
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "frame_zero",
+      "input": "@{shot01#f=0}",
+      "valid": true,
+      "span": [
+        0,
+        13
+      ],
+      "canonical": "@{shot01#f=0}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "frame",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          12
+        ],
+        "value": 0
+      }
+    },
+    {
+      "name": "frame_leading_zeros",
+      "input": "@{shot01#f=007}",
+      "valid": true,
+      "span": [
+        0,
+        15
+      ],
+      "canonical": "@{shot01#f=7}",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "frame",
+        "keyword_span": [
+          9,
+          11
+        ],
+        "argument_span": [
+          11,
+          14
+        ],
+        "value": 7
+      }
+    },
+    {
+      "name": "frame_overflow",
+      "input": "@{shot01#f=18446744073709551616}",
+      "valid": false,
+      "span": [
+        0,
+        32
+      ],
+      "canonical": "@{shot01#f=18446744073709551616}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.numeric_overflow",
+        "span": [
+          11,
+          31
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "ratio_zero",
+      "input": "@{x#at=0}",
+      "valid": true,
+      "span": [
+        0,
+        9
+      ],
+      "canonical": "@{x#at=0}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "ratio",
+        "keyword_span": [
+          4,
+          7
+        ],
+        "argument_span": [
+          7,
+          8
+        ],
+        "value": 0
+      }
+    },
+    {
+      "name": "ratio_one",
+      "input": "@{x#at=1}",
+      "valid": true,
+      "span": [
+        0,
+        9
+      ],
+      "canonical": "@{x#at=1}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "ratio",
+        "keyword_span": [
+          4,
+          7
+        ],
+        "argument_span": [
+          7,
+          8
+        ],
+        "value": 10000
+      }
+    },
+    {
+      "name": "ratio_smallest",
+      "input": "@{x#at=0.0001}",
+      "valid": true,
+      "span": [
+        0,
+        14
+      ],
+      "canonical": "@{x#at=0.0001}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "ratio",
+        "keyword_span": [
+          4,
+          7
+        ],
+        "argument_span": [
+          7,
+          13
+        ],
+        "value": 1
+      }
+    },
+    {
+      "name": "ratio_one_zeros",
+      "input": "@{x#at=1.0000}",
+      "valid": true,
+      "span": [
+        0,
+        14
+      ],
+      "canonical": "@{x#at=1}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "ratio",
+        "keyword_span": [
+          4,
+          7
+        ],
+        "argument_span": [
+          7,
+          13
+        ],
+        "value": 10000
+      }
+    },
+    {
+      "name": "ratio_scale",
+      "input": "@{x#at=0.001}",
+      "valid": true,
+      "span": [
+        0,
+        13
+      ],
+      "canonical": "@{x#at=0.001}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "ratio",
+        "keyword_span": [
+          4,
+          7
+        ],
+        "argument_span": [
+          7,
+          12
+        ],
+        "value": 10
+      }
+    },
+    {
+      "name": "ratio_too_many_fraction_digits",
+      "input": "@{x#at=0.00001}",
+      "valid": false,
+      "span": [
+        0,
+        15
+      ],
+      "canonical": "@{x#at=0.00001}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          7,
+          14
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "ratio_integer_too_large",
+      "input": "@{x#at=2}",
+      "valid": false,
+      "span": [
+        0,
+        9
+      ],
+      "canonical": "@{x#at=2}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          7,
+          8
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "ratio_leading_zero",
+      "input": "@{x#at=01}",
+      "valid": false,
+      "span": [
+        0,
+        10
+      ],
+      "canonical": "@{x#at=01}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          7,
+          9
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "ratio_missing_fraction",
+      "input": "@{x#at=0.}",
+      "valid": false,
+      "span": [
+        0,
+        10
+      ],
+      "canonical": "@{x#at=0.}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          7,
+          9
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "ratio_one_fraction_nonzero",
+      "input": "@{x#at=1.5}",
+      "valid": false,
+      "span": [
+        0,
+        11
+      ],
+      "canonical": "@{x#at=1.5}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          7,
+          10
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "media_imports_image",
+      "input": "@{media:imports/a.png}",
+      "valid": true,
+      "span": [
+        0,
+        22
+      ],
+      "canonical": "@{media:imports/a.png}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a.png",
+        "path_span": [
+          8,
+          21
+        ],
+        "decoded_path": "media/imports/a.png",
+        "raw_segments": [
+          "a.png"
+        ],
+        "decoded_segments": [
+          "a.png"
+        ]
+      }
+    },
+    {
+      "name": "media_outputs",
+      "input": "@{media:outputs/b.mp4}",
+      "valid": true,
+      "span": [
+        0,
+        22
+      ],
+      "canonical": "@{media:outputs/b.mp4}",
+      "media": {
+        "root": "outputs",
+        "raw_path": "outputs/b.mp4",
+        "path_span": [
+          8,
+          21
+        ],
+        "decoded_path": "media/outputs/b.mp4",
+        "raw_segments": [
+          "b.mp4"
+        ],
+        "decoded_segments": [
+          "b.mp4"
+        ]
+      }
+    },
+    {
+      "name": "media_lowercase_escape",
+      "input": "@{media:imports/a%7db.png}",
+      "valid": true,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a%7Db.png}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a%7db.png",
+        "path_span": [
+          8,
+          25
+        ],
+        "decoded_path": "media/imports/a}b.png",
+        "raw_segments": [
+          "a%7db.png"
+        ],
+        "decoded_segments": [
+          "a}b.png"
+        ]
+      }
+    },
+    {
+      "name": "media_percent_percent",
+      "input": "@{media:imports/a%25b.png}",
+      "valid": true,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a%25b.png}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a%25b.png",
+        "path_span": [
+          8,
+          25
+        ],
+        "decoded_path": "media/imports/a%b.png",
+        "raw_segments": [
+          "a%25b.png"
+        ],
+        "decoded_segments": [
+          "a%b.png"
+        ]
+      }
+    },
+    {
+      "name": "media_unicode",
+      "input": "@{media:imports/%E4%B8%AD.png}",
+      "valid": true,
+      "span": [
+        0,
+        30
+      ],
+      "canonical": "@{media:imports/%E4%B8%AD.png}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/%E4%B8%AD.png",
+        "path_span": [
+          8,
+          29
+        ],
+        "decoded_path": "media/imports/中.png",
+        "raw_segments": [
+          "%E4%B8%AD.png"
+        ],
+        "decoded_segments": [
+          "中.png"
+        ]
+      }
+    },
+    {
+      "name": "media_nested",
+      "input": "@{media:imports/a/b/c.png}",
+      "valid": true,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a/b/c.png}",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a/b/c.png",
+        "path_span": [
+          8,
+          25
+        ],
+        "decoded_path": "media/imports/a/b/c.png",
+        "raw_segments": [
+          "a",
+          "b",
+          "c.png"
+        ],
+        "decoded_segments": [
+          "a",
+          "b",
+          "c.png"
+        ]
+      }
+    },
+    {
+      "name": "media_invalid_escape_short",
+      "input": "@{media:imports/a%2.png}",
+      "valid": false,
+      "span": [
+        0,
+        24
+      ],
+      "canonical": "@{media:imports/a%2.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path_escape",
+        "span": [
+          17,
+          19
+        ],
+        "expected": "escape_hex_digit"
+      }
+    },
+    {
+      "name": "media_invalid_escape",
+      "input": "@{media:imports/a%GG.png}",
+      "valid": false,
+      "span": [
+        0,
+        25
+      ],
+      "canonical": "@{media:imports/a%GG.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path_escape",
+        "span": [
+          17,
+          20
+        ],
+        "expected": "escape_hex_digit"
+      }
+    },
+    {
+      "name": "media_encoded_separator",
+      "input": "@{media:imports/a%2Fb.png}",
+      "valid": false,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a%2Fb.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          25
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_encoded_control",
+      "input": "@{media:imports/a%00b.png}",
+      "valid": false,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a%00b.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          25
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_encoded_backslash",
+      "input": "@{media:imports/a%5Cb.png}",
+      "valid": false,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a%5Cb.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          25
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_encoded_colon",
+      "input": "@{media:imports/a%3Ab.png}",
+      "valid": false,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a%3Ab.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          25
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_dot_segment",
+      "input": "@{media:imports/.}",
+      "valid": false,
+      "span": [
+        0,
+        18
+      ],
+      "canonical": "@{media:imports/.}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          17
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_parent_segment",
+      "input": "@{media:imports/..}",
+      "valid": false,
+      "span": [
+        0,
+        19
+      ],
+      "canonical": "@{media:imports/..}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          18
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_wrong_root",
+      "input": "@{media:assets/a.png}",
+      "valid": false,
+      "span": [
+        0,
+        21
+      ],
+      "canonical": "@{media:assets/a.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          8,
+          14
+        ],
+        "expected": "media_root"
+      }
+    },
+    {
+      "name": "media_empty_segment",
+      "input": "@{media:imports//a.png}",
+      "valid": false,
+      "span": [
+        0,
+        23
+      ],
+      "canonical": "@{media:imports//a.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          17
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_trailing_separator",
+      "input": "@{media:imports/a.png/}",
+      "valid": false,
+      "span": [
+        0,
+        23
+      ],
+      "canonical": "@{media:imports/a.png/}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          22,
+          22
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_reserved_name",
+      "input": "@{media:imports/CON.png}",
+      "valid": false,
+      "span": [
+        0,
+        24
+      ],
+      "canonical": "@{media:imports/CON.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          23
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_reserved_com",
+      "input": "@{media:imports/com1}",
+      "valid": false,
+      "span": [
+        0,
+        21
+      ],
+      "canonical": "@{media:imports/com1}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          20
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_trailing_dot",
+      "input": "@{media:imports/a.}",
+      "valid": false,
+      "span": [
+        0,
+        19
+      ],
+      "canonical": "@{media:imports/a.}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          18
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_missing_root",
+      "input": "@{media:/a.png}",
+      "valid": false,
+      "span": [
+        0,
+        15
+      ],
+      "canonical": "@{media:/a.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          8,
+          9
+        ],
+        "expected": "media_root"
+      }
+    },
+    {
+      "name": "media_missing_segment",
+      "input": "@{media:imports}",
+      "valid": false,
+      "span": [
+        0,
+        16
+      ],
+      "canonical": "@{media:imports}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          15,
+          15
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "symbol_maximum_identifier",
+      "input": "@{aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+      "valid": true,
+      "span": [
+        0,
+        67
+      ],
+      "canonical": "@{aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+      "root": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "members": []
+    },
+    {
+      "name": "symbol_overlong_root",
+      "input": "@{aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+      "valid": false,
+      "span": [
+        0,
+        68
+      ],
+      "canonical": "@{aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+      "root": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_id",
+        "span": [
+          2,
+          67
+        ],
+        "expected": "address"
+      }
+    },
+    {
+      "name": "symbol_overlong_member",
+      "input": "@{a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}",
+      "valid": false,
+      "span": [
+        0,
+        70
+      ],
+      "canonical": "@{a/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}",
+      "root": "a",
+      "members": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_id",
+        "span": [
+          4,
+          69
+        ],
+        "expected": "identifier"
+      }
+    },
+    {
+      "name": "selector_argument_trailing",
+      "input": "@{x#t=1s x}",
+      "valid": false,
+      "span": [
+        0,
+        11
+      ],
+      "canonical": "@{x#t=1s x}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "time",
+        "keyword_span": [
+          4,
+          6
+        ],
+        "argument_span": [
+          6,
+          8
+        ],
+        "value": 1000
+      },
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          8,
+          9
+        ],
+        "expected": "closing_brace"
+      }
+    },
+    {
+      "name": "time_seconds_single_digit_fraction",
+      "input": "@{shot01#t=1:2.5}",
+      "valid": false,
+      "span": [
+        0,
+        17
+      ],
+      "canonical": "@{shot01#t=1:2.5}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          11,
+          16
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "time_colon_with_seconds_suffix",
+      "input": "@{shot01#t=1:02.5s}",
+      "valid": false,
+      "span": [
+        0,
+        19
+      ],
+      "canonical": "@{shot01#t=1:02.5s}",
+      "root": "shot01",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          11,
+          18
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "ratio_one_five_fraction_digits",
+      "input": "@{x#at=1.00000}",
+      "valid": false,
+      "span": [
+        0,
+        15
+      ],
+      "canonical": "@{x#at=1.00000}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          7,
+          14
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "media_invalid_utf8",
+      "input": "@{media:imports/a%FFb.png}",
+      "valid": false,
+      "span": [
+        0,
+        26
+      ],
+      "canonical": "@{media:imports/a%FFb.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          25
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_literal_unicode",
+      "input": "@{media:imports/中.png}",
+      "valid": false,
+      "span": [
+        0,
+        24
+      ],
+      "canonical": "@{media:imports/中.png}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_path",
+        "span": [
+          16,
+          19
+        ],
+        "expected": "media_segment"
+      }
+    },
+    {
+      "name": "media_word_identifier",
+      "input": "@{media}",
+      "valid": true,
+      "span": [
+        0,
+        8
+      ],
+      "canonical": "@{media}",
+      "root": "media",
+      "members": []
+    },
+    {
+      "name": "media_word_member",
+      "input": "@{media/x}",
+      "valid": true,
+      "span": [
+        0,
+        10
+      ],
+      "canonical": "@{media/x}",
+      "root": "media",
+      "members": [
+        "x"
+      ]
+    },
+    {
+      "name": "symbol_invalid_start",
+      "input": "@{Linxiao}",
+      "valid": false,
+      "span": [
+        0,
+        10
+      ],
+      "canonical": "@{Linxiao}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_id",
+        "span": [
+          2,
+          3
+        ],
+        "expected": "address"
+      }
+    },
+    {
+      "name": "symbol_invalid_character",
+      "input": "@{lin xiao}",
+      "valid": false,
+      "span": [
+        0,
+        11
+      ],
+      "canonical": "@{lin xiao}",
+      "root": "lin",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          5,
+          6
+        ],
+        "expected": "member_separator_or_selector_or_closing_brace"
+      }
+    },
+    {
+      "name": "symbol_missing_identifier",
+      "input": "@{x/}",
+      "valid": false,
+      "span": [
+        0,
+        5
+      ],
+      "canonical": "@{x/}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_id",
+        "span": [
+          4,
+          4
+        ],
+        "expected": "identifier"
+      }
+    },
+    {
+      "name": "symbol_third_separator",
+      "input": "@{a/b/c/d}",
+      "valid": false,
+      "span": [
+        0,
+        10
+      ],
+      "canonical": "@{a/b/c/d}",
+      "root": "a",
+      "members": [
+        "b",
+        "c"
+      ],
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          7,
+          8
+        ],
+        "expected": "selector_or_closing_brace"
+      }
+    },
+    {
+      "name": "symbol_empty_address",
+      "input": "@{}",
+      "valid": false,
+      "span": [
+        0,
+        3
+      ],
+      "canonical": "@{}",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_id",
+        "span": [
+          2,
+          2
+        ],
+        "expected": "address"
+      }
+    },
+    {
+      "name": "symbol_unclosed_open",
+      "input": "@{",
+      "valid": false,
+      "span": [
+        0,
+        2
+      ],
+      "canonical": "@{",
+      "diagnostic": {
+        "code": "project_model.ref.unclosed",
+        "span": [
+          0,
+          2
+        ],
+        "expected": "address"
+      }
+    },
+    {
+      "name": "selector_missing_name",
+      "input": "@{x#}",
+      "valid": false,
+      "span": [
+        0,
+        5
+      ],
+      "canonical": "@{x#}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          4,
+          4
+        ],
+        "expected": "selector_name"
+      }
+    },
+    {
+      "name": "selector_trailing_content",
+      "input": "@{x#name x}",
+      "valid": false,
+      "span": [
+        0,
+        11
+      ],
+      "canonical": "@{x#name x}",
+      "root": "x",
+      "members": [],
+      "selector": {
+        "form": "name",
+        "keyword_span": [
+          4,
+          8
+        ]
+      },
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          8,
+          9
+        ],
+        "expected": "closing_brace"
+      }
+    },
+    {
+      "name": "selector_missing_argument",
+      "input": "@{x#t=}",
+      "valid": false,
+      "span": [
+        0,
+        7
+      ],
+      "canonical": "@{x#t=}",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.invalid_argument",
+        "span": [
+          6,
+          6
+        ],
+        "expected": "selector_argument"
+      }
+    },
+    {
+      "name": "ampersand_terminates",
+      "input": "@{x&y}",
+      "valid": false,
+      "span": [
+        0,
+        4
+      ],
+      "canonical": "@{x&",
+      "root": "x",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          3,
+          4
+        ],
+        "expected": "member_separator_or_selector_or_closing_brace"
+      }
+    },
+    {
+      "name": "trailing_text_after_reference",
+      "input": "@{a} tail",
+      "valid": false,
+      "span": [
+        0,
+        4
+      ],
+      "canonical": "@{a}",
+      "root": "a",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          4,
+          5
+        ],
+        "expected": "closing_brace"
+      }
+    }
+  ],
+  "addresses": [
+    {
+      "name": "address_symbol",
+      "input": "shot01#first",
+      "valid": true,
+      "span": [
+        0,
+        12
+      ],
+      "canonical": "shot01#first",
+      "root": "shot01",
+      "members": [],
+      "selector": {
+        "form": "first",
+        "keyword_span": [
+          7,
+          12
+        ]
+      }
+    },
+    {
+      "name": "address_members",
+      "input": "linxiao/default/clip#last",
+      "valid": true,
+      "span": [
+        0,
+        25
+      ],
+      "canonical": "linxiao/default/clip#last",
+      "root": "linxiao",
+      "members": [
+        "default",
+        "clip"
+      ],
+      "selector": {
+        "form": "last",
+        "keyword_span": [
+          21,
+          25
+        ]
+      }
+    },
+    {
+      "name": "address_media",
+      "input": "media:imports/a.mp4#last",
+      "valid": true,
+      "span": [
+        0,
+        24
+      ],
+      "canonical": "media:imports/a.mp4#last",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a.mp4",
+        "path_span": [
+          6,
+          19
+        ],
+        "decoded_path": "media/imports/a.mp4",
+        "raw_segments": [
+          "a.mp4"
+        ],
+        "decoded_segments": [
+          "a.mp4"
+        ]
+      },
+      "selector": {
+        "form": "last",
+        "keyword_span": [
+          20,
+          24
+        ]
+      }
+    },
+    {
+      "name": "address_trailing",
+      "input": "linxiao extra",
+      "valid": false,
+      "span": [
+        0,
+        13
+      ],
+      "canonical": "linxiao extra",
+      "root": "linxiao",
+      "members": [],
+      "diagnostic": {
+        "code": "project_model.ref.unexpected_token",
+        "span": [
+          7,
+          8
+        ],
+        "expected": "member_separator_or_selector_or_closing_brace"
+      }
+    },
+    {
+      "name": "address_empty",
+      "input": "",
+      "valid": false,
+      "span": [
+        0,
+        0
+      ],
+      "canonical": "",
+      "diagnostic": {
+        "code": "project_model.ref.invalid_id",
+        "span": [
+          0,
+          0
+        ],
+        "expected": "address"
+      }
+    }
+  ],
+  "scans": [
+    {
+      "name": "scan_finds_adjacent",
+      "source": "@{a}@{b}",
+      "ranges": [
+        [
+          0,
+          8
+        ]
+      ],
+      "references": [
+        {
+          "span": [
+            0,
+            4
+          ],
+          "canonical": "@{a}",
+          "valid": true
+        },
+        {
+          "span": [
+            4,
+            8
+          ],
+          "canonical": "@{b}",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "name": "scan_skips_email",
+      "source": "mail a@b.c text",
+      "ranges": [
+        [
+          0,
+          16
+        ]
+      ],
+      "references": []
+    },
+    {
+      "name": "scan_skips_escaped",
+      "source": "\\@{a} and @{b}",
+      "ranges": [
+        [
+          0,
+          14
+        ]
+      ],
+      "references": [
+        {
+          "span": [
+            10,
+            14
+          ],
+          "canonical": "@{b}",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "name": "scan_skips_html_entity",
+      "source": "&#64;{a}",
+      "ranges": [
+        [
+          0,
+          8
+        ]
+      ],
+      "references": []
+    },
+    {
+      "name": "scan_respects_ranges",
+      "source": "xx @{a} yy @{b} zz",
+      "ranges": [
+        [
+          0,
+          8
+        ]
+      ],
+      "references": [
+        {
+          "span": [
+            3,
+            7
+          ],
+          "canonical": "@{a}",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "name": "scan_unclosed_at_next_open",
+      "source": "@{a@{b}",
+      "ranges": [
+        [
+          0,
+          7
+        ]
+      ],
+      "references": [
+        {
+          "span": [
+            0,
+            3
+          ],
+          "canonical": "@{a",
+          "valid": false,
+          "diagnostic": {
+            "code": "project_model.ref.unclosed",
+            "span": [
+              0,
+              3
+            ],
+            "expected": "member_separator_or_selector_or_closing_brace"
+          }
+        },
+        {
+          "span": [
+            3,
+            7
+          ],
+          "canonical": "@{b}",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "name": "scan_stops_at_ampersand",
+      "source": "@{a&amp;b}",
+      "ranges": [
+        [
+          0,
+          10
+        ]
+      ],
+      "references": [
+        {
+          "span": [
+            0,
+            4
+          ],
+          "canonical": "@{a&",
+          "valid": false,
+          "diagnostic": {
+            "code": "project_model.ref.unexpected_token",
+            "span": [
+              3,
+              4
+            ],
+            "expected": "member_separator_or_selector_or_closing_brace"
+          }
+        }
+      ]
+    },
+    {
+      "name": "scan_newline_boundary",
+      "source": "@{a\n@{b}",
+      "ranges": [
+        [
+          0,
+          8
+        ]
+      ],
+      "references": [
+        {
+          "span": [
+            0,
+            3
+          ],
+          "canonical": "@{a",
+          "valid": false,
+          "diagnostic": {
+            "code": "project_model.ref.unclosed",
+            "span": [
+              0,
+              3
+            ],
+            "expected": "member_separator_or_selector_or_closing_brace"
+          }
+        },
+        {
+          "span": [
+            4,
+            8
+          ],
+          "canonical": "@{b}",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "name": "scan_utf8_offsets",
+      "source": "中文 @{hero} 🙂",
+      "ranges": [
+        [
+          0,
+          19
+        ]
+      ],
+      "references": [
+        {
+          "span": [
+            7,
+            14
+          ],
+          "canonical": "@{hero}",
+          "valid": true
+        }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "name": "rename_root",
+      "input": "@{linxiao/default}",
+      "role": "root",
+      "replacement": "hero",
+      "rewritten": "@{hero/default}"
+    },
+    {
+      "name": "rename_first_member",
+      "input": "@{linxiao/default}",
+      "role": "member",
+      "member_index": 0,
+      "replacement": "base",
+      "rewritten": "@{linxiao/base}"
+    },
+    {
+      "name": "rename_second_member",
+      "input": "@{linxiao/default/clip#last}",
+      "role": "member",
+      "member_index": 1,
+      "replacement": "voice",
+      "rewritten": "@{linxiao/default/voice#last}"
+    },
+    {
+      "name": "rename_rejects_invalid_replacement",
+      "input": "@{linxiao}",
+      "role": "root",
+      "replacement": "Lin Xiao",
+      "failure": "invalid_replacement"
+    },
+    {
+      "name": "rename_detects_stale_source",
+      "input": "@{linxiao}",
+      "role": "root",
+      "current_source": "@{linxia0}",
+      "replacement": "hero",
+      "failure": "source_changed"
+    }
+  ]
+}

@@ -316,18 +316,7 @@ impl InputBinding {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TimeMilliseconds(u64);
-
-impl TimeMilliseconds {
-    pub fn from_milliseconds(value: u64) -> Self {
-        Self(value)
-    }
-
-    pub fn as_milliseconds(self) -> u64 {
-        self.0
-    }
-}
+pub use crate::syntax::TimeMilliseconds;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
