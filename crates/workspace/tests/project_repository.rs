@@ -1,3 +1,4 @@
+use gix::bstr::ByteSlice;
 use types::CancellationToken;
 use workspace::CheckpointRequest;
 use workspace::CommitId;
@@ -123,6 +124,18 @@ async fn initialization_commits_manifest_ignore_rules_and_canvas() {
         .expect("blob")
         .expect("present");
     assert_eq!(blob.bytes(), b"{}\n");
+    assert_eq!(tree[1].size(), 3);
+    assert_eq!(summary.commit().short().len(), 7);
+    let missing = workspace
+        .repository_blob(summary.commit(), &path("docs/missing.md"), &cancel())
+        .await
+        .expect("missing blob");
+    assert!(missing.is_none());
+    let unmanaged = workspace
+        .repository_blob(summary.commit(), &path("media/imports/clip.png"), &cancel())
+        .await
+        .expect("unmanaged blob");
+    assert!(unmanaged.is_none());
 
     let index = std::fs::read(directory.path().join(".git/index")).expect("index");
     for expected in [".gitignore", "canvases/main.json", "openflow.toml"] {
@@ -158,6 +171,7 @@ async fn checkpoint_commits_changes_and_updates_only_commit_paths() {
         "canvases/main.json",
         "docs/a.xml",
         "docs/b.md",
+        "docs/deleted.md",
     ]);
     let second = checkpoint(
         &workspace,
@@ -259,6 +273,33 @@ async fn external_index_lock_blocks_the_checkpoint() {
     assert!(matches!(error, WorkspaceError::Busy), "{error:?}");
 
     std::fs::remove_file(directory.path().join(".git/index.lock")).expect("remove lock");
+    std::fs::write(directory.path().join(".git/HEAD.lock"), b"").expect("head lock");
+    let error = workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("Checkpoint: head locked")
+                .with_entries(entries.clone())
+                .with_expected_head(Some(initial.commit().clone())),
+            &cancel(),
+        )
+        .await
+        .expect_err("head lock must block");
+    assert!(matches!(error, WorkspaceError::Busy), "{error:?}");
+    std::fs::remove_file(directory.path().join(".git/HEAD.lock")).expect("remove head lock");
+
+    std::fs::write(directory.path().join(".git/refs/heads/main.lock"), b"").expect("ref lock");
+    let error = workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("Checkpoint: ref locked")
+                .with_entries(entries.clone())
+                .with_expected_head(Some(initial.commit().clone())),
+            &cancel(),
+        )
+        .await
+        .expect_err("ref lock must block");
+    assert!(matches!(error, WorkspaceError::Busy), "{error:?}");
+    std::fs::remove_file(directory.path().join(".git/refs/heads/main.lock"))
+        .expect("remove ref lock");
+
     let committed = checkpoint(
         &workspace,
         "Checkpoint: unlocked",
@@ -360,6 +401,9 @@ async fn history_pages_from_the_head_cursor() {
     assert!(second_page.next().is_none());
 
     let stale = CommitId::parse(&"0".repeat(40)).expect("stale id");
+    assert!(CommitId::parse(&"0".repeat(39)).is_err());
+    assert!(CommitId::parse(&"0".repeat(41)).is_err());
+    assert!(CommitId::parse(&"g".repeat(40)).is_err());
     let error = workspace
         .repository_history(
             RepositoryHistoryRequest::new(2).with_after(stale),
@@ -376,6 +420,17 @@ async fn conflict_states_are_reported_before_writing() {
     write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
+
+    let error = workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("   ")
+                .with_entries(entries.clone())
+                .with_expected_head(Some(initial.commit().clone())),
+            &cancel(),
+        )
+        .await
+        .expect_err("blank message");
+    assert!(matches!(error, WorkspaceError::InvalidName), "{error:?}");
 
     write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let error = workspace
@@ -453,4 +508,377 @@ async fn commit_identity_comes_from_the_request() {
     let author = history.commits()[0].author();
     assert_eq!(author.name(), "Lin");
     assert_eq!(author.email(), "lin@example.com");
+
+    write_disk(&directory, "openflow.toml", b"schema_version = 5\n");
+    let error = workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("Checkpoint: bad author")
+                .with_entries(entries)
+                .with_expected_head(Some(history.commits()[0].id().clone()))
+                .with_author(RepositoryAuthor::new("Bad\nName", "lin@example.com")),
+            &cancel(),
+        )
+        .await
+        .expect_err("invalid author");
+    assert!(matches!(error, WorkspaceError::InvalidName), "{error:?}");
+}
+
+#[tokio::test]
+async fn checkpoint_only_rewrites_listed_paths() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "docs/a.md", b"a one\n");
+    write_disk(&directory, "docs/b.md", b"b one\n");
+    let entries = managed_entries(&["openflow.toml", "docs/a.md", "docs/b.md"]);
+    let initial = initialize(&workspace, &entries).await;
+
+    write_disk(&directory, "docs/a.md", b"a two\n");
+    write_disk(&directory, "docs/b.md", b"b two\n");
+    let updated = checkpoint(
+        &workspace,
+        "Checkpoint: one file",
+        &managed_entries(&["docs/a.md"]),
+        Some(initial.commit().clone()),
+    )
+    .await
+    .expect("listed file commit");
+
+    let listed = workspace
+        .repository_blob(updated.commit(), &path("docs/a.md"), &cancel())
+        .await
+        .expect("listed blob")
+        .expect("listed present");
+    assert_eq!(listed.bytes(), b"a two\n");
+    let unlisted = workspace
+        .repository_blob(updated.commit(), &path("docs/b.md"), &cancel())
+        .await
+        .expect("unlisted blob")
+        .expect("unlisted present");
+    assert_eq!(unlisted.bytes(), b"b one\n");
+
+    write_disk(&directory, "docs/a.md", b"\xff\xfe");
+    let skipped = checkpoint(
+        &workspace,
+        "Checkpoint: binary",
+        &managed_entries(&["docs/a.md"]),
+        Some(updated.commit().clone()),
+    )
+    .await;
+    assert!(skipped.is_none());
+    let preserved = workspace
+        .repository_blob(updated.commit(), &path("docs/a.md"), &cancel())
+        .await
+        .expect("preserved blob")
+        .expect("preserved present");
+    assert_eq!(preserved.bytes(), b"a two\n");
+
+    std::fs::remove_file(directory.path().join("docs/b.md")).expect("remove fixture");
+    let deleted = checkpoint(
+        &workspace,
+        "Checkpoint: delete",
+        &managed_entries(&["docs/b.md"]),
+        Some(updated.commit().clone()),
+    )
+    .await
+    .expect("delete commit");
+    let tree = workspace
+        .repository_tree(deleted.commit(), &cancel())
+        .await
+        .expect("tree");
+    let paths = tree
+        .iter()
+        .map(|entry| entry.path().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        vec![
+            ".gitignore".to_owned(),
+            "docs/a.md".to_owned(),
+            "openflow.toml".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn initialization_rejects_an_existing_repository() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    initialize(&workspace, &entries).await;
+    let error = workspace
+        .init_repository(
+            RepositoryInit::new().with_entries(entries.clone()),
+            &cancel(),
+        )
+        .await
+        .expect_err("existing repository");
+    assert!(matches!(error, WorkspaceError::AlreadyExists), "{error:?}");
+}
+
+#[tokio::test]
+async fn initialization_rejects_missing_entries() {
+    let (_directory, workspace) = temporary_project().await;
+    let entries = managed_entries(&["openflow.toml"]);
+    let error = workspace
+        .init_repository(RepositoryInit::new().with_entries(entries), &cancel())
+        .await
+        .expect_err("missing manifest");
+    assert!(matches!(error, WorkspaceError::NotFound), "{error:?}");
+}
+
+#[tokio::test]
+async fn concurrent_initialization_creates_one_repository() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let token = cancel();
+    let (first, second) = tokio::join!(
+        workspace.init_repository(RepositoryInit::new().with_entries(entries.clone()), &token),
+        workspace.init_repository(RepositoryInit::new().with_entries(entries), &token)
+    );
+    assert!(first.is_err() ^ second.is_err());
+    let failure = if first.is_err() {
+        first.expect_err("first initialization")
+    } else {
+        second.expect_err("second initialization")
+    };
+    assert!(
+        matches!(failure, WorkspaceError::AlreadyExists),
+        "{failure:?}"
+    );
+    let history = workspace
+        .repository_history(RepositoryHistoryRequest::new(10), &cancel())
+        .await
+        .expect("history");
+    assert_eq!(history.commits().len(), 1);
+}
+
+#[tokio::test]
+async fn cancelled_initialization_writes_nothing() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let token = cancel();
+    token.cancel();
+    let error = workspace
+        .init_repository(RepositoryInit::new().with_entries(entries), &token)
+        .await
+        .expect_err("cancelled initialization");
+    assert!(matches!(error, WorkspaceError::Cancelled), "{error:?}");
+    assert!(!directory.path().join(".git").exists());
+    let error = workspace
+        .repository_head(&cancel())
+        .await
+        .expect_err("missing repository");
+    assert!(matches!(error, WorkspaceError::NotFound), "{error:?}");
+}
+
+#[tokio::test]
+async fn unicode_text_and_paths_round_trip() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "docs/客栈.md", "# 客栈\n".as_bytes());
+    let entries = managed_entries(&["docs/客栈.md"]);
+    let summary = initialize(&workspace, &entries).await;
+    let blob = workspace
+        .repository_blob(summary.commit(), &path("docs/客栈.md"), &cancel())
+        .await
+        .expect("unicode blob")
+        .expect("unicode present");
+    assert_eq!(blob.bytes(), "# 客栈\n".as_bytes());
+    let tree = workspace
+        .repository_tree(summary.commit(), &cancel())
+        .await
+        .expect("unicode tree");
+    assert!(
+        tree.iter()
+            .any(|entry| entry.path().as_str() == "docs/客栈.md")
+    );
+}
+
+fn stage_checkpoint_blob(directory: &tempfile::TempDir, relative_path: &str) {
+    let repository =
+        gix::open_opts(directory.path(), gix::open::Options::isolated()).expect("open repository");
+    let blob = repository
+        .write_blob(b"staged\n")
+        .expect("write staged blob")
+        .detach();
+    let mut index = repository.open_index().expect("open index");
+    for (entry, path) in index.entries_mut_with_paths() {
+        if path.to_str().is_ok_and(|text| text == relative_path) {
+            entry.id = blob;
+        }
+    }
+    index
+        .write(
+            gix::index::write::Options::default(),
+            gix::fs::SharedPermissions::Umask,
+        )
+        .expect("write index");
+}
+
+#[tokio::test]
+async fn staged_changes_block_the_checkpoint() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let initial = initialize(&workspace, &entries).await;
+
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    stage_checkpoint_blob(&directory, "openflow.toml");
+    let error = workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("Checkpoint: staged")
+                .with_entries(entries)
+                .with_expected_head(Some(initial.commit().clone())),
+            &cancel(),
+        )
+        .await
+        .expect_err("staged change must block");
+    assert!(matches!(error, WorkspaceError::Conflict), "{error:?}");
+}
+
+#[tokio::test]
+async fn detached_head_blocks_the_checkpoint() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let initial = initialize(&workspace, &entries).await;
+
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    std::fs::write(
+        directory.path().join(".git/HEAD"),
+        format!("{}\n", initial.commit().as_str()),
+    )
+    .expect("detach head");
+    let error = workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("Checkpoint: detached")
+                .with_entries(entries)
+                .with_expected_head(Some(initial.commit().clone())),
+            &cancel(),
+        )
+        .await
+        .expect_err("detached head must block");
+    assert!(matches!(error, WorkspaceError::Conflict), "{error:?}");
+}
+
+#[tokio::test]
+async fn cancelled_checkpoint_preserves_the_head() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let initial = initialize(&workspace, &entries).await;
+
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    let cancelled = cancel();
+    cancelled.cancel();
+    let error = workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("Checkpoint: cancelled")
+                .with_entries(entries)
+                .with_expected_head(Some(initial.commit().clone())),
+            &cancelled,
+        )
+        .await
+        .expect_err("cancelled checkpoint");
+    assert!(matches!(error, WorkspaceError::Cancelled), "{error:?}");
+    let head = workspace
+        .repository_head(&cancel())
+        .await
+        .expect("head")
+        .expect("born");
+    assert_eq!(&head, initial.commit());
+}
+
+#[tokio::test]
+async fn nested_repository_files_are_not_committed() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "entities/sub/.git", b"gitdir: elsewhere\n");
+    write_disk(&directory, "entities/sub/doc.xml", b"<doc/>\n");
+    let entries = managed_entries(&["openflow.toml", "entities/sub/doc.xml"]);
+    let summary = initialize(&workspace, &entries).await;
+    let tree = workspace
+        .repository_tree(summary.commit(), &cancel())
+        .await
+        .expect("tree");
+    let paths = tree
+        .iter()
+        .map(|entry| entry.path().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        vec![".gitignore".to_owned(), "openflow.toml".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn history_pages_stay_on_the_pinned_head() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let initial = initialize(&workspace, &entries).await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    let first = checkpoint(
+        &workspace,
+        "Checkpoint: 0",
+        &entries,
+        Some(initial.commit().clone()),
+    )
+    .await
+    .expect("first checkpoint");
+    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
+    let second = checkpoint(
+        &workspace,
+        "Checkpoint: 1",
+        &entries,
+        Some(first.commit().clone()),
+    )
+    .await
+    .expect("second checkpoint");
+    write_disk(&directory, "openflow.toml", b"schema_version = 5\n");
+    checkpoint(
+        &workspace,
+        "Checkpoint: 2",
+        &entries,
+        Some(second.commit().clone()),
+    )
+    .await
+    .expect("third checkpoint");
+
+    let latest = workspace
+        .repository_history(RepositoryHistoryRequest::new(1), &cancel())
+        .await
+        .expect("latest history");
+    assert_eq!(latest.commits()[0].message(), "Checkpoint: 2");
+
+    let pinned = workspace
+        .repository_history(
+            RepositoryHistoryRequest::new(1).with_head(second.commit().clone()),
+            &cancel(),
+        )
+        .await
+        .expect("pinned history");
+    assert_eq!(pinned.commits()[0].message(), "Checkpoint: 1");
+    let cursor = pinned.next().expect("pinned cursor").clone();
+    let next = workspace
+        .repository_history(
+            RepositoryHistoryRequest::new(1)
+                .with_head(second.commit().clone())
+                .with_after(cursor),
+            &cancel(),
+        )
+        .await
+        .expect("pinned next page");
+    assert_eq!(next.commits()[0].message(), "Checkpoint: 0");
+
+    let unknown = CommitId::parse(&"1".repeat(40)).expect("unknown id");
+    let error = workspace
+        .repository_history(
+            RepositoryHistoryRequest::new(1).with_head(unknown),
+            &cancel(),
+        )
+        .await
+        .expect_err("unknown pin");
+    assert!(matches!(error, WorkspaceError::StaleCursor), "{error:?}");
 }

@@ -7,11 +7,14 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use gix::bstr::BString;
 use gix::bstr::ByteSlice;
 use types::CancellationToken;
 
 use crate::error::WorkspaceError;
 use crate::files::Workspace;
+use crate::files::WriteMode;
+use crate::files::WriteOptions;
 use crate::files::blocking;
 use crate::journal::journal_queue;
 use crate::path::WorkspacePath;
@@ -92,7 +95,8 @@ impl CommitId {
     }
 
     pub fn parse(text: &str) -> Result<Self, WorkspaceError> {
-        if !(40..=64).contains(&text.len()) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        let length = text.len();
+        if (length != 40 && length != 64) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(WorkspaceError::InvalidName);
         }
         Ok(Self(text.to_ascii_lowercase()))
@@ -241,6 +245,7 @@ impl CheckpointSummary {
 pub struct RepositoryHistoryRequest {
     limit: usize,
     after: Option<CommitId>,
+    head: Option<CommitId>,
 }
 
 impl RepositoryHistoryRequest {
@@ -248,11 +253,17 @@ impl RepositoryHistoryRequest {
         Self {
             limit: limit.clamp(1, HISTORY_MAX_LIMIT),
             after: None,
+            head: None,
         }
     }
 
     pub fn with_after(mut self, after: CommitId) -> Self {
         self.after = Some(after);
+        self
+    }
+
+    pub fn with_head(mut self, head: CommitId) -> Self {
+        self.head = Some(head);
         self
     }
 }
@@ -362,11 +373,19 @@ impl RepositoryBlob {
 struct PreparedFile {
     bytes: Vec<u8>,
     executable: bool,
+    stat: gix::index::entry::Stat,
 }
 
+#[derive(Clone, Copy)]
 struct TreeEntryInfo {
     object: gix::ObjectId,
     mode: gix::objs::tree::EntryKind,
+    stat: Option<gix::index::entry::Stat>,
+}
+
+struct CheckpointChanges {
+    files: BTreeMap<String, PreparedFile>,
+    removed: Vec<String>,
 }
 
 impl Workspace {
@@ -380,6 +399,12 @@ impl Workspace {
         }
         let root = self.root().path().to_path_buf();
         let git_directory = root.join(".git");
+        let author = request.author.unwrap_or_default();
+        let queue = journal_queue(self.root().identity());
+        let _queue = tokio::select! {
+            queue = queue.lock() => queue,
+            _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
+        };
         match std::fs::symlink_metadata(&git_directory) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(WorkspaceError::Symlink);
@@ -395,16 +420,16 @@ impl Workspace {
             }
         }
         self.ensure_gitignore(cancel).await?;
-        let author = request.author.unwrap_or_default();
-        let queue = journal_queue(self.root().identity());
-        let _queue = queue.lock().await;
-        let files = self
-            .collect_checkpoint_files(&request.entries, cancel)
+        let changes = self
+            .collect_checkpoint_changes(&request.entries, cancel)
             .await?;
+        if !changes.removed.is_empty() {
+            return Err(WorkspaceError::NotFound);
+        }
         let workspace = self.clone();
         let cancelled = cancel.clone();
         let result = blocking("initialize project repository", move || {
-            workspace.initialize_repository_blocking(files, author, &cancelled)
+            workspace.initialize_repository_blocking(changes.files, author, &cancelled)
         })
         .await;
         if result.is_err() {
@@ -421,16 +446,19 @@ impl Workspace {
         let message = normalize_message(&request.message)?;
         let author = request.author.unwrap_or_else(RepositoryAuthor::application);
         let queue = journal_queue(self.root().identity());
-        let _queue = queue.lock().await;
+        let _queue = tokio::select! {
+            queue = queue.lock() => queue,
+            _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
+        };
         self.ensure_no_pending_recovery().await?;
-        let files = self
-            .collect_checkpoint_files(&request.entries, cancel)
+        let changes = self
+            .collect_checkpoint_changes(&request.entries, cancel)
             .await?;
         let workspace = self.clone();
         let cancelled = cancel.clone();
         let expected = request.expected_head;
         blocking("checkpoint project tree", move || {
-            workspace.checkpoint_tree_blocking(files, message, expected, author, &cancelled)
+            workspace.checkpoint_tree_blocking(changes, message, expected, author, &cancelled)
         })
         .await
     }
@@ -520,6 +548,12 @@ impl Workspace {
             {
                 return Ok(None);
             }
+            let header = repository
+                .find_header(entry.oid().to_owned())
+                .map_err(repository_error)?;
+            if header.size() > u64::try_from(MAX_TEXT_BYTES).unwrap_or(u64::MAX) {
+                return Err(WorkspaceError::FileTooLarge);
+            }
             let mut blob = repository
                 .find_blob(entry.oid().to_owned())
                 .map_err(repository_error)?;
@@ -560,7 +594,8 @@ impl Workspace {
     async fn ensure_gitignore(&self, cancel: &CancellationToken) -> Result<(), WorkspaceError> {
         let path = WorkspacePath::parse(".gitignore")?;
         let bytes = PROJECT_GITIGNORE.as_bytes();
-        match self.read(&path, cancel).await {
+        let limit = u64::try_from(MAX_TEXT_BYTES).unwrap_or(u64::MAX);
+        match self.read_limited(&path, limit, cancel).await {
             Ok(content) => {
                 let (existing, _) = content.into_parts();
                 if existing == bytes {
@@ -570,10 +605,16 @@ impl Workspace {
                 }
             }
             Err(WorkspaceError::NotFound) => {
-                self.write(&path, bytes, crate::files::WriteMode::CreateNew)
-                    .await?;
+                self.write_with_options(
+                    &path,
+                    bytes,
+                    WriteMode::CreateNew,
+                    WriteOptions::default().with_cancel(cancel.clone()),
+                )
+                .await?;
                 Ok(())
             }
+            Err(WorkspaceError::FileTooLarge) => Err(WorkspaceError::Conflict),
             Err(error) => Err(error),
         }
     }
@@ -590,42 +631,76 @@ impl Workspace {
         }
     }
 
-    async fn collect_checkpoint_files(
+    async fn collect_checkpoint_changes(
         &self,
         entries: &[WorkspacePath],
         cancel: &CancellationToken,
-    ) -> Result<BTreeMap<String, PreparedFile>, WorkspaceError> {
+    ) -> Result<CheckpointChanges, WorkspaceError> {
+        let root = self.root().path().to_path_buf();
+        let requested = entries.to_vec();
+        let inspected_cancel = cancel.clone();
+        let inspected = blocking("inspect checkpoint files", move || {
+            let mut unique = HashSet::new();
+            let mut candidates = Vec::new();
+            for path in requested {
+                if inspected_cancel.is_cancelled() {
+                    return Err(WorkspaceError::Cancelled);
+                }
+                let text = path.as_str();
+                if !unique.insert(text.to_owned())
+                    || !is_managed_path(text)
+                    || is_inside_nested_repository(&root, text)
+                {
+                    continue;
+                }
+                let stat = file_stat(&root, text);
+                let executable = std::fs::symlink_metadata(root.join(text))
+                    .is_ok_and(|metadata| is_executable(&metadata));
+                candidates.push((path, stat, executable));
+            }
+            Ok(candidates)
+        })
+        .await?;
         let mut files = BTreeMap::new();
-        let mut unique = HashSet::new();
-        for path in entries {
+        let mut removed = Vec::new();
+        let read_limit = u64::try_from(MAX_TEXT_BYTES).unwrap_or(u64::MAX);
+        for (path, stat, executable) in inspected {
             if cancel.is_cancelled() {
                 return Err(WorkspaceError::Cancelled);
             }
             let text = path.as_str();
-            if !unique.insert(text.to_owned()) || !is_managed_path(text) {
-                continue;
-            }
-            let content = match self.read(path, cancel).await {
+            let content = match self.read_limited(&path, read_limit, cancel).await {
                 Ok(content) => content,
-                Err(WorkspaceError::NotFound) => return Err(WorkspaceError::Conflict),
+                Err(WorkspaceError::NotFound) => {
+                    removed.push(text.to_owned());
+                    continue;
+                }
+                Err(WorkspaceError::FileTooLarge) => continue,
                 Err(error) => return Err(error),
             };
             let (bytes, _) = content.into_parts();
             if !is_trackable_text(&bytes) {
                 continue;
             }
-            let executable = std::fs::symlink_metadata(self.root().path().join(text))
-                .is_ok_and(|metadata| is_executable(&metadata));
-            files.insert(text.to_owned(), PreparedFile { bytes, executable });
+            files.insert(
+                text.to_owned(),
+                PreparedFile {
+                    bytes,
+                    executable,
+                    stat,
+                },
+            );
         }
         files.insert(
             ".gitignore".to_owned(),
             PreparedFile {
                 bytes: PROJECT_GITIGNORE.as_bytes().to_vec(),
                 executable: false,
+                stat: gix::index::entry::Stat::default(),
             },
         );
-        Ok(files)
+        removed.retain(|path| !files.contains_key(path));
+        Ok(CheckpointChanges { files, removed })
     }
 
     fn initialize_repository_blocking(
@@ -647,20 +722,21 @@ impl Workspace {
         .map_err(|error| repository_io("initialize repository", error))?;
         let repository = self.open_repository()?;
         ensure_no_git_locks(&repository)?;
-        let (tree, flat) = write_tree(&repository, &files)?;
+        let flat = write_blobs(&repository, &files)?;
+        let (tree, file_count) = write_tree(&repository, BTreeMap::new(), &flat, &[])?;
         let message = INITIAL_MESSAGE.to_owned();
         let commit = commit_tree(&repository, tree, None, &message, &author)?;
-        update_index(&repository, &flat, &[])?;
+        update_index(&repository, self.root().path(), &flat, &[])?;
         Ok(CheckpointSummary {
             commit,
             message,
-            file_count: files.len(),
+            file_count,
         })
     }
 
     fn checkpoint_tree_blocking(
         &self,
-        files: BTreeMap<String, PreparedFile>,
+        changes: CheckpointChanges,
         message: String,
         expected_head: Option<CommitId>,
         author: RepositoryAuthor,
@@ -686,33 +762,30 @@ impl Workspace {
         if expected_head.as_ref() != current_head.as_ref() {
             return Err(WorkspaceError::Conflict);
         }
-        let previous = match &current_head {
-            Some(head) => Some(head_entries(&repository, head)?),
-            None => None,
-        };
-        ensure_index_is_clean(&repository, previous.as_ref())?;
-        let (tree, flat) = write_tree(&repository, &files)?;
-        let previous_tree = match &previous {
-            Some(_) => {
-                let head = repository
-                    .find_commit(object_id(&current_head, "read repository head")?)
-                    .map_err(repository_error)?;
+        let previous_tree = match &current_head {
+            Some(head) => {
+                let head = commit_object(&repository, head)?;
                 Some(head.tree_id().map_err(repository_error)?.detach())
             }
             None => None,
         };
-        if let Some(previous_tree) = previous_tree
-            && previous_tree == tree
-        {
+        let previous_entries = match previous_tree {
+            Some(tree) => head_entries(&repository, tree)?,
+            None => BTreeMap::new(),
+        };
+        ensure_index_is_clean(&repository, &previous_entries)?;
+        let flat = write_blobs(&repository, &changes.files)?;
+        let (tree, file_count) =
+            write_tree(&repository, previous_entries, &flat, &changes.removed)?;
+        if previous_tree == Some(tree) {
             return Ok(None);
         }
         let commit = commit_tree(&repository, tree, current_head.as_ref(), &message, &author)?;
-        let removed = removed_paths(previous.as_ref(), &flat);
-        update_index(&repository, &flat, &removed)?;
+        update_index(&repository, self.root().path(), &flat, &changes.removed)?;
         Ok(Some(CheckpointSummary {
             commit,
             message,
-            file_count: files.len(),
+            file_count,
         }))
     }
 }
@@ -753,6 +826,21 @@ fn is_managed_path(path: &str) -> bool {
     }
 }
 
+fn is_inside_nested_repository(root: &Path, path: &str) -> bool {
+    let mut directory = root.to_path_buf();
+    let mut segments = path.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        if segments.peek().is_none() {
+            break;
+        }
+        directory.push(segment);
+        if std::fs::symlink_metadata(directory.join(".git")).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_trackable_text(bytes: &[u8]) -> bool {
     bytes.len() <= MAX_TEXT_BYTES && std::str::from_utf8(bytes).is_ok()
 }
@@ -780,16 +868,6 @@ fn head_id(repository: &gix::Repository) -> Result<Option<CommitId>, WorkspaceEr
             }
         }
     }
-}
-
-fn object_id(
-    commit: &Option<CommitId>,
-    operation: &'static str,
-) -> Result<gix::ObjectId, WorkspaceError> {
-    let Some(commit) = commit else {
-        return Err(WorkspaceError::NotFound);
-    };
-    parse_object_id(commit, operation)
 }
 
 fn parse_object_id(
@@ -857,18 +935,17 @@ fn validate_author(author: &RepositoryAuthor) -> Result<(), WorkspaceError> {
         || name
             .chars()
             .chain(email.chars())
-            .any(|character| matches!(character, '<' | '>' | '\n' | '\r'));
+            .any(|character| matches!(character, '<' | '>') || character.is_control());
     if invalid {
         return Err(WorkspaceError::InvalidName);
     }
     Ok(())
 }
 
-fn write_tree(
+fn write_blobs(
     repository: &gix::Repository,
     files: &BTreeMap<String, PreparedFile>,
-) -> Result<(gix::ObjectId, BTreeMap<String, TreeEntryInfo>), WorkspaceError> {
-    let mut nodes = BTreeMap::new();
+) -> Result<BTreeMap<String, TreeEntryInfo>, WorkspaceError> {
     let mut flat = BTreeMap::new();
     for (path, file) in files {
         let object = repository
@@ -880,11 +957,37 @@ fn write_tree(
         } else {
             gix::objs::tree::EntryKind::Blob
         };
-        insert_tree_node(&mut nodes, path, object, mode)?;
-        flat.insert(path.clone(), TreeEntryInfo { object, mode });
+        flat.insert(
+            path.clone(),
+            TreeEntryInfo {
+                object,
+                mode,
+                stat: Some(file.stat),
+            },
+        );
+    }
+    Ok(flat)
+}
+
+fn write_tree(
+    repository: &gix::Repository,
+    previous: BTreeMap<Vec<u8>, TreeEntryInfo>,
+    flat: &BTreeMap<String, TreeEntryInfo>,
+    removed: &[String],
+) -> Result<(gix::ObjectId, usize), WorkspaceError> {
+    let mut entries = previous;
+    for path in removed {
+        entries.remove(path.as_bytes());
+    }
+    for (path, entry) in flat {
+        entries.insert(path.as_bytes().to_vec(), *entry);
+    }
+    let mut nodes = BTreeMap::new();
+    for (path, entry) in &entries {
+        insert_tree_node(&mut nodes, path, entry.object, entry.mode)?;
     }
     let tree = write_tree_node(repository, &nodes)?;
-    Ok((tree, flat))
+    Ok((tree, entries.len()))
 }
 
 enum TreeNode {
@@ -892,16 +995,16 @@ enum TreeNode {
         object: gix::ObjectId,
         mode: gix::objs::tree::EntryKind,
     },
-    Directory(BTreeMap<String, TreeNode>),
+    Directory(BTreeMap<Vec<u8>, TreeNode>),
 }
 
 fn insert_tree_node(
-    nodes: &mut BTreeMap<String, TreeNode>,
-    path: &str,
+    nodes: &mut BTreeMap<Vec<u8>, TreeNode>,
+    path: &[u8],
     object: gix::ObjectId,
     mode: gix::objs::tree::EntryKind,
 ) -> Result<(), WorkspaceError> {
-    let mut segments = path.split('/').peekable();
+    let mut segments = path.split(|byte| *byte == b'/').peekable();
     let mut current = nodes;
     while let Some(segment) = segments.next() {
         if segment.is_empty() {
@@ -911,11 +1014,11 @@ fn insert_tree_node(
             if matches!(current.get(segment), Some(TreeNode::Directory(_))) {
                 return Err(WorkspaceError::InvalidPath);
             }
-            current.insert(segment.to_owned(), TreeNode::Blob { object, mode });
+            current.insert(segment.to_vec(), TreeNode::Blob { object, mode });
             return Ok(());
         }
         let entry = current
-            .entry(segment.to_owned())
+            .entry(segment.to_vec())
             .or_insert_with(|| TreeNode::Directory(BTreeMap::new()));
         match entry {
             TreeNode::Directory(children) => current = children,
@@ -927,7 +1030,7 @@ fn insert_tree_node(
 
 fn write_tree_node(
     repository: &gix::Repository,
-    nodes: &BTreeMap<String, TreeNode>,
+    nodes: &BTreeMap<Vec<u8>, TreeNode>,
 ) -> Result<gix::ObjectId, WorkspaceError> {
     let mut entries = Vec::with_capacity(nodes.len());
     for (name, node) in nodes {
@@ -940,7 +1043,7 @@ fn write_tree_node(
         };
         entries.push(gix::objs::tree::Entry {
             mode,
-            filename: name.as_str().into(),
+            filename: BString::from(name.as_slice()),
             oid: object,
         });
     }
@@ -954,43 +1057,43 @@ fn write_tree_node(
 
 fn head_entries(
     repository: &gix::Repository,
-    head: &CommitId,
-) -> Result<BTreeMap<String, TreeEntryInfo>, WorkspaceError> {
-    let commit = commit_object(repository, head)?;
-    let tree = commit.tree_id().map_err(repository_error)?.detach();
+    tree: gix::ObjectId,
+) -> Result<BTreeMap<Vec<u8>, TreeEntryInfo>, WorkspaceError> {
     let mut entries = BTreeMap::new();
-    collect_tree_entries(repository, tree, "", &mut entries)?;
+    collect_tree_entries(repository, tree, &[], &mut entries)?;
     Ok(entries)
 }
 
 fn collect_tree_entries(
     repository: &gix::Repository,
     tree: gix::ObjectId,
-    prefix: &str,
-    entries: &mut BTreeMap<String, TreeEntryInfo>,
+    prefix: &[u8],
+    entries: &mut BTreeMap<Vec<u8>, TreeEntryInfo>,
 ) -> Result<(), WorkspaceError> {
     let tree = repository.find_tree(tree).map_err(repository_error)?;
     for entry in tree.iter() {
         let entry = entry.map_err(repository_error)?;
-        let name = entry
-            .filename()
-            .to_str()
-            .map_err(|_| WorkspaceError::InvalidPath)?;
-        let path = if prefix.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{prefix}/{name}")
-        };
+        let name = entry.filename();
+        let mut path = Vec::with_capacity(prefix.len() + 1 + name.len());
+        path.extend_from_slice(prefix);
+        if !prefix.is_empty() {
+            path.push(b'/');
+        }
+        path.extend_from_slice(name);
         match entry.kind() {
             gix::objs::tree::EntryKind::Tree => {
                 collect_tree_entries(repository, entry.oid().to_owned(), &path, entries)?;
             }
-            kind => {
+            gix::objs::tree::EntryKind::Blob
+            | gix::objs::tree::EntryKind::BlobExecutable
+            | gix::objs::tree::EntryKind::Link
+            | gix::objs::tree::EntryKind::Commit => {
                 entries.insert(
                     path,
                     TreeEntryInfo {
                         object: entry.oid().to_owned(),
-                        mode: kind,
+                        mode: entry.kind(),
+                        stat: None,
                     },
                 );
             }
@@ -1015,10 +1118,9 @@ fn collect_repository_entries(
             return Err(WorkspaceError::Cancelled);
         }
         let entry = entry.map_err(repository_error)?;
-        let name = entry
-            .filename()
-            .to_str()
-            .map_err(|_| WorkspaceError::InvalidPath)?;
+        let Ok(name) = entry.filename().to_str() else {
+            continue;
+        };
         let path = if prefix.is_empty() {
             name.to_owned()
         } else {
@@ -1038,8 +1140,8 @@ fn collect_repository_entries(
                 if !is_managed_path(&path) {
                     continue;
                 }
-                let blob = repository
-                    .find_blob(entry.oid().to_owned())
+                let header = repository
+                    .find_header(entry.oid().to_owned())
                     .map_err(repository_error)?;
                 let Ok(path) = WorkspacePath::parse(&path) else {
                     continue;
@@ -1047,7 +1149,7 @@ fn collect_repository_entries(
                 entries.push(RepositoryTreeEntry {
                     path,
                     blob: BlobId(entry.oid().to_string()),
-                    size: u64::try_from(blob.data.len()).unwrap_or(u64::MAX),
+                    size: header.size(),
                 });
             }
             gix::objs::tree::EntryKind::Link | gix::objs::tree::EntryKind::Commit => {}
@@ -1056,18 +1158,42 @@ fn collect_repository_entries(
     Ok(())
 }
 
+fn history_head(
+    repository: &gix::Repository,
+    request: &RepositoryHistoryRequest,
+) -> Result<Option<gix::ObjectId>, WorkspaceError> {
+    match &request.head {
+        Some(head) => {
+            let id = gix::ObjectId::from_hex(head.as_str().as_bytes())
+                .map_err(|_| WorkspaceError::StaleCursor)?;
+            if !repository.has_object(id) {
+                return Err(WorkspaceError::StaleCursor);
+            }
+            repository.find_commit(id).map_err(repository_error)?;
+            Ok(Some(id))
+        }
+        None => match head_id(repository)? {
+            Some(head) => Ok(Some(parse_object_id(&head, "read repository head")?)),
+            None => Ok(None),
+        },
+    }
+}
+
 fn repository_history(
     repository: &gix::Repository,
     request: &RepositoryHistoryRequest,
     cancel: &CancellationToken,
 ) -> Result<RepositoryHistoryPage, WorkspaceError> {
-    let Some(head) = head_id(repository)? else {
+    let Some(head) = history_head(repository, request)? else {
+        if request.after.is_some() {
+            return Err(WorkspaceError::StaleCursor);
+        }
         return Ok(RepositoryHistoryPage {
             commits: Vec::new(),
             next: None,
         });
     };
-    let mut stack = vec![parse_object_id(&head, "read repository head")?];
+    let mut stack = vec![head];
     let mut seen = HashSet::new();
     let mut collected = Vec::new();
     while let Some(id) = stack.pop() {
@@ -1089,7 +1215,8 @@ fn repository_history(
     collected.sort_by_key(|(seconds, _)| Reverse(*seconds));
     let start = match &request.after {
         Some(after) => {
-            let after = parse_object_id(after, "read history cursor")?;
+            let after = gix::ObjectId::from_hex(after.as_str().as_bytes())
+                .map_err(|_| WorkspaceError::StaleCursor)?;
             match collected.iter().position(|(_, commit)| commit.id == after) {
                 Some(position) => position + 1,
                 None => return Err(WorkspaceError::StaleCursor),
@@ -1173,7 +1300,7 @@ fn ensure_no_git_locks(repository: &gix::Repository) -> Result<(), WorkspaceErro
 
 fn ensure_index_is_clean(
     repository: &gix::Repository,
-    head: Option<&BTreeMap<String, TreeEntryInfo>>,
+    head: &BTreeMap<Vec<u8>, TreeEntryInfo>,
 ) -> Result<(), WorkspaceError> {
     let path = repository.index_path();
     let index = match std::fs::symlink_metadata(path.as_path()) {
@@ -1198,17 +1325,13 @@ fn ensure_index_is_clean(
     {
         return Err(WorkspaceError::Conflict);
     }
-    let expected = head.map_or(0, BTreeMap::len);
-    if index.entries().len() != expected {
+    if index.entries().len() != head.len() {
         return Err(WorkspaceError::Conflict);
     }
     let state: &gix::index::State = &index;
     for entry in state.entries() {
-        let path_text = entry
-            .path(state)
-            .to_str()
-            .map_err(|_| WorkspaceError::Conflict)?;
-        let Some(known) = head.and_then(|entries| entries.get(path_text)) else {
+        let path: &[u8] = entry.path(state).as_ref();
+        let Some(known) = head.get(path) else {
             return Err(WorkspaceError::Conflict);
         };
         if entry.id != known.object || entry.mode != index_mode(known.mode) {
@@ -1220,6 +1343,7 @@ fn ensure_index_is_clean(
 
 fn update_index(
     repository: &gix::Repository,
+    root: &Path,
     flat: &BTreeMap<String, TreeEntryInfo>,
     removed: &[String],
 ) -> Result<(), WorkspaceError> {
@@ -1242,8 +1366,11 @@ fn update_index(
         }
     };
     if !removed.is_empty() {
-        let removed = removed.iter().map(String::as_str).collect::<HashSet<_>>();
-        index.remove_entries(|_, path, _| removed.contains(path.to_str_lossy().as_ref()));
+        let removed = removed
+            .iter()
+            .map(|path| path.as_bytes().as_bstr())
+            .collect::<HashSet<_>>();
+        index.remove_entries(|_, path, _| removed.contains(path));
     }
     let mut present = HashSet::new();
     for (entry, path) in index.entries_mut_with_paths() {
@@ -1256,7 +1383,7 @@ fn update_index(
         };
         entry.id = known.object;
         entry.mode = index_mode(known.mode);
-        entry.stat = file_stat(repository, path_text);
+        entry.stat = known.stat.unwrap_or_else(|| file_stat(root, path_text));
         entry.flags = gix::index::entry::Flags::empty();
     }
     for (path_text, known) in flat {
@@ -1264,7 +1391,7 @@ fn update_index(
             continue;
         }
         index.dangerously_push_entry(
-            file_stat(repository, path_text),
+            file_stat(root, path_text),
             known.object,
             gix::index::entry::Flags::empty(),
             index_mode(known.mode),
@@ -1280,12 +1407,9 @@ fn update_index(
         .map_err(|error| index_error(repository, error))
 }
 
-fn file_stat(repository: &gix::Repository, path: &str) -> gix::index::entry::Stat {
-    repository
-        .workdir()
-        .and_then(|work_dir| {
-            gix::index::fs::Metadata::from_path_no_follow(&work_dir.join(path)).ok()
-        })
+fn file_stat(root: &Path, path: &str) -> gix::index::entry::Stat {
+    gix::index::fs::Metadata::from_path_no_follow(&root.join(path))
+        .ok()
         .and_then(|metadata| gix::index::entry::Stat::from_fs(&metadata).ok())
         .unwrap_or_default()
 }
@@ -1300,20 +1424,6 @@ fn index_mode(mode: gix::objs::tree::EntryKind) -> gix::index::entry::Mode {
     }
 }
 
-fn removed_paths(
-    previous: Option<&BTreeMap<String, TreeEntryInfo>>,
-    current: &BTreeMap<String, TreeEntryInfo>,
-) -> Vec<String> {
-    let Some(previous) = previous else {
-        return Vec::new();
-    };
-    previous
-        .keys()
-        .filter(|path| !current.contains_key(*path))
-        .cloned()
-        .collect()
-}
-
 fn index_error(repository: &gix::Repository, error: gix::Error) -> WorkspaceError {
     let lock = repository.index_path().with_extension("lock");
     if std::fs::symlink_metadata(&lock).is_ok() {
@@ -1323,12 +1433,16 @@ fn index_error(repository: &gix::Repository, error: gix::Error) -> WorkspaceErro
 }
 
 fn discard_repository(git_directory: &Path) {
-    if std::fs::remove_dir_all(git_directory).is_err() {
-        logging::warn!(
-            state = "degraded",
-            "error.code" = "workspace.io",
-            "partial repository cleanup failed"
-        );
+    match std::fs::remove_dir_all(git_directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => {
+            logging::warn!(
+                state = "degraded",
+                "error.code" = "workspace.io",
+                "partial repository cleanup failed"
+            );
+        }
     }
 }
 
