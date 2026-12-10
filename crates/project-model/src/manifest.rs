@@ -15,6 +15,8 @@ use crate::schema::{
     validate_alias_value, validate_media_source,
 };
 
+const MAXIMUM_DIFF_CELLS: usize = 1_000_000;
+
 const ROOT_KEYS: [&str; 10] = [
     "schema_version",
     "id",
@@ -115,7 +117,7 @@ pub fn update_manifest(
     {
         let root = document.as_table_mut();
         for edit in edits {
-            apply_edit(root, edit, revision)?;
+            apply_edit(root, span_document.as_table(), body, offset, edit, revision)?;
         }
     }
 
@@ -123,7 +125,8 @@ pub fn update_manifest(
     if offset > 0 {
         updated.push('\u{feff}');
     }
-    updated.push_str(&document.to_string());
+    let serialized = document.to_string();
+    updated.push_str(&merge_serialized_source(body, &serialized));
 
     let parsed_update = parse_manifest(&updated, revision);
     if !parsed_update.diagnostics().is_empty() {
@@ -153,14 +156,13 @@ impl ProjectId {
     }
 
     pub fn parse(text: &str) -> Result<Self, ManifestValueError> {
-        let parsed =
-            Uuid::parse_str(text).map_err(|_| value_error("id", "lowercase hyphenated UUID v7"))?;
+        let parsed = Uuid::parse_str(text).map_err(|_| value_error("id", "lowercase-uuid-v7"))?;
         let canonical = parsed.hyphenated().to_string();
         if parsed.get_version_num() != 7
             || parsed.get_variant() != Variant::RFC4122
             || canonical != text
         {
-            return Err(value_error("id", "lowercase hyphenated UUID v7"));
+            return Err(value_error("id", "lowercase-uuid-v7"));
         }
         Ok(Self {
             text: text.to_owned(),
@@ -188,7 +190,7 @@ impl CreativeDefaults {
             return Err(value_error("creative_defaults.resolution", expected));
         }
         if fps == 0 {
-            return Err(value_error("creative_defaults.fps", "positive integer"));
+            return Err(value_error("creative_defaults.fps", "positive-integer"));
         }
         if let Some(expected) = language_issue(language) {
             return Err(value_error("creative_defaults.language", expected));
@@ -257,7 +259,7 @@ impl ProjectManifest {
             return Err(value_error("created_at", expected));
         }
         let Some(created_at) = normalized_created_at(created_at) else {
-            return Err(value_error("created_at", "RFC 3339 timestamp"));
+            return Err(value_error("created_at", "rfc3339-timestamp"));
         };
         if let Some(expected) = created_with_issue(created_with) {
             return Err(value_error("created_with", expected));
@@ -939,10 +941,14 @@ fn validate_edit(edit: &ManifestEdit) -> Result<(), &'static str> {
 
 fn apply_edit(
     root: &mut Table,
+    input: &Table,
+    body: &str,
+    offset: usize,
     edit: &ManifestEdit,
     revision: &str,
 ) -> Result<(), ManifestUpdateError> {
     let key = edit.field().key();
+    let diagnostic_range = field_value_range(input, body, offset, edit.field());
     let table: &mut dyn TableLike = match edit.field().table_path() {
         None => root,
         Some(name) => {
@@ -959,7 +965,7 @@ fn apply_edit(
                     Diagnostic::new(
                         DiagnosticCode::INVALID_VALUE,
                         Severity::Error,
-                        0..0,
+                        diagnostic_range,
                         revision,
                     )
                     .with_field(edit.field().path())
@@ -971,7 +977,7 @@ fn apply_edit(
                     Diagnostic::new(
                         DiagnosticCode::INVALID_VALUE,
                         Severity::Error,
-                        0..0,
+                        diagnostic_range,
                         revision,
                     )
                     .with_field(edit.field().path())
@@ -1048,13 +1054,16 @@ fn field_value_range(
                 point..point
             }
         },
-        Some(table_name) => match root.get(table_name).and_then(Item::as_table_like) {
-            Some(table) => match table.get(&key).and_then(Item::span) {
-                Some(range) => shift(range, offset),
-                None => {
-                    let point = nested_table_insertion_offset(root, table_name, body, offset);
-                    point..point
-                }
+        Some(table_name) => match root.get(table_name) {
+            Some(item) => match item.as_table_like() {
+                Some(table) => match table.get(&key).and_then(Item::span) {
+                    Some(range) => shift(range, offset),
+                    None => {
+                        let point = nested_table_insertion_offset(root, table_name, body, offset);
+                        point..point
+                    }
+                },
+                None => item_value_range(item, offset),
             },
             None => {
                 let point = root_insertion_offset(root, body, offset);
@@ -1158,6 +1167,176 @@ fn paths_related(left: &str, right: &str) -> bool {
         || right.starts_with(&format!("{left}."))
 }
 
+fn merge_serialized_source(original: &str, serialized: &str) -> String {
+    let original_lines: Vec<&str> = original.split_inclusive('\n').collect();
+    let serialized_lines: Vec<&str> = serialized.split_inclusive('\n').collect();
+    if original_lines.len().saturating_mul(serialized_lines.len()) > MAXIMUM_DIFF_CELLS {
+        return restore_line_endings(original, serialized);
+    }
+    let default_terminator = source_terminator(original);
+    let mut last_terminator = default_terminator;
+    let common = common_line_suffixes(&original_lines, &serialized_lines);
+    let mut merged = String::with_capacity(serialized.len());
+    let mut deleted = Vec::new();
+    let mut inserted = Vec::new();
+    let mut original_index = 0;
+    let mut serialized_index = 0;
+    while original_index < original_lines.len() && serialized_index < serialized_lines.len() {
+        if line_body(original_lines[original_index])
+            == line_body(serialized_lines[serialized_index])
+        {
+            flush_line_block(
+                &mut merged,
+                &mut deleted,
+                &mut inserted,
+                last_terminator,
+                default_terminator,
+            );
+            merged.push_str(original_lines[original_index]);
+            let terminator = line_terminator(original_lines[original_index]);
+            if !terminator.is_empty() {
+                last_terminator = terminator;
+            }
+            original_index += 1;
+            serialized_index += 1;
+        } else if common[original_index + 1][serialized_index]
+            > common[original_index][serialized_index + 1]
+        {
+            deleted.push(original_lines[original_index]);
+            original_index += 1;
+        } else {
+            inserted.push(serialized_lines[serialized_index]);
+            serialized_index += 1;
+        }
+    }
+    while serialized_index < serialized_lines.len() {
+        inserted.push(serialized_lines[serialized_index]);
+        serialized_index += 1;
+    }
+    let ends_with_serialized_line = !inserted.is_empty();
+    flush_line_block(
+        &mut merged,
+        &mut deleted,
+        &mut inserted,
+        last_terminator,
+        default_terminator,
+    );
+    if !original.ends_with('\n') && ends_with_serialized_line {
+        trim_added_final_newline(&mut merged);
+    }
+    merged
+}
+
+fn flush_line_block(
+    merged: &mut String,
+    deleted: &mut Vec<&str>,
+    inserted: &mut Vec<&str>,
+    last_terminator: &'static str,
+    default_terminator: &'static str,
+) {
+    if inserted.is_empty() {
+        deleted.clear();
+        return;
+    }
+    if !merged.is_empty() && !merged.ends_with('\n') {
+        merged.push_str(if last_terminator.is_empty() {
+            default_terminator
+        } else {
+            last_terminator
+        });
+    }
+    for (index, line) in inserted.iter().enumerate() {
+        let terminator = match deleted
+            .get(index)
+            .map(|deleted_line| line_terminator(deleted_line))
+        {
+            Some(terminator) if !terminator.is_empty() => terminator,
+            _ if !last_terminator.is_empty() => last_terminator,
+            _ => default_terminator,
+        };
+        push_serialized_line(merged, line, terminator);
+    }
+    deleted.clear();
+    inserted.clear();
+}
+
+fn common_line_suffixes(original: &[&str], serialized: &[&str]) -> Vec<Vec<usize>> {
+    let mut common = vec![vec![0; serialized.len() + 1]; original.len() + 1];
+    for original_index in (0..original.len()).rev() {
+        for serialized_index in (0..serialized.len()).rev() {
+            common[original_index][serialized_index] =
+                if line_body(original[original_index]) == line_body(serialized[serialized_index]) {
+                    common[original_index + 1][serialized_index + 1] + 1
+                } else {
+                    common[original_index + 1][serialized_index]
+                        .max(common[original_index][serialized_index + 1])
+                };
+        }
+    }
+    common
+}
+
+fn line_body(line: &str) -> &str {
+    match line.strip_suffix("\r\n") {
+        Some(body) => body,
+        None => line.strip_suffix('\n').unwrap_or(line),
+    }
+}
+
+fn source_terminator(source: &str) -> &'static str {
+    let bytes = source.as_bytes();
+    let mut crlf = 0;
+    let mut lf = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'\n' {
+            continue;
+        }
+        if index > 0 && bytes[index - 1] == b'\r' {
+            crlf += 1;
+        } else {
+            lf += 1;
+        }
+    }
+    if crlf > 0 && lf == 0 { "\r\n" } else { "\n" }
+}
+
+fn push_serialized_line(merged: &mut String, line: &str, terminator: &str) {
+    merged.push_str(line_body(line));
+    if line.ends_with('\n') {
+        merged.push_str(terminator);
+    }
+}
+
+fn line_terminator(line: &str) -> &'static str {
+    if line.ends_with("\r\n") {
+        "\r\n"
+    } else if line.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    }
+}
+
+fn trim_added_final_newline(merged: &mut String) {
+    if merged.ends_with("\r\n") {
+        merged.truncate(merged.len() - 2);
+    } else if merged.ends_with('\n') {
+        merged.truncate(merged.len() - 1);
+    }
+}
+
+fn restore_line_endings(original: &str, serialized: &str) -> String {
+    let mut restored = if source_terminator(original) == "\r\n" {
+        serialized.replace('\n', "\r\n")
+    } else {
+        serialized.to_owned()
+    };
+    if !original.ends_with('\n') {
+        trim_added_final_newline(&mut restored);
+    }
+    restored
+}
+
 fn split_bom(source: &str) -> (&str, usize) {
     match source.strip_prefix('\u{feff}') {
         Some(body) => (body, '\u{feff}'.len_utf8()),
@@ -1254,7 +1433,7 @@ fn syntax_diagnostic(error: &TomlError, body: &str, offset: usize, revision: &st
         "valid-toml"
     };
     let mut diagnostic = Diagnostic::new(
-        DiagnosticCode::INVALID_VALUE,
+        DiagnosticCode::INVALID_MANIFEST,
         Severity::Error,
         range,
         revision,
@@ -1281,8 +1460,12 @@ fn syntax_path(body: &str, position: usize) -> String {
     let Some(line) = body.get(line_start..line_end) else {
         return String::new();
     };
+    if let Some(header) = table_header(line) {
+        return header.to_owned();
+    }
+    let enclosing = enclosing_table_path(body, line_start);
     let Some((key, _)) = line.split_once('=') else {
-        return String::new();
+        return enclosing;
     };
     let key = key.trim();
     if key.is_empty()
@@ -1291,16 +1474,42 @@ fn syntax_path(body: &str, position: usize) -> String {
         || key.contains(']')
         || key.contains('"')
     {
-        String::new()
-    } else {
+        enclosing
+    } else if enclosing.is_empty() {
         key.to_owned()
+    } else {
+        format!("{enclosing}.{key}")
     }
 }
 
-fn value_error(field: impl Into<String>, message: impl Into<String>) -> ManifestValueError {
+fn enclosing_table_path(body: &str, before: usize) -> String {
+    let mut path = String::new();
+    let Some(prefix) = body.get(..before) else {
+        return path;
+    };
+    for line in prefix.lines() {
+        if let Some(header) = table_header(line) {
+            path = header.to_owned();
+        }
+    }
+    path
+}
+
+fn table_header(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if let Some(inner) = trimmed.strip_prefix("[[") {
+        let end = inner.find("]]")?;
+        return inner.get(..end).map(str::trim);
+    }
+    let inner = trimmed.strip_prefix('[')?;
+    let end = inner.find(']')?;
+    inner.get(..end).map(str::trim)
+}
+
+fn value_error(field: impl Into<String>, expected: impl Into<String>) -> ManifestValueError {
     ManifestValueError {
         field: field.into(),
-        message: message.into(),
+        expected: expected.into(),
     }
 }
 

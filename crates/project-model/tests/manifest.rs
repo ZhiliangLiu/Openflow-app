@@ -180,7 +180,7 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
             "duplicate_key",
             "name = \"客栈\"",
             "name = \"客栈\"\nname = \"客栈\"",
-            DiagnosticCode::INVALID_VALUE,
+            DiagnosticCode::INVALID_MANIFEST,
             "name",
         ),
         (
@@ -505,7 +505,7 @@ fn schema_rules_report_expected_diagnostics() -> Result<(), Box<dyn Error>> {
 
     assert_snapshot!(report, @r#"
     ## duplicate_key
-    4:1 [manifest.invalid_value] field=name expected=unique-key text="name"
+    4:1 [invalid_manifest] field=name expected=unique-key text="name"
     ## missing_version
     9:1 [manifest.required_field] field=schema_version expected=schema_version = 2 text=""
     ## wrong_version_type
@@ -892,6 +892,39 @@ fn update_can_fix_an_invalid_field() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn update_can_insert_a_missing_required_field() -> Result<(), Box<dyn Error>> {
+    let source = apply_change(&fixture("valid.toml")?, "name = \"客栈\"", "");
+    let updated = update_manifest(
+        &source,
+        "revision-1",
+        &[ManifestEdit::new(
+            ManifestField::Name,
+            ManifestValue::Text("客栈".to_owned()),
+        )],
+    )?;
+    assert_eq!(updated.manifest().name(), "客栈");
+    assert!(parse_manifest(updated.source(), "revision-1").is_valid());
+    Ok(())
+}
+
+#[test]
+fn empty_alias_list_is_valid() -> Result<(), Box<dyn Error>> {
+    let source = apply_change(
+        &fixture("valid.toml")?,
+        "aliases = [\"The Inn\"]",
+        "aliases = []",
+    );
+    let parsed = parse_manifest(&source, "revision-1");
+    assert!(parsed.diagnostics().is_empty());
+    assert!(
+        parsed
+            .value()
+            .is_some_and(|manifest| manifest.aliases().is_empty())
+    );
+    Ok(())
+}
+
+#[test]
 fn update_of_a_missing_optional_table_preserves_the_source() -> Result<(), Box<dyn Error>> {
     let source = "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"\n";
     let updated = update_manifest(
@@ -1073,4 +1106,203 @@ fn diagnostics_are_collected_together() -> Result<(), Box<dyn Error>> {
     14:19 [manifest.required_field] field=creative_defaults.fps expected=positive-integer text=""
     "#);
     Ok(())
+}
+
+#[test]
+fn duplicate_nested_keys_report_the_table_path() -> Result<(), Box<dyn Error>> {
+    let source = apply_change(&fixture("valid.toml")?, "fps = 24", "fps = 24\nfps = 30");
+    let parsed = parse_manifest(&source, "revision-1");
+    let diagnostic = parsed
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.expected() == Some("unique-key"))
+        .ok_or("missing diagnostic")?;
+    assert_eq!(diagnostic.field(), Some("creative_defaults.fps"));
+    Ok(())
+}
+
+#[test]
+fn alias_control_characters_are_rejected() -> Result<(), Box<dyn Error>> {
+    let source = apply_change(
+        &fixture("valid.toml")?,
+        "aliases = [\"The Inn\"]",
+        "aliases = [\"a\\tb\"]",
+    );
+    let parsed = parse_manifest(&source, "revision-1");
+    assert!(parsed.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::INVALID_ALIAS
+            && diagnostic.field() == Some("aliases")
+            && diagnostic.expected() == Some("single-line-text-without-control-characters")
+    }));
+    Ok(())
+}
+
+#[test]
+fn update_without_edits_preserves_the_source() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let updated = update_manifest(&source, "revision-1", &[])?;
+    assert_eq!(updated.source(), source);
+
+    let without_final_newline = source.trim_end_matches('\n');
+    let updated = update_manifest(without_final_newline, "revision-1", &[])?;
+    assert_eq!(updated.source(), without_final_newline);
+    Ok(())
+}
+
+#[test]
+fn update_preserves_crlf_line_endings() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?.replace('\n', "\r\n");
+    let updated = update_manifest(
+        &source,
+        "revision-1",
+        &[ManifestEdit::new(
+            ManifestField::Fps,
+            ManifestValue::Integer(30),
+        )],
+    )?;
+    assert_eq!(updated.source(), source.replace("fps = 24", "fps = 30"));
+    assert_eq!(updated.manifest().creative_defaults().fps(), 30);
+    assert!(parse_manifest(updated.source(), "revision-1").is_valid());
+    Ok(())
+}
+
+#[test]
+fn update_preserves_mixed_line_endings() -> Result<(), Box<dyn Error>> {
+    let source =
+        fixture("valid.toml")?
+            .replace('\n', "\r\n")
+            .replacen("fps = 24\r\n", "fps = 24\n", 1);
+    let updated = update_manifest(
+        &source,
+        "revision-1",
+        &[ManifestEdit::new(
+            ManifestField::Fps,
+            ManifestValue::Integer(30),
+        )],
+    )?;
+    assert_eq!(updated.source(), source.replace("fps = 24\n", "fps = 30\n"));
+
+    let source = fixture("valid.toml")?.replacen("fps = 24\n", "fps = 24\r\n", 1);
+    let updated = update_manifest(
+        &source,
+        "revision-1",
+        &[ManifestEdit::new(
+            ManifestField::Fps,
+            ManifestValue::Integer(30),
+        )],
+    )?;
+    assert_eq!(
+        updated.source(),
+        source.replace("fps = 24\r\n", "fps = 30\r\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn update_inserts_a_table_after_a_source_without_a_final_newline() -> Result<(), Box<dyn Error>> {
+    let source = "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"客栈\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"zh-CN\"";
+    let updated = update_manifest(
+        source,
+        "revision-1",
+        &[
+            ManifestEdit::new(
+                ManifestField::Provider(ModelTask::Image),
+                ManifestValue::Text("studio".to_owned()),
+            ),
+            ManifestEdit::new(
+                ManifestField::Model(ModelTask::Image),
+                ManifestValue::Text("poster-preview".to_owned()),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        updated.source(),
+        format!(
+            "{source}\n\n[model_defaults]\nimage_provider = \"studio\"\nimage_model = \"poster-preview\""
+        )
+    );
+    assert!(parse_manifest(updated.source(), "revision-1").is_valid());
+    Ok(())
+}
+
+#[test]
+fn update_preserves_a_source_without_a_final_newline() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let source = source.trim_end_matches('\n');
+    let updated = update_manifest(
+        source,
+        "revision-1",
+        &[ManifestEdit::new(
+            ManifestField::Fps,
+            ManifestValue::Integer(30),
+        )],
+    )?;
+    assert_eq!(updated.source(), source.replace("fps = 24", "fps = 30"));
+    Ok(())
+}
+
+#[test]
+fn update_removing_the_final_lines_keeps_the_previous_line_ending() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let source = source.trim_end_matches('\n');
+    let expected = source.replace(
+        "audio_provider = \"studio\"\naudio_model = \"voice-preview\"",
+        "",
+    );
+    let updated = update_manifest(
+        source,
+        "revision-1",
+        &[
+            ManifestEdit::new(
+                ManifestField::Provider(ModelTask::Audio),
+                ManifestValue::Unset,
+            ),
+            ManifestEdit::new(ManifestField::Model(ModelTask::Audio), ManifestValue::Unset),
+        ],
+    )?;
+    assert_eq!(updated.source(), expected);
+    Ok(())
+}
+
+#[test]
+fn update_reports_a_located_error_for_a_malformed_table() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?.replace(
+        "[creative_defaults]\naspect_ratio",
+        "creative_defaults = 7\naspect_ratio",
+    );
+    let error = update_manifest(
+        &source,
+        "revision-1",
+        &[ManifestEdit::new(
+            ManifestField::Fps,
+            ManifestValue::Integer(30),
+        )],
+    )
+    .err()
+    .ok_or("update was accepted")?;
+    let ManifestUpdateError::EditInvalid(diagnostics) = &error else {
+        return Err(format!("unexpected update error: {error}").into());
+    };
+    let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+    assert_eq!(diagnostic.code(), DiagnosticCode::INVALID_VALUE);
+    assert_eq!(diagnostic.field(), Some("creative_defaults.fps"));
+    assert_eq!(diagnostic.expected(), Some("editable-table"));
+    assert_eq!(source.get(diagnostic.range().clone()), Some("7"));
+    Ok(())
+}
+
+#[test]
+fn stable_manifest_error_codes_are_exposed() {
+    assert_eq!(
+        DiagnosticCode::INVALID_MANIFEST.as_str(),
+        "invalid_manifest"
+    );
+    assert_eq!(
+        DiagnosticCode::READ_ONLY_FIELD.as_str(),
+        "manifest.read_only_field"
+    );
+    assert_eq!(
+        DiagnosticCode::IDENTITY_CHANGED.as_str(),
+        "manifest.identity_changed"
+    );
 }

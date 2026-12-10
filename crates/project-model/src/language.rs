@@ -799,7 +799,7 @@ pub fn plan_rename(
     if let Some(index) = member_index {
         if target.members()[index].is_base_variant() {
             return Err(Diagnostic::new(
-                DiagnosticCode::INVALID_IDENTITY,
+                DiagnosticCode::INVALID_SCHEMA,
                 Severity::Error,
                 definition_row.definition().clone(),
                 definition_row.revision().to_owned(),

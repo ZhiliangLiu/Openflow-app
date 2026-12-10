@@ -45,7 +45,7 @@ The editor is custom-built. Block editing, cross-block selection and input metho
 
 ### Source and edit state
 
-Semantic references follow [reference source and interface presentation](project-model.md#引用源码与界面呈现). The host provides atomic inline decorations for the current buffer revision; rich text and prompt input share range hits, selection expansion, single-delete, IME and undo semantics. Switching to source removes or restores the decorations and still uses the same buffer.
+Semantic references follow [reference source and interface presentation](project-model.md#reference-source-and-interface-presentation). The host provides atomic inline decorations for the current buffer revision; rich text and prompt input share range hits, selection expansion, single-delete, IME and undo semantics. Switching to source removes or restores the decorations and still uses the same buffer.
 
 The editor accepts only already-decoded source text. Saving produces bytes in the original encoding in `text`, and `app` saves by disk revision number. Opening, previewing, switching modes and IME pre-editing do not mark the document as changed. After an actual edit, the result is written back as a confirmable source block range, preserving unchanged hybrid HTML, image addresses and line breaks. Structures that cannot be edited faithfully keep their original text and the UI prompts to switch to source; this fallback still counts as a rich text compatibility gap. Images show a placeholder by default and are displayed after the host provides an authorized resource.
 

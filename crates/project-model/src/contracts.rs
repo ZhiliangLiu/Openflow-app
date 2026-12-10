@@ -17,8 +17,8 @@ pub struct DiagnosticCode(&'static str);
 
 impl DiagnosticCode {
     pub const INVALID_XML: Self = Self::new("invalid_xml");
-    pub const INVALID_OUTPUT: Self = Self::new("invalid_output");
-    pub const INVALID_IDENTITY: Self = Self::new("identity.invalid_id");
+    pub const INVALID_MANIFEST: Self = Self::new("invalid_manifest");
+    pub const INVALID_SCHEMA: Self = Self::new("invalid_schema");
     pub const INVALID_ALIAS: Self = Self::new("identity.invalid_alias");
     pub const DUPLICATE_SEARCH_NAME: Self = Self::new("identity.duplicate_search_name");
     pub const UNKNOWN_ATTRIBUTE: Self = Self::new("xml.unknown_attribute");
@@ -31,8 +31,8 @@ impl DiagnosticCode {
     pub const INVALID_VALUE: Self = Self::new("manifest.invalid_value");
     pub const UNSUPPORTED_VERSION: Self = Self::new("manifest.unsupported_version");
     pub const MODEL_PAIR: Self = Self::new("manifest.model_pair");
+
     pub const INVALID_MARKDOWN: Self = Self::new("invalid_markdown");
-    pub const INVALID_SCHEMA: Self = Self::new("invalid_schema");
     pub const UPSTREAM_SOURCE_INVALID: Self = Self::new("upstream_source_invalid");
     pub const INVALID_CREATIVE_DEFAULT: Self = Self::new("generation.invalid_creative_default");
     pub const DEPENDENCY_CYCLE: Self = Self::new("dependency_cycle");
@@ -45,6 +45,9 @@ impl DiagnosticCode {
     pub const IMPLICIT_SLOT_DROPPED: Self = Self::new("implicit_slot_dropped");
     pub const NO_VARIANT_MEDIA: Self = Self::new("no_variant_media");
     pub const STALE_PLAN: Self = Self::new("stale_plan");
+
+    pub const IDENTITY_CHANGED: Self = Self::new("manifest.identity_changed");
+    pub const READ_ONLY_FIELD: Self = Self::new("manifest.read_only_field");
 
     pub const fn new(value: &'static str) -> Self {
         Self(value)
@@ -303,7 +306,7 @@ impl SymbolId {
             return Ok(Self(value.to_owned()));
         }
         Err(Diagnostic::new(
-            DiagnosticCode::INVALID_IDENTITY,
+            DiagnosticCode::INVALID_SCHEMA,
             Severity::Error,
             0..value.len(),
             String::new(),
@@ -325,7 +328,7 @@ impl SymbolId {
     }
 
     pub fn file_name(&self, extension: &str) -> Option<String> {
-        if !is_valid_extension(extension) {
+        if !is_valid_extension(extension) || self.is_base_variant() {
             return None;
         }
         Some(format!("{}.{extension}", self.0))
@@ -754,7 +757,7 @@ impl std::error::Error for ManifestUpdateError {}
 #[non_exhaustive]
 pub struct ManifestValueError {
     pub(crate) field: String,
-    pub(crate) message: String,
+    pub(crate) expected: String,
 }
 
 impl ManifestValueError {
@@ -762,14 +765,14 @@ impl ManifestValueError {
         &self.field
     }
 
-    pub fn message(&self) -> &str {
-        &self.message
+    pub fn expected(&self) -> &str {
+        &self.expected
     }
 }
 
 impl Display for ManifestValueError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.field, self.message)
+        write!(formatter, "{}: {}", self.field, self.expected)
     }
 }
 

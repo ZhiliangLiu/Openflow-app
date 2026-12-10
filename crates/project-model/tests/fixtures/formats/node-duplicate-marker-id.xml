@@ -1,0 +1,8 @@
+<video-gen id="shot03" name="计时">
+  <params provider="studio" model="video-preview" />
+  <prompt>Time</prompt>
+  <markers>
+    <marker id="turn" name="转身" t="1s" />
+    <marker id="turn" name="回头" t="2s" />
+  </markers>
+</video-gen>

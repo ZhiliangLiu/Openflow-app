@@ -18,6 +18,7 @@ name = "semantic_snapshot"
 path = "benches/semantic_snapshot.rs"
 harness = false
 
+
 [dependencies]
 blake3.workspace = true
 chrono.workspace = true

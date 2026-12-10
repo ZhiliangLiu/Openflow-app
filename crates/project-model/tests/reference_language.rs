@@ -5,9 +5,10 @@ use std::ops::Range;
 use std::slice::from_ref;
 
 use project_model::syntax::{
-    ExpectedToken, FrameIndex, Identifier, MAX_REFERENCES_PER_SOURCE, MediaPath, RatioBasisPoints,
-    Reference, ReferenceDiagnosticCode, RewriteError, Selector, SelectorValue, SymbolAddress,
-    TimeMilliseconds, is_identifier, parse_address, parse_reference, scan_references,
+    ExpectedToken, FrameIndex, Identifier, MAX_REFERENCE_BYTES, MAX_REFERENCES_PER_SOURCE,
+    MediaPath, RatioBasisPoints, Reference, ReferenceDiagnosticCode, RewriteError, Selector,
+    SelectorValue, SymbolAddress, TimeMilliseconds, is_identifier, parse_address, parse_reference,
+    scan_references,
 };
 use serde_json::Value;
 
@@ -516,6 +517,20 @@ fn reference_limit_counts_bytes_not_chars() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn reference_may_fill_the_byte_limit() -> Result<(), Box<dyn Error>> {
+    let mut source = String::from("@{media:imports");
+    for _ in 0..504 {
+        source.push_str("/a");
+    }
+    source.push('}');
+    assert_eq!(source.len(), MAX_REFERENCE_BYTES);
+    let reference = parse_reference(&source).ok_or("limit input is a reference")?;
+    assert!(reference.is_valid());
+    assert_eq!(reference.span(), 0..MAX_REFERENCE_BYTES);
+    Ok(())
+}
+
+#[test]
 fn scanner_yields_at_most_the_source_limit() {
     let mut source = String::new();
     for _ in 0..4200 {
@@ -551,6 +566,15 @@ fn scanner_handles_overlapping_ranges_without_duplicates() {
         scan_references(source, &[0..source.len(), 4..source.len()]).collect();
     let spans: Vec<Range<usize>> = scanned.iter().map(Reference::span).collect();
     assert_eq!(spans, vec![0..4, 5..9]);
+}
+
+#[test]
+fn scanner_extends_a_reference_across_overlapping_ranges() {
+    let source = "xx@{a}";
+    let scanned: Vec<Reference<'_>> = scan_references(source, &[0..3, 2..6]).collect();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned.first().map(Reference::span), Some(2..6));
+    assert!(scanned.first().is_some_and(Reference::is_valid));
 }
 
 #[test]

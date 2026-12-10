@@ -8,8 +8,8 @@ use crate::contracts::{
 use crate::graph::DependencyGraph;
 use crate::language::SearchForms;
 use crate::manifest;
-use crate::schema::{self, EntityKind, GenerationKind, MarkerTime, TimeMilliseconds};
-use crate::syntax::{self, Address, ReferenceDiagnosticCode, SelectorValue};
+use crate::schema::{self, EntityKind, GenerationKind, MarkerTime};
+use crate::syntax::{self, Address, ReferenceDiagnosticCode, SelectorValue, TimeMilliseconds};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;

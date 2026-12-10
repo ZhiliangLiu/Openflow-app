@@ -4,12 +4,13 @@ use std::ops::Range;
 use std::path::Path;
 
 use project_model::{
-    Diagnostic, DiagnosticCode, EntityKind, GenerationKind, IdLocation, MarkerTime, NameEntry,
-    OutputRecordRef, Parsed, SymbolId, TimeMilliseconds, ascii_short_name, check_duplicate_ids,
-    duplicate_search_names, generate_id, is_object_file_name, normalize_search_text,
-    output_ownership_conflicts, parse_entity, parse_generation_node, parse_id, parse_media_output,
-    parse_text_output, transliterate, validate_alias_list, validate_alias_value,
-    validate_media_output_source, validate_media_source,
+    Diagnostic, DiagnosticCode, Entity, EntityKind, GenerationKind, GenerationNode,
+    GenerationParams, IdLocation, InputBinding, MarkerTime, MediaBinding, MediaOutput, NameEntry,
+    OutputRecordRef, Parsed, SymbolId, TextOutput, TimeMarker, TimeMilliseconds, Variant,
+    ascii_short_name, check_duplicate_ids, duplicate_search_names, generate_id,
+    is_object_file_name, normalize_search_text, output_ownership_conflicts, parse_entity,
+    parse_generation_node, parse_id, parse_media_output, parse_text_output, transliterate,
+    validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -95,6 +96,74 @@ fn entity_writes_canonical_xml() -> TestResult {
 }
 
 #[test]
+fn constructed_entities_and_nodes_write_canonical_xml() -> TestResult {
+    let entity = Entity::new(id("linxiao")?, EntityKind::Character, "林霄", "少年")
+        .with_aliases(vec![String::from("Lin Xiao"), String::from("小霄")])
+        .with_summary("主角，左眉尾有一道浅疤")
+        .with_variant(Variant::new(id("elder")?, "老年").with_description("须发花白。"))
+        .with_variant(
+            Variant::base("少年")
+                .with_description("黑发微乱，穿青色布衣。")
+                .with_media(
+                    MediaBinding::new(id("front")?, "media/imports/young.png").with_name("正面照"),
+                )
+                .with_media(
+                    MediaBinding::new(id("clip")?, "media/imports/young.mp4")
+                        .with_name("雨夜片段")
+                        .with_aliases(vec![String::from("Rain clip")]),
+                )
+                .with_media(MediaBinding::new(id("voice")?, "media/imports/young.wav")),
+        );
+    assert_eq!(entity.to_xml(), fixture("entity-canonical.xml")?);
+
+    let node = GenerationNode::new(
+        id("shot02")?,
+        GenerationKind::Video,
+        "转身",
+        GenerationParams::new()
+            .with_attribute("duration", "5")
+            .with_attribute("model", "video-preview")
+            .with_attribute("provider", "studio")
+            .with_attribute("aspect-ratio", "16:9")
+            .with_attribute("fps", "24"),
+        "延续 @{script/s02}，@{linxiao/elder} 缓缓转身 & 回头。",
+    )
+    .with_aliases(vec![String::from("Turn")])
+    .with_input(InputBinding::new("first-frame", "shot01#first"))
+    .with_input(InputBinding::new("last-frame", "media:imports/a.mp4#first"))
+    .with_marker(TimeMarker::new(
+        id("turn-end")?,
+        "转身定格",
+        MarkerTime::Point(TimeMilliseconds::new(3_800)),
+    ))
+    .with_marker(
+        TimeMarker::new(
+            id("turn-clip")?,
+            "转身片段",
+            MarkerTime::Interval {
+                start: TimeMilliseconds::new(500),
+                end: TimeMilliseconds::new(2_000),
+            },
+        )
+        .with_aliases(vec![String::from("Turn clip")]),
+    );
+    assert_eq!(node.to_xml(), fixture("node-video-canonical.xml")?);
+
+    let fresh = Entity::new(id("hero")?, EntityKind::Character, "Hero", "Daily");
+    assert_eq!(fresh.variants().len(), 1);
+    assert_eq!(
+        fresh.base_variant().ok_or("base variant missing")?.name(),
+        "Daily"
+    );
+    assert!(
+        fresh
+            .to_xml()
+            .contains("<variant id=\"default\" name=\"Daily\">")
+    );
+    Ok(())
+}
+
+#[test]
 fn entity_missing_default_variant_is_located_at_the_insertion_point() -> TestResult {
     let source = fixture("entity-default-missing.xml")?;
     let parsed = parse_entity(&source, "revision-1");
@@ -110,6 +179,7 @@ fn entity_missing_default_variant_is_located_at_the_insertion_point() -> TestRes
 fn entity_duplicate_default_variant_names_the_first_definition() -> TestResult {
     let source = fixture("entity-default-duplicate.xml")?;
     let parsed = parse_entity(&source, "revision-1");
+    assert_eq!(parsed.diagnostics().len(), 1);
     let diagnostic = first_diagnostic(&parsed, DiagnosticCode::DEFAULT_VARIANT_DUPLICATE)?;
     assert_eq!(field_of(&diagnostic)?, "variant[3].id");
     assert_eq!(source_slice(&source, diagnostic.range())?, "default");
@@ -269,13 +339,13 @@ fn generation_node_parses_all_fields() -> TestResult {
     assert_eq!(node.markers().len(), 2);
     assert_eq!(
         node.markers()[0].time(),
-        &MarkerTime::Point(TimeMilliseconds::from_milliseconds(3800))
+        &MarkerTime::Point(TimeMilliseconds::new(3800))
     );
     assert_eq!(
         node.markers()[1].time(),
         &MarkerTime::Interval {
-            start: TimeMilliseconds::from_milliseconds(500),
-            end: TimeMilliseconds::from_milliseconds(2000),
+            start: TimeMilliseconds::new(500),
+            end: TimeMilliseconds::new(2000),
         }
     );
     assert_eq!(node.markers()[1].aliases(), ["Turn clip"]);
@@ -389,6 +459,42 @@ fn marker_time_literals_are_validated() -> TestResult {
 }
 
 #[test]
+fn marker_time_literals_accept_colon_and_decimal_forms() -> TestResult {
+    let source = fixture("node-marker-time-forms.xml")?;
+    let parsed = parse_generation_node(&source, "revision-1");
+    assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
+    let node = parsed.value().ok_or("node missing")?;
+    assert_eq!(
+        node.markers()[0].time(),
+        &MarkerTime::Point(TimeMilliseconds::new(62_500))
+    );
+    assert_eq!(
+        node.markers()[1].time(),
+        &MarkerTime::Interval {
+            start: TimeMilliseconds::new(2_400),
+            end: TimeMilliseconds::new(3_800),
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn marker_ids_are_unique_within_the_node() -> TestResult {
+    let source = fixture("node-duplicate-marker-id.xml")?;
+    let parsed = parse_generation_node(&source, "revision-1");
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::DUPLICATE_ID)?;
+    assert_eq!(field_of(&diagnostic)?, "marker[2].id");
+    assert_eq!(source_slice(&source, diagnostic.range())?, "turn");
+    let related = diagnostic
+        .related()
+        .first()
+        .ok_or("related location missing")?;
+    assert_eq!(source_slice(&source, related.range())?, "turn");
+    assert!(related.range().start < diagnostic.range().start);
+    Ok(())
+}
+
+#[test]
 fn marker_interval_requires_both_ends() -> TestResult {
     let source = fixture("node-marker-unpaired.xml")?;
     let parsed = parse_generation_node(&source, "revision-1");
@@ -448,9 +554,19 @@ fn media_output_record_parses() -> TestResult {
 fn media_output_node_must_match_the_file_name() -> TestResult {
     let source = fixture("output-node-mismatch.json")?;
     let parsed = parse_media_output(&source, "shot02", "revision-1");
-    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_OUTPUT)?;
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
     assert_eq!(field_of(&diagnostic)?, "node");
     assert_eq!(source_slice(&source, diagnostic.range())?, "shot01");
+    Ok(())
+}
+
+#[test]
+fn media_output_with_an_invalid_file_name_reports_only_the_file_name() -> TestResult {
+    let source = fixture("output-valid.json")?;
+    let parsed = parse_media_output(&source, "Not-An-Id", "revision-1");
+    assert_eq!(parsed.diagnostics().len(), 1);
+    let diagnostic = parsed.diagnostics().first().ok_or("diagnostic missing")?;
+    assert_eq!(field_of(diagnostic)?, "file-name");
     Ok(())
 }
 
@@ -458,7 +574,7 @@ fn media_output_node_must_match_the_file_name() -> TestResult {
 fn media_output_rejects_unknown_fields() -> TestResult {
     let source = fixture("output-unknown-field.json")?;
     let parsed = parse_media_output(&source, "shot02", "revision-1");
-    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_OUTPUT)?;
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
     assert_eq!(field_of(&diagnostic)?, "json");
     Ok(())
 }
@@ -467,7 +583,7 @@ fn media_output_rejects_unknown_fields() -> TestResult {
 fn media_output_source_stays_under_media_outputs() -> TestResult {
     let source = fixture("output-bad-src.json")?;
     let parsed = parse_media_output(&source, "shot02", "revision-1");
-    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_OUTPUT)?;
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
     assert_eq!(field_of(&diagnostic)?, "src");
     assert_eq!(
         source_slice(&source, diagnostic.range())?,
@@ -480,9 +596,19 @@ fn media_output_source_stays_under_media_outputs() -> TestResult {
 fn media_output_version_is_current() -> TestResult {
     let source = fixture("output-bad-version.json")?;
     let parsed = parse_media_output(&source, "shot02", "revision-1");
-    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_OUTPUT)?;
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
     assert_eq!(field_of(&diagnostic)?, "version");
     assert_eq!(source_slice(&source, diagnostic.range())?, "1");
+    Ok(())
+}
+
+#[test]
+fn json_error_offsets_count_bytes_not_characters() -> TestResult {
+    let source = "{\"version\": 2, \"node\": \"林\" \"src\": \"x\"}";
+    let parsed = parse_media_output(source, "shot02", "revision-1");
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
+    let expected = source.find("\"src\"").ok_or("missing token")?;
+    assert_eq!(diagnostic.range().start, expected);
     Ok(())
 }
 
@@ -490,7 +616,7 @@ fn media_output_version_is_current() -> TestResult {
 fn media_output_rejects_invalid_json() -> TestResult {
     let source = fixture("output-invalid-json.json")?;
     let parsed = parse_media_output(&source, "shot02", "revision-1");
-    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_OUTPUT)?;
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
     assert_eq!(field_of(&diagnostic)?, "json");
     Ok(())
 }
@@ -502,8 +628,57 @@ fn text_output_keeps_the_raw_body() -> TestResult {
     let output = parsed.value().ok_or("output missing")?;
     assert_eq!(output.node().as_str(), "draft");
     assert_eq!(output.body(), "line one\nline two\n");
+    let with_bom = parse_text_output("\u{feff}body\n", "draft", "revision-1");
+    assert_eq!(with_bom.value().ok_or("output missing")?.body(), "body\n");
     let invalid = parse_text_output("body", "Not-An-Id", "revision-1");
     assert!(!invalid.is_valid());
+    let constructed = TextOutput::new(id("draft")?, "line one\nline two\n");
+    assert_eq!(constructed.body(), "line one\nline two\n");
+    Ok(())
+}
+
+#[test]
+fn constructed_media_output_writes_the_canonical_json() -> TestResult {
+    let output = MediaOutput::new(id("shot02")?, "media/outputs/shot02-7f3a.mp4");
+    assert_eq!(output.to_json(), fixture("output-valid.json")?);
+    let reparsed = parse_media_output(&output.to_json(), "shot02", "revision-1");
+    assert!(reparsed.is_valid(), "{:?}", reparsed.diagnostics());
+    let unicode = MediaOutput::new(id("shot02")?, "media/outputs/雨夜.mp4");
+    let reparsed = parse_media_output(&unicode.to_json(), "shot02", "revision-1");
+    let reparsed = reparsed.value().ok_or("output missing")?;
+    assert_eq!(reparsed.source(), "media/outputs/雨夜.mp4");
+    Ok(())
+}
+
+#[test]
+fn output_diagnostics_point_at_the_right_field_when_earlier_text_looks_like_a_key() -> TestResult {
+    let source = fixture("output-key-like-src.json")?;
+    let parsed = parse_media_output(&source, "shot02", "revision-1");
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
+    assert_eq!(field_of(&diagnostic)?, "node");
+    assert_eq!(source_slice(&source, diagnostic.range())?, "shot01");
+    Ok(())
+}
+
+#[test]
+fn output_diagnostics_skip_string_values_that_match_a_field_name() -> TestResult {
+    let source = fixture("output-string-value-like-key.json")?;
+    let parsed = parse_media_output(&source, "shot02", "revision-1");
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
+    assert_eq!(field_of(&diagnostic)?, "node");
+    assert_eq!(source_slice(&source, diagnostic.range())?, "shot01");
+    Ok(())
+}
+
+#[test]
+fn output_records_accept_a_bom_with_accurate_ranges() -> TestResult {
+    let valid = format!("\u{feff}{}", fixture("output-valid.json")?);
+    let parsed = parse_media_output(&valid, "shot02", "revision-1");
+    assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
+    let invalid = format!("\u{feff}{}", fixture("output-node-mismatch.json")?);
+    let parsed = parse_media_output(&invalid, "shot02", "revision-1");
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_SCHEMA)?;
+    assert_eq!(source_slice(&invalid, diagnostic.range())?, "shot01");
     Ok(())
 }
 
@@ -678,7 +853,32 @@ fn symbol_ids_and_file_names_follow_the_schema() -> TestResult {
     assert!(parse_id("default").is_ok());
     assert!(is_object_file_name("linxiao.xml"));
     assert!(!is_object_file_name("con.xml"));
+    assert!(!is_object_file_name("default.xml"));
     assert!(!is_object_file_name("Linxiao.xml"));
+    Ok(())
+}
+
+#[test]
+fn reserved_default_is_only_valid_for_the_base_variant() -> TestResult {
+    let entity = parse_entity(
+        "<entity id=\"default\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Daily\"><desc /></variant></entity>",
+        "revision-1",
+    );
+    let entity_diagnostic = first_diagnostic(&entity, DiagnosticCode::INVALID_XML)?;
+    assert_eq!(field_of(&entity_diagnostic)?, "entity.id");
+    let media = parse_entity(
+        "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Daily\"><desc /><media id=\"default\" src=\"media/imports/a.png\" /></variant></entity>",
+        "revision-1",
+    );
+    let media_diagnostic = first_diagnostic(&media, DiagnosticCode::INVALID_XML)?;
+    assert_eq!(field_of(&media_diagnostic)?, "media.id");
+    let node = parse_generation_node(
+        "<text-gen id=\"default\" name=\"Draft\"><params provider=\"p\" model=\"m\" /><prompt /></text-gen>",
+        "revision-1",
+    );
+    let node_diagnostic = first_diagnostic(&node, DiagnosticCode::INVALID_XML)?;
+    assert_eq!(field_of(&node_diagnostic)?, "id");
+    assert!(id("default")?.file_name("xml").is_none());
     Ok(())
 }
 
@@ -717,6 +917,29 @@ fn byte_ranges_survive_a_bom_and_non_ascii_prefixes() -> TestResult {
     let unicode_diagnostic = first_diagnostic(&unicode_parsed, DiagnosticCode::INVALID_XML)?;
     let fix = unicode_diagnostic.fix().ok_or("fix missing")?;
     assert_eq!(source_slice(unicode_source, fix.range())?, "&");
+    let missing_name_source = format!("\u{feff}{}", fixture("entity-missing-name.xml")?);
+    let missing_name = parse_entity(&missing_name_source, "revision-1");
+    let missing_name_diagnostic = first_diagnostic(&missing_name, DiagnosticCode::INVALID_XML)?;
+    assert_eq!(
+        missing_name_source
+            .as_bytes()
+            .get(missing_name_diagnostic.range().start),
+        Some(&b'>')
+    );
+    Ok(())
+}
+
+#[test]
+fn related_diagnostic_ranges_include_the_bom_offset() -> TestResult {
+    let source = format!("\u{feff}{}", fixture("entity-duplicate-id.xml")?);
+    let parsed = parse_entity(&source, "revision-1");
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::DUPLICATE_ID)?;
+    assert_eq!(source_slice(&source, diagnostic.range())?, "elder");
+    let related = diagnostic
+        .related()
+        .first()
+        .ok_or("related location missing")?;
+    assert_eq!(source_slice(&source, related.range())?, "elder");
     Ok(())
 }
 
@@ -725,6 +948,7 @@ fn entity_rejects_dtds_namespaces_and_processing_instructions() -> TestResult {
     for name in [
         "entity-dtd.xml",
         "entity-namespace.xml",
+        "entity-unused-namespace.xml",
         "entity-processing-instruction.xml",
     ] {
         let source = fixture(name)?;

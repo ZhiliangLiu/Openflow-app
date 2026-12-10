@@ -12,6 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::contracts::{
     Diagnostic, DiagnosticCode, Parsed, RelatedLocation, Severity, SymbolId, TextEdit, is_valid_id,
 };
+use crate::syntax::{TimeMilliseconds, parse_time_literal};
 
 pub const ENTITY_FILE_EXTENSION: &str = "xml";
 pub const GENERATION_NODE_FILE_EXTENSION: &str = "xml";
@@ -115,6 +116,25 @@ pub struct MediaBinding {
 }
 
 impl MediaBinding {
+    pub fn new(id: SymbolId, source: impl Into<String>) -> Self {
+        Self {
+            id,
+            source: source.into(),
+            name: None,
+            aliases: Vec::new(),
+        }
+    }
+
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
     pub fn id(&self) -> &SymbolId {
         &self.id
     }
@@ -146,6 +166,38 @@ pub struct Variant {
 }
 
 impl Variant {
+    pub fn new(id: SymbolId, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            aliases: Vec::new(),
+            description: String::new(),
+            media: Vec::new(),
+        }
+    }
+
+    pub fn base(name: impl Into<String>) -> Self {
+        Self::new(
+            SymbolId::from_valid(SymbolId::DEFAULT_VARIANT.to_owned()),
+            name,
+        )
+    }
+
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    pub fn with_media(mut self, media: MediaBinding) -> Self {
+        self.media.push(media);
+        self
+    }
+
     pub fn id(&self) -> &SymbolId {
         &self.id
     }
@@ -182,6 +234,43 @@ pub struct Entity {
 }
 
 impl Entity {
+    pub fn new(
+        id: SymbolId,
+        kind: EntityKind,
+        name: impl Into<String>,
+        base_variant_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            name: name.into(),
+            aliases: Vec::new(),
+            summary: None,
+            variants: vec![Variant::base(base_variant_name)],
+        }
+    }
+
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    pub fn with_variant(mut self, variant: Variant) -> Self {
+        if variant.id.is_base_variant() {
+            self.variants
+                .retain(|existing| !existing.id.is_base_variant());
+            self.variants.insert(0, variant);
+        } else {
+            self.variants.push(variant);
+        }
+        self
+    }
+
     pub fn id(&self) -> &SymbolId {
         &self.id
     }
@@ -278,7 +367,24 @@ pub struct GenerationParams {
     attributes: BTreeMap<String, String>,
 }
 
+impl Default for GenerationParams {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GenerationParams {
+    pub fn new() -> Self {
+        Self {
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.attributes.insert(name.into(), value.into());
+        self
+    }
+
     pub fn provider(&self) -> Option<&str> {
         self.attributes.get("provider").map(String::as_str)
     }
@@ -307,6 +413,13 @@ pub struct InputBinding {
 }
 
 impl InputBinding {
+    pub fn new(role: impl Into<String>, target: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            target: target.into(),
+        }
+    }
+
     pub fn role(&self) -> &str {
         &self.role
     }
@@ -315,8 +428,6 @@ impl InputBinding {
         &self.target
     }
 }
-
-pub use crate::syntax::TimeMilliseconds;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -337,6 +448,20 @@ pub struct TimeMarker {
 }
 
 impl TimeMarker {
+    pub fn new(id: SymbolId, name: impl Into<String>, time: MarkerTime) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            aliases: Vec::new(),
+            time,
+        }
+    }
+
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
     pub fn id(&self) -> &SymbolId {
         &self.id
     }
@@ -368,6 +493,46 @@ pub struct GenerationNode {
 }
 
 impl GenerationNode {
+    pub fn new(
+        id: SymbolId,
+        kind: GenerationKind,
+        name: impl Into<String>,
+        params: GenerationParams,
+        prompt: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            name: name.into(),
+            aliases: Vec::new(),
+            locked: false,
+            params,
+            inputs: Vec::new(),
+            prompt: prompt.into(),
+            markers: Vec::new(),
+        }
+    }
+
+    pub fn with_aliases(mut self, aliases: Vec<String>) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    pub fn with_locked(mut self, locked: bool) -> Self {
+        self.locked = locked;
+        self
+    }
+
+    pub fn with_input(mut self, input: InputBinding) -> Self {
+        self.inputs.push(input);
+        self
+    }
+
+    pub fn with_marker(mut self, marker: TimeMarker) -> Self {
+        self.markers.push(marker);
+        self
+    }
+
     pub fn id(&self) -> &SymbolId {
         &self.id
     }
@@ -448,10 +613,10 @@ impl GenerationNode {
 fn write_marker(writer: &mut XmlWriter, marker: &TimeMarker) {
     let mut attributes = vec![("id", marker.id.as_str()), ("name", marker.name.as_str())];
     let time_attributes: Vec<(&str, String)> = match &marker.time {
-        MarkerTime::Point(point) => vec![("t", format!("{}ms", point.as_milliseconds()))],
+        MarkerTime::Point(point) => vec![("t", format!("{}ms", point.get()))],
         MarkerTime::Interval { start, end } => vec![
-            ("start", format!("{}ms", start.as_milliseconds())),
-            ("end", format!("{}ms", end.as_milliseconds())),
+            ("start", format!("{}ms", start.get())),
+            ("end", format!("{}ms", end.get())),
         ],
     };
     for (name, value) in &time_attributes {
@@ -558,6 +723,26 @@ fn escape_attribute(value: &str) -> String {
     escaped
 }
 
+fn escape_json(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '\u{8}' => escaped.push_str("\\b"),
+            '\u{c}' => escaped.push_str("\\f"),
+            character if character.is_control() => {
+                escaped.push_str(&format!("\\u{:04x}", u32::from(character)));
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
 pub fn parse_entity(source: &str, revision: &str) -> Parsed<Entity> {
     match parse_entity_inner(source, revision) {
         Ok(entity) => Parsed::valid(entity),
@@ -574,14 +759,16 @@ pub fn parse_generation_node(source: &str, revision: &str) -> Parsed<GenerationN
 
 struct ParseContext<'a> {
     revision: &'a str,
+    text: &'a str,
     offset: usize,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> ParseContext<'a> {
-    fn new(revision: &'a str, offset: usize) -> Self {
+    fn new(revision: &'a str, text: &'a str, offset: usize) -> Self {
         Self {
             revision,
+            text,
             offset,
             diagnostics: Vec::new(),
         }
@@ -624,21 +811,25 @@ impl<'a> ParseContext<'a> {
     }
 }
 
+fn strip_bom(source: &str) -> (&str, usize) {
+    match source.strip_prefix('\u{feff}') {
+        Some(text) => (text, '\u{feff}'.len_utf8()),
+        None => (source, 0),
+    }
+}
+
 fn parse_document<'a>(
     source: &'a str,
     revision: &'a str,
 ) -> Result<(Document<'a>, ParseContext<'a>), Vec<Diagnostic>> {
-    let (text, offset) = match source.strip_prefix('\u{feff}') {
-        Some(text) => (text, '\u{feff}'.len_utf8()),
-        None => (source, 0),
-    };
+    let (text, offset) = strip_bom(source);
     let options = ParsingOptions {
         allow_dtd: false,
         ..ParsingOptions::default()
     };
     let document = Document::parse_with_options(text, options)
         .map_err(|error| vec![syntax_diagnostic(source, text, offset, revision, &error)])?;
-    let mut context = ParseContext::new(revision, offset);
+    let mut context = ParseContext::new(revision, text, offset);
     for node in document.descendants() {
         match node.node_type() {
             NodeType::Root | NodeType::Text | NodeType::Comment => {}
@@ -661,12 +852,30 @@ fn parse_document<'a>(
                     if attribute.namespace().is_some() {
                         context.error(
                             DiagnosticCode::INVALID_XML,
-                            attribute.range(),
+                            attribute.range_qname(),
                             Some("xml"),
                             Some("no-namespace"),
                         );
                     }
                 }
+            }
+        }
+    }
+    let mut declared_namespaces: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    for node in document.descendants().filter(|node| node.is_element()) {
+        for namespace in node.namespaces() {
+            if namespace.name() == Some("xml")
+                && namespace.uri() == "http://www.w3.org/XML/1998/namespace"
+            {
+                continue;
+            }
+            if declared_namespaces.insert((namespace.name(), namespace.uri())) {
+                context.error(
+                    DiagnosticCode::INVALID_XML,
+                    start_tag_range(text, node),
+                    Some("xml"),
+                    Some("no-namespace"),
+                );
             }
         }
     }
@@ -827,9 +1036,12 @@ fn start_tag_range(source: &str, element: Node<'_, '_>) -> Range<usize> {
     start..start
 }
 
-fn insertion_point(source: &str, element: Node<'_, '_>) -> Range<usize> {
-    let range = start_tag_range(source, element);
-    let point = range.end.saturating_sub(1);
+fn insertion_point(text: &str, element: Node<'_, '_>) -> Range<usize> {
+    let range = start_tag_range(text, element);
+    let mut point = range.end.saturating_sub(1);
+    if point > 0 && text.as_bytes().get(point - 1) == Some(&b'/') {
+        point -= 1;
+    }
     point..point
 }
 
@@ -845,7 +1057,7 @@ fn collect_attributes<'a, 'input>(
         if !allowed.contains(&name) {
             context.error(
                 DiagnosticCode::UNKNOWN_ATTRIBUTE,
-                attribute.range(),
+                attribute.range_qname(),
                 Some(format!("{field_prefix}.{name}").as_str()),
                 None,
             );
@@ -860,7 +1072,7 @@ fn required_attribute<'a, 'input>(
     attributes: &BTreeMap<String, Attribute<'a, 'input>>,
     name: &str,
     field: &str,
-    source: &str,
+    text: &str,
     element: Node<'a, 'input>,
     context: &mut ParseContext<'_>,
 ) -> Option<Attribute<'a, 'input>> {
@@ -869,7 +1081,7 @@ fn required_attribute<'a, 'input>(
         None => {
             context.error(
                 DiagnosticCode::INVALID_XML,
-                insertion_point(source, element),
+                insertion_point(text, element),
                 Some(field),
                 Some(name),
             );
@@ -881,10 +1093,20 @@ fn required_attribute<'a, 'input>(
 fn parse_id_attribute(
     attribute: &Attribute<'_, '_>,
     field: &str,
+    allow_default: bool,
     context: &mut ParseContext<'_>,
 ) -> Option<SymbolId> {
     match SymbolId::parse(attribute.value()) {
-        Ok(id) => Some(id),
+        Ok(id) if allow_default || !id.is_base_variant() => Some(id),
+        Ok(_) => {
+            context.error(
+                DiagnosticCode::INVALID_XML,
+                attribute.range_value(),
+                Some(field),
+                Some("non-reserved-id"),
+            );
+            None
+        }
         Err(_) => {
             context.error(
                 DiagnosticCode::INVALID_XML,
@@ -938,7 +1160,7 @@ fn reject_attributes(element: Node<'_, '_>, field: &str, context: &mut ParseCont
     for attribute in element.attributes() {
         context.error(
             DiagnosticCode::INVALID_XML,
-            attribute.range(),
+            attribute.range_qname(),
             Some(field),
             Some("no-attributes"),
         );
@@ -985,7 +1207,7 @@ fn element_text(
     if let Some(attribute) = element.attributes().next() {
         context.error(
             DiagnosticCode::INVALID_XML,
-            attribute.range(),
+            attribute.range_qname(),
             Some(field),
             Some("plain-text"),
         );
@@ -1575,6 +1797,7 @@ pub fn is_object_file_name(value: &str) -> bool {
         return false;
     };
     is_valid_id(stem)
+        && !RESERVED_IDS.contains(&stem)
         && !RESERVED_FILE_STEMS.contains(&stem)
         && !extension.is_empty()
         && extension
@@ -1584,6 +1807,7 @@ pub fn is_object_file_name(value: &str) -> bool {
 
 fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagnostic>> {
     let (document, mut context) = parse_document(source, revision)?;
+    let text = context.text;
     let root = document.root_element();
     if root.tag_name().name() != "entity" {
         context.error(
@@ -1595,37 +1819,23 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
     }
     reject_stray_text(root, &mut context);
     let attributes = collect_attributes(root, &["id", "kind", "name"], "entity", &mut context);
-    let id = required_attribute(&attributes, "id", "entity.id", source, root, &mut context)
-        .and_then(|attribute| parse_id_attribute(&attribute, "entity.id", &mut context));
-    let kind = required_attribute(
-        &attributes,
-        "kind",
-        "entity.kind",
-        source,
-        root,
-        &mut context,
-    )
-    .and_then(|attribute| match EntityKind::parse(attribute.value()) {
-        Some(kind) => Some(kind),
-        None => {
-            context.error(
-                DiagnosticCode::INVALID_XML,
-                attribute.range_value(),
-                Some("entity.kind"),
-                Some("character|location|prop|style|voice|other"),
-            );
-            None
-        }
-    });
-    let name = required_attribute(
-        &attributes,
-        "name",
-        "entity.name",
-        source,
-        root,
-        &mut context,
-    )
-    .and_then(|attribute| parse_required_name(&attribute, "entity.name", &mut context));
+    let id = required_attribute(&attributes, "id", "entity.id", text, root, &mut context)
+        .and_then(|attribute| parse_id_attribute(&attribute, "entity.id", false, &mut context));
+    let kind = required_attribute(&attributes, "kind", "entity.kind", text, root, &mut context)
+        .and_then(|attribute| match EntityKind::parse(attribute.value()) {
+            Some(kind) => Some(kind),
+            None => {
+                context.error(
+                    DiagnosticCode::INVALID_XML,
+                    attribute.range_value(),
+                    Some("entity.kind"),
+                    Some("character|location|prop|style|voice|other"),
+                );
+                None
+            }
+        });
+    let name = required_attribute(&attributes, "name", "entity.name", text, root, &mut context)
+        .and_then(|attribute| parse_required_name(&attribute, "entity.name", &mut context));
 
     let aliases = read_alias_elements(root, &mut context);
     validate_alias_sequence(&aliases, "alias", &mut context);
@@ -1652,7 +1862,7 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
             }
             "variant" => {
                 variant_elements += 1;
-                if let Some(variant) = parse_variant(child, source, &mut context) {
+                if let Some(variant) = parse_variant(child, text, &mut context) {
                     variant_values.push(variant);
                 }
             }
@@ -1670,7 +1880,7 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
     if variant_elements == 0 {
         context.error(
             DiagnosticCode::DEFAULT_VARIANT_MISSING,
-            insertion_point(source, root),
+            insertion_point(text, root),
             Some("variant"),
             Some("variant-with-id-default"),
         );
@@ -1678,33 +1888,33 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
     let mut base_id_range = None;
     let mut seen_variant_ids: BTreeMap<String, Range<usize>> = BTreeMap::new();
     for (index, variant) in variant_values.iter().enumerate() {
-        if let Some(first) = seen_variant_ids.get(variant.variant.id.as_str()) {
-            context.diagnostics.push(
-                Diagnostic::new(
-                    DiagnosticCode::DUPLICATE_ID,
-                    Severity::Error,
-                    context.full_range(variant.id_range.clone()),
-                    revision,
-                )
-                .with_field(format!("variant[{}].id", index + 1))
-                .with_expected("unique-id")
-                .with_related(RelatedLocation::new(first.clone(), revision)),
-            );
-        } else {
-            seen_variant_ids.insert(
-                variant.variant.id.as_str().to_owned(),
-                variant.id_range.clone(),
-            );
+        let id_range = context.full_range(variant.id_range.clone());
+        if !variant.variant.id.is_base_variant() {
+            if let Some(first) = seen_variant_ids.get(variant.variant.id.as_str()) {
+                context.diagnostics.push(
+                    Diagnostic::new(
+                        DiagnosticCode::DUPLICATE_ID,
+                        Severity::Error,
+                        id_range.clone(),
+                        revision,
+                    )
+                    .with_field(format!("variant[{}].id", index + 1))
+                    .with_expected("unique-id")
+                    .with_related(RelatedLocation::new(first.clone(), revision)),
+                );
+            } else {
+                seen_variant_ids.insert(variant.variant.id.as_str().to_owned(), id_range.clone());
+            }
         }
         if variant.variant.id.is_base_variant() {
             match &base_id_range {
-                None => base_id_range = Some(variant.id_range.clone()),
+                None => base_id_range = Some(id_range.clone()),
                 Some(first) => {
                     context.diagnostics.push(
                         Diagnostic::new(
                             DiagnosticCode::DEFAULT_VARIANT_DUPLICATE,
                             Severity::Error,
-                            context.full_range(variant.id_range.clone()),
+                            id_range.clone(),
                             revision,
                         )
                         .with_field(format!("variant[{}].id", index + 1))
@@ -1718,7 +1928,7 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
     if base_id_range.is_none() && variant_values.len() == variant_elements && variant_elements > 0 {
         context.error(
             DiagnosticCode::DEFAULT_VARIANT_MISSING,
-            insertion_point(source, root),
+            insertion_point(text, root),
             Some("variant"),
             Some("variant-with-id-default"),
         );
@@ -1757,7 +1967,7 @@ struct ParsedVariant {
 
 fn parse_variant(
     element: Node<'_, '_>,
-    source: &str,
+    text: &str,
     context: &mut ParseContext<'_>,
 ) -> Option<ParsedVariant> {
     if element.tag_name().name() != "variant" {
@@ -1765,22 +1975,14 @@ fn parse_variant(
     }
     reject_stray_text(element, context);
     let attributes = collect_attributes(element, &["id", "name"], "variant", context);
-    let id_attribute =
-        required_attribute(&attributes, "id", "variant.id", source, element, context);
+    let id_attribute = required_attribute(&attributes, "id", "variant.id", text, element, context);
     let id_range = id_attribute
         .map(|attribute| attribute.range_value())
-        .unwrap_or_else(|| insertion_point(source, element));
-    let id =
-        id_attribute.and_then(|attribute| parse_id_attribute(&attribute, "variant.id", context));
-    let name = required_attribute(
-        &attributes,
-        "name",
-        "variant.name",
-        source,
-        element,
-        context,
-    )
-    .and_then(|attribute| parse_required_name(&attribute, "variant.name", context));
+        .unwrap_or_else(|| insertion_point(text, element));
+    let id = id_attribute
+        .and_then(|attribute| parse_id_attribute(&attribute, "variant.id", true, context));
+    let name = required_attribute(&attributes, "name", "variant.name", text, element, context)
+        .and_then(|attribute| parse_required_name(&attribute, "variant.name", context));
     let aliases = read_alias_elements(element, context);
     validate_alias_sequence(&aliases, "variant.alias", context);
 
@@ -1806,7 +2008,7 @@ fn parse_variant(
                 }
             }
             "media" => {
-                if let Some(media) = parse_media(child, source, context) {
+                if let Some(media) = parse_media(child, text, context) {
                     media_values.push(media);
                 }
             }
@@ -1823,19 +2025,20 @@ fn parse_variant(
     if description_range.is_none() {
         context.error(
             DiagnosticCode::INVALID_XML,
-            insertion_point(source, element),
+            insertion_point(text, element),
             Some("variant.desc"),
             Some("exactly-one-desc"),
         );
     }
     let mut seen_media_ids: BTreeMap<String, Range<usize>> = BTreeMap::new();
     for (index, media) in media_values.iter().enumerate() {
+        let id_range = context.full_range(media.id_range.clone());
         if let Some(first) = seen_media_ids.get(media.media.id.as_str()) {
             context.diagnostics.push(
                 Diagnostic::new(
                     DiagnosticCode::DUPLICATE_ID,
                     Severity::Error,
-                    context.full_range(media.id_range.clone()),
+                    id_range.clone(),
                     context.revision,
                 )
                 .with_field(format!("media[{}].id", index + 1))
@@ -1843,7 +2046,7 @@ fn parse_variant(
                 .with_related(RelatedLocation::new(first.clone(), context.revision)),
             );
         } else {
-            seen_media_ids.insert(media.media.id.as_str().to_owned(), media.id_range.clone());
+            seen_media_ids.insert(media.media.id.as_str().to_owned(), id_range);
         }
     }
     let id = id?;
@@ -1866,19 +2069,20 @@ struct ParsedMedia {
 
 fn parse_media(
     element: Node<'_, '_>,
-    source: &str,
+    text: &str,
     context: &mut ParseContext<'_>,
 ) -> Option<ParsedMedia> {
     reject_stray_text(element, context);
     reject_unexpected_children(element, &["alias"], "media", "alias", context);
     let attributes = collect_attributes(element, &["id", "src", "name"], "media", context);
-    let id_attribute = required_attribute(&attributes, "id", "media.id", source, element, context);
+    let id_attribute = required_attribute(&attributes, "id", "media.id", text, element, context);
     let id_range = id_attribute
         .map(|attribute| attribute.range_value())
-        .unwrap_or_else(|| insertion_point(source, element));
-    let id = id_attribute.and_then(|attribute| parse_id_attribute(&attribute, "media.id", context));
+        .unwrap_or_else(|| insertion_point(text, element));
+    let id = id_attribute
+        .and_then(|attribute| parse_id_attribute(&attribute, "media.id", false, context));
     let source_attribute =
-        required_attribute(&attributes, "src", "media.src", source, element, context);
+        required_attribute(&attributes, "src", "media.src", text, element, context);
     let media_source =
         source_attribute.and_then(|attribute| match validate_media_source(attribute.value()) {
             Ok(()) => Some(attribute.value().to_owned()),
@@ -1926,6 +2130,7 @@ fn parse_generation_node_inner(
     revision: &str,
 ) -> Result<GenerationNode, Vec<Diagnostic>> {
     let (document, mut context) = parse_document(source, revision)?;
+    let text = context.text;
     let root = document.root_element();
     let kind = GenerationKind::parse(root.tag_name().name());
     if kind.is_none() {
@@ -1939,9 +2144,9 @@ fn parse_generation_node_inner(
     reject_stray_text(root, &mut context);
     let attributes =
         collect_attributes(root, &["id", "name", "locked"], "generation", &mut context);
-    let id = required_attribute(&attributes, "id", "id", source, root, &mut context)
-        .and_then(|attribute| parse_id_attribute(&attribute, "id", &mut context));
-    let name = required_attribute(&attributes, "name", "name", source, root, &mut context)
+    let id = required_attribute(&attributes, "id", "id", text, root, &mut context)
+        .and_then(|attribute| parse_id_attribute(&attribute, "id", false, &mut context));
+    let name = required_attribute(&attributes, "name", "name", text, root, &mut context)
         .and_then(|attribute| parse_required_name(&attribute, "name", &mut context));
     let locked = match attributes.get("locked") {
         Some(attribute) => parse_bool_attribute(attribute, "locked", &mut context).unwrap_or(false),
@@ -1972,7 +2177,7 @@ fn parse_generation_node_inner(
                     continue;
                 }
                 params_range = Some(child.range());
-                params = parse_generation_params(child, source, kind, &mut context);
+                params = parse_generation_params(child, text, kind, &mut context);
             }
             "inputs" => {
                 if inputs_range.is_some() {
@@ -1985,7 +2190,7 @@ fn parse_generation_node_inner(
                     continue;
                 }
                 inputs_range = Some(child.range());
-                inputs = parse_inputs(child, source, &mut context);
+                inputs = parse_inputs(child, text, &mut context);
             }
             "prompt" => {
                 if prompt_range.is_some() {
@@ -2012,7 +2217,7 @@ fn parse_generation_node_inner(
                 }
                 markers_range = Some(child.range());
                 if kind.is_some_and(|kind| kind.supports_time_markers()) {
-                    markers = parse_markers(child, source, &mut context);
+                    markers = parse_markers(child, text, &mut context);
                 } else {
                     context.error(
                         DiagnosticCode::INVALID_XML,
@@ -2035,7 +2240,7 @@ fn parse_generation_node_inner(
     if params_range.is_none() {
         context.error(
             DiagnosticCode::INVALID_XML,
-            insertion_point(source, root),
+            insertion_point(text, root),
             Some("params"),
             Some("exactly-one-params"),
         );
@@ -2043,7 +2248,7 @@ fn parse_generation_node_inner(
     if prompt_range.is_none() {
         context.error(
             DiagnosticCode::INVALID_XML,
-            insertion_point(source, root),
+            insertion_point(text, root),
             Some("prompt"),
             Some("exactly-one-prompt"),
         );
@@ -2081,7 +2286,7 @@ fn parse_generation_node_inner(
 
 fn parse_generation_params(
     element: Node<'_, '_>,
-    source: &str,
+    text: &str,
     kind: Option<GenerationKind>,
     context: &mut ParseContext<'_>,
 ) -> Option<GenerationParams> {
@@ -2172,7 +2377,7 @@ fn parse_generation_params(
             None => {
                 context.error(
                     DiagnosticCode::INVALID_XML,
-                    insertion_point(source, element),
+                    insertion_point(text, element),
                     Some("params.mode"),
                     Some("tts|music|sfx"),
                 );
@@ -2230,13 +2435,13 @@ fn creative_parameter_expected(name: &str) -> &'static str {
 }
 
 fn positive_integer(value: &str) -> Option<u64> {
-    let parsed = value.parse::<u64>().ok()?;
+    let parsed = parse_decimal(value)?;
     (parsed > 0).then_some(parsed)
 }
 
 fn parse_inputs(
     element: Node<'_, '_>,
-    source: &str,
+    text: &str,
     context: &mut ParseContext<'_>,
 ) -> Vec<InputBinding> {
     reject_stray_text(element, context);
@@ -2255,7 +2460,7 @@ fn parse_inputs(
         reject_stray_text(child, context);
         reject_unexpected_children(child, &[], "ref", "no-children", context);
         let attributes = collect_attributes(child, &["role", "target"], "ref", context);
-        let role = required_attribute(&attributes, "role", "ref.role", source, child, context)
+        let role = required_attribute(&attributes, "role", "ref.role", text, child, context)
             .and_then(|attribute| {
                 if is_role_name(attribute.value()) {
                     Some(attribute.value().to_owned())
@@ -2269,21 +2474,20 @@ fn parse_inputs(
                     None
                 }
             });
-        let target =
-            required_attribute(&attributes, "target", "ref.target", source, child, context)
-                .and_then(|attribute| {
-                    if is_input_target(attribute.value()) {
-                        Some(attribute.value().to_owned())
-                    } else {
-                        context.error(
-                            DiagnosticCode::INVALID_XML,
-                            attribute.range_value(),
-                            Some("ref.target"),
-                            Some("address-without-markup"),
-                        );
-                        None
-                    }
-                });
+        let target = required_attribute(&attributes, "target", "ref.target", text, child, context)
+            .and_then(|attribute| {
+                if is_input_target(attribute.value()) {
+                    Some(attribute.value().to_owned())
+                } else {
+                    context.error(
+                        DiagnosticCode::INVALID_XML,
+                        attribute.range_value(),
+                        Some("ref.target"),
+                        Some("address-without-markup"),
+                    );
+                    None
+                }
+            });
         if let (Some(role), Some(target)) = (role, target) {
             inputs.push(InputBinding { role, target });
         }
@@ -2307,12 +2511,13 @@ fn is_input_target(value: &str) -> bool {
 
 fn parse_markers(
     element: Node<'_, '_>,
-    source: &str,
+    text: &str,
     context: &mut ParseContext<'_>,
 ) -> Vec<TimeMarker> {
     reject_stray_text(element, context);
     reject_attributes(element, "markers", context);
     let mut markers = Vec::new();
+    let mut seen_ids: BTreeMap<String, Range<usize>> = BTreeMap::new();
     for child in element.children().filter(|child| child.is_element()) {
         if child.tag_name().name() != "marker" {
             context.error(
@@ -2323,18 +2528,39 @@ fn parse_markers(
             );
             continue;
         }
-        if let Some(marker) = parse_marker(child, source, context) {
-            markers.push(marker);
+        if let Some(marker) = parse_marker(child, text, context) {
+            let id_range = context.full_range(marker.id_range.clone());
+            if let Some(first) = seen_ids.get(marker.marker.id.as_str()) {
+                context.diagnostics.push(
+                    Diagnostic::new(
+                        DiagnosticCode::DUPLICATE_ID,
+                        Severity::Error,
+                        id_range,
+                        context.revision,
+                    )
+                    .with_field(format!("marker[{}].id", markers.len() + 1))
+                    .with_expected("unique-id")
+                    .with_related(RelatedLocation::new(first.clone(), context.revision)),
+                );
+            } else {
+                seen_ids.insert(marker.marker.id.as_str().to_owned(), id_range);
+            }
+            markers.push(marker.marker);
         }
     }
     markers
 }
 
+struct ParsedMarker {
+    marker: TimeMarker,
+    id_range: Range<usize>,
+}
+
 fn parse_marker(
     element: Node<'_, '_>,
-    source: &str,
+    text: &str,
     context: &mut ParseContext<'_>,
-) -> Option<TimeMarker> {
+) -> Option<ParsedMarker> {
     reject_stray_text(element, context);
     reject_unexpected_children(element, &["alias"], "marker", "alias", context);
     let attributes = collect_attributes(
@@ -2343,27 +2569,34 @@ fn parse_marker(
         "marker",
         context,
     );
-    let id = required_attribute(&attributes, "id", "marker.id", source, element, context)
-        .and_then(|attribute| parse_id_attribute(&attribute, "marker.id", context));
-    let name = required_attribute(&attributes, "name", "marker.name", source, element, context)
+    let id_attribute = required_attribute(&attributes, "id", "marker.id", text, element, context);
+    let id_range = id_attribute
+        .map(|attribute| attribute.range_value())
+        .unwrap_or_else(|| insertion_point(text, element));
+    let id = id_attribute
+        .and_then(|attribute| parse_id_attribute(&attribute, "marker.id", false, context));
+    let name = required_attribute(&attributes, "name", "marker.name", text, element, context)
         .and_then(|attribute| parse_required_name(&attribute, "marker.name", context));
     let aliases = read_alias_elements(element, context);
     validate_alias_sequence(&aliases, "marker.alias", context);
-    let time = parse_marker_time(&attributes, source, element, context);
+    let time = parse_marker_time(&attributes, text, element, context);
     let id = id?;
     let name = name?;
     let time = time?;
-    Some(TimeMarker {
-        id,
-        name,
-        aliases: alias_values(&aliases),
-        time,
+    Some(ParsedMarker {
+        marker: TimeMarker {
+            id,
+            name,
+            aliases: alias_values(&aliases),
+            time,
+        },
+        id_range,
     })
 }
 
 fn parse_marker_time(
     attributes: &BTreeMap<String, Attribute<'_, '_>>,
-    source: &str,
+    text: &str,
     element: Node<'_, '_>,
     context: &mut ParseContext<'_>,
 ) -> Option<MarkerTime> {
@@ -2381,11 +2614,9 @@ fn parse_marker_time(
             None
         }
         (Some(point), None, None) => {
-            let value = parse_time_milliseconds(point.value());
+            let value = parse_time_literal(point.value());
             match value {
-                Some(value) => Some(MarkerTime::Point(TimeMilliseconds::from_milliseconds(
-                    value,
-                ))),
+                Some(value) => Some(MarkerTime::Point(value)),
                 None => {
                     context.error(
                         DiagnosticCode::INVALID_XML,
@@ -2398,8 +2629,8 @@ fn parse_marker_time(
             }
         }
         (None, Some(start), Some(end)) => {
-            let start_value = parse_time_milliseconds(start.value());
-            let end_value = parse_time_milliseconds(end.value());
+            let start_value = parse_time_literal(start.value());
+            let end_value = parse_time_literal(end.value());
             match (start_value, end_value) {
                 (Some(start_value), Some(end_value)) => {
                     if start_value >= end_value {
@@ -2412,8 +2643,8 @@ fn parse_marker_time(
                         None
                     } else {
                         Some(MarkerTime::Interval {
-                            start: TimeMilliseconds::from_milliseconds(start_value),
-                            end: TimeMilliseconds::from_milliseconds(end_value),
+                            start: start_value,
+                            end: end_value,
                         })
                     }
                 }
@@ -2440,7 +2671,7 @@ fn parse_marker_time(
         (None, None, None) => {
             context.error(
                 DiagnosticCode::INVALID_XML,
-                insertion_point(source, element),
+                insertion_point(text, element),
                 Some("marker"),
                 Some("t-or-start-and-end"),
             );
@@ -2467,63 +2698,11 @@ fn parse_marker_time(
     }
 }
 
-fn parse_time_milliseconds(value: &str) -> Option<u64> {
-    if let Some(seconds) = value.strip_suffix("ms") {
-        return seconds.parse::<u64>().ok();
+fn parse_decimal(value: &str) -> Option<u64> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
     }
-    let seconds = value.strip_suffix('s')?;
-    if let Some((minutes, remainder)) = seconds.split_once(':') {
-        let minutes = minutes.parse::<u64>().ok()?;
-        let (whole, fraction) = split_fraction(remainder)?;
-        if whole.len() != 2 {
-            return None;
-        }
-        let whole = whole.parse::<u64>().ok()?;
-        if whole >= 60 {
-            return None;
-        }
-        let milliseconds = fraction_to_milliseconds(fraction)?;
-        return minutes
-            .checked_mul(60_000)?
-            .checked_add(whole.checked_mul(1_000)?)?
-            .checked_add(milliseconds);
-    }
-    let (whole, fraction) = split_fraction(seconds)?;
-    let whole = whole.parse::<u64>().ok()?;
-    let milliseconds = fraction_to_milliseconds(fraction)?;
-    whole.checked_mul(1_000)?.checked_add(milliseconds)
-}
-
-fn split_fraction(value: &str) -> Option<(&str, Option<&str>)> {
-    match value.split_once('.') {
-        Some((whole, fraction)) => {
-            if fraction.is_empty() || fraction.len() > 3 {
-                None
-            } else {
-                Some((whole, Some(fraction)))
-            }
-        }
-        None => Some((value, None)),
-    }
-}
-
-fn fraction_to_milliseconds(fraction: Option<&str>) -> Option<u64> {
-    match fraction {
-        None => Some(0),
-        Some(fraction) => {
-            if fraction.is_empty()
-                || fraction.len() > 3
-                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                return None;
-            }
-            let mut digits = String::from(fraction);
-            while digits.len() < 3 {
-                digits.push('0');
-            }
-            digits.parse::<u64>().ok()
-        }
-    }
+    value.parse::<u64>().ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2534,6 +2713,26 @@ pub struct MediaOutput {
 }
 
 impl MediaOutput {
+    pub fn new(node: SymbolId, source: impl Into<String>) -> Self {
+        Self {
+            version: OUTPUT_RECORD_VERSION,
+            node,
+            source: source.into(),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        let mut json = String::new();
+        json.push_str("{\n  \"version\": ");
+        json.push_str(&self.version.to_string());
+        json.push_str(",\n  \"node\": \"");
+        json.push_str(&escape_json(self.node.as_str()));
+        json.push_str("\",\n  \"src\": \"");
+        json.push_str(&escape_json(&self.source));
+        json.push_str("\"\n}\n");
+        json
+    }
+
     pub fn version(&self) -> u32 {
         self.version
     }
@@ -2554,6 +2753,13 @@ pub struct TextOutput {
 }
 
 impl TextOutput {
+    pub fn new(node: SymbolId, body: impl Into<String>) -> Self {
+        Self {
+            node,
+            body: body.into(),
+        }
+    }
+
     pub fn node(&self) -> &SymbolId {
         &self.node
     }
@@ -2573,12 +2779,13 @@ struct MediaOutputWire {
 
 pub fn parse_media_output(source: &str, node: &str, revision: &str) -> Parsed<MediaOutput> {
     let mut diagnostics = Vec::new();
+    let (text, offset) = strip_bom(source);
     let parsed_node = match SymbolId::parse(node) {
         Ok(node) => Some(node),
         Err(_) => {
             diagnostics.push(
                 Diagnostic::new(
-                    DiagnosticCode::INVALID_OUTPUT,
+                    DiagnosticCode::INVALID_SCHEMA,
                     Severity::Error,
                     0..source.len(),
                     revision,
@@ -2589,18 +2796,18 @@ pub fn parse_media_output(source: &str, node: &str, revision: &str) -> Parsed<Me
             None
         }
     };
-    let wire = match serde_json::from_str::<MediaOutputWire>(source) {
+    let wire = match serde_json::from_str::<MediaOutputWire>(text) {
         Ok(wire) => Some(wire),
         Err(error) => {
-            let offset = json_error_offset(source, &error);
-            let start = char_boundary_at_or_before(source, offset);
+            let position = offset.saturating_add(json_error_offset(text, &error));
+            let start = char_boundary_at_or_before(source, position);
             let end = source
                 .get(start..)
                 .and_then(|rest| rest.chars().next())
                 .map_or(start, |character| start + character.len_utf8());
             diagnostics.push(
                 Diagnostic::new(
-                    DiagnosticCode::INVALID_OUTPUT,
+                    DiagnosticCode::INVALID_SCHEMA,
                     Severity::Error,
                     start..end,
                     revision,
@@ -2613,13 +2820,21 @@ pub fn parse_media_output(source: &str, node: &str, revision: &str) -> Parsed<Me
     };
     if let Some(wire) = &wire {
         if wire.version != OUTPUT_RECORD_VERSION {
-            diagnostics.push(record_diagnostic(source, revision, "version", "2"));
+            diagnostics.push(record_diagnostic(text, offset, revision, "version", "2"));
         }
-        if Some(wire.node.as_str()) != parsed_node.as_ref().map(SymbolId::as_str) {
-            diagnostics.push(record_diagnostic(source, revision, "node", "file-name"));
+        if let Some(parsed_node) = &parsed_node
+            && wire.node != parsed_node.as_str()
+        {
+            diagnostics.push(record_diagnostic(
+                text,
+                offset,
+                revision,
+                "node",
+                "file-name",
+            ));
         }
         if let Err(violation) = validate_media_output_source(&wire.src) {
-            let mut diagnostic = record_diagnostic(source, revision, "src", "media/outputs/");
+            let mut diagnostic = record_diagnostic(text, offset, revision, "src", "media/outputs/");
             diagnostic = diagnostic.with_expected(media_source_expected(violation));
             diagnostics.push(diagnostic);
         }
@@ -2643,10 +2858,18 @@ pub fn parse_media_output(source: &str, node: &str, revision: &str) -> Parsed<Me
     )
 }
 
-fn record_diagnostic(source: &str, revision: &str, field: &str, expected: &str) -> Diagnostic {
-    let range = json_value_range(source, field).unwrap_or(0..source.len());
+fn record_diagnostic(
+    text: &str,
+    offset: usize,
+    revision: &str,
+    field: &str,
+    expected: &str,
+) -> Diagnostic {
+    let range = json_value_range(text, field)
+        .map(|range| range.start + offset..range.end + offset)
+        .unwrap_or(offset..offset + text.len());
     Diagnostic::new(
-        DiagnosticCode::INVALID_OUTPUT,
+        DiagnosticCode::INVALID_SCHEMA,
         Severity::Error,
         range,
         revision,
@@ -2656,14 +2879,15 @@ fn record_diagnostic(source: &str, revision: &str, field: &str, expected: &str) 
 }
 
 pub fn parse_text_output(source: &str, node: &str, revision: &str) -> Parsed<TextOutput> {
+    let (body, _) = strip_bom(source);
     match SymbolId::parse(node) {
         Ok(node) => Parsed::valid(TextOutput {
             node,
-            body: source.to_owned(),
+            body: body.to_owned(),
         }),
         Err(_) => Parsed::invalid(vec![
             Diagnostic::new(
-                DiagnosticCode::INVALID_OUTPUT,
+                DiagnosticCode::INVALID_SCHEMA,
                 Severity::Error,
                 0..source.len(),
                 revision,
@@ -2679,8 +2903,8 @@ fn json_error_offset(source: &str, error: &serde_json::Error) -> usize {
     let mut offset = 0;
     for (index, line) in source.split_inclusive('\n').enumerate() {
         if index == target_line {
-            let column = error.column().saturating_sub(1);
-            return offset + char_column_offset(line, 0, line.len(), column);
+            let byte_column = error.column().saturating_sub(1).min(line.len());
+            return offset + char_boundary_at_or_before(line, byte_column);
         }
         offset += line.len();
     }
@@ -2688,24 +2912,69 @@ fn json_error_offset(source: &str, error: &serde_json::Error) -> usize {
 }
 
 fn json_value_range(source: &str, field: &str) -> Option<Range<usize>> {
-    let key = format!("\"{field}\"");
-    let key_start = source.find(&key)?;
-    let after_key = key_start + key.len();
-    let colon = source.get(after_key..)?.find(':')? + after_key;
-    let mut value_start = colon + 1;
     let bytes = source.as_bytes();
-    while value_start < bytes.len() && bytes.get(value_start)?.is_ascii_whitespace() {
-        value_start += 1;
+    let mut index = 0;
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        match bytes.get(index)? {
+            b'"' => {
+                let (after_string, content_range) = json_string_range(source, index)?;
+                if depth == 1 && source.get(content_range)? == field {
+                    let mut value_start = after_string;
+                    while bytes.get(value_start)?.is_ascii_whitespace() {
+                        value_start += 1;
+                    }
+                    if bytes.get(value_start) == Some(&b':') {
+                        value_start += 1;
+                        while bytes.get(value_start)?.is_ascii_whitespace() {
+                            value_start += 1;
+                        }
+                        if bytes.get(value_start)? == &b'"' {
+                            let (_, value_range) = json_string_range(source, value_start)?;
+                            return Some(value_range);
+                        }
+                        let mut value_end = value_start;
+                        while let Some(byte) = bytes.get(value_end) {
+                            if byte == &b',' || byte == &b'}' {
+                                break;
+                            }
+                            value_end += 1;
+                        }
+                        let value = source.get(value_start..value_end)?;
+                        return Some(value_start..value_start + value.trim_end().len());
+                    }
+                }
+                index = after_string;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                index += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            _ => index += 1,
+        }
     }
-    let value = source.get(value_start..)?;
-    if let Some(value) = value.strip_prefix('"') {
-        let end = value.find('"')? + value_start + 1;
-        return Some(value_start + 1..end);
+    None
+}
+
+fn json_string_range(source: &str, start: usize) -> Option<(usize, Range<usize>)> {
+    let bytes = source.as_bytes();
+    let mut index = start + 1;
+    let mut escaped = false;
+    while let Some(byte) = bytes.get(index) {
+        if escaped {
+            escaped = false;
+        } else if byte == &b'\\' {
+            escaped = true;
+        } else if byte == &b'"' {
+            return Some((index + 1, start + 1..index));
+        }
+        index += 1;
     }
-    let end = value
-        .find(|character: char| character == ',' || character == '}' || character.is_whitespace())
-        .map_or(source.len(), |index| value_start + index);
-    Some(value_start..end)
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
