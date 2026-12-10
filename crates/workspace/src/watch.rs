@@ -168,6 +168,9 @@ fn map_event(
         if text.split('/').any(crate::operations::is_temporary_name) {
             continue;
         }
+        if text.split('/').any(|segment| segment == ".git") {
+            continue;
+        }
         if text == crate::journal::JOURNAL_DIRECTORY || text.starts_with(".openflow/journal/") {
             continue;
         }
@@ -249,6 +252,28 @@ mod tests {
         );
         let changes = map_event(directory.path(), identity, event).expect("map journal event");
         assert!(changes.is_empty());
+    }
+
+    #[test]
+    fn git_directory_events_are_not_reported_as_project_changes() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let identity = EntryIdentity {
+            device: 1,
+            inode: 2,
+        };
+        for name in [".git/HEAD", ".git/objects/ab/cdef", ".git/index.lock"] {
+            let event = Event::new(EventKind::Modify(ModifyKind::Any))
+                .add_path(directory.path().join(name));
+            let changes = map_event(directory.path(), identity, event).expect("map git event");
+            assert!(changes.is_empty(), "{name}");
+        }
+        let event = Event::new(EventKind::Modify(ModifyKind::Any))
+            .add_path(directory.path().join(".gitignore"));
+        let changes = map_event(directory.path(), identity, event).expect("map ignore file event");
+        assert!(matches!(
+            changes.as_slice(),
+            [WorkspaceChange::PathChanged(path)] if path.as_str() == ".gitignore"
+        ));
     }
 
     #[tokio::test]

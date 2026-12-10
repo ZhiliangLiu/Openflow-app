@@ -308,7 +308,7 @@ fn journal_queues() -> &'static Mutex<HashMap<EntryIdentity, Weak<AsyncMutex<()>
     QUEUES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn journal_queue(identity: EntryIdentity) -> Arc<AsyncMutex<()>> {
+pub(crate) fn journal_queue(identity: EntryIdentity) -> Arc<AsyncMutex<()>> {
     let mut queues = journal_queues()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
