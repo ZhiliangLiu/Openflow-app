@@ -44,7 +44,6 @@ impl AppHandle {
         {
             let current_is_semantic = project.semantic.is_some();
             let reuse = match mode {
-                crate::semantic::ProjectOpenMode::Legacy => true,
                 crate::semantic::ProjectOpenMode::Auto => true,
                 crate::semantic::ProjectOpenMode::Semantic
                 | crate::semantic::ProjectOpenMode::SemanticCopy

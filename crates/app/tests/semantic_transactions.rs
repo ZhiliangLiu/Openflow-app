@@ -470,7 +470,10 @@ async fn multi_file_edits_publish_events_and_undo_across_formats() {
     assert!(changed_symbols.contains(&hero));
     assert!(changed_symbols.contains(&script));
     let suppressed = handle.refresh_semantic_snapshot().await.expect("refresh");
-    assert_eq!(suppressed, 0);
+    assert_eq!(
+        suppressed,
+        handle.semantic_snapshot().expect("snapshot").version()
+    );
     let undone = handle.undo_project().await.expect("undo").expect("step");
     assert_eq!(undone.paths().len(), 3);
     assert!(!directory.join("entities/hero.xml").exists());
@@ -628,5 +631,195 @@ async fn manifest_identity_conflicts_report_the_other_location() {
         .await
         .expect("relocate");
     assert_eq!(relocated.project_id(), Some(project_id.as_str()));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn opening_a_project_without_its_repository_is_refused() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "no-repository").await;
+    handle.close_project().await.expect("close");
+    std::fs::remove_dir_all(directory.join(".git")).expect("remove repository");
+    let error = handle
+        .open_semantic_project(app::ProjectLocation::new(directory))
+        .await
+        .expect_err("repository required");
+    assert_eq!(error.code().as_str(), "project_model.git_unavailable");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn transactions_cannot_change_the_project_identity() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (summary, directory) = create_semantic_project(&handle, &temp, "identity").await;
+    let project_id = summary.project_id().expect("project id").to_owned();
+    let epoch = handle.project_epoch().expect("epoch");
+    let manifest_revision = source_revision(&handle, MANIFEST);
+    let manifest_path = WorkspacePath::parse(MANIFEST).expect("path");
+    let original = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
+    let replacement = project_model::ProjectId::new();
+    let tampered = original.replacen(
+        &format!("id = \"{project_id}\""),
+        &format!("id = \"{}\"", replacement.as_str()),
+        1,
+    );
+    assert_ne!(tampered, original);
+    let error = handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                manifest_path,
+                tampered.into_bytes(),
+                Some(manifest_revision),
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("identity is application owned");
+    assert_eq!(
+        error.code().as_str(),
+        "project_model.manifest.identity_changed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest"),
+        original
+    );
+    let parsed = project_model::parse_manifest(&original, "fixture");
+    let manifest = parsed.value().expect("manifest");
+    let forged = original.replacen(
+        &format!("created_at = \"{}\"", manifest.created_at()),
+        "created_at = \"2020-01-01T00:00:00Z\"",
+        1,
+    );
+    assert_ne!(forged, original);
+    let revision = source_revision(&handle, MANIFEST);
+    let error = handle
+        .commit_project_edit(
+            ProjectTransaction::new(handle.project_epoch().expect("epoch")).with_patch(
+                ProjectPatch::write(
+                    WorkspacePath::parse(MANIFEST).expect("path"),
+                    forged.into_bytes(),
+                    Some(revision),
+                ),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("creation origin is application owned");
+    assert_eq!(
+        error.code().as_str(),
+        "project_model.manifest.read_only_field"
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest"),
+        original
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn external_identity_change_blocks_writes_until_the_id_is_restored() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (summary, directory) = create_semantic_project(&handle, &temp, "tampered").await;
+    let project_id = summary.project_id().expect("project id").to_owned();
+    let epoch = handle.project_epoch().expect("epoch");
+    let entity_path = WorkspacePath::parse("entities/hero.xml").expect("path");
+    let entity = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>".to_vec();
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::write(
+                entity_path.clone(),
+                entity.clone(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create entity");
+    let entity_revision = source_revision(&handle, "entities/hero.xml");
+    let manifest_path = directory.join(MANIFEST);
+    let original = std::fs::read_to_string(&manifest_path).expect("manifest");
+    let replacement = project_model::ProjectId::new();
+    let tampered = original.replacen(
+        &format!("id = \"{project_id}\""),
+        &format!("id = \"{}\"", replacement.as_str()),
+        1,
+    );
+    std::fs::write(&manifest_path, &tampered).expect("external identity change");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh tampered manifest");
+    let changed = b"<entity id=\"hero\" kind=\"character\" name=\"Other\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>".to_vec();
+    let error = handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::write(
+                entity_path.clone(),
+                changed.clone(),
+                Some(entity_revision),
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("writes stop under a changed identity");
+    assert_eq!(
+        error.code().as_str(),
+        "project_model.manifest.identity_changed"
+    );
+    assert_eq!(
+        std::fs::read(directory.join("entities/hero.xml")).expect("entity"),
+        entity
+    );
+    std::fs::write(&manifest_path, &original).expect("restore identity");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh restored manifest");
+    let entity_revision = source_revision(&handle, "entities/hero.xml");
+    let receipt = handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                entity_path,
+                changed.clone(),
+                Some(entity_revision),
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("writes resume");
+    assert_eq!(receipt.paths().len(), 1);
+    assert_eq!(
+        std::fs::read(directory.join("entities/hero.xml")).expect("entity"),
+        changed
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn opening_a_copy_with_an_unfinished_journal_is_refused() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "journal-copy").await;
+    handle.close_project().await.expect("close");
+    let root = WorkspaceRoot::open(&directory).await.expect("root");
+    let workspace = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 1 });
+    let first = WorkspacePath::parse("docs/pending-a.md").expect("path");
+    let second = WorkspacePath::parse("docs/pending-b.md").expect("path");
+    let batch = ProjectWriteBatch::new()
+        .with(ProjectChange::create(first, b"first".to_vec()))
+        .with(ProjectChange::create(second, b"second".to_vec()));
+    workspace
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("injected crash");
+    let copy_directory = temp.path().join("journal-copy-target");
+    copy_project_directory(&directory, &copy_directory);
+    let error = handle
+        .open_semantic_project_as_copy(app::ProjectLocation::new(copy_directory))
+        .await
+        .expect_err("copy with unfinished journal");
+    assert_eq!(error.code().as_str(), "project_model.recovery_required");
     app.shutdown().await.expect("shutdown");
 }

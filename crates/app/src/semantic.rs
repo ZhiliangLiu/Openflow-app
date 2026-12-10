@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,6 +8,8 @@ use std::sync::Mutex as StdMutex;
 use chrono::SecondsFormat;
 use chrono::Utc;
 use project_model::FileDelta;
+use project_model::Freshness;
+use project_model::FreshnessInput;
 use project_model::ManifestDraft;
 use project_model::MarkdownAnchor;
 use project_model::MarkdownField;
@@ -20,6 +21,8 @@ use project_model::SemanticSnapshot as CoreSemanticSnapshot;
 use project_model::SemanticUpdate;
 use project_model::SourceFile;
 use project_model::SymbolId;
+use project_model::Target;
+use project_model::Usage;
 use project_model::parse_manifest;
 use project_model::parse_source;
 use project_model::update_snapshot;
@@ -43,7 +46,6 @@ use crate::*;
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
 const INITIAL_CANVAS_PATH: &str = "canvases/main.json";
 const INITIAL_CANVAS_ID: &str = "main";
-const INITIAL_CANVAS_NAME: &str = "主画布";
 const SOURCE_DIRECTORIES: [&str; 5] = ["entities", "nodes", "docs", "canvases", "results"];
 const PROJECT_DIRECTORIES: [&str; 13] = [
     "entities",
@@ -61,6 +63,7 @@ const PROJECT_DIRECTORIES: [&str; 13] = [
     ".openflow/attachments",
 ];
 const PROJECT_FILE_DIRECTORIES: [&str; 2] = [".openflow/journal", ".openflow/trash"];
+const CREATED_PARENT_DIRECTORIES: [&str; 2] = ["media", ".openflow"];
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,6 +151,14 @@ impl SemanticSnapshot {
 
     pub fn diagnostics(&self, path: &str) -> &[Diagnostic] {
         self.core.diagnostics(path)
+    }
+
+    pub fn references(&self, target: &Target) -> &[Usage] {
+        self.core.references(target)
+    }
+
+    pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {
+        self.core.freshness(node)
     }
 }
 
@@ -475,7 +486,7 @@ struct SemanticData {
     local_state: ProjectLocalState,
     local_state_revision: Option<FileRevision>,
     local_state_blocked: bool,
-    echoes: HashMap<String, FileRevision>,
+    identity_changed: bool,
     undo: crate::project_transaction::UndoStack,
     history_version: u64,
     watch_generation: u64,
@@ -513,7 +524,7 @@ impl SemanticProject {
                     local_state,
                     local_state_revision,
                     local_state_blocked,
-                    echoes: HashMap::new(),
+                    identity_changed: false,
                     undo: crate::project_transaction::UndoStack::default(),
                     history_version: 0,
                     watch_generation: 0,
@@ -595,6 +606,16 @@ impl SemanticProject {
         (data.manifest.id().clone(), data.manifest.name().to_owned())
     }
 
+    pub(crate) fn manifest(&self) -> ProjectManifest {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.manifest.clone()
+    }
+
+    pub(crate) fn identity_changed(&self) -> bool {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.identity_changed
+    }
+
     pub(crate) fn snapshot_state(&self) -> SemanticStateSnapshot {
         let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         SemanticStateSnapshot {
@@ -630,7 +651,6 @@ impl SemanticProject {
         let previous = data.snapshot.core.clone();
         for path in removed {
             data.sources.remove(path.as_str());
-            data.echoes.remove(path.as_str());
         }
         for source in &updates {
             if source.kind == SemanticSourceKind::Manifest
@@ -638,9 +658,13 @@ impl SemanticProject {
                 && let (Some(manifest), _) =
                     parse_manifest(text, source.revision.as_str()).into_parts()
             {
-                data.manifest = manifest;
+                if manifest.id() == data.manifest.id() {
+                    data.manifest = manifest;
+                    data.identity_changed = false;
+                } else {
+                    data.identity_changed = true;
+                }
             }
-            data.echoes.remove(source.path.as_str());
             data.sources.insert(
                 source.path.as_str().to_owned(),
                 SemanticSourceRecord {
@@ -697,12 +721,18 @@ impl SemanticProject {
         if data.snapshot.version() != expected_version {
             return Err(app_error("project_model.stale_plan"));
         }
-        let changed_paths = update
-            .files()
-            .iter()
-            .map(|delta| WorkspacePath::parse(delta.path()))
-            .filter_map(Result::ok)
-            .collect::<Vec<_>>();
+        let mut changed_paths = Vec::new();
+        for delta in update.files() {
+            match WorkspacePath::parse(delta.path()) {
+                Ok(path) => changed_paths.push(path),
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "semantic update path ignored"
+                    );
+                }
+            }
+        }
         let previous = data.snapshot.core.clone();
         let core = update_snapshot(Some(&previous), update);
         let symbols = changed_symbols(&previous, &core, &changed_paths);
@@ -740,7 +770,12 @@ impl SemanticProject {
                             parse_manifest(text, revision.as_str()).into_parts()
                     {
                         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-                        data.manifest = manifest;
+                        if manifest.id() == data.manifest.id() {
+                            data.manifest = manifest;
+                            data.identity_changed = false;
+                        } else {
+                            data.identity_changed = true;
+                        }
                     }
                     update = update.with_file(parse_delta(&file.path, &revision, bytes));
                 }
@@ -763,24 +798,18 @@ impl SemanticProject {
                             revision: revision.clone(),
                         },
                     );
-                    data.echoes
-                        .insert(file.path.as_str().to_owned(), revision.clone());
                 }
                 (None, _) => {
                     if data.sources.remove(file.path.as_str()).is_some() {
                         removed.push(file.path.clone());
                     }
-                    data.echoes.remove(file.path.as_str());
                 }
                 (Some(bytes), None) => {
                     let revision = FileRevision::from_bytes(bytes);
                     data.sources.insert(
                         file.path.as_str().to_owned(),
-                        SemanticSourceRecord {
-                            revision: revision.clone(),
-                        },
+                        SemanticSourceRecord { revision },
                     );
-                    data.echoes.insert(file.path.as_str().to_owned(), revision);
                 }
             }
         }
@@ -833,11 +862,6 @@ impl SemanticProject {
         let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         data.undo.peek_redo().cloned()
     }
-
-    pub(crate) fn fail_history(&self) {
-        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-        data.undo.fail();
-    }
 }
 
 pub(crate) struct SemanticStateSnapshot {
@@ -847,7 +871,6 @@ pub(crate) struct SemanticStateSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectOpenMode {
     Auto,
-    Legacy,
     Semantic,
     SemanticCopy,
     SemanticRelocate,
@@ -918,19 +941,19 @@ impl AppHandle {
     }
 
     #[expect(dead_code, reason = "generation wiring consumes this seam")]
-    pub(crate) fn apply_run_digests(
+    pub(crate) fn apply_freshness_inputs(
         &self,
         expected_version: u64,
-        digests: Vec<project_model::RunDigest>,
+        inputs: Vec<FreshnessInput>,
         removed: Vec<SymbolId>,
     ) -> Result<SemanticSnapshotChange, AppError> {
         let semantic = self.semantic_project()?;
         let mut update = SemanticUpdate::new();
-        for digest in digests {
-            update = update.with_run_digest(digest);
+        for input in inputs {
+            update = update.with_freshness_input(input);
         }
         for node in removed {
-            update = update.without_run_digest(node);
+            update = update.without_freshness_input(node);
         }
         let change = semantic.apply_semantic_update(expected_version, update)?;
         self.publish_snapshot_change(&semantic, &change, Vec::new());
@@ -967,10 +990,10 @@ impl AppHandle {
         self.on_runtime(async move {
             let (workspace, semantic) = handle.semantic_workspace()?;
             let _lane = semantic.lane.lock().await;
-            let snapshot = handle.rescan_semantic(&workspace, &semantic, None).await?;
-            Ok(snapshot
+            let change = handle.rescan_semantic(&workspace, &semantic, None).await?;
+            Ok(change
                 .map(|change| change.snapshot.version())
-                .unwrap_or(0))
+                .unwrap_or_else(|| semantic.snapshot().version()))
         })
         .await
     }
@@ -1020,9 +1043,7 @@ impl AppHandle {
                 }
                 match WorkspaceRoot::open(entry.directory()).await {
                     Ok(candidate) if root.same_directory(&candidate) => {}
-                    Ok(_) => conflicts.push(entry.directory().to_path_buf()),
-                    Err(WorkspaceError::NotFound) => {}
-                    Err(_) => conflicts.push(entry.directory().to_path_buf()),
+                    Ok(_) | Err(_) => conflicts.push(entry.directory().to_path_buf()),
                 }
             }
             Ok(conflicts)
@@ -1129,38 +1150,49 @@ impl AppHandle {
             ProjectManifest::create(draft, id.clone(), &created_at, env!("CARGO_PKG_VERSION"))
                 .map_err(|_| app_error("project_model.invalid_manifest"))?;
         let manifest_bytes = manifest.to_toml().into_bytes();
-        let canvas =
-            CanvasDocumentV2::new(INITIAL_CANVAS_ID.to_owned(), INITIAL_CANVAS_NAME.to_owned())
-                .map_err(AppError::from)?;
+        let canvas = CanvasDocumentV2::new(
+            INITIAL_CANVAS_ID.to_owned(),
+            initial_canvas_name(request.creative_defaults().language()),
+        )
+        .map_err(AppError::from)?;
         let canvas_bytes = canvas.to_bytes().map_err(AppError::from)?;
         let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
         let canvas_path = WorkspacePath::parse(INITIAL_CANVAS_PATH)?;
         let gitignore_path = WorkspacePath::parse(".gitignore")?;
         let mut created = Vec::new();
-        for directory in PROJECT_DIRECTORIES
-            .iter()
-            .chain(PROJECT_FILE_DIRECTORIES.iter())
-        {
-            workspace
-                .create_directory(&WorkspacePath::parse(directory)?)
+        let mut created_directories = Vec::new();
+        let preparation: Result<(), AppError> = async {
+            for directory in PROJECT_DIRECTORIES
+                .iter()
+                .chain(PROJECT_FILE_DIRECTORIES.iter())
+            {
+                let path = WorkspacePath::parse(directory)?;
+                workspace.create_directory(&path).await?;
+                created_directories.push(path);
+            }
+            let manifest_revision = workspace
+                .write(&manifest_path, &manifest_bytes, WriteMode::CreateNew)
                 .await?;
+            created.push((manifest_path.clone(), manifest_revision));
+            let gitignore_revision = workspace
+                .write(
+                    &gitignore_path,
+                    workspace::PROJECT_GITIGNORE.as_bytes(),
+                    WriteMode::CreateNew,
+                )
+                .await?;
+            created.push((gitignore_path.clone(), gitignore_revision));
+            let canvas_revision = workspace
+                .write(&canvas_path, &canvas_bytes, WriteMode::CreateNew)
+                .await?;
+            created.push((canvas_path.clone(), canvas_revision));
+            Ok(())
         }
-        let manifest_revision = workspace
-            .write(&manifest_path, &manifest_bytes, WriteMode::CreateNew)
-            .await?;
-        created.push((manifest_path.clone(), manifest_revision.clone()));
-        let gitignore_revision = workspace
-            .write(
-                &gitignore_path,
-                workspace::PROJECT_GITIGNORE.as_bytes(),
-                WriteMode::CreateNew,
-            )
-            .await?;
-        created.push((gitignore_path.clone(), gitignore_revision));
-        let canvas_revision = workspace
-            .write(&canvas_path, &canvas_bytes, WriteMode::CreateNew)
-            .await?;
-        created.push((canvas_path.clone(), canvas_revision));
+        .await;
+        if let Err(error) = preparation {
+            cleanup_created_project(&workspace, &created, &created_directories).await;
+            return Err(error);
+        }
         let cancel = CancellationToken::new();
         let repository = workspace
             .init_repository(
@@ -1173,22 +1205,15 @@ impl AppHandle {
             )
             .await;
         if let Err(error) = repository {
-            cleanup_created_project(&workspace, &created).await;
+            cleanup_created_project(&workspace, &created, &created_directories).await;
             return Err(error.into());
         }
-        let summary = match self
+        let summary = self
             .switch_project_with_mode(
                 ProjectLocation::new(root.path().to_path_buf()),
                 ProjectOpenMode::Semantic,
             )
-            .await
-        {
-            Ok(summary) => summary,
-            Err(error) => {
-                cleanup_created_project(&workspace, &created).await;
-                return Err(error);
-            }
-        };
+            .await?;
         if let Some(message) = request.message
             && (!message.content().trim().is_empty() || !message.attachments().is_empty())
         {
@@ -1264,9 +1289,6 @@ impl AppHandle {
         workspace: &Workspace,
         mode: ProjectOpenMode,
     ) -> Result<Option<SemanticOpenPlan>, AppError> {
-        if mode == ProjectOpenMode::Legacy {
-            return Ok(None);
-        }
         let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
         match workspace.stat(&manifest_path).await {
             Ok(Some(_)) => {}
@@ -1278,7 +1300,6 @@ impl AppHandle {
                     | ProjectOpenMode::SemanticRelocate => {
                         Err(app_error("project_model.unsupported_project"))
                     }
-                    ProjectOpenMode::Legacy => Ok(None),
                 };
             }
             Err(error) => return Err(error.into()),
@@ -1331,7 +1352,6 @@ impl AppHandle {
                 skip_recovery: false,
                 relocate_from: None,
             })),
-            ProjectOpenMode::Legacy => Ok(None),
         }
     }
 
@@ -1391,6 +1411,7 @@ impl AppHandle {
         plan: SemanticOpenPlan,
         epoch: ProjectEpoch,
     ) -> Result<SemanticOpen, AppError> {
+        require_repository(workspace).await?;
         let (_, current_revision) = read_manifest(workspace).await?;
         if current_revision != plan.revision {
             return Err(app_error("project_model.revision_conflict"));
@@ -1535,6 +1556,26 @@ fn is_media_path(path: &WorkspacePath) -> bool {
     path.as_str().starts_with("media/")
 }
 
+fn initial_canvas_name(language: &str) -> String {
+    match language.split(['-', '_']).next() {
+        Some("zh") => "主画布".to_owned(),
+        Some(_) | None => "Main".to_owned(),
+    }
+}
+
+async fn require_repository(workspace: &Workspace) -> Result<(), AppError> {
+    match workspace.repository_head(&CancellationToken::new()).await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            logging::warn!(
+                error.code = %error.code(),
+                "project repository unavailable"
+            );
+            Err(app_error("project_model.git_unavailable"))
+        }
+    }
+}
+
 async fn read_manifest(workspace: &Workspace) -> Result<(ProjectManifest, FileRevision), AppError> {
     let path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
     let content = match workspace.read(&path, &CancellationToken::new()).await {
@@ -1574,24 +1615,71 @@ fn manifest_with_id(manifest: &ProjectManifest, id: ProjectId) -> Result<Vec<u8>
     Ok(created.to_toml().into_bytes())
 }
 
-async fn cleanup_created_project(workspace: &Workspace, created: &[(WorkspacePath, FileRevision)]) {
+async fn cleanup_created_project(
+    workspace: &Workspace,
+    created: &[(WorkspacePath, FileRevision)],
+    directories: &[WorkspacePath],
+) {
     for (path, revision) in created.iter().rev() {
-        let Ok(content) = workspace.read(path, &CancellationToken::new()).await else {
-            continue;
+        let content = match workspace.read(path, &CancellationToken::new()).await {
+            Ok(content) => content,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "project creation cleanup read failed"
+                );
+                continue;
+            }
         };
         let (_, current) = content.into_parts();
         if &current != revision {
             continue;
         }
-        let Ok(target) = workspace.prepare_deletion(path, false).await else {
-            continue;
+        let target = match workspace.prepare_deletion(path, false).await {
+            Ok(target) => target,
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "project creation cleanup preparation failed"
+                );
+                continue;
+            }
         };
         if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
-            logging::warn!(
+            logging::debug!(
                 error.code = %error.code(),
-                "semantic project creation cleanup failed"
+                "project creation cleanup removal failed"
             );
         }
+    }
+    for directory in directories.iter().rev() {
+        remove_empty_directory(workspace, directory).await;
+    }
+    for directory in CREATED_PARENT_DIRECTORIES {
+        if let Ok(path) = WorkspacePath::parse(directory) {
+            remove_empty_directory(workspace, &path).await;
+        }
+    }
+}
+
+async fn remove_empty_directory(workspace: &Workspace, path: &WorkspacePath) {
+    let target = match workspace.prepare_deletion(path, false).await {
+        Ok(target) => target,
+        Err(WorkspaceError::NotFound) => return,
+        Err(error) => {
+            logging::debug!(
+                error.code = %error.code(),
+                "created project directory inspection failed"
+            );
+            return;
+        }
+    };
+    if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
+        logging::debug!(
+            error.code = %error.code(),
+            "created project directory retained"
+        );
     }
 }
 
@@ -1615,7 +1703,6 @@ async fn load_local_state(
             Ok((ProjectLocalState::new(project_id), None, true))
         }
         LocalStateStatus::ProjectMismatch { revision, .. } => {
-            warnings.push(app_error("app.local_state_project_mismatch"));
             Ok((ProjectLocalState::new(project_id), Some(revision), false))
         }
         _ => Ok((ProjectLocalState::new(project_id), None, true)),
@@ -1736,6 +1823,13 @@ mod tests {
         assert_eq!(state.panel_width("library"), Some(280));
         assert_eq!(state.panel_tab("inspector"), Some("properties"));
         assert!(state.document_source_mode("docs/script.md"));
+    }
+
+    #[test]
+    fn initial_canvas_name_follows_the_content_language() {
+        assert_eq!(initial_canvas_name("zh-CN"), "主画布");
+        assert_eq!(initial_canvas_name("en"), "Main");
+        assert_eq!(initial_canvas_name("fr-FR"), "Main");
     }
 
     #[test]

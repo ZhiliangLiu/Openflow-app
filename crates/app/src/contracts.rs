@@ -37,9 +37,9 @@ pub use connectors::{
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
 pub use project_model::{
-    CreativeDefaults, Diagnostic, ManifestEdit, ManifestField, ManifestValue, ModelDefaults,
-    ModelTask, ProjectId, ProjectManifest, SymbolCategory, SymbolId, SymbolRow, code_actions,
-    complete, definition, hover,
+    CreativeDefaults, Diagnostic, Freshness, ManifestEdit, ManifestField, ManifestValue,
+    ModelDefaults, ModelTask, ProjectId, ProjectManifest, SymbolCategory, SymbolId, SymbolRow,
+    Target, Usage, code_actions, complete, definition, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,

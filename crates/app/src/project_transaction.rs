@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use project_model::ManifestEdit;
+use project_model::parse_manifest;
 use types::CancellationToken;
 use uuid::Uuid;
 use workspace::FileRevision;
@@ -291,11 +292,17 @@ impl UndoStack {
         if step.files.is_empty() {
             return;
         }
-        self.undo_bytes = self.undo_bytes.saturating_add(step.byte_size());
+        let size = step.byte_size();
+        if size > MAXIMUM_UNDO_BYTES {
+            logging::debug!(
+                bytes = u64::try_from(size).unwrap_or(u64::MAX),
+                "undo step exceeds the memory budget"
+            );
+            return;
+        }
+        self.undo_bytes = self.undo_bytes.saturating_add(size);
         self.undo.push(step);
-        while self.undo.len() > MAXIMUM_UNDO_STEPS
-            || (self.undo_bytes > MAXIMUM_UNDO_BYTES && self.undo.len() > 1)
-        {
+        while self.undo.len() > MAXIMUM_UNDO_STEPS || self.undo_bytes > MAXIMUM_UNDO_BYTES {
             let removed = self.undo.remove(0);
             self.undo_bytes = self.undo_bytes.saturating_sub(removed.byte_size());
         }
@@ -324,8 +331,6 @@ impl UndoStack {
             self.undo.push(step);
         }
     }
-
-    pub(crate) fn fail(&mut self) {}
 
     pub(crate) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -575,6 +580,40 @@ impl WorkingSet {
         }
     }
 
+    fn validate_manifest(&self, expected: &ProjectManifest) -> Result<(), ApplyFailure> {
+        let Some(file) = self.files.get(crate::semantic::MANIFEST_PATH_TEXT) else {
+            return Ok(());
+        };
+        let Some(bytes) = &file.current else {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.invalid_manifest",
+            )));
+        };
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| ApplyFailure::Error(app_error("project_model.invalid_manifest")))?;
+        let revision = FileRevision::from_bytes(bytes);
+        let (manifest, _) = parse_manifest(text, revision.as_str()).into_parts();
+        let Some(manifest) = manifest else {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.invalid_manifest",
+            )));
+        };
+        if manifest.id() != expected.id() {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.manifest.identity_changed",
+            )));
+        }
+        if manifest.schema_version() != expected.schema_version()
+            || manifest.created_at() != expected.created_at()
+            || manifest.created_with() != expected.created_with()
+        {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.manifest.read_only_field",
+            )));
+        }
+        Ok(())
+    }
+
     fn mutations(&self) -> Vec<Mutation> {
         let mut mutations = Vec::new();
         for (path, file) in &self.files {
@@ -634,13 +673,22 @@ impl AppHandle {
         let (project_id, workspace, semantic) = self.transaction_target(Some(epoch))?;
         let _lane = semantic.lane.lock().await;
         self.validate_epoch(&semantic, Some(epoch))?;
+        if semantic.identity_changed() {
+            return Err(app_error("project_model.manifest.identity_changed"));
+        }
         let transaction = TransactionId::new();
+        let expected_manifest = semantic.manifest();
         let mut working = WorkingSet::new(workspace);
         for patch in edit.patches() {
             working.apply(patch, &cancel).await.map_err(|failure| {
                 self.failure_error(semantic.epoch().project(), &transaction, failure)
             })?;
         }
+        working
+            .validate_manifest(&expected_manifest)
+            .map_err(|failure| {
+                self.failure_error(semantic.epoch().project(), &transaction, failure)
+            })?;
         let mutations = working.mutations();
         if mutations.is_empty() {
             return Ok(self.empty_receipt(&semantic, transaction));
@@ -676,6 +724,9 @@ impl AppHandle {
     async fn history_inner(&self, redo: bool) -> Result<Option<TransactionReceipt>, AppError> {
         let (project_id, workspace, semantic) = self.transaction_target(None)?;
         let _lane = semantic.lane.lock().await;
+        if semantic.identity_changed() {
+            return Err(app_error("project_model.manifest.identity_changed"));
+        }
         let step = if redo {
             semantic.redo_step()
         } else {
@@ -705,7 +756,6 @@ impl AppHandle {
         {
             Ok(published) => published,
             Err(failure) => {
-                semantic.fail_history();
                 return Err(self.failure_error(semantic.epoch().project(), &transaction, failure));
             }
         };
@@ -1032,4 +1082,30 @@ fn map_write_error(error: WorkspaceError, paths: &[WorkspacePath]) -> ApplyFailu
 
 fn map_write_error_one(error: WorkspaceError, path: &WorkspacePath) -> ApplyFailure {
     map_write_error(error, std::slice::from_ref(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step_file(bytes: Arc<[u8]>) -> StepFile {
+        StepFile {
+            path: WorkspacePath::parse("docs/large.md").expect("path"),
+            before: Some(Arc::clone(&bytes)),
+            before_revision: None,
+            after: Some(bytes),
+            after_revision: None,
+        }
+    }
+
+    #[test]
+    fn undo_does_not_store_steps_over_the_memory_budget() {
+        let oversized: Arc<[u8]> = Arc::from(vec![0_u8; MAXIMUM_UNDO_BYTES / 2 + 1]);
+        let mut stack = UndoStack::default();
+        stack.record(vec![step_file(oversized)]);
+        assert!(!stack.can_undo());
+        let small: Arc<[u8]> = Arc::from(vec![0_u8; 16]);
+        stack.record(vec![step_file(small)]);
+        assert!(stack.can_undo());
+    }
 }
