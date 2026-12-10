@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f315235ffealahItop5FWB9I",
+  "answer": "改好了 `nodes/poster.xml`：将 poster 原有的提示词改成紧挨着的三行，第一行为场景句，第二行为空行，第三行为标注行：\n\n```xml\n  <prompt>夜色里，@{lantern/lit} 照亮 @{linxiao/elder} 回头。\n\n画面标注 \"5 &lt; 8 &amp; 9: #夜\"。</prompt>\n```\n\n原引用 `@{linxiao}` 改为 `@{linxiao/elder}`，并把这个引用放在“回头”之前；标注中的 `<` 和 `&` 已按要求写成 `&lt;`、`&amp;`。用 ElementTree 解析过，正文确为三行（中间为空行），转义还原后是 `\"5 < 8 & 9: #夜\"`。其他文件未动。",
+  "output_tokens": 3761
+}

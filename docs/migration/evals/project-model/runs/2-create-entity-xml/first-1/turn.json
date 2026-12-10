@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f36b91affew1qEOng5y97bq0",
+  "answer": "已新建 `entities/qingshan.xml`，按现有实体的格式与缩进：\n\n- 根元素 `entity` 的属性为 `id=\"qingshan\"`、`kind=\"prop\"`、`name=\"青衫\"`、`default-variant=\"base\"`\n- `summary` 写的是「林霄的外衣。」\n- 唯一变体 `variant id=\"base\" name=\"常服\"`，其中 `desc` 写的是「青色长衫。」，`media id=\"front\" src=\"media/imports/cloak.svg\"`\n- 未改动其他文件\n\n已通过 `xmllint` 校验，文件格式良好。",
+  "output_tokens": 877
+}

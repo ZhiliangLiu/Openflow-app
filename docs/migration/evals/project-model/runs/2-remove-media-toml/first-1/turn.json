@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f2c843effeKTcvVexGCD9VrM",
+  "answer": "已移除 `entities/linxiao.toml` 中 young 变体的 `side` 媒体绑定（即 `[[variants.media]] id = \"side\"` 那一整块），其余结构与格式不变，`media/imports/young-side.svg` 文件保留。\n\n解析验证：young 变体现在只剩 `front`，elder 保持 `front` 不变。",
+  "output_tokens": 1075
+}

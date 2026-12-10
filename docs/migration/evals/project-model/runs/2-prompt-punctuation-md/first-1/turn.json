@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f31de37ffeW7GFJAN4hphggQ",
+  "answer": "已改好 `nodes/poster.md`：正文（第二个 `---` 之后）现在只有一行 `门匾写着 \"R&D < 5: #夜\"。`，前置元数据未动。\n\n正文是 Markdown prompt，不是 YAML 值，所以 `\"`、`<`、`#` 都按字面保留，无需转义或加引号；`#` 在这里不会被当作注释，因为它在正文段落中而非 YAML 里。我解析核对过，文件仍由三段构成，正文与目标字符串完全一致（含结尾换行）。",
+  "output_tokens": 1504
+}

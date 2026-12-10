@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f351706ffeT7pY6eVm5hxhUQ",
+  "answer": "已创建 `nodes/cover.md`，格式与现有节点保持一致：YAML 头部包含 `id: cover`、`kind: image-gen`、`name: 封面`，以及 `params` 中的 `model: poster-preview`、`provider: studio`、`seed: 21`。由于该节点没有结构输入，我省略了 `inputs` 字段；提示词则写在结束 `---` 之后：`夜幕中的 @{lantern/lit}。`",
+  "output_tokens": 2945
+}

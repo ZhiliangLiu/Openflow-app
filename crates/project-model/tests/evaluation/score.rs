@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::Write;
 use std::fs::{read_dir, read_to_string};
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use parse::{Issue, parse};
@@ -33,6 +34,12 @@ struct Config {
     trials: usize,
     retries: usize,
     fixtures_sha256: String,
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    format: String,
+    reviewed_trials: usize,
 }
 
 #[derive(Deserialize)]
@@ -347,33 +354,17 @@ fn average(value: usize, count: usize) -> String {
     }
 }
 
-pub fn report(root: &Path) -> EvalResult<String> {
-    verify_fixtures(root)?;
-    let cases: Vec<Case> = read_json(&root.join("cases.json"))?;
-    let baseline: Value = read_json(&root.join("fixtures/baseline.json"))?;
-    let runs = root.join("runs");
-    let config_file = runs.join("config.json");
-    let mut report = String::new();
-    let mut details = String::new();
-    if config_file.exists() {
-        let config: Config = read_json(&config_file)?;
-        if config.trials != TRIALS {
-            return Err("记录的轮数与题库不一致".into());
-        }
-        writeln!(
-            report,
-            "配置：`{}`，OpenCode `{}`，插件 `{}`，{} 开始，{} 轮，每次最多重试 {} 次；题库 SHA-256 `{}`。\n",
-            config.model,
-            config.opencode,
-            config.plugin,
-            config.date,
-            config.trials,
-            config.retries,
-            config.fixtures_sha256
-        )?;
-    }
-    report.push_str("| 格式 | 已评分 | 排除 | 配额中止 | 待运行 | 首轮解析失败 | 首轮语义错误 | 至多一次修复后成功 | 阅读正确 | 首轮补丁行/编辑题 | 输出 token/已评分题 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+fn append_scores(
+    root: &Path,
+    cases: &[Case],
+    baseline: &Value,
+    trials: RangeInclusive<usize>,
+    report: &mut String,
+) -> EvalResult<Vec<(&'static str, Scores)>> {
+    report.push_str("| 格式 | 已评分 | 排除 | 配额中止 | 未完成 | 首轮解析失败 | 首轮语义错误 | 至多一次修复后成功 | 阅读正确 | 首轮补丁行/编辑题 | 输出 token/已评分题 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     let mut totals = Vec::new();
+    let mut details = String::new();
+    let runs = root.join("runs");
     for format in FORMATS {
         let mut scores = Scores::default();
         let fixture = fixtures(root, format)?;
@@ -382,7 +373,7 @@ pub fn report(root: &Path) -> EvalResult<String> {
             if let Some(patch) = &case.changes {
                 merge(&mut expected, patch);
             }
-            for trial in 1..=TRIALS {
+            for trial in trials.clone() {
                 let name = format!("{trial}-{}-{format}", case.id);
                 let run = runs.join(&name);
                 let record_path = run.join("record.json");
@@ -475,16 +466,59 @@ pub fn report(root: &Path) -> EvalResult<String> {
         )?;
         totals.push((format, scores));
     }
-    report.push_str("\n### 逐题记录\n\n");
+    report.push_str("\n逐题异常记录\n\n");
     if details.is_empty() {
         report.push_str("当前没有记录到失败、排除或中止。\n");
     } else {
         report.push_str(&details);
     }
+    Ok(totals)
+}
+
+pub fn report(root: &Path) -> EvalResult<String> {
+    verify_fixtures(root)?;
+    let cases: Vec<Case> = read_json(&root.join("cases.json"))?;
+    let baseline: Value = read_json(&root.join("fixtures/baseline.json"))?;
+    let runs = root.join("runs");
+    let config_file = runs.join("config.json");
+    let mut report = String::new();
+    if config_file.exists() {
+        let config: Config = read_json(&config_file)?;
+        if config.trials != TRIALS {
+            return Err("记录的轮数与题库不一致".into());
+        }
+        writeln!(
+            report,
+            "配置：`{}`，OpenCode `{}`，插件 `{}`，{} 开始，{} 轮，每次最多重试 {} 次；题库 SHA-256 `{}`。\n",
+            config.model,
+            config.opencode,
+            config.plugin,
+            config.date,
+            config.trials,
+            config.retries,
+            config.fixtures_sha256
+        )?;
+    }
+    let decision_path = runs.join("decision.json");
+    let decision: Option<Decision> = decision_path
+        .exists()
+        .then(|| read_json(&decision_path))
+        .transpose()?;
+    let reviewed = decision
+        .as_ref()
+        .map_or(TRIALS, |decision| decision.reviewed_trials);
+    if !(1..=TRIALS).contains(&reviewed) {
+        return Err("签字采用的轮数不在原计划范围内".into());
+    }
+    if decision.is_some() {
+        report.push_str("### 签字采用的完整轮次\n\n");
+    }
+    let totals = append_scores(root, &cases, &baseline, 1..=reviewed, &mut report)?;
     report.push_str("\n### 规则计算\n\n");
-    if totals.iter().all(|(_, scores)| {
+    let complete = totals.iter().all(|(_, scores)| {
         scores.pending == 0 && scores.allowance == 0 && scores.completed_cases.len() == cases.len()
-    }) {
+    });
+    if complete {
         let ranking = |scores: &Scores| {
             let edits = scores.edits as f64;
             [
@@ -516,13 +550,39 @@ pub fn report(root: &Path) -> EvalResult<String> {
         } else {
             best.0
         };
-        writeln!(
-            report,
-            "排序第一为 {}；XML 首轮未通过率的差值折算为 {difference:.2} 题，推荐 {}。",
-            best.0, recommendation
-        )?;
+        if totals
+            .iter()
+            .all(|(_, scores)| ranking(scores) == ranking(&best.1))
+        {
+            writeln!(report, "三种格式在排序指标上并列，推荐保留 XML。")?;
+        } else {
+            writeln!(
+                report,
+                "{} 排在第一位。XML 首轮未通过率的差值折算为 {difference:.2} 题，推荐 {}。",
+                best.0, recommendation
+            )?;
+        }
     } else {
         report.push_str("计划尚未全部尝试，或有题目缺少可评分的样本，暂缓 Q1 签字。\n");
+    }
+    if let Some(decision) = decision {
+        if !complete || !FORMATS.contains(&decision.format.as_str()) {
+            return Err("签字采用的样本有缺项，或格式名称无效".into());
+        }
+        let scored: usize = totals
+            .iter()
+            .map(|(_, scores)| scores.edits + scores.reads)
+            .sum();
+        writeln!(
+            report,
+            "\n负责人以完整的 {reviewed} 轮（{scored} 次）确定 `{}`，停止执行剩余计划。",
+            decision.format
+        )?;
+        if reviewed < TRIALS {
+            report.push_str("\n### 停止前保留的额外记录\n\n");
+            report.push_str("以下未完成轮次不参与签字，仍保留文件、诊断和重试记录。\n\n");
+            append_scores(root, &cases, &baseline, reviewed + 1..=TRIALS, &mut report)?;
+        }
     }
     Ok(report)
 }

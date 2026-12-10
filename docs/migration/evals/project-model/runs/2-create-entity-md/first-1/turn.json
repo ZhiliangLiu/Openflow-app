@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3610b8ffe4CXXu9p0SGiU9N",
+  "answer": "新增 `entities/qingshan.md`，字段顺序与引号风格沿用现有 `lantern.md` / `linxiao.md` 的写法：\n\n```yaml\n---\nid: \"qingshan\"\nkind: \"prop\"\nname: \"青衫\"\nsummary: \"林霄的外衣。\"\nvariants:\n  - id: \"base\"\n    name: \"常服\"\n    desc: \"青色长衫。\"\n    media:\n      - id: \"front\"\n        src: \"media/imports/cloak.svg\"\ndefault-variant: \"base\"\n---\n```\n\n已用 Ruby 的 YAML 解析器验证结构可读，`media/imports/cloak.svg` 确实存在。道具实体无正文，文件到第二个 `---` 结束，与同类实体一致。",
+  "output_tokens": 1698
+}

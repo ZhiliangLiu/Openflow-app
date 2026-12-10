@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3252c7ffeSXq1bHj4z1scFR",
+  "answer": "已改好 `nodes/poster.toml:5`：poster 的完整提示词现在是「招牌写着 x < y。」，仍用三引号多行字面字符串，`<` 保持原样。用 `tomllib` 解析该文件验证通过，结果为 `'招牌写着 x < y。'`。",
+  "output_tokens": 1111
+}

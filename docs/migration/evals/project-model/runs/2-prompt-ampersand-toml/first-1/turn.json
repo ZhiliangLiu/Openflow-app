@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3360ecffe4eJv5RSKd5lsC3",
+  "answer": "已在 `nodes/poster.toml` 中修改：\n\n- `prompt` 改为多行字面字符串，内容为 `招牌写着 A & B。`，保留根键写在 `[params]` 之前的布局。\n- `&` 在字面字符串中无需转义；文件其余部分（`params`、`inputs`）未动。\n\n已用 `tomllib` 解析验证，`prompt` 读出的值正是 `招牌写着 A & B。`。",
+  "output_tokens": 996
+}

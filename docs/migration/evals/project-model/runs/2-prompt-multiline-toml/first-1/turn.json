@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f30019cffe7xke3z7ph0G3mA",
+  "answer": "`nodes/poster.toml` 的 `prompt` 已改为三行，中间保留空行：\n\n```toml\nprompt = '''\n@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。'''\n```\n\n用单引号字面串写入，`\"`、`<`、`&`、`#` 都不需要转义，`#` 在字符串内不会被当作注释。已用 `tomllib` 解析验证：所有 TOML 文件均可读，解析结果是 `'@{linxiao/elder} 回头。\\n\\n画面标注 \"5 < 8 & 9: #夜\"。'`，恰好三行；`elder` 变体在 `entities/linxiao.toml` 中存在，引用有效。其余文件未改动。",
+  "output_tokens": 5279
+}

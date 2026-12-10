@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f355e54ffeJt804LBzkSW7z7",
+  "answer": "Created `nodes/cover.xml`:\n\n```xml\n<image-gen id=\"cover\" name=\"封面\">\n  <params model=\"poster-preview\" provider=\"studio\" seed=\"21\" />\n  <prompt>夜幕中的 @{lantern/lit}。</prompt>\n</image-gen>\n```\n\nIt follows the existing node format: type root with `id`/`name`, params as attributes, and the prompt as plain text with an entity reference. I left out `<inputs>` because the node has no structural inputs, matching how `poster.xml` omits an empty `<markers>`; `locked` is likewise omitted since the existing nodes don't set it. Parsed the file to confirm it is well-formed and the prompt text matches exactly.",
+  "output_tokens": 2841
+}

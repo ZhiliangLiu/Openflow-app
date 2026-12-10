@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f343466ffelOfLZHrT6Oe4ro",
+  "answer": "新建 `nodes/cover.toml`：\n\n```toml\nid = \"cover\"\nkind = \"image-gen\"\nname = \"封面\"\nprompt = '''\n夜幕中的 @{lantern/lit}。'''\n\n[params]\nmodel = \"poster-preview\"\nprovider = \"studio\"\nseed = 21\n```\n\n按现有节点文件的写法，根键放在表头前，正文用 `'''` 多行字面字符串；没有结构输入，因此未写 `[[inputs]]` 表。用 `tomllib` 解析验证通过，提示词解析为 `夜幕中的 @{lantern/lit}。`，`params.seed` 为整数 21。",
+  "output_tokens": 1345
+}

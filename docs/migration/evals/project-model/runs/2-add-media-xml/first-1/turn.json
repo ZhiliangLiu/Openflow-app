@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f2e1991ffefdAga8cfMfhO8V",
+  "answer": "Added one `media` element at the end of the `young` variant in `entities/linxiao.xml`:\n\n```xml\n<media id=\"cloak\" src=\"media/imports/cloak.svg\" />\n```\n\nIt sits after `front` and `side`, keeping `desc` first in the variant as the other variants do. Verified the file still parses as well-formed XML and that the `young` variant now exposes the three media entries in order, with `media/imports/cloak.svg` already present in the project.",
+  "output_tokens": 1399
+}

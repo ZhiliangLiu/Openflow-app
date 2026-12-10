@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f310e0bffeGzF1q3QjpVWbfk",
+  "answer": "Done. `nodes/poster.toml` now has the full prompt replaced with the requested text:\n\n```toml\nprompt = '''\n门匾写着 \"R&D < 5: #夜\"。'''\n```\n\nI kept the existing three-single-quote literal-string style used across `nodes/`, so the double quotes, `<`, `&`, and `#` need no escaping and are preserved verbatim. Parsed the file with `tomllib` to confirm it still loads and the prompt round-trips exactly as `门匾写着 \"R&D < 5: #夜\"。`.",
+  "output_tokens": 1146
+}

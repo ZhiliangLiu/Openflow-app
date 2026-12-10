@@ -262,6 +262,8 @@ def installed_vibe_plugin():
 
 
 def run_cases(scorer, case_filter, jobs, retry_unscored):
+    if (ROOT / "runs" / "decision.json").exists():
+        raise SystemExit("负责人已停止本次评测并确定格式；可用 --report 重建报告。")
     configuration_path = ROOT / "runs" / "config.json"
     configuration = freeze()
     if configuration_path.exists():

@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f32ec3effed0UNIHrJmd2nJr",
+  "answer": "`nodes/poster.xml` 中 poster 的提示词已整段替换，`<` 按规范转义为 `&lt;`：\n\n```xml\n<prompt>招牌写着 x &lt; y。</prompt>\n```\n\n其余结构（`params`、`inputs` 里的 ref）和 `docs/script.md` 未改动。文件已用 `xmllint` 校验，仍是合法 XML。",
+  "output_tokens": 1265
+}

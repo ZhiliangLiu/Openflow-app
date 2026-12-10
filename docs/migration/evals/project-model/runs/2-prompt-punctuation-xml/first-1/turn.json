@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3212f4ffeyeNQh66qqPCUIJ",
+  "answer": "`nodes/poster.xml` 中 `image-gen` 的 `<prompt>` 已整体替换为题目要求的文字。`&` 和 `<` 已按正文规则转义为 `&amp;`、`&lt;`，引号保留原样：\n\n```xml\n<prompt>门匾写着 \"R&amp;D &lt; 5: #夜\"。</prompt>\n```\n\nXML 解析后得到的纯文本是 `门匾写着 \"R&D < 5: #夜\"。`，与要求一致。其余内容未动；`inputs` 里原有的 `lantern/lit/front` 引用仍留着，只是不再被提示词引用，需要的话我再删除。",
+  "output_tokens": 1897
+}

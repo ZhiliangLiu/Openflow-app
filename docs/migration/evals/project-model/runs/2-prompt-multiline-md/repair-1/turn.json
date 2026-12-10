@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f30593dffeskmmPkpJ63Em0K",
+  "answer": "Added the closing `。` outside the quotation mark on line three. The body now equals the expected prompt exactly:\n\n```\n@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。\n```\n\nI re-parsed the file: three lines, blank in the middle, and a byte-for-byte match against the expected string. Frontmatter, `params`, `inputs`, and the rest of the file are unchanged.",
+  "output_tokens": 597
+}

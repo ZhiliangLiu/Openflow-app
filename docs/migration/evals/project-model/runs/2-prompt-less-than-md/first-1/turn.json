@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f32c55affePALVevM482sRUP",
+  "answer": "已完成。`nodes/poster.md` 的正文提示词改为「招牌写着 x < y。」，`<` 保持原样未转义：\n\n```markdown\n---\nid: \"poster\"\nkind: \"image-gen\"\nname: \"客栈海报\"\nparams:\n  model: \"poster-preview\"\n  provider: \"studio\"\n  seed: 17\ninputs:\n  - role: \"reference\"\n    target: \"lantern/lit/front\"\n---\n\n招牌写着 x < y。\n```\n\n前置元数据、`inputs` 及其他文件均未改动。`<` 后跟空格，Markdown 不会将其解析为 HTML 标签，渲染时按字面显示。",
+  "output_tokens": 1701
+}
