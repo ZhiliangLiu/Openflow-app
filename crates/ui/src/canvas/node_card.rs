@@ -1,8 +1,10 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use app::AppHandle;
-use gpui_kit::base::{h_flex, v_flex};
+use app::playback::PixelSize;
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -16,11 +18,14 @@ use crate::canvas::nodes::{
 use crate::canvas::projection::{COLOR_BLOCK_SIZE, NodeMedia, NodeViewModel, ZoomTier};
 use crate::design::HoldToConfirmButton;
 use crate::design::icons::{Concept, concept};
+use crate::design::media::audio::AudioPlayer;
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache as MediaCache, ThumbnailPresentation, ThumbnailRequest,
 };
+use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
 use crate::design::media::generation::GenerationStatus;
+use crate::design::media::video::VideoPlayer;
 use crate::design::status::StatusDot;
 use crate::design::typography;
 
@@ -48,21 +53,91 @@ impl NodeCardState {
 }
 
 #[derive(Clone)]
+pub enum NodePlaybackPlayer {
+    Video(Entity<VideoPlayer>),
+    Audio(Entity<AudioPlayer>),
+}
+
+#[derive(Clone)]
+pub struct NodePlayback {
+    node: app::NodeId,
+    player: NodePlaybackPlayer,
+}
+
+impl NodePlayback {
+    pub fn new(node: app::NodeId, player: NodePlaybackPlayer) -> Self {
+        Self { node, player }
+    }
+
+    pub fn node(&self) -> &app::NodeId {
+        &self.node
+    }
+
+    pub fn player(&self) -> &NodePlaybackPlayer {
+        &self.player
+    }
+
+    pub fn close(&self, cx: &mut App) {
+        match &self.player {
+            NodePlaybackPlayer::Video(player) => {
+                player.update(cx, |player, cx| player.close(cx));
+            }
+            NodePlaybackPlayer::Audio(player) => {
+                player.update(cx, |player, cx| player.close(cx));
+            }
+        }
+    }
+
+    pub fn toggle_transport(&self, cx: &mut App) {
+        match &self.player {
+            NodePlaybackPlayer::Video(player) => {
+                player.update(cx, |player, cx| player.toggle_transport(cx));
+            }
+            NodePlaybackPlayer::Audio(player) => {
+                player.update(cx, |player, cx| player.toggle_transport(cx));
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct NodeCardRenderer {
     thumbnails: Entity<MediaCache>,
     app: AppHandle,
     focus: FocusHandle,
     actions: Option<NodeCardActionHandler>,
+    playback: Rc<RefCell<Option<NodePlayback>>>,
+    extractor: Entity<ExtractionService>,
 }
 
 impl NodeCardRenderer {
-    pub fn new(thumbnails: Entity<MediaCache>, app: AppHandle, focus: FocusHandle) -> Self {
+    pub fn new(
+        thumbnails: Entity<MediaCache>,
+        app: AppHandle,
+        focus: FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        let extractor = ExtractionService::ensure(cx, Some(app.clone()));
         Self {
             thumbnails,
             app,
             focus,
             actions: None,
+            playback: Rc::new(RefCell::new(None)),
+            extractor,
         }
+    }
+
+    pub fn extractor(&self) -> &Entity<ExtractionService> {
+        &self.extractor
+    }
+
+    pub fn playback(&self) -> Option<NodePlayback> {
+        self.playback.borrow().clone()
+    }
+
+    pub fn set_playback(&self, playback: Option<NodePlayback>) {
+        *self.playback.borrow_mut() = playback;
     }
 
     pub fn with_actions(mut self, actions: NodeCardActionHandler) -> Self {
@@ -280,8 +355,53 @@ impl NodeCardRenderer {
         }
         match kind {
             NodeKind::Image => self.image_body(view, zoom, window, cx),
-            NodeKind::Video => media_nodes::body(view, cx),
-            NodeKind::Audio => media_nodes::body(view, cx),
+            NodeKind::Video => {
+                let player = self
+                    .playback
+                    .borrow()
+                    .as_ref()
+                    .filter(|playback| playback.node.as_str() == view.id.as_str())
+                    .map(|playback| playback.player.clone());
+                match player {
+                    Some(NodePlaybackPlayer::Video(player)) => {
+                        self.playback_body(player, view, zoom)
+                    }
+                    Some(NodePlaybackPlayer::Audio(_)) | None => {
+                        let (poster, duration) =
+                            view.media.as_ref().map_or((None, None), |media| {
+                                let extractor = self.extractor.read(cx);
+                                (
+                                    extractor.poster(&media.item),
+                                    extractor.duration(&media.item),
+                                )
+                            });
+                        media_nodes::body(view, zoom, poster, duration, None, cx)
+                    }
+                }
+            }
+            NodeKind::Audio => {
+                let player = self
+                    .playback
+                    .borrow()
+                    .as_ref()
+                    .filter(|playback| playback.node.as_str() == view.id.as_str())
+                    .map(|playback| playback.player.clone());
+                match player {
+                    Some(NodePlaybackPlayer::Audio(player)) => {
+                        self.audio_playback_body(player, view, zoom)
+                    }
+                    Some(NodePlaybackPlayer::Video(_)) | None => {
+                        let (peaks, duration) = view.media.as_ref().map_or((None, None), |media| {
+                            let extractor = self.extractor.read(cx);
+                            (
+                                extractor.peaks(&media.item),
+                                extractor.duration(&media.item),
+                            )
+                        });
+                        media_nodes::body(view, zoom, None, duration, peaks, cx)
+                    }
+                }
+            }
             NodeKind::Scene => {
                 if view.node_type.contains("truman") {
                     truman_map::body(view, cx)
@@ -311,6 +431,64 @@ impl NodeCardRenderer {
             .w(px(width))
             .flex_shrink_0()
             .child(self.media_frame(&view.id, media, width, height, window, cx))
+            .into_any_element()
+    }
+
+    fn playback_body(
+        &self,
+        player: Entity<VideoPlayer>,
+        view: &NodeViewModel,
+        zoom: f32,
+    ) -> AnyElement {
+        let aspect = view.media.as_ref().and_then(|media| media.aspect);
+        let (width, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
+        let weak = player.downgrade();
+        div()
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .on_prepaint(move |bounds, window, cx| {
+                let size = bounds.size;
+                let scale = window.scale_factor();
+                let weak = weak.clone();
+                window.defer(cx, move |_window, cx| {
+                    let Some(player) = weak.upgrade() else {
+                        return;
+                    };
+                    let width = (size.width.as_f32() * scale).floor().max(1.);
+                    let height = (size.height.as_f32() * scale).floor().max(1.);
+                    let (Ok(width), Ok(height)) =
+                        (u32::try_from(width as u64), u32::try_from(height as u64))
+                    else {
+                        return;
+                    };
+                    player.update(cx, |player, cx| {
+                        player.set_display_size(Some(PixelSize(width, height)), cx);
+                    });
+                });
+            })
+            .child(player)
+            .into_any_element()
+    }
+
+    fn audio_playback_body(
+        &self,
+        player: Entity<AudioPlayer>,
+        view: &NodeViewModel,
+        zoom: f32,
+    ) -> AnyElement {
+        let aspect = view
+            .media
+            .as_ref()
+            .and_then(|media| media.aspect)
+            .or(Some(2.5));
+        let (width, _) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .child(player)
             .into_any_element()
     }
 

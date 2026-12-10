@@ -3,21 +3,32 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app::playback::{
+    AudioMetadata, BgraFrame, ExtractionId, ExtractionRequest, ExtractionResult,
+    FakePlaybackBackend, FrameStep, OpenRequest, PixelSize, PlaybackBackend, PlaybackError,
+    PlaybackEventSink, PlaybackMetadata, PlaybackRate, SeekMode, SessionId, VideoMetadata,
+};
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
-    AppError, AppHandle, CanvasCommand, ModelConfig, NewConnection, NewProject, NodeId, Point,
-    Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, Settings,
-    SettingsPatch, TextProviderChange, Viewport, WorkspacePath,
+    AppError, AppHandle, AssetType, CanvasCommand, ModelConfig, NewConnection, NewProject, NodeId,
+    Point, Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType,
+    Settings, SettingsPatch, TextProviderChange, Viewport, WorkspacePath,
 };
 use gpui_kit::component::WindowExt;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, SharedString, TitlebarOptions,
     WindowBounds, WindowOptions, point, px, size,
 };
 use serde_json::{Value, json};
-use theme::{AppearanceMode, ResolvedMode};
+use theme::{AppearanceMode, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
+use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
+use ui::design::gallery::{GalleryPage, GalleryView, TaskCenterPreview};
+use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
+use ui::design::media::playback::PlaybackState;
+use ui::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use ui::i18n::LocalePreference;
 use ui::shell::menu_and_window::sync_keymap_and_menus;
 use ui::shell::root::{AppShell, Route, SettingsSection};
@@ -60,6 +71,220 @@ const NODE_SCRIPT_ID: &str = "node-script";
 const NODE_CONCEPT_ID: &str = "node-concept";
 const NODE_VIDEO_ID: &str = "node-video";
 const NODE_AUDIO_ID: &str = "node-audio";
+const NODE_MEDIA_VIDEO_ID: &str = "node-media-video";
+const NODE_MEDIA_AUDIO_ID: &str = "node-media-audio";
+
+struct SnapshotPlaybackBackend {
+    fake: Arc<FakePlaybackBackend>,
+}
+
+impl SnapshotPlaybackBackend {
+    fn new(sink: PlaybackEventSink) -> Self {
+        Self {
+            fake: Arc::new(FakePlaybackBackend::new(sink)),
+        }
+    }
+
+    fn metadata(request: &OpenRequest) -> PlaybackMetadata {
+        let audio_only = request
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+        let mut metadata = PlaybackMetadata::default();
+        metadata.duration = Some(Duration::from_secs(12));
+        let mut audio = AudioMetadata::default();
+        audio.sample_rate = Some(48_000);
+        audio.channels = Some(2);
+        audio.codec = Some("Opus".to_owned());
+        metadata.audio = Some(audio);
+        if !audio_only {
+            let mut video = VideoMetadata::default();
+            video.size = Some(PixelSize(1280, 720));
+            video.frame_rate = Some(30.0);
+            video.codec = Some("VP8".to_owned());
+            metadata.video = Some(video);
+        }
+        metadata
+    }
+}
+
+impl PlaybackBackend for SnapshotPlaybackBackend {
+    fn open(&self, session: SessionId, request: OpenRequest) -> Result<(), PlaybackError> {
+        let metadata = Self::metadata(&request);
+        self.fake.open(session, request)?;
+        self.fake.complete_open(session, Ok(metadata));
+        Ok(())
+    }
+
+    fn play(&self, session: SessionId) -> Result<(), PlaybackError> {
+        self.fake.play(session)
+    }
+
+    fn pause(&self, session: SessionId) -> Result<(), PlaybackError> {
+        self.fake.pause(session)
+    }
+
+    fn seek(
+        &self,
+        session: SessionId,
+        revision: u64,
+        time: Duration,
+        mode: SeekMode,
+    ) -> Result<(), PlaybackError> {
+        self.fake.seek(session, revision, time, mode)
+    }
+
+    fn step(
+        &self,
+        session: SessionId,
+        revision: u64,
+        step: FrameStep,
+    ) -> Result<(), PlaybackError> {
+        self.fake.step(session, revision, step)
+    }
+
+    fn set_rate(&self, session: SessionId, rate: PlaybackRate) -> Result<(), PlaybackError> {
+        self.fake.set_rate(session, rate)
+    }
+
+    fn set_volume(&self, session: SessionId, volume: f32) -> Result<(), PlaybackError> {
+        self.fake.set_volume(session, volume)
+    }
+
+    fn set_muted(&self, session: SessionId, muted: bool) -> Result<(), PlaybackError> {
+        self.fake.set_muted(session, muted)
+    }
+
+    fn set_looping(&self, session: SessionId, looping: bool) -> Result<(), PlaybackError> {
+        self.fake.set_looping(session, looping)
+    }
+
+    fn set_video_size(
+        &self,
+        session: SessionId,
+        size: Option<PixelSize>,
+    ) -> Result<(), PlaybackError> {
+        self.fake.set_video_size(session, size)
+    }
+
+    fn close(&self, session: SessionId) {
+        self.fake.close(session);
+    }
+
+    fn extract(
+        &self,
+        id: ExtractionId,
+        path: PathBuf,
+        request: ExtractionRequest,
+    ) -> Result<(), PlaybackError> {
+        self.fake.extract(id, path, request.clone())?;
+        let result = match request {
+            ExtractionRequest::Metadata => {
+                let mut metadata = PlaybackMetadata::default();
+                metadata.duration = Some(Duration::from_secs(12));
+                ExtractionResult::Metadata(metadata)
+            }
+            ExtractionRequest::Poster { max_size } => {
+                ExtractionResult::Poster(Duration::from_secs(1), snapshot_poster(max_size, 0))
+            }
+            ExtractionRequest::ScrubFrames { count, max_size } => ExtractionResult::ScrubFrames(
+                (0..count)
+                    .map(|index| {
+                        (
+                            Duration::from_millis(u64::from(index) * 1_000),
+                            snapshot_poster(max_size, index),
+                        )
+                    })
+                    .collect(),
+            ),
+            ExtractionRequest::Waveform { bins } => {
+                let peaks: Vec<f32> = (0..bins)
+                    .map(|index| {
+                        let phase = index as f32 / f32::from(bins.max(1)) * std::f32::consts::TAU;
+                        (phase * 6.).sin().abs() * (1. - index as f32 / f32::from(bins.max(1)))
+                    })
+                    .collect();
+                ExtractionResult::Waveform(Arc::from(peaks))
+            }
+        };
+        self.fake.complete_extraction(id, Ok(result));
+        Ok(())
+    }
+
+    fn cancel_extraction(&self, id: ExtractionId) {
+        self.fake.cancel_extraction(id);
+    }
+}
+
+fn snapshot_poster(max_size: PixelSize, index: u16) -> BgraFrame {
+    let PixelSize(max_width, max_height) = max_size;
+    let width = max_width.clamp(8, 64);
+    let height = (width / 2).max(4).min(max_height.max(4));
+    let palette: [[u8; 3]; 4] = [
+        [92, 104, 168],
+        [64, 130, 120],
+        [156, 92, 64],
+        [104, 76, 150],
+    ];
+    let base = palette[usize::from(index) % palette.len()];
+    let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let shade = ((x * 4 / width.max(1)) + (y * 2 / height.max(1))) as u8;
+            bytes.extend_from_slice(&[
+                base[0].saturating_add(shade),
+                base[1].saturating_add(shade),
+                base[2].saturating_add(shade),
+                255,
+            ]);
+        }
+    }
+    BgraFrame::new(PixelSize(width, height), bytes).expect("snapshot poster")
+}
+
+fn snapshot_playback_items(directory: &Path) -> Vec<MediaItem> {
+    let video_path = directory.join("coastline.webm");
+    let audio_path = directory.join("theme.wav");
+    let image = snapshot_media_items(1).pop().expect("image fixture");
+    let video = MediaItem::new(
+        "snapshot-video",
+        "coastline.webm",
+        AssetType::Video,
+        MediaSource::LocalFile(video_path),
+    )
+    .metadata(
+        MediaMetadata::default()
+            .duration(Duration::from_secs(12))
+            .dimensions(1280, 720)
+            .codec("VP8"),
+    );
+    let audio = MediaItem::new(
+        "snapshot-audio",
+        "theme.wav",
+        AssetType::Audio,
+        MediaSource::LocalFile(audio_path),
+    )
+    .metadata(
+        MediaMetadata::default()
+            .duration(Duration::from_secs(130))
+            .sample_rate(48_000)
+            .channels(2)
+            .format("WAV"),
+    );
+    vec![image, video, audio]
+}
+
+fn write_snapshot_media(directory: &Path) -> Result<(), String> {
+    let assets = directory.join("assets");
+    std::fs::create_dir_all(&assets)
+        .map_err(|error| format!("failed to create asset fixtures: {error}"))?;
+    std::fs::write(assets.join("coastline.webm"), snapshot_video_bytes())
+        .map_err(|error| format!("failed to write video fixture: {error}"))?;
+    std::fs::write(assets.join("theme.wav"), snapshot_wav(4))
+        .map_err(|error| format!("failed to write audio fixture: {error}"))?;
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FixtureState {
@@ -194,6 +419,42 @@ const ROUTE_SPECS: &[RouteSpec] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GallerySpec {
+    slug: &'static str,
+    style: StyleTheme,
+    page: GalleryPage,
+}
+
+const GALLERY_SPECS: &[GallerySpec] = &[
+    GallerySpec {
+        slug: "design-gallery",
+        style: StyleTheme::Precision,
+        page: GalleryPage::One,
+    },
+    GallerySpec {
+        slug: "design-gallery-2",
+        style: StyleTheme::Precision,
+        page: GalleryPage::Two,
+    },
+    GallerySpec {
+        slug: "design-gallery-tactile",
+        style: StyleTheme::Tactile,
+        page: GalleryPage::One,
+    },
+    GallerySpec {
+        slug: "design-gallery-tactile-2",
+        style: StyleTheme::Tactile,
+        page: GalleryPage::Two,
+    },
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct RouteSelection {
+    routes: Vec<RouteSpec>,
+    galleries: Vec<GallerySpec>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WindowSize {
     width: u32,
     height: u32,
@@ -203,6 +464,7 @@ struct WindowSize {
 struct SnapshotOptions {
     output_directory: PathBuf,
     routes: Vec<RouteSpec>,
+    galleries: Vec<GallerySpec>,
     overlays: Vec<SnapshotOverlay>,
     modes: Vec<ResolvedMode>,
     locale: LocalePreference,
@@ -211,6 +473,10 @@ struct SnapshotOptions {
 
 fn default_routes() -> Vec<RouteSpec> {
     ROUTE_SPECS.to_vec()
+}
+
+fn default_galleries() -> Vec<GallerySpec> {
+    GALLERY_SPECS.to_vec()
 }
 
 fn default_overlays() -> Vec<SnapshotOverlay> {
@@ -323,28 +589,68 @@ fn parse_route_token(token: &str) -> Result<Vec<RouteSpec>, String> {
     Err(format!("unknown route: {token}"))
 }
 
-fn parse_routes(value: &str) -> Result<Vec<RouteSpec>, String> {
-    let mut routes = Vec::new();
+fn push_gallery(selection: &mut RouteSelection, gallery: GallerySpec) {
+    if !selection.galleries.contains(&gallery) {
+        selection.galleries.push(gallery);
+    }
+}
+
+fn parse_routes(value: &str) -> Result<RouteSelection, String> {
+    let mut selection = RouteSelection::default();
     for item in value.split(',') {
         let trimmed = item.trim();
         if trimmed.is_empty() {
             continue;
         }
         match trimmed.to_ascii_lowercase().as_str() {
-            "all" => return Ok(default_routes()),
-            "none" => return Ok(Vec::new()),
+            "all" => {
+                return Ok(RouteSelection {
+                    routes: default_routes(),
+                    galleries: default_galleries(),
+                });
+            }
+            "none" => return Ok(RouteSelection::default()),
             _ => {}
         }
+        let normalized = normalize_token(trimmed);
+        match normalized.as_str() {
+            "design-gallery" => {
+                for gallery in GALLERY_SPECS
+                    .iter()
+                    .filter(|gallery| gallery.style == StyleTheme::Precision)
+                {
+                    push_gallery(&mut selection, *gallery);
+                }
+                continue;
+            }
+            "design-gallery-tactile" => {
+                for gallery in GALLERY_SPECS
+                    .iter()
+                    .filter(|gallery| gallery.style == StyleTheme::Tactile)
+                {
+                    push_gallery(&mut selection, *gallery);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(gallery) = GALLERY_SPECS
+            .iter()
+            .find(|gallery| gallery.slug == normalized.as_str())
+        {
+            push_gallery(&mut selection, *gallery);
+            continue;
+        }
         for route in parse_route_token(trimmed)? {
-            if !routes.contains(&route) {
-                routes.push(route);
+            if !selection.routes.contains(&route) {
+                selection.routes.push(route);
             }
         }
     }
-    if routes.is_empty() {
+    if selection.routes.is_empty() && selection.galleries.is_empty() {
         return Err("--routes requires at least one route, 'all' or 'none'".to_owned());
     }
-    Ok(routes)
+    Ok(selection)
 }
 
 fn parse_overlays(value: &str) -> Result<Vec<SnapshotOverlay>, String> {
@@ -446,7 +752,7 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut output_directory: Option<PathBuf> = None;
-    let mut routes: Option<Vec<RouteSpec>> = None;
+    let mut routes: Option<RouteSelection> = None;
     let mut overlays: Option<Vec<SnapshotOverlay>> = None;
     let mut modes: Option<Vec<ResolvedMode>> = None;
     let mut locale = LocalePreference::ZhCn;
@@ -487,9 +793,14 @@ where
     }
     let output_directory =
         output_directory.ok_or_else(|| "missing required --out <dir> argument".to_owned())?;
+    let selection = routes.unwrap_or_else(|| RouteSelection {
+        routes: default_routes(),
+        galleries: default_galleries(),
+    });
     Ok(SnapshotOptions {
         output_directory,
-        routes: routes.unwrap_or_else(default_routes),
+        routes: selection.routes,
+        galleries: selection.galleries,
         overlays: overlays.unwrap_or_else(default_overlays),
         modes: modes.unwrap_or_else(default_modes),
         locale,
@@ -535,7 +846,56 @@ fn build_sample_nodes() -> Result<Vec<CanvasCommand>, AppError> {
             position: Point::new(800.0, 440.0)?,
             data: json!({
                 "label": "开场镜头生成",
-                "prompt": "缓慢前推镜头，雨夜天台上两个剪影完成交接，5 秒 24fps"
+                "prompt": "缓慢前推镜头，雨夜天台上两个剪影完成交接，5 秒 24fps",
+                "width": 1280,
+                "height": 720,
+                "outputs": {
+                    "video": {
+                        "dataType": "VIDEO",
+                        "value": {
+                            "url": "coastline.webm",
+                            "mimeType": "video/webm"
+                        }
+                    }
+                }
+            }),
+            parent: None,
+        },
+        CanvasCommand::AddNode {
+            id: Some(NodeId::parse(NODE_MEDIA_VIDEO_ID)?),
+            node_type: "remote-videoNode".to_owned(),
+            position: Point::new(800.0, 700.0)?,
+            data: json!({
+                "label": "开场镜头",
+                "width": 1280,
+                "height": 720,
+                "outputs": {
+                    "video": {
+                        "dataType": "VIDEO",
+                        "value": {
+                            "url": "coastline.webm",
+                            "mimeType": "video/webm"
+                        }
+                    }
+                }
+            }),
+            parent: None,
+        },
+        CanvasCommand::AddNode {
+            id: Some(NodeId::parse(NODE_MEDIA_AUDIO_ID)?),
+            node_type: "remote-audioNode".to_owned(),
+            position: Point::new(60.0, 440.0)?,
+            data: json!({
+                "label": "环境配乐",
+                "outputs": {
+                    "audio": {
+                        "dataType": "AUDIO",
+                        "value": {
+                            "url": "theme.wav",
+                            "mimeType": "audio/wav"
+                        }
+                    }
+                }
             }),
             parent: None,
         },
@@ -545,7 +905,16 @@ fn build_sample_nodes() -> Result<Vec<CanvasCommand>, AppError> {
             position: Point::new(430.0, 440.0)?,
             data: json!({
                 "label": "环境配乐",
-                "prompt": "远处细雨声、低频城市环境音与克制的模拟合成器铺底"
+                "prompt": "远处细雨声、低频城市环境音与克制的模拟合成器铺底",
+                "outputs": {
+                    "audio": {
+                        "dataType": "AUDIO",
+                        "value": {
+                            "url": "theme.wav",
+                            "mimeType": "audio/wav"
+                        }
+                    }
+                }
             }),
             parent: None,
         },
@@ -621,6 +990,16 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
         .await?;
     populate_sample_canvas(handle).await?;
     write_sample_document(handle).await?;
+    std::fs::write(directory.join("coastline.webm"), snapshot_video_bytes()).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    std::fs::write(directory.join("theme.wav"), snapshot_wav(4)).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
     std::fs::create_dir_all(directory.join(".agent")).map_err(|error| {
         AppError::builder(app::ErrorCode::from_static("app.io"))
             .source(error)
@@ -828,7 +1207,10 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::SettingsLogsExport
         | SnapshotOverlay::WorkspaceFileRename
         | SnapshotOverlay::WorkspaceFileDeleteConfirm
-        | SnapshotOverlay::ProjectsRename => PointerGesture::None,
+        | SnapshotOverlay::ProjectsRename
+        | SnapshotOverlay::MediaViewer
+        | SnapshotOverlay::MediaViewerCompare
+        | SnapshotOverlay::TaskCenter => PointerGesture::None,
     }
 }
 
@@ -938,6 +1320,10 @@ fn capture_route(
     }
     cx.update(|cx| cx.refresh_windows());
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    if spec.route == Route::Assets {
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     let result = save_capture(window_handle, &output_path, slug, cx);
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
@@ -952,6 +1338,7 @@ fn capture_route(
 fn capture_overlay(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
+    harness: &TestAppHarness,
     options: &SnapshotOptions,
     mode: ResolvedMode,
     overlay: SnapshotOverlay,
@@ -960,13 +1347,31 @@ fn capture_overlay(
     let slug = overlay.slug();
     let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
     reset_overlays(window_handle, cx)?;
+    if overlay == SnapshotOverlay::TaskCenter {
+        let result = capture_task_center(harness, options, mode, cx);
+        cx.update_window(window_handle, |_, window, _| window.activate_window())
+            .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
+        if let Err(error) = result {
+            eprintln!("skipped overlay {slug}: {error}");
+            remove_stale_capture(&output_path, slug);
+        }
+        return Ok(());
+    }
+    if matches!(
+        overlay,
+        SnapshotOverlay::MediaViewer | SnapshotOverlay::MediaViewerCompare
+    ) {
+        if let Err(error) =
+            capture_media_overlay(window_handle, shell, harness, options, mode, overlay, cx)
+        {
+            eprintln!("skipped overlay {slug}: {error}");
+            remove_stale_capture(&output_path, slug);
+        }
+        return Ok(());
+    }
     if let Err(error) = open_overlay(window_handle, shell, overlay, options.window_size, cx) {
         eprintln!("skipped overlay {slug}: {error}");
-        match std::fs::remove_file(&output_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("failed to remove stale {slug}: {error}"),
-        }
+        remove_stale_capture(&output_path, slug);
         return Ok(());
     }
     if overlay == SnapshotOverlay::HoverPrimaryButton {
@@ -1007,12 +1412,30 @@ fn capture_all_snapshots(
     window_handle: AnyWindowHandle,
     shell: Entity<AppShell>,
     preferences: Entity<UiPreferences>,
+    harness: &TestAppHarness,
+    handle: &AppHandle,
     options: SnapshotOptions,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     pump_frames(window_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, INITIAL_SETTLE_DELAY);
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+
+    let gallery = if options.galleries.is_empty() {
+        None
+    } else {
+        Some(open_gallery_window(
+            handle.clone(),
+            options.window_size,
+            cx,
+        )?)
+    };
+    if let Some((gallery_handle, _)) = &gallery {
+        pump_frames(*gallery_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
+        settle(cx, INITIAL_SETTLE_DELAY);
+        cx.update_window(window_handle, |_, window, _| window.activate_window())
+            .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
+    }
 
     let mut current_mode: Option<ResolvedMode> = None;
     for mode in &options.modes {
@@ -1040,7 +1463,37 @@ fn capture_all_snapshots(
             )?;
         }
         for overlay in &options.overlays {
-            capture_overlay(window_handle, &shell, &options, *mode, *overlay, cx)?;
+            capture_overlay(
+                window_handle,
+                &shell,
+                harness,
+                &options,
+                *mode,
+                *overlay,
+                cx,
+            )?;
+        }
+        if let Some((gallery_handle, gallery_view)) = &gallery {
+            cx.update(|cx| cx.set_reduce_motion(false));
+            for spec in &options.galleries {
+                capture_gallery(
+                    *gallery_handle,
+                    gallery_view,
+                    &preferences,
+                    &options,
+                    *mode,
+                    *spec,
+                    cx,
+                )?;
+            }
+            cx.update(|cx| cx.set_reduce_motion(true));
+            cx.update(|cx| {
+                preferences.update(cx, |preferences, cx| {
+                    preferences.set_theme_style(StyleTheme::Precision, cx);
+                });
+            });
+            cx.update_window(window_handle, |_, window, _| window.activate_window())
+                .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
         }
     }
     Ok(())
@@ -1102,6 +1555,236 @@ fn open_snapshot_window(
     })
 }
 
+fn snapshot_window_options(title: &'static str, window_size: WindowSize) -> WindowOptions {
+    let bounds = Bounds::new(
+        point(px(0.0), px(0.0)),
+        size(px(window_size.width as f32), px(window_size.height as f32)),
+    );
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(SharedString::new_static(title)),
+            ..TitlebarOptions::default()
+        }),
+        focus: false,
+        show: false,
+        window_min_size: Some(size(
+            px(MINIMUM_WINDOW_SIZE.width as f32),
+            px(MINIMUM_WINDOW_SIZE.height as f32),
+        )),
+        app_id: Some("openflow".to_owned()),
+        icon: window_icon(),
+        ..WindowOptions::default()
+    }
+}
+
+fn open_gallery_window(
+    handle: AppHandle,
+    window_size: WindowSize,
+    cx: &mut HeadlessAppContext,
+) -> Result<(AnyWindowHandle, Entity<GalleryView>), String> {
+    cx.update(|cx| {
+        let options = snapshot_window_options(
+            "Openflow design gallery",
+            WindowSize {
+                width: window_size.width,
+                height: GalleryPage::One.height(),
+            },
+        );
+        let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| GalleryView::new(handle, GalleryPage::One, window, cx))
+        })
+        .map_err(|error| format!("failed to open gallery window: {error}"))?;
+        window_handle
+            .update(cx, |_, window, _| window.activate_window())
+            .map_err(|error| format!("failed to activate gallery window: {error}"))?;
+        Ok((window_handle, view))
+    })
+}
+
+fn open_task_center_window(
+    handle: AppHandle,
+    window_size: WindowSize,
+    cx: &mut HeadlessAppContext,
+) -> Result<(AnyWindowHandle, Entity<TaskCenterPreview>), String> {
+    cx.update(|cx| {
+        let options = snapshot_window_options("Openflow task center", window_size);
+        let (window_handle, view) = gpui_kit::open_window(options, cx, move |_window, cx| {
+            cx.new(|cx| TaskCenterPreview::new(handle, cx))
+        })
+        .map_err(|error| format!("failed to open task center window: {error}"))?;
+        window_handle
+            .update(cx, |_, window, _| window.activate_window())
+            .map_err(|error| format!("failed to activate task center window: {error}"))?;
+        Ok((window_handle, view))
+    })
+}
+
+fn remove_stale_capture(output_path: &Path, slug: &str) {
+    match std::fs::remove_file(output_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!("failed to remove stale {slug}: {error}"),
+    }
+}
+
+fn capture_gallery(
+    window_handle: AnyWindowHandle,
+    view: &Entity<GalleryView>,
+    preferences: &Entity<UiPreferences>,
+    options: &SnapshotOptions,
+    mode: ResolvedMode,
+    spec: GallerySpec,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let output_path =
+        snapshot_output_path(&options.output_directory, options.locale, mode, spec.slug);
+    cx.update(|cx| {
+        preferences.update(cx, |preferences, cx| {
+            preferences.set_theme_style(spec.style, cx);
+        });
+        view.update(cx, |view, cx| {
+            view.set_page(spec.page, cx);
+            view.seed_celebration(cx);
+        });
+        cx.refresh_windows();
+    });
+    cx.update_window(window_handle, |_, window, _| {
+        window.resize(size(
+            px(options.window_size.width as f32),
+            px(spec.page.height() as f32),
+        ));
+        window.refresh();
+        window.activate_window();
+    })
+    .map_err(|error| format!("failed to resize gallery window: {error}"))?;
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    save_capture(window_handle, &output_path, spec.slug, cx)
+}
+
+fn capture_task_center(
+    harness: &TestAppHarness,
+    options: &SnapshotOptions,
+    mode: ResolvedMode,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let output_path = overlay_output_path(
+        &options.output_directory,
+        options.locale,
+        mode,
+        SnapshotOverlay::TaskCenter,
+    );
+    harness.seed_snapshot_tasks();
+    let window = open_task_center_window(harness.handle(), options.window_size, cx);
+    harness.clear_snapshot_tasks();
+    let (window_handle, _view) = match window {
+        Ok(window) => window,
+        Err(error) => {
+            remove_stale_capture(&output_path, "task-center");
+            return Err(error);
+        }
+    };
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    let clicked = cx
+        .update_window(window_handle, |_, window, cx| {
+            if window.try_find("task-center-trigger").is_none() {
+                return Err("task center trigger is unavailable".to_owned());
+            }
+            window.click("task-center-trigger", cx);
+            Ok(())
+        })
+        .map_err(|error| format!("window unavailable for task-center: {error}"))?;
+    clicked?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    cx.update(|cx| cx.refresh_windows());
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    save_capture(window_handle, &output_path, "task-center", cx)
+}
+
+fn compare_media_items() -> Result<(MediaItem, MediaItem), String> {
+    let mut items = snapshot_media_items(2).into_iter();
+    match (items.next(), items.next()) {
+        (Some(before), Some(after)) => Ok((before, after)),
+        _ => Err("media comparison fixtures are unavailable".to_owned()),
+    }
+}
+
+fn capture_media_overlay(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    harness: &TestAppHarness,
+    options: &SnapshotOptions,
+    mode: ResolvedMode,
+    overlay: SnapshotOverlay,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
+    let handle = harness.handle();
+    let media_directory = harness.data_directory().join("assets");
+    let items = snapshot_playback_items(&media_directory);
+    let pair = if overlay == SnapshotOverlay::MediaViewerCompare {
+        Some(compare_media_items()?)
+    } else {
+        None
+    };
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.navigate(Route::Workspace, cx));
+        cx.refresh_windows();
+    });
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    let opened = cx
+        .update_window(window_handle, |_, window, cx| match pair {
+            Some((before, after)) => {
+                MediaViewer::open_compare(handle.clone(), before, after, None, window, cx)
+            }
+            None => MediaViewer::open(handle.clone(), items, 1, None, window, cx),
+        })
+        .map_err(|error| format!("window unavailable for {}: {error}", overlay.slug()))?;
+    match opened {
+        ViewerOpenResult::Opened => {}
+        ViewerOpenResult::Empty => {
+            return Err(format!("{} has no media to show", overlay.slug()));
+        }
+        ViewerOpenResult::OverlayActive => {
+            return Err(format!("{} found another overlay open", overlay.slug()));
+        }
+        ViewerOpenResult::HostUnavailable => {
+            return Err(format!("{} found no media viewer host", overlay.slug()));
+        }
+    }
+    let capture = (|| {
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        cx.update_window(window_handle, |_, window, cx| {
+            if window.try_find("media-viewer-info").is_some() {
+                window.click("media-viewer-info", cx);
+            }
+        })
+        .map_err(|error| {
+            format!(
+                "window unavailable for {} info pane: {error}",
+                overlay.slug()
+            )
+        })?;
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        save_capture(window_handle, &output_path, overlay.slug(), cx)
+    })();
+    cx.update_window(window_handle, |_, window, cx| {
+        MediaViewer::close(window, cx)
+    })
+    .map_err(|error| {
+        format!(
+            "window unavailable while closing {}: {error}",
+            overlay.slug()
+        )
+    })?;
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    capture
+}
+
 fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     ui::snapshot::snapshot_pin_clock();
     ui::snapshot::snapshot_pin_storage_path("/home/openflow/.local/share/openflow");
@@ -1120,6 +1803,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     harness
         .seed_snapshot_logs()
         .map_err(|error| format!("failed to seed snapshot logs: {error:?}"))?;
+    write_snapshot_media(harness.data_directory())?;
     let handle = harness.handle();
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
@@ -1155,6 +1839,12 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             Arc::new(AppAssets),
             gpui_kit::platform::current_headless_renderer,
         );
+        cx.update(|cx| {
+            PlaybackState::install_with_backend(cx, |sink| {
+                Ok(Arc::new(SnapshotPlaybackBackend::new(sink)) as Arc<dyn PlaybackBackend>)
+            });
+        });
+        let capture_handle = handle.clone();
         open_snapshot_window(
             handle,
             initial_settings,
@@ -1163,7 +1853,15 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             &mut cx,
         )
         .and_then(|(window_handle, shell, preferences)| {
-            capture_all_snapshots(window_handle, shell, preferences, options, &mut cx)
+            capture_all_snapshots(
+                window_handle,
+                shell,
+                preferences,
+                &harness,
+                &capture_handle,
+                options,
+                &mut cx,
+            )
         })
     };
 
@@ -1191,12 +1889,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_WINDOW_SIZE, FixtureState, LocalePreference, ROUTE_SPECS, ResolvedMode, Route,
-        SettingsSection, SnapshotOverlay, WindowSize, default_modes, default_overlays,
-        default_routes, overlay_output_path, parse_arguments, parse_overlays, parse_window_size,
-        route_slug, snapshot_output_path,
+        DEFAULT_WINDOW_SIZE, FixtureState, GALLERY_SPECS, LocalePreference, ROUTE_SPECS,
+        ResolvedMode, Route, SettingsSection, SnapshotOverlay, WindowSize, default_galleries,
+        default_modes, default_overlays, default_routes, overlay_output_path, parse_arguments,
+        parse_overlays, parse_window_size, route_slug, snapshot_output_path,
     };
     use std::path::{Path, PathBuf};
+    use theme::StyleTheme;
 
     #[test]
     fn parses_defaults_when_only_output_directory_is_provided() {
@@ -1205,10 +1904,64 @@ mod tests {
         if let Ok(options) = parsed {
             assert_eq!(options.output_directory, PathBuf::from("/tmp/out"));
             assert_eq!(options.routes, default_routes());
+            assert_eq!(options.galleries, default_galleries());
             assert_eq!(options.overlays, default_overlays());
             assert_eq!(options.modes, default_modes());
             assert_eq!(options.locale, LocalePreference::ZhCn);
             assert_eq!(options.window_size, DEFAULT_WINDOW_SIZE);
+        }
+    }
+
+    #[test]
+    fn parses_gallery_route_tokens_for_both_styles() {
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "design_gallery, DESIGN-GALLERY-TACTILE".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert!(options.routes.is_empty());
+            assert_eq!(options.galleries, GALLERY_SPECS.to_vec());
+            assert_eq!(
+                options
+                    .galleries
+                    .iter()
+                    .map(|gallery| gallery.slug)
+                    .collect::<Vec<_>>(),
+                vec![
+                    "design-gallery",
+                    "design-gallery-2",
+                    "design-gallery-tactile",
+                    "design-gallery-tactile-2",
+                ]
+            );
+            assert_eq!(
+                options
+                    .galleries
+                    .iter()
+                    .map(|gallery| gallery.style)
+                    .collect::<Vec<_>>(),
+                vec![
+                    StyleTheme::Precision,
+                    StyleTheme::Precision,
+                    StyleTheme::Tactile,
+                    StyleTheme::Tactile,
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn parses_every_documented_window_size_preset() {
+        for (value, width, height) in [
+            ("960x700", 960, 700),
+            ("1280x800", 1280, 800),
+            ("1920x1080", 1920, 1080),
+            ("2560x1080", 2560, 1080),
+        ] {
+            assert_eq!(parse_window_size(value), Ok(WindowSize { width, height }));
         }
     }
 

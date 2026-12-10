@@ -112,6 +112,21 @@ pub struct ThumbnailPresentation {
 }
 
 impl ThumbnailPresentation {
+    pub(crate) fn extracted(image: Arc<RenderImage>, width: u32, height: u32) -> Self {
+        Self {
+            state: MediaState::Ready,
+            image: Some(image),
+            metadata: Some(ImageMetadata {
+                dimensions: (width.max(1), height.max(1)),
+                alpha: false,
+                icc: false,
+                format: "frame",
+            }),
+            ready_at: None,
+            visible_since: None,
+        }
+    }
+
     pub fn state(&self) -> &MediaState {
         &self.state
     }
@@ -200,6 +215,10 @@ pub struct ThumbnailCache {
 }
 
 impl ThumbnailCache {
+    pub fn app_handle(&self) -> Option<&AppHandle> {
+        self.app.as_ref()
+    }
+
     pub fn new(app: AppHandle, byte_budget: usize) -> Self {
         Self {
             app: Some(app),

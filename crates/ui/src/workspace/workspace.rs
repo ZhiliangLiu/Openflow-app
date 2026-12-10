@@ -20,6 +20,7 @@ use crate::canvas::save_status::{
     CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
 };
 use crate::design::icons::{Concept, concept};
+use crate::design::media::audio::MiniPlayer;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, OverlayPanel, SplitPanel, StatusDot, StatusTone,
     TaskCenterPopover, action_button, icon_button, tab_style,
@@ -122,6 +123,7 @@ pub struct WorkspaceShell {
     left: Entity<LeftSidebarPanel>,
     search: Entity<ProjectSearchPanel>,
     task_center: Entity<TaskCenterPopover>,
+    mini_player: Entity<MiniPlayer>,
     compact_open: Option<Side>,
     region: WorkspaceRegion,
     left_focus: FocusHandle,
@@ -154,6 +156,7 @@ impl WorkspaceShell {
         let left = cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), window, cx));
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let task_center = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
+        let mini_player = cx.new(MiniPlayer::new);
         let search_for_subscription = search.clone();
         let mut shell = Self {
             app_state: app_state.clone(),
@@ -170,6 +173,7 @@ impl WorkspaceShell {
             left,
             search,
             task_center,
+            mini_player,
             compact_open: None,
             region: WorkspaceRegion::Main,
             left_focus: cx.focus_handle(),
@@ -513,7 +517,10 @@ impl WorkspaceShell {
             | SnapshotOverlay::SettingsLogsExport
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
-            | SnapshotOverlay::ProjectsRename => Err(format!(
+            | SnapshotOverlay::ProjectsRename
+            | SnapshotOverlay::MediaViewer
+            | SnapshotOverlay::MediaViewerCompare
+            | SnapshotOverlay::TaskCenter => Err(format!(
                 "{} is not a workspace file overlay",
                 overlay.slug()
             )),
@@ -1452,6 +1459,8 @@ impl Render for WorkspaceShell {
                 h_flex()
                     .gap_3()
                     .items_center()
+                    .min_w_0()
+                    .child(div().min_w_0().w(px(260.)).child(self.mini_player.clone()))
                     .child(self.task_center.clone()),
             )
             .child(

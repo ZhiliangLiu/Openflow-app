@@ -10,6 +10,8 @@ mod documents;
 mod media_generation;
 mod operations;
 mod personalization;
+pub mod playback;
+
 mod platform_entry;
 mod project;
 mod project_checks;

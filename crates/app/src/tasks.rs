@@ -130,6 +130,34 @@ impl TaskRegistry {
             .collect()
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn seed_snapshot_tasks(&mut self, snapshots: Vec<TaskSnapshot>) {
+        for snapshot in snapshots {
+            let id = snapshot.id.clone();
+            if !self.tasks.contains_key(&id) {
+                self.order.push(id.clone());
+            }
+            self.tasks.insert(
+                id,
+                TaskRecord {
+                    execution_id: 0,
+                    snapshot,
+                    cancel_token: CancellationToken::new(),
+                    on_cancel: None,
+                    project_id: None,
+                    last_published: Instant::now(),
+                    flush: None,
+                },
+            );
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn clear_snapshot_tasks(&mut self) {
+        self.tasks.clear();
+        self.order.clear();
+    }
+
     pub(crate) fn task(&self, id: &TaskId) -> Option<TaskSnapshot> {
         self.tasks.get(id).map(|record| record.snapshot.clone())
     }

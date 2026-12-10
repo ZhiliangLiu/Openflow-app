@@ -406,6 +406,7 @@ dependencies = [
  "futures",
  "keyring",
  "logging",
+ "media",
  "minisign",
  "providers",
  "semver",

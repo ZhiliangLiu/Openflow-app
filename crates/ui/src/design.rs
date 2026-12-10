@@ -10,6 +10,7 @@ pub mod empty_state;
 pub mod feature_row;
 pub mod filter_bar;
 pub mod form;
+pub mod gallery;
 pub mod generative_art;
 pub mod hero;
 pub mod hold_confirm;

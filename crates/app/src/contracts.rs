@@ -370,6 +370,11 @@ pub trait Dialogs: Send + Sync {
 
 pub trait FileManager: Send + Sync {
     fn reveal(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>>;
+
+    fn open(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>> {
+        let _ = path;
+        Box::pin(async { Err(crate::app_error("app.port_unavailable")) })
+    }
 }
 
 pub trait UrlOpener: Send + Sync {

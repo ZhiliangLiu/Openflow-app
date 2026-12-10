@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use app::{AppError, AssetPath, AssetQuery, AssetSort, AssetType};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{
-    ElementExt as _, ResizableState, Root, RootPlugin as _, Side, h_flex, v_flex,
-};
+#[cfg(test)]
+use gpui_kit::base::Root;
+use gpui_kit::base::{ElementExt as _, ResizableState, Side, h_flex, v_flex};
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -596,13 +596,18 @@ fn media_item(entry: &app::AssetEntry) -> MediaItem {
 }
 
 fn viewer_sequence(items: &[MediaItem], selected: &ElementId) -> Option<(Vec<MediaItem>, usize)> {
-    let images: Vec<MediaItem> = items
+    let media: Vec<MediaItem> = items
         .iter()
-        .filter(|item| item.asset_type() == AssetType::Image)
+        .filter(|item| {
+            matches!(
+                item.asset_type(),
+                AssetType::Image | AssetType::Video | AssetType::Audio
+            )
+        })
         .cloned()
         .collect();
-    let index = images.iter().position(|item| item.id() == selected)?;
-    Some((images, index))
+    let index = media.iter().position(|item| item.id() == selected)?;
+    Some((media, index))
 }
 
 fn supports_bulk_canvas(entry: &app::AssetEntry) -> bool {
@@ -621,15 +626,6 @@ fn supports_bulk_canvas(entry: &app::AssetEntry) -> bool {
 
 fn import_feedback(_imported: usize, failed: usize) -> Option<&'static str> {
     (failed > 0).then_some("assets.import.skipped")
-}
-
-fn media_layer_open(window: &mut Window, cx: &mut App) -> bool {
-    let viewer_open = window
-        .root::<Root>()
-        .flatten()
-        .and_then(|root| root.read(cx).plugin::<MediaViewer>())
-        .is_some_and(|viewer| viewer.read(cx).has_open_layers(cx));
-    viewer_open || window.has_active_dialog(cx) || window.has_active_sheet(cx)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -745,6 +741,7 @@ impl AssetLibraryView {
         let details_cache = cx.new(|_| ThumbnailCache::new(handle, DETAIL_CACHE_BYTES));
         let grid_state = cx.new(|cx| MediaGridState::new(grid_cache.clone(), cx));
         let grid_subscription = cx.observe(&grid_cache, |_, _, cx| cx.notify());
+        let grid_state_subscription = cx.observe(&grid_state, |_, _, cx| cx.notify());
         let details_subscription = cx.observe(&details_cache, |_, _, cx| cx.notify());
         let split_state = cx.new(|_| ResizableState::default());
         let collection_focus = grid_state.read(cx).root_focus();
@@ -800,7 +797,12 @@ impl AssetLibraryView {
             collection_focus,
             folder_focus: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
-            _subscriptions: vec![query_subscription, grid_subscription, details_subscription],
+            _subscriptions: vec![
+                query_subscription,
+                grid_subscription,
+                grid_state_subscription,
+                details_subscription,
+            ],
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(
@@ -1177,10 +1179,11 @@ impl AssetLibraryView {
 
     fn preview(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
         match entry.asset_type() {
-            AssetType::Image => self.open_image(entry, window, cx),
-            AssetType::Video => self.open_video(entry, window, cx),
+            AssetType::Image | AssetType::Video | AssetType::Audio => {
+                self.open_media(entry, window, cx)
+            }
             AssetType::Directory => self.enter_directory(entry.path().clone(), cx),
-            AssetType::Audio | AssetType::Document | AssetType::Model3d | AssetType::Other | _ => {}
+            AssetType::Document | AssetType::Model3d | AssetType::Other | _ => {}
         }
     }
 
@@ -1194,7 +1197,7 @@ impl AssetLibraryView {
         }
     }
 
-    fn open_image(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_media(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
         let id = entry_id(entry.path());
         let Some((items, index)) = viewer_sequence(&self.view_model, &id) else {
             return;
@@ -1232,54 +1235,6 @@ impl AssetLibraryView {
                 cx.notify();
             }
         }
-    }
-
-    fn open_video(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
-        if media_layer_open(window, cx) {
-            return;
-        }
-        let handle = self.app_state.read(cx).handle().clone();
-        let viewer_handle = handle.clone();
-        let path = entry.path().clone();
-        let directory = self.current.clone();
-        let generation = self.page.generation;
-        cx.spawn_in(window, async move |this, cx| {
-            let source = match handle.asset_file_source(&path).await {
-                Ok(source) => source,
-                Err(error) => {
-                    let result = cx.update(|_window, cx| {
-                        ErrorCenter::report("assets.preview", error, cx);
-                    });
-                    if let Err(error) = result {
-                        logging::warn!(reason = ?error, "asset error window unavailable");
-                    }
-                    return;
-                }
-            };
-            let still_current = cx
-                .update(|_, cx| {
-                    this.read_with(cx, |view, _| {
-                        view.page.generation == generation
-                            && view.current == directory
-                            && view.entries.iter().any(|entry| entry.path() == &path)
-                    })
-                    .unwrap_or(false)
-                })
-                .unwrap_or(false);
-            if !still_current {
-                return;
-            }
-            let result = cx.update(|window, cx| {
-                if media_layer_open(window, cx) {
-                    return;
-                }
-                crate::home::asset_viewer::open_video_viewer(source, viewer_handle, window, cx);
-            });
-            if let Err(error) = result {
-                logging::warn!(reason = ?error, "video viewer window closed");
-            }
-        })
-        .detach();
     }
 
     fn reveal(&mut self, entry: &app::AssetEntry, cx: &mut Context<Self>) {
@@ -1675,10 +1630,14 @@ impl AssetLibraryView {
         cx.spawn_in(window, async move |_this, cx| {
             let mut failures: Vec<(String, AppError)> = Vec::new();
             let mut deleted = 0usize;
+            let mut removed: Vec<String> = Vec::new();
             for target in &targets {
                 let recursive = target.directory;
                 match handle.delete_asset(&target.path, recursive).await {
-                    Ok(()) => deleted += 1,
+                    Ok(()) => {
+                        deleted += 1;
+                        removed.push(target.path.as_str().to_owned());
+                    }
                     Err(error) => {
                         logging::warn!(error.code = %error.code(), "asset deletion failed");
                         failures.push((target.name.clone(), error));
@@ -1690,6 +1649,12 @@ impl AssetLibraryView {
                 .map(|(name, error)| (name.clone(), localize_error(error).message))
                 .collect();
             let applied = cx.update(|window, cx| {
+                for path in &removed {
+                    crate::design::media::playback::stop_matching_path(
+                        cx,
+                        std::path::Path::new(path.as_str()),
+                    );
+                }
                 let Some(view) = view.upgrade() else {
                     return;
                 };
@@ -3618,7 +3583,7 @@ mod tests {
     }
 
     #[test]
-    fn viewer_sequence_uses_visible_sorted_images_only() {
+    fn viewer_sequence_includes_images_video_and_audio_only() {
         let items = vec![
             MediaItem::new(
                 id("a.png"),
@@ -3645,12 +3610,16 @@ mod tests {
                 MediaSource::Placeholder(MediaState::Ready),
             ),
         ];
-        let (images, index) = viewer_sequence(&items, &id("b.png")).expect("image sequence");
-        assert_eq!(images.len(), 2);
-        assert_eq!(images[0].id(), &id("a.png"));
-        assert_eq!(images[1].id(), &id("b.png"));
-        assert_eq!(index, 1);
-        assert!(viewer_sequence(&items, &id("clip.mp4")).is_none());
+        let (media, index) = viewer_sequence(&items, &id("b.png")).expect("image sequence");
+        assert_eq!(media.len(), 3);
+        assert_eq!(media[0].id(), &id("a.png"));
+        assert_eq!(media[1].id(), &id("clip.mp4"));
+        assert_eq!(media[2].id(), &id("b.png"));
+        assert_eq!(index, 2);
+        let (video, video_index) =
+            viewer_sequence(&items, &id("clip.mp4")).expect("video sequence");
+        assert_eq!(video.len(), 3);
+        assert_eq!(video_index, 1);
         assert!(viewer_sequence(&items, &id("missing.png")).is_none());
     }
 
