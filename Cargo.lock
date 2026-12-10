@@ -7389,7 +7389,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "unicode-normalization",
  "uuid",
- "yaml-rust2",
+ "yaml-rust2 0.11.1",
 ]
 
 [[package]]
@@ -9491,7 +9491,10 @@ name = "text"
 version = "0.1.0"
 dependencies = [
  "logging",
+ "markdown",
+ "thiserror 2.0.21",
  "types",
+ "yaml-rust2 0.13.2",
 ]
 
 [[package]]
@@ -11670,6 +11673,16 @@ dependencies = [
  "arraydeque",
  "encoding_rs",
  "hashlink 0.11.1",
+]
+
+[[package]]
+name = "yaml-rust2"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a8af4469040402b7fe43c26575bab9a3069f0717c4a2931ecf4fb8728ee4cec"
+dependencies = [
+ "arraydeque",
+ "hashlink 0.12.2",
 ]
 
 [[package]]

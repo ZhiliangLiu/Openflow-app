@@ -1,0 +1,8 @@
+<video-gen id="shot03" name="计时">
+  <params provider="studio" model="video-preview" />
+  <prompt>Time</prompt>
+  <markers>
+    <marker id="point" name="点" t="1:02.5" />
+    <marker id="clip" name="片段" start="2.4s" end="3800ms" />
+  </markers>
+</video-gen>

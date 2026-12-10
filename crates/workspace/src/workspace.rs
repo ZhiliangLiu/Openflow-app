@@ -4,6 +4,7 @@ mod directories;
 mod error;
 mod export;
 mod files;
+mod journal;
 mod lease;
 mod operations;
 mod path;

@@ -92,7 +92,77 @@ pub struct ExtractedDocument { }
 impl ExtractedDocument {
     pub fn markdown(&self) -> &str;
 }
+
+pub const MAX_FRONT_MATTER_BYTES: usize;
+
+pub fn scan_markdown(source: &str) -> MarkdownScan;
+
+#[non_exhaustive]
+pub struct MarkdownScan { }
+impl MarkdownScan {
+    pub fn front_matter(&self) -> Option<&FrontMatter>;
+    pub fn headings(&self) -> &[MarkdownHeading];
+    pub fn scannable_ranges(&self) -> &[Range<usize>];
+    pub fn errors(&self) -> &[MarkdownError];
+    pub fn is_valid(&self) -> bool;
+}
+
+#[non_exhaustive]
+pub struct FrontMatter { }
+impl FrontMatter {
+    pub fn block_range(&self) -> Range<usize>;
+    pub fn content_range(&self) -> Range<usize>;
+    pub fn id(&self) -> &FrontMatterText;
+    pub fn kind(&self) -> &FrontMatterText;
+    pub fn name(&self) -> &FrontMatterText;
+    pub fn summary(&self) -> Option<&FrontMatterText>;
+    pub fn aliases(&self) -> &[FrontMatterText];
+    pub fn section_aliases(&self) -> &[SectionAliases];
+}
+
+#[non_exhaustive]
+pub struct FrontMatterText { }
+impl FrontMatterText {
+    pub fn text(&self) -> &str;
+    pub fn range(&self) -> Range<usize>;
+}
+
+#[non_exhaustive]
+pub struct SectionAliases { }
+impl SectionAliases {
+    pub fn section(&self) -> &FrontMatterText;
+    pub fn aliases(&self) -> &[FrontMatterText];
+}
+
+#[non_exhaustive]
+pub struct MarkdownHeading { }
+impl MarkdownHeading {
+    pub fn depth(&self) -> u8;
+    pub fn range(&self) -> Range<usize>;
+    pub fn text_range(&self) -> Range<usize>;
+    pub fn section_range(&self) -> Range<usize>;
+    pub fn anchor(&self) -> Option<&MarkdownAnchor>;
+}
+
+#[non_exhaustive]
+pub struct MarkdownAnchor { }
+impl MarkdownAnchor {
+    pub fn id(&self) -> &str;
+    pub fn range(&self) -> Range<usize>;
+    pub fn id_range(&self) -> Range<usize>;
+}
+
+#[non_exhaustive]
+pub enum MarkdownError { }
+
+impl MarkdownError {
+    pub fn code(&self) -> ErrorCode;
+    pub fn range(&self) -> Range<usize>;
+    pub fn related_range(&self) -> Option<Range<usize>>;
+}
 ```
+
+The scan data types are `#[non_exhaustive]`, have private fields and implement `Default`; `MarkdownError` is `#[non_exhaustive]`. `scan_markdown` returns UTF-8 byte ranges into the same source. It validates the front matter structure: allowed keys, required fields, scalar shapes, duplicate keys, YAML tags, anchors and aliases, multiple documents and the 16 KiB cap. The `kind` vocabulary and the rule that a `section_aliases` entry targets an existing anchor are semantic rules that [project-model](project-model.md#markdown) applies. The scan reports an invalid or duplicated heading anchor and keeps an invalid anchor-shaped suffix as literal heading text. A heading section runs from its heading to the next heading of the same or higher depth or to the end of the source. Scannable ranges exclude the front matter, fenced and indented code, inline code, HTML blocks, images and link destinations, and keep link labels; a heading text range excludes the anchor suffix and may contain inline markup. `front_matter` is `None` when the front matter has any structural error.
 
 `encode_edit` returns the original bytes when it receives the same decoded original text; it returns an error when an edit introduces an invalid NUL. `resolve_relative_path` returns the normalized, authorizable relative path, returns `None` for a supported external link or anchor, and returns an error for an invalid path or an escape. `extract` only accepts authorized document bytes. Callers that detect plain text use `TextSource` and paginate by line at the host tool's read boundary.
 
@@ -103,6 +173,8 @@ None.
 ### Events and errors
 
 Proposed stable codes for `TextError`: `text.unsupported_format`, `text.decode_failed`, `text.encode_failed`, `text.resource_limit`, `text.path_outside_workspace`, `text.path_invalid`, `text.needs_ocr` (page number), `text.encrypted`, `text.missing_part`, `text.empty_document`, `text.parse_failed`, `text.cancelled`. Parse errors keep their cause; the UI localizes stable codes. Extraction submission and completion may report status; show indeterminate progress while parsing synchronously.
+
+Markdown scan errors use the `text.markdown_` prefix: `front_matter_unclosed`, `front_matter_too_large`, `front_matter_invalid_yaml`, `front_matter_not_mapping`, `front_matter_unknown_key`, `front_matter_duplicate_key`, `front_matter_missing_field`, `front_matter_invalid_value`, `front_matter_tag`, `front_matter_anchor`, `front_matter_alias`, `front_matter_multiple_documents`, `anchor_invalid`, `anchor_duplicate` and `parse_failed`. A duplicate anchor reports the first occurrence as the related range.
 
 ### Data formats
 
