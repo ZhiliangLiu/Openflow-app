@@ -1,7 +1,9 @@
 <entity id="linxiao" kind="character" name="林霄">
+  <alias>Lin Xiao</alias>
+  <alias>小霄</alias>
   <variant id="default" name="日常">
     <desc>黑发微乱，穿青色布衣。</desc>
-    <media id="clip" src="media/imports/linxiao.mp4" />
+    <media id="clip" src="media/imports/linxiao.mp4" name="雨夜片段" />
   </variant>
   <variant id="elder" name="老年">
     <desc>须发花白。</desc>

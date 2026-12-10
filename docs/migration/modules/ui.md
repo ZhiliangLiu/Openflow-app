@@ -333,6 +333,8 @@ Nodes that depend on `media`, `scene` or `plugins` are shown with the Simplified
 
 ### Documents
 
+文件树、画布列表和编辑器页签以 [对象显示名](project-model.md#对象标识与显示名) 排版，文件操作使用真实 ID 路径。普通改名修改显示字段，Inspector 提供单独的 ID 改名动作。编辑器按[引用源码与界面呈现](project-model.md#引用源码与界面呈现)处理 Chip、查找与源码切换。
+
 语义 Markdown 源码与富文本保持同一源修订，支持 Chip、跳转、诊断与修复。版本历史恢复和文档改动进入同一项目撤销。
 
 `DocumentPanel` opens text files in the project ([app document session](app.md#document-sessions)). Header: the "Rich text / Source / Preview" segmented control and "Save". Canvas `.json` files cannot be opened as ordinary text and must be expanded in the file tree or opened as a canvas.
@@ -348,6 +350,8 @@ Nodes that depend on `media`, `scene` or `plugins` are shown with the Simplified
 - **Outline**: headings are extracted from the buffer and recomputed in the background 300 ms after editing stops.
 
 ### AI assistant
+
+输入与聊天记录共用[引用源码与界面呈现](project-model.md#引用源码与界面呈现)。输入保存 ID，输出中的合法 ID 通过快照呈现名称，失效引用保留源码并给出诊断。
 
 The right column `AgentPanel`; each project can open multiple sessions and keeps the active session receiving streaming output when switched away.
 

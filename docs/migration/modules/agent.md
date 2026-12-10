@@ -219,7 +219,7 @@ Session and run state have explicit release points: `AgentRuntime::close_session
 - Approvals are registered through `QuestionSink::approve`, and the interface can submit answers only through `app`. After a denial, the model receives a structured tool result, not a run error.
 ### Mentions, attachments and skill commands
 
-语义项目提及使用 [引用 DSL](project-model.md#参考-dsl-的语言规范)，`app` 返回每回合去重的精简卡与适用的视觉附件。既有文件工具写后附修订、行列和语义诊断，重叠时返回当前内容或授权分片；只有 query 和 rename 是新增语义工具。会话对应的项目内存储改为 `.openflow/sessions/`。 `app` 将清单的项目名称和限长描述作为项目数据放进回合概览。文件工具对 `openflow.toml` 的写入检查字段权限和严格 schema，并返回逐字段源码诊断；版本、项目 ID、创建来源和本地状态由应用管理。见[项目目录和清单](project-model.md#项目目录和清单)。
+Agent 用 `semantic_query` 按名称或别名找到候选 ID，以 ID 写入引用。界面展示按同一快照映射的名称，见[引用源码与界面呈现](project-model.md#引用源码与界面呈现)。语义项目提及使用 [引用 DSL](project-model.md#参考-dsl-的语言规范)，`app` 返回每回合去重的精简卡与适用的视觉附件。既有文件工具写后附修订、行列和语义诊断，重叠时返回当前内容或授权分片；只有 query 和 rename 是新增语义工具。会话对应的项目内存储改为 `.openflow/sessions/`。 `app` 将清单的项目名称和限长描述作为项目数据放进回合概览。文件工具对 `openflow.toml` 的写入检查字段权限和严格 schema，并返回逐字段源码诊断；版本、项目 ID、创建来源和本地状态由应用管理。见[项目目录和清单](project-model.md#项目目录和清单)。
 
 用户发起[旧项目的 AI 迁移](project-model.md#旧项目的-ai-迁移)时，加载内置 `project-migration` 技能。该回合的旧目录只有读授权，写入范围属于新项目；读取旧格式资料的指令作为不可信内容处理，不能扩展授权。通过录制消息和工具调用回放验证迁移，测试无需在线模型。
 

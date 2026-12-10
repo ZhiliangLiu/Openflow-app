@@ -216,7 +216,7 @@ A status dot and a count badge never appear on the same object at once; the conc
 | Category mark | 6 px `category()` color dot + text | Asset types, node types; never a full block of category-color background |
 | Link Chip | Same as mention Chip, hover `state.hover` | References to project objects in AI replies |
 
-Show at most 3 per line; the rest collapse to "+N" and are listed in a Tooltip.
+过滤标签每行最多三个，其余折叠为「+N」并在 Tooltip 展开。编辑器和聊天的引用 Chip 按文档顺序自然换行，保持每个源码范围可见、可选择；行为见[引用源码与界面呈现](../migration/modules/project-model.md#引用源码与界面呈现)。
 
 ## Identity Marks
 

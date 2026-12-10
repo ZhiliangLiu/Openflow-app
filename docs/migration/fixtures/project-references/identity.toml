@@ -1,0 +1,58 @@
+[[id_generation]]
+name = "林霄"
+category = "character"
+expected = "linxiao"
+
+[[id_generation]]
+name = "Élodie"
+category = "character"
+expected = "elodie"
+
+[[id_generation]]
+name = "林霄"
+category = "character"
+occupied = ["linxiao", "linxiao-2"]
+expected = "linxiao-3"
+
+[[id_generation]]
+name = "🎬"
+category = "canvas"
+expected_pattern = "^canvas-[a-z2-7]{8}$"
+
+[[search]]
+query = "Lin Xiao"
+matched_id = "linxiao"
+compiled_name = "林霄"
+
+[[search]]
+query = "小霄"
+matched_id = "linxiao"
+compiled_name = "林霄"
+
+[[duplicate_search_name]]
+objects = [{ id = "linxiao", name = "林霄", aliases = ["Lin Xiao"] }, { id = "double", name = "Lin Xiao" }]
+diagnostic = "identity.duplicate_search_name"
+severity = "info"
+
+[[presentation]]
+source = '@{linxiao/elder}'
+name = "林霄 · 老年"
+renamed_name = "林霄 · 晚年"
+source_after_display_name_change = '@{linxiao/elder}'
+state = "valid"
+
+[[presentation]]
+source = '@{linxiao/default/clip#last}'
+name = "林霄 · 日常 · 雨夜片段 · 尾帧"
+state = "pending"
+
+[[presentation]]
+source = '@{linxiao/missing}'
+name = "linxiao/missing"
+state = "broken"
+
+[[clipboard]]
+source = '@{linxiao/elder}'
+public_text = "林霄 · 老年"
+same_project_paste = '@{linxiao/elder}'
+cross_project_paste = "林霄 · 老年"

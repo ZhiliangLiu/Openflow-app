@@ -60,3 +60,10 @@ before = 'description = "一段发生在雨夜客栈的故事。"'
 after = 'last_open_canvas = "canvases/main.json"'
 diagnostic = "manifest.unknown_key"
 field = "last_open_canvas"
+
+[[case]]
+id = "duplicate_alias"
+before = 'aliases = ["The Inn"]'
+after = 'aliases = ["The Inn", "the inn"]'
+diagnostic = "identity.invalid_alias"
+field = "aliases"

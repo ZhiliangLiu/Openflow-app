@@ -1,0 +1,8 @@
+{
+  "openflowCanvas": true,
+  "version": 2,
+  "id": "main",
+  "name": "主画布",
+  "aliases": ["Main"],
+  "nodes": []
+}

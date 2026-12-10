@@ -6,7 +6,7 @@
 
 ## Responsibilities
 
-- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，保存视图节点和组；视口保存在项目的 `.openflow/state.json`。画布不保存连线，显示的连线由 `app` 从语义快照投影。
+- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，以根内 `name` 和可选别名显示画布，文件名使用项目内唯一的 ASCII 画布 ID。文档保存视图节点和组；视口保存在项目的 `.openflow/state.json`。画布不保存连线，显示的连线由 `app` 从语义快照投影。
 - 布局命令产生可校验的字段补丁；编辑修订由会话维持，撤销、重做及事务由 `app` 管理。
 - Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node and edge queries.
 - Provide read-only documents to `app` through a copy-on-write shared snapshot so that view refreshes and saves do not deep-copy the canvas.
