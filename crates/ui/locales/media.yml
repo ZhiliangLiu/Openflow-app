@@ -35,3 +35,186 @@ media.frame_analysis.start:
 media.tool.apply_new_node:
   en: 'Apply to new node'
   zh-CN: '应用到新节点'
+media.frame.broken:
+  en: 'Can’t preview'
+  zh-CN: '无法预览'
+media.frame.missing:
+  en: 'File not found'
+  zh-CN: '找不到文件'
+media.frame.unsupported:
+  en: 'Unsupported format'
+  zh-CN: '不支持此格式'
+media.frame.too_large:
+  en: 'Image too large to preview'
+  zh-CN: '图片过大，无法预览'
+media.frame.no_permission:
+  en: 'No read permission'
+  zh-CN: '没有读取权限'
+media.frame.remote_blocked:
+  en: 'Remote image not loaded'
+  zh-CN: '未加载远程图片'
+media.frame.crop_wide:
+  en: 'Wide image cropped'
+  zh-CN: '横向图片已裁切'
+media.frame.crop_tall:
+  en: 'Tall image cropped'
+  zh-CN: '纵向图片已裁切'
+media.card.select:
+  en: 'Select %{name}'
+  zh-CN: '选择%{name}'
+media.card.deselect:
+  en: 'Deselect %{name}'
+  zh-CN: '取消选择%{name}'
+media.card.unavailable:
+  en: 'This item is unavailable'
+  zh-CN: '此项目不可用'
+media.grid.empty:
+  en: 'No media'
+  zh-CN: '没有媒体'
+media.grid.name:
+  en: 'Name'
+  zh-CN: '名称'
+media.grid.type:
+  en: 'Type'
+  zh-CN: '类型'
+media.grid.extent:
+  en: 'Dimensions or duration'
+  zh-CN: '尺寸或时长'
+media.grid.size:
+  en: 'Size'
+  zh-CN: '大小'
+media.grid.modified:
+  en: 'Modified'
+  zh-CN: '修改时间'
+media.grid.type_size:
+  en: '%{type} · %{size}'
+  zh-CN: '%{type} · %{size}'
+media.type.directory:
+  en: 'Folder'
+  zh-CN: '文件夹'
+media.type.image:
+  en: 'Image'
+  zh-CN: '图片'
+media.type.video:
+  en: 'Video'
+  zh-CN: '视频'
+media.type.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+media.type.document:
+  en: 'Document'
+  zh-CN: '文档'
+media.type.model3d:
+  en: '3D model'
+  zh-CN: '3D 模型'
+media.type.other:
+  en: 'File'
+  zh-CN: '文件'
+media.generation.queued:
+  en: 'Queued'
+  zh-CN: '排队中'
+media.generation.position:
+  en: 'Queued · position %{position}'
+  zh-CN: '排队中 · 第 %{position} 位'
+media.generation.running:
+  en: 'Generating'
+  zh-CN: '生成中'
+media.generation.elapsed:
+  en: 'Generating · %{elapsed}'
+  zh-CN: '生成中 · %{elapsed}'
+media.generation.failed:
+  en: 'Generation failed'
+  zh-CN: '生成失败'
+media.generation.cancelled:
+  en: 'Cancelled'
+  zh-CN: '已取消'
+media.generation.interrupted:
+  en: 'The app closed during generation'
+  zh-CN: '应用在生成时关闭'
+media.generation.unknown:
+  en: 'No result received. The provider may still be generating'
+  zh-CN: '未收到结果，供应商可能仍在生成'
+media.generation.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+media.generation.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+media.generation.regenerate:
+  en: 'Regenerate'
+  zh-CN: '重新生成'
+media.generation.open:
+  en: 'Open result'
+  zh-CN: '打开结果'
+media.generation.variants:
+  en: 'View variants'
+  zh-CN: '查看变体'
+media.generation.check:
+  en: 'Check result'
+  zh-CN: '查询结果'
+media.generation.details:
+  en: 'View details'
+  zh-CN: '查看详情'
+media.attachment.remove:
+  en: 'Remove %{name}'
+  zh-CN: '移除%{name}'
+media.info.dimensions:
+  en: 'Dimensions'
+  zh-CN: '尺寸'
+media.info.duration:
+  en: 'Duration'
+  zh-CN: '时长'
+media.info.format:
+  en: 'Format'
+  zh-CN: '格式'
+media.info.color:
+  en: 'Color'
+  zh-CN: '色彩'
+media.info.srgb:
+  en: 'sRGB'
+  zh-CN: 'sRGB'
+media.info.profile:
+  en: 'Color profile present · shown as sRGB'
+  zh-CN: '含色彩配置 · 按 sRGB 显示'
+media.info.alpha:
+  en: '%{color} · with transparency'
+  zh-CN: '%{color} · 含透明'
+media.info.frame_rate:
+  en: 'Frame rate'
+  zh-CN: '帧率'
+media.info.codec:
+  en: 'Codec'
+  zh-CN: '编码'
+media.info.sample_rate:
+  en: 'Sample rate'
+  zh-CN: '采样率'
+media.info.channels:
+  en: 'Channels'
+  zh-CN: '声道'
+media.info.model:
+  en: 'Model'
+  zh-CN: '模型'
+media.info.prompt:
+  en: 'Prompt'
+  zh-CN: '提示词'
+media.info.parameters:
+  en: 'Parameters'
+  zh-CN: '参数'
+media.info.generated:
+  en: 'Generated'
+  zh-CN: '生成时间'
+media.info.source_node:
+  en: 'Source node'
+  zh-CN: '来源节点'
+media.info.cost:
+  en: 'Cost'
+  zh-CN: '费用'
+media.info.expand:
+  en: 'Expand prompt'
+  zh-CN: '展开提示词'
+media.info.collapse:
+  en: 'Collapse prompt'
+  zh-CN: '收起提示词'
+media.info.copy:
+  en: 'Copy prompt'
+  zh-CN: '复制提示词'
