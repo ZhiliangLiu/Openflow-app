@@ -1157,6 +1157,26 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
     let temp = tempfile::tempdir().expect("temp");
     let (directory, _) = create_project(&handle, &temp, "text").await;
     write_text_node(&handle, "line").await;
+    std::fs::create_dir_all(directory.join("media/outputs")).expect("media outputs");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patches([
+                ProjectPatch::write(
+                    WorkspacePath::parse("media/outputs/line-old.png").expect("old output"),
+                    b"old media".to_vec(),
+                    None,
+                ),
+                ProjectPatch::write(
+                    WorkspacePath::parse("results/line.json").expect("old record"),
+                    b"{\n  \"version\": 2,\n  \"node\": \"line\",\n  \"src\": \"media/outputs/line-old.png\"\n}\n".to_vec(),
+                    None,
+                ),
+            ]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("previous media output");
     let node = SymbolId::parse("line").expect("node");
     let task = TaskId::new();
     let takes = handle
@@ -1194,12 +1214,19 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
         std::fs::read_to_string(directory.join("results/line.md")).expect("text result"),
         "the written line"
     );
+    assert!(!directory.join("results/line.json").exists());
+    assert!(!directory.join("media/outputs/line-old.png").exists());
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    assert_eq!(page.entries()[0].reason(), TrashReason::TakeSuperseded);
     handle
         .undo_project()
         .await
         .expect("undo")
         .expect("undo step");
     assert!(!directory.join("results/line.md").exists());
+    assert!(directory.join("results/line.json").is_file());
+    assert!(directory.join("media/outputs/line-old.png").is_file());
     handle
         .redo_project()
         .await
@@ -1209,5 +1236,7 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
         std::fs::read_to_string(directory.join("results/line.md")).expect("redone text result"),
         "the written line"
     );
+    assert!(!directory.join("results/line.json").exists());
+    assert!(!directory.join("media/outputs/line-old.png").exists());
     harness.shutdown().await.expect("shutdown");
 }

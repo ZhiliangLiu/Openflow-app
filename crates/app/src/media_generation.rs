@@ -3810,11 +3810,13 @@ fn semantic_record(
         model,
         engine,
         request: stored_semantic_request(request),
-        source_digest: attempt
-            .source_baselines()
-            .first()
-            .and_then(|baseline| baseline.digest())
-            .map(str::to_owned),
+        source_digest: attempt.source_baselines().first().and_then(|baseline| {
+            baseline.digest().map(str::to_owned).or_else(|| {
+                baseline
+                    .revision()
+                    .map(|revision| revision.as_str().to_owned())
+            })
+        }),
         state: SemanticTaskState::Pending,
         error_code: None,
         created_at_milliseconds: now,
@@ -4677,6 +4679,9 @@ impl AppHandle {
                     staged.clone(),
                     candidate_revision.clone(),
                 ));
+            }
+            if let Some(revision) = current_revision(&workspace, &result_json, &cancel).await? {
+                patches.push(ProjectPatch::delete(result_json.clone(), revision));
             }
             append_candidate_trash_entry_delete(
                 &workspace,
