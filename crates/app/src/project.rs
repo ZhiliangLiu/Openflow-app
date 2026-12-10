@@ -271,6 +271,7 @@ impl AppHandle {
                 self.discard_canvases(ids).await?;
             } else {
                 self.flush_canvases(ids).await?;
+                self.close_history_hooks().await;
             }
             let directory = self
                 .state()

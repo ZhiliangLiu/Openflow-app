@@ -15,9 +15,11 @@ pub mod playback;
 mod platform_entry;
 mod project;
 mod project_checks;
+mod project_history;
 mod project_library;
 mod project_overview;
 mod project_transaction;
+mod project_trash;
 mod provider_settings;
 mod runtime;
 mod save;
@@ -33,8 +35,17 @@ mod watcher;
 pub mod test_support;
 
 pub use contracts::*;
+pub use project_history::{
+    CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
+    RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
+    RestoreScope, RestoreTarget,
+};
 pub use project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionId, TransactionReceipt,
+};
+pub use project_trash::{
+    MediaTrashCandidate, MediaTrashRequest, TrashEntry, TrashId, TrashMoveReport, TrashPage,
+    TrashPurgeApproval, TrashQuery, TrashReason, TrashReport,
 };
 pub use runtime::AppHandle;
 pub use semantic::{ProjectLocalState, SemanticSnapshot};
