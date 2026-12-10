@@ -447,7 +447,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Item | Content |
 | --- | --- |
 | Purpose | Every media frame: ratio, fit, neutral background, transparent checkerboard, loading / error states, badges |
-| API | `MediaFrame::new(id, source: MediaSource).fit(MediaFit::{Cover, Contain}).aspect(Option<f32>).focal(Option<Point<f32>>).badge(…).state(MediaState)`; `MediaState::{Loading, Ready, Broken, Missing, Unsupported(ext), TooLarge, NoPermission}` |
+| API | `MediaFrame::new(id, source: MediaSource).fit(MediaFit::{Cover, Contain}).aspect(Option<f32>).focal(Option<Point<f32>>).badge(…).state(MediaState).corner_radius(Pixels).fill_container()`; `MediaState::{Loading, Ready, Broken, Missing, Unsupported(ext), TooLarge, NoPermission}` |
 | Tokens | `media_backdrop()`, `media_checker()`, `radius.sm`; loading fade-in `motion.fast` |
 | Logic and tests | Unit-test the decode size steps, Cover / Contain target pixel calculation, and EXIF orientation as pure functions |
 | Replaces | `canvas/node_card.rs:433` `thumbnail`, the image area in `home/assets.rs:1160-1176`, the cover image in `home/projects.rs:800-820` |

@@ -11,7 +11,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::canvas::node_card::{IMAGE_WORLD_WIDTH, image_frame_size_for};
+use crate::canvas::node_card::{IMAGE_WORLD_WIDTH, image_frame_size_for, media_radius};
 use crate::canvas::projection::{NodeMedia, NodeViewModel};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::card::{frame_presentation, nearest_frame};
@@ -45,7 +45,7 @@ pub fn body(
         return unavailable(cx);
     };
     let aspect = media.aspect.or(Some(16. / 9.));
-    let (width, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
+    let (_, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
     if !media.has_result {
         return unavailable(cx);
     }
@@ -82,12 +82,16 @@ pub fn body(
                     ),
                 );
             let mut column = v_flex()
-                .w(px(width))
+                .id(ElementId::Name(
+                    format!("node-audio-{}", view.id.as_str()).into(),
+                ))
+                .test_support()
+                .w_full()
                 .h(px(height.min(72. * zoom)))
                 .min_w_0()
                 .items_center()
                 .justify_center()
-                .rounded(theme.style.radius.sm)
+                .rounded(media_radius(theme, zoom))
                 .bg(theme.colors.surface.sunken)
                 .child(
                     div()
@@ -124,7 +128,7 @@ fn video_body(
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let aspect = media.aspect.or(Some(16. / 9.));
-    let (width, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
+    let (_, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
     let hovered_frame = interaction
         .hover_fraction
         .and_then(|fraction| nearest_frame(interaction.frames.as_deref()?, duration, fraction));
@@ -139,11 +143,12 @@ fn video_body(
     )
     .asset_type(app::AssetType::Video)
     .fit(MediaFit::Contain)
+    .fill_container()
+    .corner_radius(media_radius(theme, zoom))
     .backdrop(theme_backdrop(theme.mode))
     .when_some(duration, |frame, duration| {
         frame.badge(MediaBadge::Duration(duration))
-    })
-    .paint_size(Some(size(px(width), px(height))));
+    });
     if let Some(image) = hovered_frame.as_ref().or(poster.as_ref()) {
         frame = frame.presentation(frame_presentation(image));
     }
@@ -166,8 +171,9 @@ fn video_body(
         .id(ElementId::Name(
             format!("node-media-hover-{}", view.id.as_str()).into(),
         ))
+        .test_support()
         .relative()
-        .w(px(width))
+        .w_full()
         .h(px(height))
         .child(frame)
         .on_prepaint(move |bounds, _, _| prepaint_bounds.set(Some(bounds)))

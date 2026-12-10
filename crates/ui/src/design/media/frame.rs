@@ -346,6 +346,8 @@ pub struct MediaFrame {
     filmstrip: bool,
     viewer: bool,
     paint_size: Option<GeometrySize<Pixels>>,
+    corner_radius: Option<Pixels>,
+    fill_container: bool,
     show_state_icon: bool,
 }
 
@@ -365,6 +367,8 @@ impl MediaFrame {
             filmstrip: false,
             viewer: false,
             paint_size: None,
+            corner_radius: None,
+            fill_container: false,
             show_state_icon: true,
         }
     }
@@ -424,6 +428,16 @@ impl MediaFrame {
         self
     }
 
+    pub fn corner_radius(mut self, radius: Pixels) -> Self {
+        self.corner_radius = Some(radius);
+        self
+    }
+
+    pub fn fill_container(mut self) -> Self {
+        self.fill_container = true;
+        self
+    }
+
     pub fn show_state_icon(mut self, show: bool) -> Self {
         self.show_state_icon = show;
         self
@@ -433,7 +447,9 @@ impl MediaFrame {
 impl RenderOnce for MediaFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let radius = frame_radius(&theme, self.filmstrip, self.viewer);
+        let radius = self
+            .corner_radius
+            .unwrap_or_else(|| frame_radius(&theme, self.filmstrip, self.viewer));
         let presentation = self.presentation.clone();
         let source_state = self.source.placeholder_state();
         let state = presentation
@@ -522,11 +538,14 @@ impl RenderOnce for MediaFrame {
             .border_color(theme.colors.border.default)
             .when(alpha && image.is_some(), |frame| {
                 frame.bg(theme.media_checker(checker_cell))
-            })
-            .when_some(paint_size, |frame, size| frame.w(size.width).h(size.height))
-            .when(paint_size.is_none(), |frame| {
-                frame.w_full().aspect_ratio(aspect)
             });
+        frame = if self.fill_container {
+            frame.w_full().h_full()
+        } else if let Some(size) = paint_size {
+            frame.w(size.width).h(size.height)
+        } else {
+            frame.w_full().aspect_ratio(aspect)
+        };
         let mut plane = div()
             .absolute()
             .inset_0()
