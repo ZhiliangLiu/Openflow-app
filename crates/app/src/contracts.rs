@@ -419,6 +419,7 @@ pub struct PlatformPorts {
     clipboard: Option<Arc<dyn ClipboardAccess>>,
     semantic_media_facts: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
     semantic_media_provider: Option<Arc<dyn MediaProviderPlugin>>,
+    semantic_clip_materializer: Option<Arc<dyn media::contracts::ClipMaterializer>>,
 }
 
 impl PlatformPorts {
@@ -460,6 +461,14 @@ impl PlatformPorts {
         self
     }
 
+    pub fn with_semantic_clip_materializer(
+        mut self,
+        materializer: Arc<dyn media::contracts::ClipMaterializer>,
+    ) -> Self {
+        self.semantic_clip_materializer = Some(materializer);
+        self
+    }
+
     pub fn dialogs(&self) -> Option<&Arc<dyn Dialogs>> {
         self.dialogs.as_ref()
     }
@@ -486,6 +495,12 @@ impl PlatformPorts {
 
     pub fn semantic_media_provider(&self) -> Option<&Arc<dyn MediaProviderPlugin>> {
         self.semantic_media_provider.as_ref()
+    }
+
+    pub fn semantic_clip_materializer(
+        &self,
+    ) -> Option<&Arc<dyn media::contracts::ClipMaterializer>> {
+        self.semantic_clip_materializer.as_ref()
     }
 }
 
