@@ -327,8 +327,8 @@ media.player.interrupted:
   en: 'Playback interrupted'
   zh-CN: '播放中断'
 media.player.file_missing:
-  en: 'The file is no longer available'
-  zh-CN: '文件已不可用'
+  en: 'File not found'
+  zh-CN: '找不到文件'
 media.player.file_changed:
   en: 'The file changed on disk'
   zh-CN: '文件已在磁盘上更改'
