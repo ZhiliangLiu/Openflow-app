@@ -4,9 +4,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    TextRun, Toggled, Window, div, relative,
+    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, TextRun, Toggled, Window, div, relative,
 };
 use theme::{AppTheme, Elevation, TypographyRole};
 
@@ -157,17 +157,25 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     ),
             );
         }
-        let segments: Vec<Stateful<Div>> = self
+        let segments: Vec<_> = self
             .items
             .into_iter()
             .map(|item| {
                 let selected = item.value == selection;
                 let id = item.id.unwrap_or_else(|| item.label.clone().into());
+                let focus_key = ElementId::Name(format!("{id}-focus").into());
+                let focus = window
+                    .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone()
+                    .tab_stop(!disabled);
                 let handler = handler.clone();
                 let value = item.value;
                 let label = item.label;
                 let mut segment = div()
                     .id(id)
+                    .test_support()
+                    .track_focus(&focus)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -176,7 +184,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .min_w_0()
                     .px(scaled(metrics.input_padding_x, cx))
                     .rounded(theme.style.radius.sm)
-                    .tab_index(if disabled { -1 } else { 0 })
+                    .tab_stop(!disabled)
                     .role(Role::RadioButton)
                     .aria_label(label.clone())
                     .aria_toggled(if selected {
@@ -223,8 +231,17 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     );
                 }
                 if let (Some(handler), false) = (handler, selected || disabled) {
-                    segment =
-                        segment.on_click(move |_, window, cx| handler.as_ref()(&value, window, cx));
+                    let key_handler = handler.clone();
+                    let key_value = value.clone();
+                    segment = segment
+                        .on_click(move |_, window, cx| handler.as_ref()(&value, window, cx))
+                        .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                            if !matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                                return;
+                            }
+                            key_handler.as_ref()(&key_value, window, cx);
+                            cx.stop_propagation();
+                        });
                 }
                 segment
             })
