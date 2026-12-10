@@ -220,7 +220,8 @@ pub trait PlaybackBackend: Send + Sync {
         time: Duration,
         mode: SeekMode,
     ) -> Result<(), PlaybackError>;
-    fn step(&self, session: SessionId, revision: u64, step: FrameStep) -> Result<(), PlaybackError>;
+    fn step(&self, session: SessionId, revision: u64, step: FrameStep)
+    -> Result<(), PlaybackError>;
     fn set_rate(&self, session: SessionId, rate: PlaybackRate) -> Result<(), PlaybackError>;
     fn set_volume(&self, session: SessionId, volume: f32) -> Result<(), PlaybackError>;
     fn set_muted(&self, session: SessionId, muted: bool) -> Result<(), PlaybackError>;
@@ -290,7 +291,11 @@ impl PlaybackArbiter {
     }
 
     pub fn release(&mut self, session: SessionId) -> Option<PlaybackWork> {
-        if self.pending.as_ref().is_some_and(|(pending, _)| *pending == session) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == session)
+        {
             self.pending = None;
             return None;
         }
@@ -362,11 +367,17 @@ impl FakeSession {
     }
 
     fn duration(&self) -> Option<Duration> {
-        self.metadata.as_ref().and_then(|metadata| metadata.duration)
+        self.metadata
+            .as_ref()
+            .and_then(|metadata| metadata.duration)
     }
 
     fn visible_video(&self) -> bool {
-        self.video && self.metadata.as_ref().is_some_and(|metadata| metadata.video.is_some())
+        self.video
+            && self
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.video.is_some())
     }
 
     fn publish_frame(&mut self, events: &mut Vec<PlaybackEvent>) {
@@ -404,15 +415,21 @@ struct FakeState {
 
 impl FakeState {
     fn session_mut(&mut self, session: SessionId) -> Option<&mut FakeSession> {
-        self.session.as_mut().filter(|current| current.session == session)
+        self.session
+            .as_mut()
+            .filter(|current| current.session == session)
     }
 
     fn playing_session_mut(&mut self) -> Option<&mut FakeSession> {
-        self.session.as_mut().filter(|current| current.status == PlaybackStatus::Playing)
+        self.session
+            .as_mut()
+            .filter(|current| current.status == PlaybackStatus::Playing)
     }
 
     fn owns(&self, session: SessionId) -> bool {
-        self.session.as_ref().is_some_and(|current| current.session == session)
+        self.session
+            .as_ref()
+            .is_some_and(|current| current.session == session)
     }
 }
 
@@ -489,7 +506,7 @@ impl FakePlaybackBackend {
                     current.position = target;
                 }
             }
-            events.push(PlaybackEvent::State(session, current.snapshot()));
+            events.push(PlaybackEvent::State(current.session, current.snapshot()));
             current.publish_frame(&mut events);
         }
         self.emit(events);
@@ -531,7 +548,9 @@ impl FakePlaybackBackend {
     }
 
     fn lock(&self) -> MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn emit(&self, events: Vec<PlaybackEvent>) {
@@ -813,7 +832,9 @@ fn frame_pts(position: Duration) -> Duration {
 
 fn blue_frame() -> Option<VideoPixels> {
     let bytes = [255u8, 0, 0, 255].repeat(4);
-    BgraFrame::new(PixelSize(2, 2), bytes).ok().map(VideoPixels::Bgra)
+    BgraFrame::new(PixelSize(2, 2), bytes)
+        .ok()
+        .map(VideoPixels::Bgra)
 }
 
 fn valid_extraction_request(request: &ExtractionRequest) -> bool {
@@ -849,13 +870,19 @@ mod tests {
             let events = Arc::new(Mutex::new(Vec::new()));
             let captured = events.clone();
             let sink: PlaybackEventSink = Arc::new(move |event| {
-                captured.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(event);
+                captured
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(event);
             });
             (Self { events }, sink)
         }
 
         fn take(&self) -> Vec<PlaybackEvent> {
-            let mut events = self.events.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut events = self
+                .events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *events)
         }
     }
@@ -1017,7 +1044,10 @@ mod tests {
         let expected = vec![(session(1), PlaybackStatus::Loading, Duration::ZERO)];
         assert_eq!(observed, expected);
 
-        assert_eq!(backend.open(session(2), video_request()), Err(PlaybackError::Busy));
+        assert_eq!(
+            backend.open(session(2), video_request()),
+            Err(PlaybackError::Busy)
+        );
         assert!(recorder.take().is_empty());
 
         backend.complete_open(session(1), Ok(video_metadata(100)));
@@ -1085,7 +1115,9 @@ mod tests {
         let observed = states(&events);
         let last = observed.last();
         assert_eq!(last.map(|state| state.1), Some(PlaybackStatus::Error));
-        let error = snapshots(&events).last().and_then(|snapshot| snapshot.error.clone());
+        let error = snapshots(&events)
+            .last()
+            .and_then(|snapshot| snapshot.error.clone());
         assert_eq!(error, Some(PlaybackError::DeviceLost));
         backend.advance(Duration::from_millis(500));
         assert!(recorder.take().is_empty());
@@ -1109,19 +1141,34 @@ mod tests {
         let expected = vec![(session(1), 1, Duration::from_secs(2))];
         assert_eq!(observed, expected);
 
-        let work = backend.seek(session(1), 2, Duration::from_millis(1500), SeekMode::Accurate);
+        let work = backend.seek(
+            session(1),
+            2,
+            Duration::from_millis(1500),
+            SeekMode::Accurate,
+        );
         assert_eq!(work, Ok(()));
         let observed = seeked(&recorder.take());
         let expected = vec![(session(1), 2, Duration::from_millis(1500))];
         assert_eq!(observed, expected);
 
-        let work = backend.seek(session(1), 3, Duration::from_millis(1500), SeekMode::Keyframe);
+        let work = backend.seek(
+            session(1),
+            3,
+            Duration::from_millis(1500),
+            SeekMode::Keyframe,
+        );
         assert_eq!(work, Ok(()));
         let observed = seeked(&recorder.take());
         let expected = vec![(session(1), 3, Duration::from_secs(1))];
         assert_eq!(observed, expected);
 
-        let work = backend.seek(session(1), 3, Duration::from_millis(200), SeekMode::Accurate);
+        let work = backend.seek(
+            session(1),
+            3,
+            Duration::from_millis(200),
+            SeekMode::Accurate,
+        );
         assert_eq!(work, Ok(()));
         assert!(recorder.take().is_empty());
 
@@ -1156,15 +1203,24 @@ mod tests {
         assert!(recorder.take().is_empty());
 
         assert_eq!(backend.set_volume(session(1), 2.5), Ok(()));
-        let volume = snapshots(&recorder.take()).last().map(|snapshot| snapshot.volume);
+        let volume = snapshots(&recorder.take())
+            .last()
+            .map(|snapshot| snapshot.volume);
         assert_eq!(volume, Some(1.0));
         assert_eq!(backend.set_volume(session(1), -1.0), Ok(()));
-        let volume = snapshots(&recorder.take()).last().map(|snapshot| snapshot.volume);
+        let volume = snapshots(&recorder.take())
+            .last()
+            .map(|snapshot| snapshot.volume);
         assert_eq!(volume, Some(0.0));
         assert_eq!(backend.set_volume(session(1), 0.25), Ok(()));
-        let volume = snapshots(&recorder.take()).last().map(|snapshot| snapshot.volume);
+        let volume = snapshots(&recorder.take())
+            .last()
+            .map(|snapshot| snapshot.volume);
         assert_eq!(volume, Some(0.25));
-        assert_eq!(backend.set_volume(session(1), f32::NAN), Err(PlaybackError::InvalidRequest));
+        assert_eq!(
+            backend.set_volume(session(1), f32::NAN),
+            Err(PlaybackError::InvalidRequest)
+        );
         assert!(recorder.take().is_empty());
         let volume = backend.set_volume(session(1), f32::INFINITY);
         assert_eq!(volume, Err(PlaybackError::InvalidRequest));
@@ -1271,11 +1327,17 @@ mod tests {
 
         backend.cancel_extraction(extraction(5));
         let observed = extracted_errors(&recorder.take());
-        assert_eq!(observed, vec![(extraction(5), Some(PlaybackError::Cancelled))]);
+        assert_eq!(
+            observed,
+            vec![(extraction(5), Some(PlaybackError::Cancelled))]
+        );
 
         backend.cancel_extraction(extraction(1));
         let observed = extracted_errors(&recorder.take());
-        assert_eq!(observed, vec![(extraction(1), Some(PlaybackError::Cancelled))]);
+        assert_eq!(
+            observed,
+            vec![(extraction(1), Some(PlaybackError::Cancelled))]
+        );
 
         let result = ExtractionResult::Metadata(video_metadata(1000));
         backend.complete_extraction(extraction(3), Ok(result));
@@ -1307,5 +1369,23 @@ mod tests {
         };
         let rejected = backend.extract(extraction(21), path, invalid);
         assert_eq!(rejected, Err(PlaybackError::InvalidRequest));
+    }
+
+    #[test]
+    fn bgra_frame_checks_dimensions_and_exact_length() {
+        let blue = [255u8, 0, 0, 255].repeat(4);
+        assert!(BgraFrame::new(PixelSize(2, 2), blue).is_ok());
+        assert!(matches!(
+            BgraFrame::new(PixelSize(0, 2), Vec::new()),
+            Err(PlaybackError::InvalidRequest)
+        ));
+        assert!(matches!(
+            BgraFrame::new(PixelSize(2, 0), Vec::new()),
+            Err(PlaybackError::InvalidRequest)
+        ));
+        assert!(matches!(
+            BgraFrame::new(PixelSize(2, 2), vec![0; 15]),
+            Err(PlaybackError::InvalidRequest)
+        ));
     }
 }
