@@ -1,0 +1,515 @@
+mod common;
+
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use app::{
+    AppEvent, AppEventDelivery, AppHandle, CreativeDefaults, FileRevision, ManifestEdit,
+    ManifestField, ManifestValue, NewSemanticProject, ProjectLocalState, ProjectPatch,
+    ProjectSummary, ProjectTransaction, ViewPatch, WorkspacePath,
+};
+use types::CancellationToken;
+use workspace::JournalFault;
+use workspace::ProjectChange;
+use workspace::ProjectWriteBatch;
+use workspace::Workspace;
+use workspace::WorkspaceRoot;
+
+const MANIFEST: &str = "openflow.toml";
+
+async fn create_semantic_project(
+    handle: &AppHandle,
+    temp: &tempfile::TempDir,
+    name: &str,
+) -> (ProjectSummary, PathBuf) {
+    let directory = temp.path().join(name);
+    std::fs::create_dir_all(&directory).expect("project directory");
+    let summary = handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.clone(), name)
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    (summary, directory)
+}
+
+async fn source_revision(handle: &AppHandle, text: &str) -> FileRevision {
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    let path = WorkspacePath::parse(text).expect("path");
+    snapshot.source(&path).expect("source").revision().clone()
+}
+
+fn copy_project_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("copy target");
+    for entry in std::fs::read_dir(from).expect("read source") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_project_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy file");
+        }
+    }
+}
+
+#[tokio::test]
+async fn creation_writes_canonical_manifest_directories_and_initial_canvas() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (summary, directory) = create_semantic_project(&handle, &temp, "canonical").await;
+    let project_id = summary.project_id().expect("project id").to_owned();
+    assert_eq!(
+        project_model::ProjectId::parse(&project_id)
+            .expect("uuid v7")
+            .as_str(),
+        project_id
+    );
+    for directory_name in [
+        "entities",
+        "nodes",
+        "docs",
+        "results",
+        "canvases",
+        "scenes",
+        "media/imports",
+        "media/outputs",
+        ".agent",
+        ".openflow/cache",
+        ".openflow/tasks",
+        ".openflow/sessions",
+        ".openflow/attachments",
+    ] {
+        assert!(
+            directory.join(directory_name).is_dir(),
+            "missing {directory_name}"
+        );
+    }
+    assert!(directory.join(".git").is_dir());
+    assert!(directory.join("canvases/main.json").is_file());
+    let manifest = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
+    let parsed = project_model::parse_manifest(&manifest, "fixture");
+    let manifest = parsed.value().expect("valid manifest");
+    assert_eq!(manifest.id().as_str(), project_id);
+    assert_eq!(manifest.name(), "canonical");
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    assert!(snapshot.project_id() == project_id);
+    assert!(
+        snapshot
+            .source(&WorkspacePath::parse("canvases/main.json").expect("path"))
+            .is_some()
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn copy_rewrites_identity_while_the_original_keeps_its_registration() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (original, directory) = create_semantic_project(&handle, &temp, "original").await;
+    let original_id = original.project_id().expect("project id").to_owned();
+    handle.close_project().await.expect("close project");
+    copy_project_directory(&directory, &temp.path().join("copy"));
+    let copy_directory = temp.path().join("copy");
+    let copied = handle
+        .open_semantic_project_as_copy(app::ProjectLocation::new(copy_directory.clone()))
+        .await
+        .expect("open copy");
+    let copied_id = copied.project_id().expect("copy id").to_owned();
+    assert_ne!(copied_id, original_id);
+    let copy_manifest =
+        std::fs::read_to_string(copy_directory.join(MANIFEST)).expect("copy manifest");
+    assert!(copy_manifest.contains(&copied_id));
+    assert!(!copy_manifest.contains(&original_id));
+    let original_summary = handle
+        .open_project(app::ProjectLocation::new(directory.clone()))
+        .await
+        .expect("open original");
+    assert_eq!(original_summary.project_id(), Some(original_id.as_str()));
+    let original_manifest =
+        std::fs::read_to_string(directory.join(MANIFEST)).expect("original manifest");
+    assert!(original_manifest.contains(&original_id));
+    let projects = handle.list_projects().await.expect("projects");
+    assert_eq!(projects.len(), 2);
+    handle.close_project().await.expect("close project");
+    let restored = handle
+        .open_project_by_id(&original_id)
+        .await
+        .expect("restore by id");
+    assert_eq!(restored.project_id(), Some(original_id.as_str()));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_second_application_cannot_take_the_project_edit_lease() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "leased").await;
+    let second_temp = tempfile::tempdir().expect("second temp");
+    let (mut second_app, second) = common::start_app(&second_temp).await;
+    let error = second
+        .open_semantic_project(app::ProjectLocation::new(directory))
+        .await
+        .expect_err("second application is rejected");
+    assert_eq!(error.code().as_str(), "workspace.project_in_use");
+    second_app.shutdown().await.expect("second shutdown");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn manifest_field_revisions_reject_stale_edits_and_undo_restores_the_file() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "editable").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let revision = source_revision(&handle, MANIFEST).await;
+    let receipt = handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::manifest(
+                revision.clone(),
+                vec![ManifestEdit::new(
+                    ManifestField::Name,
+                    ManifestValue::Text("edited".to_owned()),
+                )],
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("edit manifest");
+    assert_eq!(receipt.version(), 1);
+    assert!(receipt.snapshot_version() >= 2);
+    assert_eq!(receipt.paths().len(), 1);
+    let after = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
+    assert!(after.contains("edited"));
+    let current = handle
+        .list_projects()
+        .await
+        .expect("projects")
+        .into_iter()
+        .find(|summary| summary.directory() == directory.as_path())
+        .expect("registered");
+    assert_eq!(current.name(), "edited");
+    let conflict = handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::manifest(
+                revision,
+                vec![ManifestEdit::new(
+                    ManifestField::Name,
+                    ManifestValue::Text("stale".to_owned()),
+                )],
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("stale revision conflicts");
+    assert_eq!(conflict.code().as_str(), "project_model.revision_conflict");
+    let unchanged = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
+    assert!(unchanged.contains("edited"));
+    let undone = handle.undo_project().await.expect("undo").expect("step");
+    assert!(undone.paths().iter().any(|path| path.as_str() == MANIFEST));
+    let undone_text = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
+    assert!(!undone_text.contains("edited"));
+    assert!(
+        handle
+            .redo_project()
+            .await
+            .expect("redo")
+            .expect("step")
+            .can_undo()
+    );
+    let redone = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
+    assert!(redone.contains("edited"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn external_edits_refresh_the_snapshot_and_stale_transactions_conflict() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "external").await;
+    let manifest_revision = source_revision(&handle, MANIFEST).await;
+    let before = handle.semantic_snapshot().expect("snapshot");
+    let before_version = before.version();
+    let external_path = directory.join("docs/external.md");
+    std::fs::write(
+        &external_path,
+        "---\nid: external\nkind: notes\nname: External\n---\n",
+    )
+    .expect("external write");
+    let changed = handle.refresh_semantic_snapshot().await.expect("refresh");
+    assert!(changed > before_version);
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    let external = WorkspacePath::parse("docs/external.md").expect("path");
+    assert!(snapshot.source(&external).is_some());
+    let manifest_path = directory.join(MANIFEST);
+    let original = std::fs::read_to_string(&manifest_path).expect("manifest");
+    std::fs::write(
+        &manifest_path,
+        original.replace("name = \"external\"", "name = \"outside\""),
+    )
+    .expect("external manifest write");
+    handle.refresh_semantic_snapshot().await.expect("refresh");
+    let epoch = handle.project_epoch().expect("epoch");
+    let error = handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::manifest(
+                manifest_revision,
+                vec![ManifestEdit::new(
+                    ManifestField::Name,
+                    ManifestValue::Text("mine".to_owned()),
+                )],
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("stale transaction conflicts");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    let text = std::fs::read_to_string(&manifest_path).expect("manifest");
+    assert!(text.contains("outside"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn multi_file_edits_publish_events_and_undo_across_formats() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "events").await;
+    let (_, mut events) = handle.subscribe();
+    let epoch = handle.project_epoch().expect("epoch");
+    let entity_path = WorkspacePath::parse("entities/hero.xml").expect("path");
+    let markdown_path = WorkspacePath::parse("docs/script.md").expect("path");
+    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("path");
+    let canvas_revision = source_revision(&handle, "canvases/main.json").await;
+    let entity = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>".to_vec();
+    let markdown = b"---\nid: script\nkind: script\nname: Script\n---\n\n@{hero}\n".to_vec();
+    let transaction = ProjectTransaction::new(epoch)
+        .with_patch(ProjectPatch::write(
+            entity_path.clone(),
+            entity.clone(),
+            None,
+        ))
+        .with_patch(ProjectPatch::write(
+            markdown_path.clone(),
+            markdown.clone(),
+            None,
+        ))
+        .with_patch(ProjectPatch::canvas(
+            canvas_path.clone(),
+            canvas_revision,
+            vec![ViewPatch::AddNode {
+                index: 0,
+                node: app::CanvasNode::new(
+                    app::NodeId::parse("c01").expect("node id"),
+                    app::CanvasNodeData::Note(app::NoteContent::new("hello".to_owned())),
+                    app::Point::new(10.0, 20.0).expect("point"),
+                ),
+            }],
+        ));
+    let receipt = handle
+        .commit_project_edit(transaction, CancellationToken::new())
+        .await
+        .expect("commit");
+    assert_eq!(receipt.paths().len(), 3);
+    assert_eq!(
+        std::fs::read(directory.join("entities/hero.xml")).expect("entity"),
+        entity
+    );
+    assert_eq!(
+        std::fs::read(directory.join("docs/script.md")).expect("markdown"),
+        markdown
+    );
+    let canvas = std::fs::read_to_string(directory.join("canvases/main.json")).expect("canvas");
+    assert!(canvas.contains("hello"));
+    let mut sequences = Vec::new();
+    let mut snapshot_versions = Vec::new();
+    let mut history_versions = Vec::new();
+    while let Ok(Some(delivery)) =
+        tokio::time::timeout(Duration::from_millis(200), events.next()).await
+    {
+        match delivery {
+            AppEventDelivery::Event { sequence, event } => {
+                sequences.push(sequence);
+                match event {
+                    AppEvent::SemanticSnapshotChanged { version, .. } => {
+                        snapshot_versions.push(version);
+                    }
+                    AppEvent::ProjectHistoryChanged { version, .. } => {
+                        history_versions.push(version);
+                    }
+                    AppEvent::ProjectChanged(_) | AppEvent::ProjectsChanged => {}
+                    _ => {}
+                }
+            }
+            AppEventDelivery::ResyncRequired => break,
+            _ => break,
+        }
+    }
+    assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(snapshot_versions.iter().any(|version| *version >= 2));
+    assert!(history_versions.contains(&1));
+    let suppressed = handle.refresh_semantic_snapshot().await.expect("refresh");
+    assert_eq!(suppressed, 0);
+    let undone = handle.undo_project().await.expect("undo").expect("step");
+    assert_eq!(undone.paths().len(), 3);
+    assert!(!directory.join("entities/hero.xml").exists());
+    assert!(!directory.join("docs/script.md").exists());
+    let canvas = std::fs::read_to_string(directory.join("canvases/main.json")).expect("canvas");
+    assert!(!canvas.contains("hello"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn local_state_round_trips_and_cover_falls_back_to_the_project_id() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (summary, directory) = create_semantic_project(&handle, &temp, "state").await;
+    let project_id = summary.project_id().expect("project id").to_owned();
+    let overview = handle
+        .semantic_project_overview(&directory)
+        .await
+        .expect("overview");
+    assert!(overview.cover().is_none());
+    assert_eq!(overview.cover_seed(), project_id);
+    let epoch = handle.project_epoch().expect("epoch");
+    let manifest_revision = source_revision(&handle, MANIFEST).await;
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    WorkspacePath::parse("media/imports/cover.png").expect("path"),
+                    b"cover".to_vec(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::manifest(
+                    manifest_revision,
+                    vec![ManifestEdit::new(
+                        ManifestField::Cover,
+                        ManifestValue::Text("media/imports/cover.png".to_owned()),
+                    )],
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write cover");
+    let overview = handle
+        .semantic_project_overview(&directory)
+        .await
+        .expect("overview");
+    assert_eq!(
+        overview.cover().map(WorkspacePath::as_str),
+        Some("media/imports/cover.png")
+    );
+    let mut state: ProjectLocalState = handle.local_project_state().expect("state");
+    state.set_last_canvas(Some("main"));
+    state.set_viewport(
+        "main",
+        app::Viewport::new(12.0, 24.0, 1.5).expect("viewport"),
+    );
+    state.set_panel_width("library", 280);
+    state.set_panel_tab("inspector", "properties");
+    state.set_document_source_mode("docs/script.md", true);
+    handle
+        .save_local_project_state(state)
+        .await
+        .expect("save state");
+    handle.close_project().await.expect("close");
+    handle
+        .open_semantic_project(app::ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen");
+    let state = handle.local_project_state().expect("state");
+    assert_eq!(state.last_canvas(), Some("main"));
+    let viewport = state.viewport("main").expect("viewport");
+    assert_eq!(viewport.x(), 12.0);
+    assert_eq!(viewport.zoom(), 1.5);
+    assert_eq!(state.panel_width("library"), Some(280));
+    assert_eq!(state.panel_tab("inspector"), Some("properties"));
+    assert!(state.document_source_mode("docs/script.md"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn an_incomplete_multi_file_journal_replays_when_the_project_reopens() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "journal").await;
+    handle.close_project().await.expect("close");
+    let root = WorkspaceRoot::open(&directory).await.expect("root");
+    let workspace = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 1 });
+    let first = WorkspacePath::parse("docs/replay-a.md").expect("path");
+    let second = WorkspacePath::parse("docs/replay-b.md").expect("path");
+    let batch = ProjectWriteBatch::new()
+        .with(ProjectChange::create(first.clone(), b"first".to_vec()))
+        .with(ProjectChange::create(second.clone(), b"second".to_vec()));
+    let error = workspace
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("injected crash");
+    assert_eq!(error.code().as_str(), "workspace.io");
+    handle
+        .open_semantic_project(app::ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen recovered project");
+    assert_eq!(
+        std::fs::read(directory.join("docs/replay-a.md")).expect("first"),
+        b"first"
+    );
+    assert_eq!(
+        std::fs::read(directory.join("docs/replay-b.md")).expect("second"),
+        b"second"
+    );
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    assert!(
+        snapshot
+            .source(&WorkspacePath::parse("docs/replay-b.md").expect("path"))
+            .is_some()
+    );
+    let records = std::fs::read_dir(directory.join(".openflow/journal"))
+        .map(|entries| entries.count())
+        .unwrap_or_default();
+    assert_eq!(records, 0);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn unsupported_legacy_directory_is_refused_by_the_semantic_entry_point() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let legacy = temp.path().join("legacy");
+    std::fs::create_dir_all(&legacy).expect("legacy");
+    std::fs::write(legacy.join("画布1.json"), b"{}").expect("canvas");
+    let error = handle
+        .open_semantic_project(app::ProjectLocation::new(legacy))
+        .await
+        .expect_err("legacy refused");
+    assert_eq!(error.code().as_str(), "project_model.unsupported_project");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn manifest_identity_conflicts_report_the_other_location() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (summary, directory) = create_semantic_project(&handle, &temp, "conflict").await;
+    let project_id = summary.project_id().expect("project id").to_owned();
+    handle.close_project().await.expect("close");
+    let copy_directory_path = temp.path().join("conflict-copy");
+    copy_project_directory(&directory, &copy_directory_path);
+    let conflicts = handle
+        .project_identity_conflicts(&copy_directory_path)
+        .await
+        .expect("conflicts");
+    assert_eq!(conflicts, vec![directory.clone()]);
+    let error = handle
+        .open_semantic_project(app::ProjectLocation::new(copy_directory_path.clone()))
+        .await
+        .expect_err("identity conflict");
+    assert_eq!(error.code().as_str(), "app.project_identity_conflict");
+    let relocated = handle
+        .relocate_semantic_project(&directory, app::ProjectLocation::new(copy_directory_path))
+        .await
+        .expect("relocate");
+    assert_eq!(relocated.project_id(), Some(project_id.as_str()));
+    app.shutdown().await.expect("shutdown");
+}

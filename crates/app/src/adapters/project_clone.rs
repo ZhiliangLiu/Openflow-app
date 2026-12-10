@@ -102,10 +102,11 @@ pub(crate) async fn clone(
         return Err(app_error("app.cancelled"));
     }
     staged.publish(&cancel).await?;
-    Ok(ProjectSummary {
-        directory: parent.path().join(target.as_str()),
-        name: target.as_str().to_owned(),
-    })
+    Ok(ProjectSummary::new(
+        parent.path().join(target.as_str()),
+        target.as_str().to_owned(),
+        None,
+    ))
 }
 
 async fn has_canvas(workspace: &Workspace, cancel: &CancellationToken) -> Result<bool, AppError> {

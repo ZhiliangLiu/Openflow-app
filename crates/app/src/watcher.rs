@@ -42,6 +42,12 @@ pub(super) async fn watch_project(
         for path in documents {
             handle.refresh_document_external_change(&path).await;
         }
+        if let Err(error) = handle.semantic_watch(&change).await {
+            logging::warn!(
+                error.code = %error.code(),
+                "semantic snapshot watch refresh failed"
+            );
+        }
     }
     if let Some(shared) = shared.upgrade() {
         let handle = AppHandle(shared);

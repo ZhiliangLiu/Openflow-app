@@ -1,0 +1,1050 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use project_model::ManifestEdit;
+use types::CancellationToken;
+use uuid::Uuid;
+use workspace::FileRevision;
+use workspace::ProjectChange;
+use workspace::ProjectWriteBatch;
+use workspace::Workspace;
+use workspace::WorkspaceEntryKey;
+use workspace::WorkspaceError;
+use workspace::WorkspacePath;
+use workspace::WriteMode;
+
+use crate::*;
+
+const MAXIMUM_UNDO_STEPS: usize = 256;
+const MAXIMUM_UNDO_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TransactionId {
+    text: String,
+}
+
+impl TransactionId {
+    pub fn new() -> Self {
+        Self {
+            text: Uuid::now_v7().hyphenated().to_string(),
+        }
+    }
+
+    pub fn parse(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl Default for TransactionId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for TransactionId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProjectEpoch {
+    project: ProjectId,
+    session: u64,
+}
+
+impl ProjectEpoch {
+    pub fn new(project: ProjectId, session: u64) -> Self {
+        Self { project, session }
+    }
+
+    pub fn project(&self) -> &ProjectId {
+        &self.project
+    }
+
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum ProjectPatch {
+    Write {
+        path: WorkspacePath,
+        bytes: Arc<[u8]>,
+        expected: Option<FileRevision>,
+    },
+    Text {
+        path: WorkspacePath,
+        expected: FileRevision,
+        range: Range<usize>,
+        expected_text: String,
+        replacement: String,
+    },
+    Manifest {
+        expected: FileRevision,
+        edits: Vec<ManifestEdit>,
+    },
+    Canvas {
+        path: WorkspacePath,
+        expected: FileRevision,
+        patches: Vec<canvas::ViewPatch>,
+    },
+    Delete {
+        path: WorkspacePath,
+        expected: FileRevision,
+    },
+    MoveFile {
+        from: WorkspacePath,
+        to: WorkspacePath,
+        expected: FileRevision,
+    },
+}
+
+impl ProjectPatch {
+    pub fn write(
+        path: WorkspacePath,
+        bytes: impl Into<Arc<[u8]>>,
+        expected: Option<FileRevision>,
+    ) -> Self {
+        Self::Write {
+            path,
+            bytes: bytes.into(),
+            expected,
+        }
+    }
+
+    pub fn text(
+        path: WorkspacePath,
+        expected: FileRevision,
+        range: Range<usize>,
+        expected_text: impl Into<String>,
+        replacement: impl Into<String>,
+    ) -> Self {
+        Self::Text {
+            path,
+            expected,
+            range,
+            expected_text: expected_text.into(),
+            replacement: replacement.into(),
+        }
+    }
+
+    pub fn manifest(expected: FileRevision, edits: Vec<ManifestEdit>) -> Self {
+        Self::Manifest { expected, edits }
+    }
+
+    pub fn canvas(
+        path: WorkspacePath,
+        expected: FileRevision,
+        patches: Vec<canvas::ViewPatch>,
+    ) -> Self {
+        Self::Canvas {
+            path,
+            expected,
+            patches,
+        }
+    }
+
+    pub fn delete(path: WorkspacePath, expected: FileRevision) -> Self {
+        Self::Delete { path, expected }
+    }
+
+    pub fn move_file(from: WorkspacePath, to: WorkspacePath, expected: FileRevision) -> Self {
+        Self::MoveFile { from, to, expected }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct ProjectTransaction {
+    epoch: Option<ProjectEpoch>,
+    patches: Vec<ProjectPatch>,
+}
+
+impl ProjectTransaction {
+    pub fn new(epoch: ProjectEpoch) -> Self {
+        Self {
+            epoch: Some(epoch),
+            patches: Vec::new(),
+        }
+    }
+
+    pub fn with_patch(mut self, patch: ProjectPatch) -> Self {
+        self.patches.push(patch);
+        self
+    }
+
+    pub fn with_patches(mut self, patches: impl IntoIterator<Item = ProjectPatch>) -> Self {
+        self.patches.extend(patches);
+        self
+    }
+
+    pub fn epoch(&self) -> Option<&ProjectEpoch> {
+        self.epoch.as_ref()
+    }
+
+    pub fn patches(&self) -> &[ProjectPatch] {
+        &self.patches
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.patches.is_empty()
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TransactionReceipt {
+    transaction: TransactionId,
+    version: u64,
+    snapshot_version: u64,
+    paths: Vec<WorkspacePath>,
+    can_undo: bool,
+    can_redo: bool,
+}
+
+impl TransactionReceipt {
+    pub fn transaction(&self) -> &TransactionId {
+        &self.transaction
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn snapshot_version(&self) -> u64 {
+        self.snapshot_version
+    }
+
+    pub fn paths(&self) -> &[WorkspacePath] {
+        &self.paths
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.can_undo
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.can_redo
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StepFile {
+    pub(crate) path: WorkspacePath,
+    pub(crate) before: Option<Arc<[u8]>>,
+    pub(crate) before_revision: Option<FileRevision>,
+    pub(crate) after: Option<Arc<[u8]>>,
+    pub(crate) after_revision: Option<FileRevision>,
+}
+
+#[derive(Clone)]
+pub(crate) struct UndoStep {
+    id: String,
+    files: Vec<StepFile>,
+}
+
+impl UndoStep {
+    fn byte_size(&self) -> usize {
+        self.files
+            .iter()
+            .map(|file| {
+                file.before.as_ref().map_or(0, |bytes| bytes.len())
+                    + file.after.as_ref().map_or(0, |bytes| bytes.len())
+            })
+            .sum()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryOutcome {
+    Record,
+    Undo,
+    Redo,
+}
+
+#[derive(Default)]
+pub(crate) struct UndoStack {
+    undo: Vec<UndoStep>,
+    redo: Vec<UndoStep>,
+    undo_bytes: usize,
+    redo_bytes: usize,
+}
+
+impl UndoStack {
+    pub(crate) fn record(&mut self, files: Vec<StepFile>) {
+        self.redo_bytes = 0;
+        self.redo.clear();
+        let step = UndoStep {
+            id: TransactionId::new().as_str().to_owned(),
+            files,
+        };
+        if step.files.is_empty() {
+            return;
+        }
+        self.undo_bytes = self.undo_bytes.saturating_add(step.byte_size());
+        self.undo.push(step);
+        while self.undo.len() > MAXIMUM_UNDO_STEPS
+            || (self.undo_bytes > MAXIMUM_UNDO_BYTES && self.undo.len() > 1)
+        {
+            let removed = self.undo.remove(0);
+            self.undo_bytes = self.undo_bytes.saturating_sub(removed.byte_size());
+        }
+    }
+
+    pub(crate) fn peek_undo(&self) -> Option<&UndoStep> {
+        self.undo.last()
+    }
+
+    pub(crate) fn peek_redo(&self) -> Option<&UndoStep> {
+        self.redo.last()
+    }
+
+    pub(crate) fn undo_succeeded(&mut self) {
+        if let Some(step) = self.undo.pop() {
+            self.undo_bytes = self.undo_bytes.saturating_sub(step.byte_size());
+            self.redo_bytes = self.redo_bytes.saturating_add(step.byte_size());
+            self.redo.push(step);
+        }
+    }
+
+    pub(crate) fn redo_succeeded(&mut self) {
+        if let Some(step) = self.redo.pop() {
+            self.redo_bytes = self.redo_bytes.saturating_sub(step.byte_size());
+            self.undo_bytes = self.undo_bytes.saturating_add(step.byte_size());
+            self.undo.push(step);
+        }
+    }
+
+    pub(crate) fn fail(&mut self) {}
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+struct WorkingFile {
+    original: Option<Arc<[u8]>>,
+    original_revision: Option<FileRevision>,
+    entry: Option<WorkspaceEntryKey>,
+    current: Option<Arc<[u8]>>,
+}
+
+impl WorkingFile {
+    fn revision(&self) -> Option<FileRevision> {
+        self.current
+            .as_ref()
+            .map(|bytes| FileRevision::from_bytes(bytes))
+    }
+}
+
+struct WorkingSet {
+    workspace: Workspace,
+    files: BTreeMap<String, WorkingFile>,
+}
+
+struct Mutation {
+    path: WorkspacePath,
+    bytes: Option<Arc<[u8]>>,
+    expected: Option<FileRevision>,
+    entry: Option<WorkspaceEntryKey>,
+}
+
+enum ApplyFailure {
+    Conflict(Vec<WorkspacePath>),
+    Error(AppError),
+}
+
+impl From<WorkspaceError> for ApplyFailure {
+    fn from(error: WorkspaceError) -> Self {
+        Self::Error(error.into())
+    }
+}
+
+impl From<AppError> for ApplyFailure {
+    fn from(error: AppError) -> Self {
+        Self::Error(error)
+    }
+}
+
+impl WorkingSet {
+    fn new(workspace: Workspace) -> Self {
+        Self {
+            workspace,
+            files: BTreeMap::new(),
+        }
+    }
+
+    async fn load(&mut self, path: &WorkspacePath) -> Result<(), ApplyFailure> {
+        if self.files.contains_key(path.as_str()) {
+            return Ok(());
+        }
+        let cancel = CancellationToken::new();
+        let file = match self.workspace.read(path, &cancel).await {
+            Ok(content) => {
+                let entry = content.entry_key().clone();
+                let (bytes, revision) = content.into_parts();
+                let bytes: Arc<[u8]> = Arc::from(bytes);
+                WorkingFile {
+                    original: Some(Arc::clone(&bytes)),
+                    original_revision: Some(revision),
+                    entry: Some(entry),
+                    current: Some(bytes),
+                }
+            }
+            Err(WorkspaceError::NotFound) => WorkingFile {
+                original: None,
+                original_revision: None,
+                entry: None,
+                current: None,
+            },
+            Err(error) => return Err(error.into()),
+        };
+        self.files.insert(path.as_str().to_owned(), file);
+        Ok(())
+    }
+
+    fn file(&self, path: &WorkspacePath) -> Result<&WorkingFile, ApplyFailure> {
+        self.files
+            .get(path.as_str())
+            .ok_or_else(|| ApplyFailure::Error(app_error("app.semantic_transaction_invalid")))
+    }
+
+    fn file_mut(&mut self, path: &WorkspacePath) -> Result<&mut WorkingFile, ApplyFailure> {
+        self.files
+            .get_mut(path.as_str())
+            .ok_or_else(|| ApplyFailure::Error(app_error("app.semantic_transaction_invalid")))
+    }
+
+    fn conflict(&self, path: &WorkspacePath) -> ApplyFailure {
+        ApplyFailure::Conflict(vec![path.clone()])
+    }
+
+    fn require_revision(
+        &mut self,
+        path: &WorkspacePath,
+        expected: &FileRevision,
+    ) -> Result<(), ApplyFailure> {
+        let revision = self.file(path)?.revision();
+        match revision {
+            Some(revision) if &revision == expected => Ok(()),
+            _ => Err(self.conflict(path)),
+        }
+    }
+
+    fn require_absent(&mut self, path: &WorkspacePath) -> Result<(), ApplyFailure> {
+        if self.file(path)?.current.is_some() {
+            return Err(self.conflict(path));
+        }
+        Ok(())
+    }
+
+    async fn apply(
+        &mut self,
+        patch: &ProjectPatch,
+        cancel: &CancellationToken,
+    ) -> Result<(), ApplyFailure> {
+        if cancel.is_cancelled() {
+            return Err(ApplyFailure::Error(app_error("app.cancelled")));
+        }
+        match patch {
+            ProjectPatch::Write {
+                path,
+                bytes,
+                expected,
+            } => {
+                self.load(path).await?;
+                match expected {
+                    Some(expected) => self.require_revision(path, expected)?,
+                    None => self.require_absent(path)?,
+                }
+                self.file_mut(path)?.current = Some(Arc::clone(bytes));
+                Ok(())
+            }
+            ProjectPatch::Text {
+                path,
+                expected,
+                range,
+                expected_text,
+                replacement,
+            } => {
+                self.load(path).await?;
+                self.require_revision(path, expected)?;
+                let current = match &self.file(path)?.current {
+                    Some(current) => Arc::clone(current),
+                    None => return Err(self.conflict(path)),
+                };
+                let end = range.end;
+                if end > current.len() || range.start > end {
+                    return Err(self.conflict(path));
+                }
+                if &current[range.clone()] != expected_text.as_bytes() {
+                    return Err(self.conflict(path));
+                }
+                let mut updated =
+                    Vec::with_capacity(current.len() - range.len() + replacement.len());
+                updated.extend_from_slice(&current[..range.start]);
+                updated.extend_from_slice(replacement.as_bytes());
+                updated.extend_from_slice(&current[end..]);
+                self.file_mut(path)?.current = Some(Arc::from(updated));
+                Ok(())
+            }
+            ProjectPatch::Manifest { expected, edits } => {
+                let path = WorkspacePath::parse(crate::semantic::MANIFEST_PATH_TEXT)
+                    .map_err(ApplyFailure::from)?;
+                self.load(&path).await?;
+                self.require_revision(&path, expected)?;
+                let current = match &self.file(&path)?.current {
+                    Some(current) => Arc::clone(current),
+                    None => return Err(self.conflict(&path)),
+                };
+                let text = std::str::from_utf8(&current).map_err(|_| {
+                    ApplyFailure::Error(app_error("project_model.invalid_manifest"))
+                })?;
+                let updated = project_model::update_manifest(text, expected.as_str(), edits)
+                    .map_err(|error| {
+                        let mut builder = AppError::builder(ErrorCode::from_static(
+                            "project_model.invalid_manifest",
+                        ));
+                        for diagnostic in error.diagnostics() {
+                            builder =
+                                builder.cause(ErrorCode::from_static(diagnostic.code().as_str()));
+                        }
+                        ApplyFailure::Error(builder.build())
+                    })?;
+                self.file_mut(&path)?.current = Some(Arc::from(updated.source().as_bytes()));
+                Ok(())
+            }
+            ProjectPatch::Canvas {
+                path,
+                expected,
+                patches,
+            } => {
+                self.load(path).await?;
+                self.require_revision(path, expected)?;
+                let current = match &self.file(path)?.current {
+                    Some(current) => Arc::clone(current),
+                    None => return Err(self.conflict(path)),
+                };
+                let document = CanvasDocumentV2::parse(&current)
+                    .map_err(|error| ApplyFailure::Error(error.into()))?;
+                let mut session = CanvasSessionV2::open(document);
+                let patch = CanvasPatch::new(0).with_patches(patches.clone());
+                session
+                    .apply(patch)
+                    .map_err(|error| ApplyFailure::Error(error.into()))?;
+                let bytes = session
+                    .document()
+                    .to_bytes()
+                    .map_err(|error| ApplyFailure::Error(error.into()))?;
+                self.file_mut(path)?.current = Some(Arc::from(bytes));
+                Ok(())
+            }
+            ProjectPatch::Delete { path, expected } => {
+                self.load(path).await?;
+                self.require_revision(path, expected)?;
+                self.file_mut(path)?.current = None;
+                Ok(())
+            }
+            ProjectPatch::MoveFile { from, to, expected } => {
+                self.load(from).await?;
+                self.load(to).await?;
+                self.require_revision(from, expected)?;
+                self.require_absent(to)?;
+                let bytes = match &self.file(from)?.current {
+                    Some(bytes) => Arc::clone(bytes),
+                    None => return Err(self.conflict(from)),
+                };
+                self.file_mut(from)?.current = None;
+                self.file_mut(to)?.current = Some(bytes);
+                Ok(())
+            }
+        }
+    }
+
+    fn mutations(&self) -> Vec<Mutation> {
+        let mut mutations = Vec::new();
+        for (path, file) in &self.files {
+            let Ok(path) = WorkspacePath::parse(path) else {
+                continue;
+            };
+            let changed = match (&file.original, &file.current) {
+                (None, None) => false,
+                (Some(before), Some(after)) => before.as_ref() != after.as_ref(),
+                (Some(_), None) | (None, Some(_)) => true,
+            };
+            if !changed {
+                continue;
+            }
+            mutations.push(Mutation {
+                path,
+                bytes: file.current.clone(),
+                expected: file.original_revision.clone(),
+                entry: file.entry.clone(),
+            });
+        }
+        mutations
+    }
+}
+
+impl AppHandle {
+    pub async fn commit_project_edit(
+        &self,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.commit_inner(edit, cancel).await })
+            .await
+    }
+
+    pub async fn undo_project(&self) -> Result<Option<TransactionReceipt>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.history_inner(false).await })
+            .await
+    }
+
+    pub async fn redo_project(&self) -> Result<Option<TransactionReceipt>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.history_inner(true).await })
+            .await
+    }
+
+    async fn commit_inner(
+        &self,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let epoch = edit
+            .epoch()
+            .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+        let (project_id, workspace, semantic) = self.transaction_target(Some(epoch))?;
+        let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, Some(epoch))?;
+        let transaction = TransactionId::new();
+        let mut working = WorkingSet::new(workspace);
+        for patch in edit.patches() {
+            working.apply(patch, &cancel).await.map_err(|failure| {
+                self.failure_error(semantic.epoch().project(), &transaction, failure)
+            })?;
+        }
+        let mutations = working.mutations();
+        if mutations.is_empty() {
+            return Ok(self.empty_receipt(&semantic, transaction));
+        }
+        let published = self
+            .publish_mutations(&working.workspace, &mutations, &cancel)
+            .await
+            .map_err(|failure| {
+                self.failure_error(semantic.epoch().project(), &transaction, failure)
+            })?;
+        let files = self.step_files(&working, &published);
+        let paths = files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        let (snapshot_version, version, can_undo, can_redo) = semantic.complete_snapshot_update(
+            transaction.as_str().to_owned(),
+            &files,
+            HistoryOutcome::Record,
+        )?;
+        self.after_transaction(
+            project_id,
+            &semantic,
+            &files,
+            version,
+            snapshot_version,
+            paths,
+        )
+        .await?;
+        Ok(TransactionReceipt {
+            transaction,
+            version,
+            snapshot_version,
+            paths: files.iter().map(|file| file.path.clone()).collect(),
+            can_undo,
+            can_redo,
+        })
+    }
+
+    async fn history_inner(&self, redo: bool) -> Result<Option<TransactionReceipt>, AppError> {
+        let (project_id, workspace, semantic) = self.transaction_target(None)?;
+        let _lane = semantic.lane.lock().await;
+        let step = if redo {
+            semantic.redo_step()
+        } else {
+            semantic.undo_step()
+        };
+        let Some(step) = step else {
+            return Ok(None);
+        };
+        let transaction = TransactionId::parse(step.id.clone());
+        let replay = if redo {
+            step.files.clone()
+        } else {
+            undo_files(&step.files)
+        };
+        let mutations = replay
+            .iter()
+            .map(|file| Mutation {
+                path: file.path.clone(),
+                bytes: file.after.clone(),
+                expected: file.before_revision.clone(),
+                entry: None,
+            })
+            .collect::<Vec<_>>();
+        let published = match self
+            .publish_mutations(&workspace, &mutations, &CancellationToken::new())
+            .await
+        {
+            Ok(published) => published,
+            Err(failure) => {
+                semantic.fail_history();
+                return Err(self.failure_error(semantic.epoch().project(), &transaction, failure));
+            }
+        };
+        let files = replay
+            .iter()
+            .zip(published.iter())
+            .map(|(file, outcome)| StepFile {
+                path: file.path.clone(),
+                before: file.before.clone(),
+                before_revision: file.before_revision.clone(),
+                after: file.after.clone(),
+                after_revision: outcome.clone(),
+            })
+            .collect::<Vec<_>>();
+        let outcome = if redo {
+            HistoryOutcome::Redo
+        } else {
+            HistoryOutcome::Undo
+        };
+        let (snapshot_version, version, can_undo, can_redo) =
+            semantic.complete_snapshot_update(transaction.as_str().to_owned(), &files, outcome)?;
+        let paths = files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        self.after_transaction(
+            project_id,
+            &semantic,
+            &files,
+            version,
+            snapshot_version,
+            paths.clone(),
+        )
+        .await?;
+        Ok(Some(TransactionReceipt {
+            transaction,
+            version,
+            snapshot_version,
+            paths,
+            can_undo,
+            can_redo,
+        }))
+    }
+
+    fn transaction_target(
+        &self,
+        epoch: Option<&ProjectEpoch>,
+    ) -> Result<(u64, Workspace, Arc<crate::semantic::SemanticProject>), AppError> {
+        let state = self.state();
+        state.available()?;
+        let project = state.project()?;
+        let semantic = project
+            .semantic
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
+        if let Some(epoch) = epoch {
+            if epoch.session() != project.id {
+                return Err(app_error("project_model.stale_plan"));
+            }
+            if semantic.epoch().project() != epoch.project() {
+                return Err(app_error("project_model.stale_plan"));
+            }
+        }
+        Ok((project.id, project.workspace.clone(), semantic))
+    }
+
+    fn validate_epoch(
+        &self,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        epoch: Option<&ProjectEpoch>,
+    ) -> Result<(), AppError> {
+        let Some(epoch) = epoch else {
+            return Ok(());
+        };
+        let state = self.state();
+        let project = state.project()?;
+        if project.id != epoch.session() || semantic.epoch().project() != epoch.project() {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        Ok(())
+    }
+
+    fn empty_receipt(
+        &self,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        transaction: TransactionId,
+    ) -> TransactionReceipt {
+        let snapshot = semantic.snapshot();
+        TransactionReceipt {
+            transaction,
+            version: semantic.history_version(),
+            snapshot_version: snapshot.version(),
+            paths: Vec::new(),
+            can_undo: semantic.can_undo(),
+            can_redo: semantic.can_redo(),
+        }
+    }
+
+    async fn publish_mutations(
+        &self,
+        workspace: &Workspace,
+        mutations: &[Mutation],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Option<FileRevision>>, ApplyFailure> {
+        if cancel.is_cancelled() {
+            return Err(ApplyFailure::Error(app_error("app.cancelled")));
+        }
+        let mut outcomes = Vec::with_capacity(mutations.len());
+        if mutations.len() == 1 {
+            let mutation = &mutations[0];
+            match &mutation.bytes {
+                Some(bytes) => {
+                    let revision = match &mutation.expected {
+                        Some(expected) => {
+                            let entry = match &mutation.entry {
+                                Some(entry) => entry.clone(),
+                                None => {
+                                    let content = workspace.read(&mutation.path, cancel).await?;
+                                    content.entry_key().clone()
+                                }
+                            };
+                            workspace
+                                .write_checked(
+                                    &mutation.path,
+                                    bytes,
+                                    WriteMode::Overwrite {
+                                        expected: Some(expected.clone()),
+                                    },
+                                    &entry,
+                                )
+                                .await
+                                .map_err(|error| map_write_error_one(error, &mutation.path))?
+                        }
+                        None => workspace
+                            .write(&mutation.path, bytes, WriteMode::CreateNew)
+                            .await
+                            .map_err(|error| map_write_error_one(error, &mutation.path))?,
+                    };
+                    outcomes.push(Some(revision));
+                }
+                None => {
+                    let expected = mutation.expected.clone().ok_or_else(|| {
+                        ApplyFailure::Error(app_error("app.semantic_transaction_invalid"))
+                    })?;
+                    let batch = ProjectWriteBatch::new()
+                        .with(ProjectChange::delete(mutation.path.clone(), expected));
+                    workspace
+                        .publish_batch(batch, cancel)
+                        .await
+                        .map_err(|error| map_write_error_one(error, &mutation.path))?;
+                    outcomes.push(None);
+                }
+            }
+            return Ok(outcomes);
+        }
+        let paths = mutations
+            .iter()
+            .map(|mutation| mutation.path.clone())
+            .collect::<Vec<_>>();
+        let mut batch = ProjectWriteBatch::new();
+        for mutation in mutations {
+            match (&mutation.bytes, &mutation.expected) {
+                (Some(bytes), expected) => batch.push(ProjectChange::write(
+                    mutation.path.clone(),
+                    Arc::clone(bytes),
+                    expected.clone(),
+                )),
+                (None, Some(expected)) => batch.push(ProjectChange::delete(
+                    mutation.path.clone(),
+                    expected.clone(),
+                )),
+                (None, None) => {}
+            }
+        }
+        workspace
+            .publish_batch(batch, cancel)
+            .await
+            .map_err(|error| map_write_error(error, &paths))?;
+        for mutation in mutations {
+            outcomes.push(
+                mutation
+                    .bytes
+                    .as_ref()
+                    .map(|bytes| FileRevision::from_bytes(bytes)),
+            );
+        }
+        Ok(outcomes)
+    }
+
+    fn step_files(
+        &self,
+        working: &WorkingSet,
+        published: &[Option<FileRevision>],
+    ) -> Vec<StepFile> {
+        let mutations = working.mutations();
+        mutations
+            .into_iter()
+            .zip(published.iter())
+            .filter_map(|(mutation, revision)| {
+                let file = working.files.get(mutation.path.as_str())?;
+                Some(StepFile {
+                    path: mutation.path,
+                    before: file.original.clone(),
+                    before_revision: file.original_revision.clone(),
+                    after: file.current.clone(),
+                    after_revision: revision.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn failure_error(
+        &self,
+        project: &ProjectId,
+        transaction: &TransactionId,
+        failure: ApplyFailure,
+    ) -> AppError {
+        match failure {
+            ApplyFailure::Conflict(paths) => {
+                let mut state = self.state();
+                state.emit(AppEvent::ProjectEditConflict {
+                    project: project.clone(),
+                    transaction: transaction.as_str().to_owned(),
+                    paths: paths.clone(),
+                });
+                let mut builder =
+                    AppError::builder(ErrorCode::from_static("project_model.revision_conflict"));
+                if let Some(path) = paths.first() {
+                    builder = builder.param("path", path.as_str().to_owned());
+                }
+                builder.build()
+            }
+            ApplyFailure::Error(error) => error,
+        }
+    }
+
+    async fn after_transaction(
+        &self,
+        project_id: u64,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        files: &[StepFile],
+        version: u64,
+        snapshot_version: u64,
+        paths: Vec<WorkspacePath>,
+    ) -> Result<(), AppError> {
+        let snapshot = semantic.snapshot();
+        {
+            let mut state = self.state();
+            state.emit(AppEvent::SemanticSnapshotChanged {
+                project: semantic.epoch().project().clone(),
+                version: snapshot_version,
+                snapshot,
+                paths,
+            });
+            state.emit(AppEvent::ProjectHistoryChanged {
+                project: semantic.epoch().project().clone(),
+                version,
+                can_undo: semantic.can_undo(),
+                can_redo: semantic.can_redo(),
+            });
+            let changed_summary = if let Some(project) = state
+                .project
+                .as_mut()
+                .filter(|project| project.id == project_id)
+            {
+                let (_, name) = semantic.manifest_summary();
+                if project.summary.name() != name {
+                    project.summary = ProjectSummary::new(
+                        project.summary.directory().to_path_buf(),
+                        name,
+                        Some(semantic.epoch().project().as_str().to_owned()),
+                    );
+                    Some(project.summary.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(summary) = changed_summary {
+                state.emit(AppEvent::ProjectChanged(Some(summary)));
+            }
+        }
+        let manifest_changed = files
+            .iter()
+            .any(|file| file.path.as_str() == crate::semantic::MANIFEST_PATH_TEXT);
+        if manifest_changed {
+            let (_, name) = semantic.manifest_summary();
+            let directory = {
+                let state = self.state();
+                state
+                    .project
+                    .as_ref()
+                    .filter(|project| project.id == project_id)
+                    .map(|project| project.root.path().to_path_buf())
+            };
+            if let (Some(registry), Some(directory)) = (&self.0.registry, directory)
+                && let Err(error) = registry.rename(&directory, &name).await
+            {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "project registration name refresh failed"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn undo_files(files: &[StepFile]) -> Vec<StepFile> {
+    files
+        .iter()
+        .map(|file| StepFile {
+            path: file.path.clone(),
+            before: file.after.clone(),
+            before_revision: file.after_revision.clone(),
+            after: file.before.clone(),
+            after_revision: file.before_revision.clone(),
+        })
+        .collect()
+}
+
+fn map_write_error(error: WorkspaceError, paths: &[WorkspacePath]) -> ApplyFailure {
+    match error {
+        WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
+            ApplyFailure::Conflict(paths.to_vec())
+        }
+        error => ApplyFailure::Error(error.into()),
+    }
+}
+
+fn map_write_error_one(error: WorkspaceError, path: &WorkspacePath) -> ApplyFailure {
+    map_write_error(error, std::slice::from_ref(path))
+}
