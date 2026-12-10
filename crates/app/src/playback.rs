@@ -52,29 +52,44 @@ impl AppHandle {
 
     pub async fn playback_cache_read(&self, key: &str) -> Result<Option<Vec<u8>>, AppError> {
         let file = cache_file_name(key)?;
-        let directory = self.playback_cache_directory()?;
-        let root = workspace::WorkspaceRoot::open_or_create(&directory).await?;
-        let workspace = workspace::Workspace::new(root);
-        let path = WorkspacePath::parse(&file)?;
-        match workspace.read(&path, &CancellationToken::new()).await {
-            Ok(content) => Ok(Some(content.into_parts().0)),
-            Err(workspace::WorkspaceError::NotFound) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let directory = handle.playback_cache_directory()?;
+            let root = workspace::WorkspaceRoot::open_or_create(&directory).await?;
+            let workspace = workspace::Workspace::new(root);
+            let path = WorkspacePath::parse(&file)?;
+            match workspace.read(&path, &CancellationToken::new()).await {
+                Ok(content) => Ok(Some(content.into_parts().0)),
+                Err(workspace::WorkspaceError::NotFound) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
     }
 
     pub async fn playback_cache_write(&self, key: &str, bytes: &[u8]) -> Result<(), AppError> {
         let file = cache_file_name(key)?;
-        let directory = self.playback_cache_directory()?;
-        let root = workspace::WorkspaceRoot::open_or_create(&directory).await?;
-        let workspace = workspace::Workspace::new(root);
-        let path = WorkspacePath::parse(&file)?;
-        let mode = workspace::WriteMode::Overwrite { expected: None };
-        workspace.write(&path, bytes, mode).await?;
-        Ok(())
+        let bytes = bytes.to_vec();
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let directory = handle.playback_cache_directory()?;
+            let root = workspace::WorkspaceRoot::open_or_create(&directory).await?;
+            let workspace = workspace::Workspace::new(root);
+            let path = WorkspacePath::parse(&file)?;
+            let mode = workspace::WriteMode::Overwrite { expected: None };
+            workspace.write(&path, &bytes, mode).await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn playback_cache_evict(&self, budget: u64) -> Result<usize, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.playback_cache_evict_in_runtime(budget).await })
+            .await
+    }
+
+    async fn playback_cache_evict_in_runtime(&self, budget: u64) -> Result<usize, AppError> {
         let directory = self.playback_cache_directory()?;
         let mut entries = Vec::new();
         let mut reader = match tokio::fs::read_dir(&directory).await {

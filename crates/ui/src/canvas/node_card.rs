@@ -367,7 +367,15 @@ impl NodeCardRenderer {
                         self.playback_body(player, view, zoom)
                     }
                     Some(NodePlaybackPlayer::Audio(_)) | None => {
-                        media_nodes::body(view, zoom, None, cx)
+                        let (poster, duration) =
+                            view.media.as_ref().map_or((None, None), |media| {
+                                let extractor = self.extractor.read(cx);
+                                (
+                                    extractor.poster(&media.item),
+                                    extractor.duration(&media.item),
+                                )
+                            });
+                        media_nodes::body(view, zoom, poster, duration, None, cx)
                     }
                 }
             }
@@ -383,11 +391,14 @@ impl NodeCardRenderer {
                         self.audio_playback_body(player, view, zoom)
                     }
                     Some(NodePlaybackPlayer::Video(_)) | None => {
-                        let peaks = view
-                            .media
-                            .as_ref()
-                            .and_then(|media| self.extractor.read(cx).peaks(&media.item));
-                        media_nodes::body(view, zoom, peaks, cx)
+                        let (peaks, duration) = view.media.as_ref().map_or((None, None), |media| {
+                            let extractor = self.extractor.read(cx);
+                            (
+                                extractor.peaks(&media.item),
+                                extractor.duration(&media.item),
+                            )
+                        });
+                        media_nodes::body(view, zoom, None, duration, peaks, cx)
                     }
                 }
             }

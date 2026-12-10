@@ -25,6 +25,8 @@ const MAX_FRAME_COUNT: u32 = 10;
 const MAX_WAVEFORM_BINS: u32 = 2048;
 const CACHE_EVICT_EVERY: u64 = 16;
 
+pub type ScrubFrames = Arc<[(Duration, Arc<RenderImage>)]>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ExtractionKind {
     Metadata,
@@ -70,7 +72,7 @@ struct SourceStamp {
 struct ItemEntry {
     duration: Option<Duration>,
     poster: Option<Arc<RenderImage>>,
-    frames: Option<Arc<[(Duration, Arc<RenderImage>)]>>,
+    frames: Option<ScrubFrames>,
     peaks: Option<Arc<[f32]>>,
     bytes: usize,
     touched: u64,
@@ -93,6 +95,7 @@ pub struct ExtractionService {
     runtime: Entity<PlaybackRuntime>,
     entries: HashMap<ItemKey, ItemEntry>,
     requested: HashSet<(ItemKey, ExtractionKind)>,
+    failed: HashSet<(ItemKey, ExtractionKind)>,
     pending: HashMap<ExtractionId, PendingRequest>,
     active: HashSet<ElementId>,
     bytes: usize,
@@ -133,6 +136,7 @@ impl ExtractionService {
             runtime,
             entries: HashMap::new(),
             requested: HashSet::new(),
+            failed: HashSet::new(),
             pending: HashMap::new(),
             active: HashSet::new(),
             bytes: 0,
@@ -150,7 +154,7 @@ impl ExtractionService {
         self.entry(item).and_then(|entry| entry.poster.clone())
     }
 
-    pub fn frames(&self, item: &MediaItem) -> Option<Arc<[(Duration, Arc<RenderImage>)]>> {
+    pub fn frames(&self, item: &MediaItem) -> Option<ScrubFrames> {
         self.entry(item).and_then(|entry| entry.frames.clone())
     }
 
@@ -218,6 +222,7 @@ impl ExtractionService {
         }
         self.pending.clear();
         self.requested.clear();
+        self.failed.clear();
         self.active.clear();
         let images = self.take_images();
         for image in images {
@@ -230,7 +235,10 @@ impl ExtractionService {
 
     fn request(&mut self, item: MediaItem, kind: ExtractionKind, cx: &mut Context<Self>) {
         let key = ItemKey::new(&item);
-        if self.has(&key, kind) || self.requested.contains(&(key.clone(), kind)) {
+        if self.has(&key, kind)
+            || self.requested.contains(&(key.clone(), kind))
+            || self.failed.contains(&(key.clone(), kind))
+        {
             return;
         }
         self.requested.insert((key.clone(), kind));
@@ -238,7 +246,8 @@ impl ExtractionService {
         cx.spawn(async move |this, cx| {
             let Some(stamp) = resolve_stamp(app.as_ref(), &item).await else {
                 let result = this.update(cx, |service, _| {
-                    service.requested.remove(&(key, kind));
+                    service.requested.remove(&(key.clone(), kind));
+                    service.failed.insert((key, kind));
                 });
                 if let Err(error) = result {
                     logging::debug!(reason = %error, "media extraction request dropped");
@@ -296,7 +305,8 @@ impl ExtractionService {
             .runtime
             .update(cx, |runtime, cx| runtime.extract(path, request, cx));
         let Some(extraction) = extraction else {
-            self.requested.remove(&(key, kind));
+            self.requested.remove(&(key.clone(), kind));
+            self.failed.insert((key, kind));
             return;
         };
         self.pending.insert(
@@ -310,15 +320,27 @@ impl ExtractionService {
     }
 
     fn drain(&mut self, runtime: &Entity<PlaybackRuntime>, cx: &mut Context<Self>) {
-        let mut completions = Vec::new();
-        runtime.update(cx, |runtime, _| {
-            while let Some(completion) = runtime.take_extraction() {
-                completions.push(completion);
+        let runtime = runtime.clone();
+        let service = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let mut completions = Vec::new();
+            runtime.update(cx, |runtime, _| {
+                while let Some(completion) = runtime.take_extraction() {
+                    completions.push(completion);
+                }
+            });
+            if completions.is_empty() {
+                return;
             }
+            let Some(service) = service.upgrade() else {
+                return;
+            };
+            service.update(cx, |service, cx| {
+                for (id, result) in completions {
+                    service.complete(id, result, cx);
+                }
+            });
         });
-        for (id, result) in completions {
-            self.complete(id, result, cx);
-        }
     }
 
     fn complete(
@@ -335,28 +357,29 @@ impl ExtractionService {
             Ok(result) => result,
             Err(error) => {
                 logging::debug!(error = ?error, "media extraction failed");
+                self.failed.insert((pending.key, pending.kind));
                 return;
             }
         };
-        if let Some(bytes) = encode_result(&result) {
-            if let Some(app) = self.app.clone() {
-                let disk_key = pending.disk_key.clone();
-                self.writes = self.writes.saturating_add(1);
-                let evict = self.writes % CACHE_EVICT_EVERY == 0;
-                cx.background_spawn(async move {
-                    if let Err(error) = app.playback_cache_write(&disk_key, &bytes).await {
-                        logging::debug!(error.code = %error.code(), "playback cache write failed");
-                    }
-                    if evict
-                        && let Err(error) = app
-                            .playback_cache_evict(app::playback::PLAYBACK_DISK_CACHE_BUDGET)
-                            .await
-                    {
-                        logging::debug!(error.code = %error.code(), "playback cache eviction failed");
-                    }
-                })
-                .detach();
-            }
+        if let Some(bytes) = encode_result(&result)
+            && let Some(app) = self.app.clone()
+        {
+            let disk_key = pending.disk_key.clone();
+            self.writes = self.writes.saturating_add(1);
+            let evict = self.writes.is_multiple_of(CACHE_EVICT_EVERY);
+            cx.background_spawn(async move {
+                if let Err(error) = app.playback_cache_write(&disk_key, &bytes).await {
+                    logging::debug!(error.code = %error.code(), "playback cache write failed");
+                }
+                if evict
+                    && let Err(error) = app
+                        .playback_cache_evict(app::playback::PLAYBACK_DISK_CACHE_BUDGET)
+                        .await
+                {
+                    logging::debug!(error.code = %error.code(), "playback cache eviction failed");
+                }
+            })
+            .detach();
         }
         self.apply(pending.key, result, cx);
     }
@@ -556,6 +579,10 @@ fn encode_frame(frame: &app::playback::BgraFrame, bytes: &mut Vec<u8>) -> Option
     Some(())
 }
 
+fn millis_duration(millis: u64) -> Duration {
+    Duration::from_nanos(millis.saturating_mul(1_000_000))
+}
+
 fn decode_result(kind: ExtractionKind, bytes: &[u8]) -> Option<ExtractionResult> {
     if bytes.first().copied()? != kind.as_byte() {
         return None;
@@ -566,12 +593,12 @@ fn decode_result(kind: ExtractionKind, bytes: &[u8]) -> Option<ExtractionResult>
             let millis = reader.u64()?;
             let mut metadata = PlaybackMetadata::default();
             if millis != u64::MAX {
-                metadata.duration = Some(Duration::from_millis(millis));
+                metadata.duration = Some(millis_duration(millis));
             }
             Some(ExtractionResult::Metadata(metadata))
         }
         ExtractionKind::Poster => {
-            let position = Duration::from_millis(reader.u64()?);
+            let position = millis_duration(reader.u64()?);
             Some(ExtractionResult::Poster(position, reader.frame()?))
         }
         ExtractionKind::Frames => {
@@ -581,7 +608,7 @@ fn decode_result(kind: ExtractionKind, bytes: &[u8]) -> Option<ExtractionResult>
             }
             let mut frames = Vec::with_capacity(count as usize);
             for _ in 0..count {
-                let position = Duration::from_millis(reader.u64()?);
+                let position = millis_duration(reader.u64()?);
                 frames.push((position, reader.frame()?));
             }
             Some(ExtractionResult::ScrubFrames(frames))

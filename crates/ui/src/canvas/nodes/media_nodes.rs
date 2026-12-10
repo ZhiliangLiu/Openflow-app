@@ -1,18 +1,28 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::base::v_flex;
 use gpui_kit::component::label::Label;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::canvas::node_card::{IMAGE_WORLD_WIDTH, image_frame_size_for};
 use crate::canvas::projection::NodeViewModel;
-use crate::design::media::frame::{MediaFit, MediaFrame};
+use crate::design::media::cache::ThumbnailPresentation;
+use crate::design::media::frame::{MediaBadge, MediaFit, MediaFrame};
 use crate::design::media::waveform::Waveform;
 use crate::design::typography;
 
-pub fn body(view: &NodeViewModel, zoom: f32, peaks: Option<Arc<[f32]>>, cx: &App) -> AnyElement {
+pub fn body(
+    view: &NodeViewModel,
+    zoom: f32,
+    poster: Option<Arc<RenderImage>>,
+    duration: Option<Duration>,
+    peaks: Option<Arc<[f32]>>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let Some(media) = view.media.as_ref() else {
         return unavailable(cx);
@@ -23,23 +33,31 @@ pub fn body(view: &NodeViewModel, zoom: f32, peaks: Option<Arc<[f32]>>, cx: &App
         return unavailable(cx);
     }
     match media.item.asset_type() {
-        app::AssetType::Video => MediaFrame::new(
-            ElementId::NamedChild(
-                Arc::new(ElementId::Name(
-                    format!("node-media-{}", view.id.as_str()).into(),
-                )),
-                "video".into(),
-            ),
-            media.item.source().clone(),
-        )
-        .asset_type(app::AssetType::Video)
-        .fit(MediaFit::Contain)
-        .backdrop(theme_backdrop(theme.mode))
-        .paint_size(Some(size(px(width), px(height))))
-        .into_any_element(),
+        app::AssetType::Video => {
+            let mut frame = MediaFrame::new(
+                ElementId::NamedChild(
+                    Arc::new(ElementId::Name(
+                        format!("node-media-{}", view.id.as_str()).into(),
+                    )),
+                    "video".into(),
+                ),
+                media.item.source().clone(),
+            )
+            .asset_type(app::AssetType::Video)
+            .fit(MediaFit::Contain)
+            .backdrop(theme_backdrop(theme.mode))
+            .when_some(duration, |frame, duration| {
+                frame.badge(MediaBadge::Duration(duration))
+            })
+            .paint_size(Some(size(px(width), px(height))));
+            if let Some(poster) = poster.as_ref() {
+                frame = frame.presentation(presentation(poster));
+            }
+            frame.into_any_element()
+        }
         app::AssetType::Audio => {
             let peaks: Arc<[f32]> = peaks.unwrap_or_else(|| Arc::from(Vec::<f32>::new()));
-            v_flex()
+            let mut column = v_flex()
                 .w(px(width))
                 .h(px(height.min(72. * zoom)))
                 .min_w_0()
@@ -56,11 +74,28 @@ pub fn body(view: &NodeViewModel, zoom: f32, peaks: Option<Arc<[f32]>>, cx: &App
                         .enabled(false)
                         .height(px(32. * zoom)),
                     ),
-                )
-                .into_any_element()
+                );
+            if let Some(duration) = duration {
+                column = column.child(
+                    typography(
+                        div(),
+                        TypographyRole::Metadata,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(SharedString::from(crate::format::media_duration(duration))),
+                );
+            }
+            column.into_any_element()
         }
         _ => unavailable(cx),
     }
+}
+
+fn presentation(image: &Arc<RenderImage>) -> ThumbnailPresentation {
+    let size = image.size(0);
+    ThumbnailPresentation::extracted(image.clone(), u32::from(size.width), u32::from(size.height))
 }
 
 fn unavailable(cx: &App) -> AnyElement {

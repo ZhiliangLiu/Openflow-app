@@ -17,6 +17,7 @@ use gpui::{
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::cache::ThumbnailPresentation;
+use super::extract::ScrubFrames;
 use super::frame::{MediaFit, MediaFrame, MediaItem, MediaMetadata, type_label};
 use super::waveform::Waveform;
 use crate::design::icons::{Concept, concept};
@@ -156,7 +157,7 @@ pub struct MediaCard {
     duration: Option<Duration>,
     peaks: Option<Arc<[f32]>>,
     audio_progress: Option<f32>,
-    hover_frames: Option<Arc<[(Duration, Arc<RenderImage>)]>>,
+    hover_frames: Option<ScrubFrames>,
     hover_fraction: Option<f32>,
     on_open: Option<Rc<OpenHandler>>,
     on_change: Option<Rc<ChangeHandler>>,
@@ -204,11 +205,7 @@ impl MediaCard {
         self
     }
 
-    pub fn hover_frames(
-        mut self,
-        frames: Option<Arc<[(Duration, Arc<RenderImage>)]>>,
-        fraction: Option<f32>,
-    ) -> Self {
+    pub fn hover_frames(mut self, frames: Option<ScrubFrames>, fraction: Option<f32>) -> Self {
         self.hover_frames = frames;
         self.hover_fraction = fraction;
         self
@@ -757,6 +754,28 @@ mod tests {
         window.update(|window, cx| window.click(check, cx));
         assert_eq!(changes.get(), 1);
         assert_eq!(opens.get(), 0);
+    }
+
+    #[test]
+    fn hover_scrub_chooses_the_nearest_frame_and_clamps() {
+        let image = || {
+            Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]))
+        };
+        let frames = vec![
+            (Duration::from_secs(0), image()),
+            (Duration::from_secs(5), image()),
+            (Duration::from_secs(10), image()),
+        ];
+        let duration = Some(Duration::from_secs(10));
+        let nearest = nearest_frame(&frames, duration, 0.52).expect("nearest");
+        assert!(Arc::ptr_eq(&nearest, &frames[1].1));
+        let first = nearest_frame(&frames, duration, -1.).expect("first");
+        assert!(Arc::ptr_eq(&first, &frames[0].1));
+        let last = nearest_frame(&frames, duration, 2.).expect("last");
+        assert!(Arc::ptr_eq(&last, &frames[2].1));
+        assert!(nearest_frame(&frames, None, 0.5).is_none());
     }
 
     #[test]

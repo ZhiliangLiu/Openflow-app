@@ -777,6 +777,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use super::super::playback::PlaybackOrigin;
     use super::super::waveform::{
         bar_amplitude, bar_count, clamp_progress, seek_fraction, source_bin_range,
     };
@@ -818,6 +819,54 @@ mod tests {
         assert!(seek_fraction(px(1.), px(0.)).is_none());
         assert_eq!(bar_count(px(0.)), 0);
         assert_eq!(bar_count(px(300.)), 100);
+    }
+
+    struct AudioHost {
+        player: Entity<AudioPlayer>,
+    }
+
+    impl Render for AudioHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.player.clone()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn play_on_ready_starts_audio_and_toggles(cx: &mut TestAppContext) {
+        cx.update(test_support::install_theme);
+        let (_runtime, fake) = cx.update(test_support::install);
+        let (host, window) = cx.add_window_view(|window, cx| {
+            let player = cx.new(|cx| {
+                AudioPlayer::new(
+                    "node-audio",
+                    PlaybackSource::new("/media/theme.wav").origin(PlaybackOrigin::Audio),
+                    window,
+                    cx,
+                )
+                .play_on_ready()
+            });
+            AudioHost { player }
+        });
+        let player = window.update(|_, cx| host.read(cx).player.clone());
+        window.run_until_parked();
+        let session = window
+            .update(|_, cx| player.read(cx).session())
+            .expect("audio session");
+        fake.complete_open(
+            session,
+            Ok(test_support::audio_metadata(Some(Duration::new(30, 0)))),
+        );
+        window.run_until_parked();
+        assert_eq!(
+            window.update(|_, cx| player.read(cx).snapshot().status),
+            PlaybackStatus::Playing
+        );
+        window.update(|_, cx| player.update(cx, |player, cx| player.toggle_transport(cx)));
+        window.run_until_parked();
+        assert_eq!(
+            window.update(|_, cx| player.read(cx).snapshot().status),
+            PlaybackStatus::Paused
+        );
     }
 
     #[gpui_kit::test]

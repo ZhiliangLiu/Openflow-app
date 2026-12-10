@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app::playback::{
-    AudioMetadata, ExtractionId, ExtractionRequest, FakePlaybackBackend, FrameStep, OpenRequest,
-    PixelSize, PlaybackBackend, PlaybackError, PlaybackEventSink, PlaybackMetadata, PlaybackRate,
-    SeekMode, SessionId, VideoMetadata,
+    AudioMetadata, BgraFrame, ExtractionId, ExtractionRequest, ExtractionResult,
+    FakePlaybackBackend, FrameStep, OpenRequest, PixelSize, PlaybackBackend, PlaybackError,
+    PlaybackEventSink, PlaybackMetadata, PlaybackRate, SeekMode, SessionId, VideoMetadata,
 };
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
@@ -71,6 +71,8 @@ const NODE_SCRIPT_ID: &str = "node-script";
 const NODE_CONCEPT_ID: &str = "node-concept";
 const NODE_VIDEO_ID: &str = "node-video";
 const NODE_AUDIO_ID: &str = "node-audio";
+const NODE_MEDIA_VIDEO_ID: &str = "node-media-video";
+const NODE_MEDIA_AUDIO_ID: &str = "node-media-audio";
 
 struct SnapshotPlaybackBackend {
     fake: Arc<FakePlaybackBackend>,
@@ -176,12 +178,69 @@ impl PlaybackBackend for SnapshotPlaybackBackend {
         path: PathBuf,
         request: ExtractionRequest,
     ) -> Result<(), PlaybackError> {
-        self.fake.extract(id, path, request)
+        self.fake.extract(id, path, request.clone())?;
+        let result = match request {
+            ExtractionRequest::Metadata => {
+                let mut metadata = PlaybackMetadata::default();
+                metadata.duration = Some(Duration::from_secs(12));
+                ExtractionResult::Metadata(metadata)
+            }
+            ExtractionRequest::Poster { max_size } => {
+                ExtractionResult::Poster(Duration::from_secs(1), snapshot_poster(max_size, 0))
+            }
+            ExtractionRequest::ScrubFrames { count, max_size } => ExtractionResult::ScrubFrames(
+                (0..count)
+                    .map(|index| {
+                        (
+                            Duration::from_millis(u64::from(index) * 1_000),
+                            snapshot_poster(max_size, index),
+                        )
+                    })
+                    .collect(),
+            ),
+            ExtractionRequest::Waveform { bins } => {
+                let peaks: Vec<f32> = (0..bins)
+                    .map(|index| {
+                        let phase = index as f32 / f32::from(bins.max(1)) * std::f32::consts::TAU;
+                        (phase * 6.).sin().abs() * (1. - index as f32 / f32::from(bins.max(1)))
+                    })
+                    .collect();
+                ExtractionResult::Waveform(Arc::from(peaks))
+            }
+        };
+        self.fake.complete_extraction(id, Ok(result));
+        Ok(())
     }
 
     fn cancel_extraction(&self, id: ExtractionId) {
         self.fake.cancel_extraction(id);
     }
+}
+
+fn snapshot_poster(max_size: PixelSize, index: u16) -> BgraFrame {
+    let PixelSize(max_width, max_height) = max_size;
+    let width = max_width.clamp(8, 64);
+    let height = (width / 2).max(4).min(max_height.max(4));
+    let palette: [[u8; 3]; 4] = [
+        [92, 104, 168],
+        [64, 130, 120],
+        [156, 92, 64],
+        [104, 76, 150],
+    ];
+    let base = palette[usize::from(index) % palette.len()];
+    let mut bytes = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let shade = ((x * 4 / width.max(1)) + (y * 2 / height.max(1))) as u8;
+            bytes.extend_from_slice(&[
+                base[0].saturating_add(shade),
+                base[1].saturating_add(shade),
+                base[2].saturating_add(shade),
+                255,
+            ]);
+        }
+    }
+    BgraFrame::new(PixelSize(width, height), bytes).expect("snapshot poster")
 }
 
 fn snapshot_playback_items(directory: &Path) -> Vec<MediaItem> {
@@ -787,7 +846,56 @@ fn build_sample_nodes() -> Result<Vec<CanvasCommand>, AppError> {
             position: Point::new(800.0, 440.0)?,
             data: json!({
                 "label": "开场镜头生成",
-                "prompt": "缓慢前推镜头，雨夜天台上两个剪影完成交接，5 秒 24fps"
+                "prompt": "缓慢前推镜头，雨夜天台上两个剪影完成交接，5 秒 24fps",
+                "width": 1280,
+                "height": 720,
+                "outputs": {
+                    "video": {
+                        "dataType": "VIDEO",
+                        "value": {
+                            "url": "coastline.webm",
+                            "mimeType": "video/webm"
+                        }
+                    }
+                }
+            }),
+            parent: None,
+        },
+        CanvasCommand::AddNode {
+            id: Some(NodeId::parse(NODE_MEDIA_VIDEO_ID)?),
+            node_type: "remote-videoNode".to_owned(),
+            position: Point::new(800.0, 700.0)?,
+            data: json!({
+                "label": "开场镜头",
+                "width": 1280,
+                "height": 720,
+                "outputs": {
+                    "video": {
+                        "dataType": "VIDEO",
+                        "value": {
+                            "url": "coastline.webm",
+                            "mimeType": "video/webm"
+                        }
+                    }
+                }
+            }),
+            parent: None,
+        },
+        CanvasCommand::AddNode {
+            id: Some(NodeId::parse(NODE_MEDIA_AUDIO_ID)?),
+            node_type: "remote-audioNode".to_owned(),
+            position: Point::new(60.0, 440.0)?,
+            data: json!({
+                "label": "环境配乐",
+                "outputs": {
+                    "audio": {
+                        "dataType": "AUDIO",
+                        "value": {
+                            "url": "theme.wav",
+                            "mimeType": "audio/wav"
+                        }
+                    }
+                }
             }),
             parent: None,
         },
@@ -797,7 +905,16 @@ fn build_sample_nodes() -> Result<Vec<CanvasCommand>, AppError> {
             position: Point::new(430.0, 440.0)?,
             data: json!({
                 "label": "环境配乐",
-                "prompt": "远处细雨声、低频城市环境音与克制的模拟合成器铺底"
+                "prompt": "远处细雨声、低频城市环境音与克制的模拟合成器铺底",
+                "outputs": {
+                    "audio": {
+                        "dataType": "AUDIO",
+                        "value": {
+                            "url": "theme.wav",
+                            "mimeType": "audio/wav"
+                        }
+                    }
+                }
             }),
             parent: None,
         },
@@ -873,6 +990,16 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
         .await?;
     populate_sample_canvas(handle).await?;
     write_sample_document(handle).await?;
+    std::fs::write(directory.join("coastline.webm"), snapshot_video_bytes()).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    std::fs::write(directory.join("theme.wav"), snapshot_wav(4)).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
     std::fs::create_dir_all(directory.join(".agent")).map_err(|error| {
         AppError::builder(app::ErrorCode::from_static("app.io"))
             .source(error)
