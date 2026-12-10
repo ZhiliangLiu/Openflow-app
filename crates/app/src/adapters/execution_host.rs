@@ -774,6 +774,12 @@ impl ExecutionHost for MacExecutionHost {
                 protected_relative.insert(path.as_str().to_ascii_lowercase());
             }
             let mut protected_paths = vec![root.path().join(".agent")];
+            if project_is_semantic(&handle) {
+                for reserved in [".git", ".openflow", "results"] {
+                    protected_paths.push(root.path().join(reserved));
+                }
+                protected_paths.push(root.path().join(crate::semantic::MANIFEST_PATH_TEXT));
+            }
             for relative in protected_relative {
                 protected_paths.push(root.path().join(relative));
             }
@@ -811,7 +817,7 @@ impl ExecutionHost for MacExecutionHost {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            let (_, root, case_insensitive_root, workspace, open_canvases) =
+            let (handle, root, case_insensitive_root, workspace, open_canvases) =
                 self.resolve_project(&workspace_id)?;
             let mut protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
             for path in open_canvases {
@@ -822,7 +828,84 @@ impl ExecutionHost for MacExecutionHost {
                 case_insensitive_root,
                 workspace,
                 protected_canvases,
+                semantic: project_is_semantic(&handle),
             }) as Arc<dyn WorkspaceFiles>)
+        })
+    }
+
+    fn read_managed<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        paths: Vec<String>,
+        cancel: CancellationToken,
+    ) -> PortFuture<'a, Result<Option<Vec<agent::ManagedFileSnapshot>>, AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let (handle, _, _, workspace, _) = self.resolve_project(&request.workspace)?;
+            if !project_is_semantic(&handle) {
+                return Ok(None);
+            }
+            let mut snapshots = Vec::with_capacity(paths.len());
+            for text in paths {
+                let path = WorkspacePath::parse(&text)
+                    .map_err(|_| AgentError::InvalidCommand("path".to_owned()))?;
+                match workspace.read(&path, &cancel).await {
+                    Ok(content) => {
+                        let (bytes, revision) = content.into_parts();
+                        snapshots.push(agent::ManagedFileSnapshot::new(
+                            text,
+                            bytes,
+                            revision.as_str(),
+                        ));
+                    }
+                    Err(WorkspaceError::NotFound) => {}
+                    Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
+                    Err(_) => return Err(AgentError::ToolFailed),
+                }
+            }
+            Ok(Some(snapshots))
+        })
+    }
+
+    fn apply_managed_patch<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        context: ToolContext,
+        call_id: String,
+        changes: Vec<WorkspaceFileEdit>,
+    ) -> PortFuture<'a, Result<Option<ToolOutput>, ToolError>> {
+        Box::pin(async move {
+            if context.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            let (handle, _, _, _, _) = self
+                .resolve_project(&request.workspace)
+                .map_err(ToolError::from)?;
+            let epoch = {
+                let state = handle.state();
+                let project = state
+                    .project()
+                    .map_err(|_| ToolError::Failed("app.no_project".to_owned()))?;
+                let semantic = project.semantic.as_ref().ok_or_else(|| {
+                    ToolError::Failed("project_model.semantic_project_unavailable".to_owned())
+                })?;
+                semantic.epoch().clone()
+            };
+            if context.session.workspace() != &request.workspace {
+                return Err(ToolError::Failed("agent.workspace_mismatch".to_owned()));
+            }
+            if let Some(binding) = self.runs.get(&request.run_id)
+                && binding.scope != request.scope
+            {
+                return Err(ToolError::Failed("agent.scope_mismatch".to_owned()));
+            }
+            let message = context.turn_id().unwrap_or(call_id.as_str()).to_owned();
+            let turn = AgentTurnKey::new(request.run_id.clone(), message);
+            handle
+                .apply_agent_file_batch(epoch, turn, changes, context.cancel.clone())
+                .await
         })
     }
 }
@@ -899,6 +982,28 @@ pub(crate) fn is_protected_write_path(
 }
 
 #[cfg(target_os = "macos")]
+fn is_managed_protected_path(relative: &str) -> bool {
+    if relative.eq_ignore_ascii_case(crate::semantic::MANIFEST_PATH_TEXT) {
+        return true;
+    }
+    relative.split('/').next().is_some_and(|segment| {
+        matches!(
+            segment.to_ascii_lowercase().as_str(),
+            ".git" | ".agent" | ".openflow" | "results"
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn project_is_semantic(handle: &AppHandle) -> bool {
+    let state = handle.state();
+    state
+        .project
+        .as_ref()
+        .is_some_and(|project| project.semantic.is_some())
+}
+
+#[cfg(target_os = "macos")]
 fn is_protected_delete_target(relative: &str, protected_canvases: &HashSet<String>) -> bool {
     if relative.is_empty() {
         return true;
@@ -922,6 +1027,7 @@ struct AppWorkspaceFiles {
     case_insensitive_root: bool,
     workspace: Workspace,
     protected_canvases: HashSet<String>,
+    semantic: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -955,10 +1061,18 @@ impl AppWorkspaceFiles {
         let joined = segments.join("/");
         let workspace_path = WorkspacePath::parse(&joined)
             .map_err(|_| AgentError::InvalidCommand("invalid_path".to_owned()))?;
-        if for_write && is_protected_write_path(workspace_path.as_str(), &self.protected_canvases) {
+        if for_write
+            && (is_protected_write_path(workspace_path.as_str(), &self.protected_canvases)
+                || (self.semantic && is_managed_protected_path(workspace_path.as_str())))
+        {
             return Err(AgentError::InvalidCommand("protected_path".to_owned()));
         }
         Ok(workspace_path)
+    }
+
+    fn is_protected_delete(&self, relative: &str) -> bool {
+        is_protected_delete_target(relative, &self.protected_canvases)
+            || (self.semantic && is_managed_protected_path(relative))
     }
 
     async fn write_atomic(&self, target: &WorkspacePath, bytes: &[u8]) -> Result<(), AgentError> {
@@ -1014,7 +1128,7 @@ impl AppWorkspaceFiles {
             };
             for entry in entries {
                 let relative = entry.path().as_str();
-                if is_protected_delete_target(relative, &self.protected_canvases)
+                if self.is_protected_delete(relative)
                     || relative
                         .split('/')
                         .any(|segment| segment.eq_ignore_ascii_case(".agent"))
@@ -1145,7 +1259,7 @@ impl WorkspaceFiles for AppWorkspaceFiles {
             if relative.as_str().is_empty() {
                 return Err(AgentError::InvalidCommand("invalid_path".to_owned()));
             }
-            if is_protected_delete_target(relative.as_str(), &self.protected_canvases) {
+            if self.is_protected_delete(relative.as_str()) {
                 return Err(AgentError::InvalidCommand("protected_path".to_owned()));
             }
             if relative.as_str().to_ascii_lowercase().ends_with(".json")
@@ -1172,7 +1286,7 @@ impl WorkspaceFiles for AppWorkspaceFiles {
             if relative.as_str().is_empty() {
                 return Err(AgentError::InvalidCommand("invalid_path".to_owned()));
             }
-            if is_protected_delete_target(relative.as_str(), &self.protected_canvases)
+            if self.is_protected_delete(relative.as_str())
                 || self.directory_contains_protected_entries(&relative).await?
             {
                 return Err(AgentError::InvalidCommand("protected_path".to_owned()));

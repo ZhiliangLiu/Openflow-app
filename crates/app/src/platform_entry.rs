@@ -7,7 +7,8 @@ use types::CancellationToken;
 use workspace::{Workspace, WriteMode};
 
 use crate::adapters::{
-    chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
+    attachment_store, chat_image, dialogs, file_manager, project_clone, project_export,
+    session_store::ProjectStoreMode, url_opener,
 };
 use crate::runtime::ClipboardEntry;
 use crate::tasks::TaskDescriptor;
@@ -297,15 +298,41 @@ impl AppHandle {
                     "agent.attachment_invalid",
                 )));
             }
-            workspace
-                .create_directory(&WorkspacePath::parse(".agent/attachments")?)
-                .await?;
             let name = source
                 .file_name()
                 .and_then(|name| name.to_str())
                 .filter(|name| !name.is_empty())
                 .unwrap_or("attachment")
                 .to_owned();
+            let semantic = {
+                let state = handle.state();
+                let project = state.project()?;
+                project.semantic.is_some()
+            };
+            if semantic {
+                let bytes = tokio::fs::read(&source).await.map_err(|error| {
+                    AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                        .source(error)
+                        .build()
+                })?;
+                let extension = sanitized_extension(&source);
+                let hash = attachment_store::sha256_hex(&bytes);
+                let root = attachment_store::attachment_root(ProjectStoreMode::Semantic);
+                let root_path = WorkspacePath::parse(root)?;
+                workspace.create_directory(&root_path).await?;
+                let target = WorkspacePath::parse(&format!("{root}/{hash}.{extension}"))?;
+                attachment_store::store_content_addressed(&workspace, &target, &bytes)
+                    .await
+                    .map_err(AppError::from)?;
+                return Ok(Attachment {
+                    name,
+                    path: target.as_str().to_owned(),
+                    mime_type: mime_type(&target).to_owned(),
+                });
+            }
+            workspace
+                .create_directory(&WorkspacePath::parse(".agent/attachments")?)
+                .await?;
             let extension = source
                 .extension()
                 .and_then(|extension| extension.to_str())
@@ -988,6 +1015,19 @@ async fn remove_imported_file(workspace: &Workspace, path: &WorkspacePath) {
             "failed to prepare imported node file removal"
         ),
     }
+}
+
+fn sanitized_extension(source: &Path) -> String {
+    source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 16
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+        .unwrap_or_else(|| "bin".to_owned())
 }
 
 fn mime_type(path: &WorkspacePath) -> &'static str {
