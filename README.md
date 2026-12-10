@@ -8,4 +8,4 @@ This branch (`rust`) is the rewrite. The previous TypeScript/Vue version lives o
 * Module specs and contracts: [docs/migration/modules/](docs/migration/modules/)
 * Rules for contributors and agents: [AGENTS.md](AGENTS.md), [docs/migration/AGENTS.md](docs/migration/AGENTS.md)
 
-License: [MIT](LICENSE)
+License: [Apache-2.0](LICENSE)
