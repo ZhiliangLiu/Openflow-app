@@ -122,6 +122,35 @@ fn version_two_round_trips_with_all_node_kinds() {
 }
 
 #[test]
+fn parsed_bytes_survive_until_the_first_edit() {
+    let bytes: &[u8] =
+        br#"{"openflowCanvas":true,  "version":2,"id":"main","name":"Main","nodes":[]}"#;
+    let mut session = CanvasSessionV2::open(CanvasDocumentV2::parse(bytes).unwrap());
+    assert_eq!(session.document().to_bytes().unwrap(), bytes.to_vec());
+
+    let note = CanvasNode::new(
+        id("n1"),
+        CanvasNodeData::Note(NoteContent::new("hello".to_owned())),
+        point(1.0, 2.0),
+    );
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::AddNode {
+                index: 0,
+                node: note,
+            }),
+        )
+        .unwrap();
+    let written = session.document().to_bytes().unwrap();
+    assert_ne!(written, bytes.to_vec());
+    assert!(
+        String::from_utf8(written)
+            .unwrap()
+            .starts_with("{\n  \"openflowCanvas\": true")
+    );
+}
+
+#[test]
 fn node_kinds_expose_their_data() {
     let document = full_document();
     let reference = document.node(&id("r1")).unwrap();
@@ -285,6 +314,41 @@ fn version_and_root_validation_reject_bad_documents() {
 }
 
 #[test]
+fn reference_view_defaults_serialize_canonically() {
+    let value = json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "main",
+        "name": "Main",
+        "nodes": [
+            {
+                "id": "a",
+                "type": "ref",
+                "position": {"x": 0, "y": 0},
+                "data": {"target": "linxiao", "view": {"collapsed": false}}
+            }
+        ]
+    });
+    let document = parse_value(value).unwrap();
+    let node = document.node(&id("a")).unwrap();
+    let CanvasNodeData::Reference(view) = node.data() else {
+        panic!("reference node");
+    };
+    assert!(!view.collapsed());
+    let mut session = CanvasSessionV2::open(document);
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::MoveNode {
+                node: id("a"),
+                position: point(1.0, 1.0),
+            }),
+        )
+        .unwrap();
+    let text = String::from_utf8(session.document().to_bytes().unwrap()).unwrap();
+    assert!(!text.contains("\"view\""));
+}
+
+#[test]
 fn node_validation_rejects_duplicates_and_bad_structure() {
     let duplicate = json!({
         "openflowCanvas": true,
@@ -397,6 +461,13 @@ fn identity_validation_rejects_invalid_aliases_and_names() {
         Err(CanvasError::InvalidDocument("aliases"))
     ));
 
+    let mut control_alias = minimal_value();
+    control_alias["aliases"] = json!(["\tSame"]);
+    assert!(matches!(
+        parse_value(control_alias),
+        Err(CanvasError::InvalidDocument("aliases"))
+    ));
+
     assert!(matches!(
         ReferenceView::new(String::new()),
         Err(CanvasError::InvalidDocument("data"))
@@ -410,6 +481,10 @@ fn identity_validation_rejects_invalid_aliases_and_names() {
         Err(CanvasError::InvalidDocument("data"))
     ));
     assert!(matches!(
+        MediaContent::new("media/imports/a\nb.png".to_owned()),
+        Err(CanvasError::InvalidDocument("data"))
+    ));
+    assert!(matches!(
         TrumanMapContent::new("scenes/street/other.json".to_owned()),
         Err(CanvasError::InvalidDocument("data"))
     ));
@@ -417,6 +492,12 @@ fn identity_validation_rejects_invalid_aliases_and_names() {
         GroupContent::new().with_name("\n".to_owned()),
         Err(CanvasError::InvalidDocument("data"))
     ));
+    assert!(
+        GroupContent::new()
+            .with_style(GroupStyle::new(Map::new()))
+            .style()
+            .is_none()
+    );
 }
 
 #[test]
@@ -455,10 +536,14 @@ fn view_patches_update_nodes_atomically() {
     );
     let change = session
         .apply(
-            CanvasPatch::new(session.content_revision()).with(ViewPatch::AddNode { node: added }),
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::AddNode {
+                index: 0,
+                node: added,
+            }),
         )
         .unwrap();
     assert_eq!(change.added(), [id("n2")]);
+    assert_eq!(session.document().nodes().first().unwrap().id(), &id("n2"));
     assert!(session.document().node(&id("n2")).is_some());
 
     let change = session
@@ -479,6 +564,97 @@ fn view_patches_update_nodes_atomically() {
         .unwrap();
     assert_eq!(change.changed(), [id("g1")]);
     assert_eq!(session.document().node(&id("g1")).unwrap().size(), None);
+}
+
+#[test]
+fn cancelling_view_patches_reports_no_change() {
+    let mut session = CanvasSessionV2::open(full_document());
+    let note = CanvasNode::new(
+        id("n2"),
+        CanvasNodeData::Note(NoteContent::new("temporary".to_owned())),
+        point(0.0, 200.0),
+    );
+    let change = session
+        .apply(
+            CanvasPatch::new(session.content_revision())
+                .with(ViewPatch::AddNode {
+                    index: 5,
+                    node: note,
+                })
+                .with(ViewPatch::RemoveNode { node: id("n2") }),
+        )
+        .unwrap();
+    assert!(change.is_empty());
+    assert_eq!(session.edit_revision(), 0);
+    assert_eq!(session.content_revision(), 0);
+    assert!(!session.is_modified());
+
+    let change = session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::MoveNode {
+                node: id("r1"),
+                position: point(10.0, 20.0),
+            }),
+        )
+        .unwrap();
+    assert!(change.is_empty());
+    assert_eq!(session.content_revision(), 0);
+
+    let replacement = CanvasNode::new(
+        id("t1"),
+        CanvasNodeData::Note(NoteContent::new("replacement".to_owned())),
+        point(0.0, 0.0),
+    );
+    let change = session
+        .apply(
+            CanvasPatch::new(session.content_revision())
+                .with(ViewPatch::RemoveNode { node: id("t1") })
+                .with(ViewPatch::AddNode {
+                    index: 4,
+                    node: replacement,
+                }),
+        )
+        .unwrap();
+    assert_eq!(change.changed(), [id("t1")]);
+    assert!(change.added().is_empty() && change.removed().is_empty());
+    assert_eq!(
+        session.document().node(&id("t1")).unwrap().node_type(),
+        CanvasNodeType::Note
+    );
+
+    session.mark_saved(session.edit_revision());
+    assert!(!session.is_modified());
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::MoveNode {
+                node: id("t1"),
+                position: point(5.0, 5.0),
+            }),
+        )
+        .unwrap();
+    assert!(session.is_modified());
+    session.mark_saved(0);
+    assert!(session.is_modified());
+}
+
+#[test]
+fn reordering_nodes_is_reported_as_a_change() {
+    let document = full_document();
+    let media = document.node(&id("m1")).unwrap().clone();
+    let mut session = CanvasSessionV2::open(document);
+    let change = session
+        .apply(
+            CanvasPatch::new(session.content_revision())
+                .with(ViewPatch::RemoveNode { node: id("m1") })
+                .with(ViewPatch::AddNode {
+                    index: 4,
+                    node: media,
+                }),
+        )
+        .unwrap();
+    assert!(change.changed().contains(&id("m1")));
+    assert_eq!(session.document().nodes().last().unwrap().id(), &id("m1"));
+    assert_eq!(session.edit_revision(), 1);
 }
 
 #[test]
@@ -543,6 +719,32 @@ fn view_patches_reject_stale_or_invalid_edits_without_changing_the_document() {
             position: point(0.0, 0.0),
         })),
         Err(CanvasError::NodeNotFound)
+    ));
+    assert_eq!(session.content_revision(), revision);
+
+    let duplicate = CanvasNode::new(
+        id("g1"),
+        CanvasNodeData::Note(NoteContent::new("duplicate".to_owned())),
+        point(0.0, 0.0),
+    );
+    assert!(matches!(
+        session.apply(CanvasPatch::new(revision).with(ViewPatch::AddNode {
+            index: 0,
+            node: duplicate,
+        })),
+        Err(CanvasError::InvalidCommand)
+    ));
+    let misplaced = CanvasNode::new(
+        id("n2"),
+        CanvasNodeData::Note(NoteContent::new("misplaced".to_owned())),
+        point(0.0, 0.0),
+    );
+    assert!(matches!(
+        session.apply(CanvasPatch::new(revision).with(ViewPatch::AddNode {
+            index: 99,
+            node: misplaced,
+        })),
+        Err(CanvasError::InvalidCommand)
     ));
     assert_eq!(session.content_revision(), revision);
 
@@ -627,6 +829,51 @@ fn layout_uses_externally_supplied_projection_lines() {
         document.arrangement_input(ArrangeScope::All, &measured[..1], None, &[]),
         Err(CanvasError::MissingDimensions)
     ));
+}
+
+#[test]
+fn selection_arrangement_fits_the_affected_group() {
+    let document = full_document();
+    let measured = [
+        (id("r1"), size(100.0, 100.0)),
+        (id("m1"), size(100.0, 100.0)),
+    ];
+    let arrangement = document
+        .arrangement_input(
+            ArrangeScope::Horizontal(vec![id("r1"), id("m1")]),
+            &measured,
+            None,
+            &[],
+        )
+        .unwrap()
+        .compute()
+        .unwrap();
+    let mut session = CanvasSessionV2::open(document);
+    let change = session
+        .apply(
+            CanvasPatch::new(0).with_patches(arrangement.into_patches(session.document()).unwrap()),
+        )
+        .unwrap();
+    assert_eq!(change.changed(), [id("g1"), id("r1"), id("m1")]);
+    assert_eq!(
+        session.document().node(&id("g1")).unwrap().position(),
+        point(-14.0, -30.0)
+    );
+    assert_eq!(
+        session.document().node(&id("g1")).unwrap().size(),
+        Some(size(148.0, 164.0))
+    );
+    assert_eq!(
+        session.document().node(&id("r1")).unwrap().position(),
+        point(24.0, 40.0)
+    );
+    assert_eq!(
+        session.document().node(&id("m1")).unwrap().position(),
+        point(190.0, 10.0)
+    );
+    let group = session.document().node(&id("g1")).unwrap().position();
+    let reference = session.document().node(&id("r1")).unwrap().position();
+    assert!(group.x() + reference.x() < 190.0);
 }
 
 #[test]
@@ -741,10 +988,10 @@ fn clipboard_pastes_media_and_notes_within_the_source_project() {
         canvas::paste_canvas_nodes(&document, &clipboard, point(0.0, 0.0), "project-a").unwrap();
     assert_eq!(patches.len(), 2);
     assert!(
-        matches!(&patches[0], ViewPatch::AddNode { node } if node.node_type() == CanvasNodeType::Note)
+        matches!(&patches[0], ViewPatch::AddNode { node, .. } if node.node_type() == CanvasNodeType::Note)
     );
     assert!(
-        matches!(&patches[1], ViewPatch::AddNode { node } if node.node_type() == CanvasNodeType::Media)
+        matches!(&patches[1], ViewPatch::AddNode { node, .. } if node.node_type() == CanvasNodeType::Media)
     );
 }
 

@@ -881,7 +881,8 @@ pub fn paste_canvas_nodes(
         .map(|point| point.y())
         .fold(f64::INFINITY, f64::min);
     let mut patches = Vec::with_capacity(clipboard.nodes().len());
-    for node in clipboard.nodes() {
+    let base = document.nodes().len();
+    for (offset, node) in clipboard.nodes().iter().enumerate() {
         let target = mapping
             .get(node.id())
             .ok_or(CanvasError::ClipboardInvalid)?;
@@ -901,7 +902,10 @@ pub fn paste_canvas_nodes(
             let next = mapping.get(parent).ok_or(CanvasError::ClipboardInvalid)?;
             copy = copy.with_parent(next.clone());
         }
-        patches.push(ViewPatch::AddNode { node: copy });
+        patches.push(ViewPatch::AddNode {
+            index: base + offset,
+            node: copy,
+        });
     }
     Ok(patches)
 }

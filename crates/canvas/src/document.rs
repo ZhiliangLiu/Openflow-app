@@ -865,7 +865,7 @@ impl GroupContent {
     }
 
     pub fn with_style(mut self, style: GroupStyle) -> Self {
-        self.style = Some(style);
+        self.style = if style.is_empty() { None } else { Some(style) };
         self
     }
 
@@ -1566,13 +1566,12 @@ fn validate_aliases(aliases: &[String]) -> Result<(), CanvasError> {
     }
     let mut seen = HashSet::with_capacity(aliases.len());
     for alias in aliases {
+        if alias.chars().any(char::is_control) {
+            return Err(CanvasError::InvalidDocument("aliases"));
+        }
         let trimmed = alias.trim();
         let scalars = trimmed.chars().count();
-        if scalars == 0
-            || scalars > 64
-            || trimmed.chars().any(char::is_control)
-            || !seen.insert(trimmed.to_lowercase())
-        {
+        if scalars == 0 || scalars > 64 || !seen.insert(trimmed.to_lowercase()) {
             return Err(CanvasError::InvalidDocument("aliases"));
         }
     }
@@ -1581,7 +1580,7 @@ fn validate_aliases(aliases: &[String]) -> Result<(), CanvasError> {
 
 fn valid_project_path(path: &str) -> bool {
     if path.is_empty()
-        || path.contains('\0')
+        || path.chars().any(char::is_control)
         || path.contains('\\')
         || path.contains(':')
         || path.starts_with('/')

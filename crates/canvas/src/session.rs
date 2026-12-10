@@ -1499,6 +1499,7 @@ fn batch_change(
 #[non_exhaustive]
 pub enum ViewPatch {
     AddNode {
+        index: usize,
         node: CanvasNode,
     },
     RemoveNode {
@@ -1592,11 +1593,10 @@ impl CanvasSessionV2 {
         }
         let started = Instant::now();
         let mut staged = (*self.document).clone();
-        let mut change = CanvasChange::default();
         for view_patch in patch.patches {
-            apply_view_patch(&mut staged, view_patch, &mut change)?;
+            apply_view_patch(&mut staged, view_patch)?;
         }
-        normalize_change(&mut change, &staged);
+        let change = view_change(&self.document, &staged);
         if change.is_empty() {
             return Ok(change);
         }
@@ -1641,20 +1641,14 @@ impl CanvasSessionV2 {
     }
 }
 
-fn apply_view_patch(
-    document: &mut CanvasDocumentV2,
-    patch: ViewPatch,
-    change: &mut CanvasChange,
-) -> Result<(), CanvasError> {
+fn apply_view_patch(document: &mut CanvasDocumentV2, patch: ViewPatch) -> Result<(), CanvasError> {
     match patch {
-        ViewPatch::AddNode { node } => {
+        ViewPatch::AddNode { index, node } => {
             let id = node.id().clone();
-            if document.node(&id).is_some() {
+            if document.node(&id).is_some() || index > document.nodes().len() {
                 return Err(CanvasError::InvalidCommand);
             }
-            let index = document.nodes().len();
             document.insert_node(index, node)?;
-            change.added.push(id);
         }
         ViewPatch::RemoveNode { node } => {
             let index = document
@@ -1663,53 +1657,57 @@ fn apply_view_patch(
             if document.remove_node_at(index).is_none() {
                 return Err(CanvasError::NodeNotFound);
             }
-            change.removed.push(node);
         }
         ViewPatch::MoveNode { node, position } => {
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            if target.position() == position {
-                return Ok(());
-            }
             target.set_position(position);
-            change.changed.push(node);
         }
         ViewPatch::ResizeNode { node, size } => {
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            if target.size() == Some(size) {
-                return Ok(());
-            }
             target.set_size(Some(size));
-            change.changed.push(node);
         }
         ViewPatch::ClearSize { node } => {
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            if target.size().is_none() {
-                return Ok(());
-            }
             target.set_size(None);
-            change.changed.push(node);
         }
         ViewPatch::SetParent { node, parent } => {
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            if target.parent() == parent.as_ref() {
-                return Ok(());
-            }
             target.set_parent(parent);
-            change.changed.push(node);
         }
         ViewPatch::SetData { node, data } => {
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
             if target.node_type() != data.node_type() {
                 return Err(CanvasError::InvalidCommand);
             }
-            if target.data() == &data {
-                return Ok(());
-            }
             target.set_data(data);
-            change.changed.push(node);
         }
     }
     Ok(())
+}
+
+fn view_change(before: &CanvasDocumentV2, after: &CanvasDocumentV2) -> CanvasChange {
+    let mut change = CanvasChange::default();
+    let mut previous_order = before
+        .nodes()
+        .iter()
+        .filter(|node| after.node(node.id()).is_some());
+    for node in after.nodes() {
+        match before.node(node.id()) {
+            None => change.added.push(node.id().clone()),
+            Some(previous) => {
+                let order_changed = previous_order.next().map(|node| node.id()) != Some(node.id());
+                if order_changed || previous != node.as_ref() {
+                    change.changed.push(node.id().clone());
+                }
+            }
+        }
+    }
+    for node in before.nodes() {
+        if after.node(node.id()).is_none() {
+            change.removed.push(node.id().clone());
+        }
+    }
+    change
 }
 
 fn validate_view_patch_result(document: &CanvasDocumentV2) -> Result<(), CanvasError> {
@@ -1719,24 +1717,6 @@ fn validate_view_patch_result(document: &CanvasDocumentV2) -> Result<(), CanvasE
         }
         other => other,
     })
-}
-
-fn normalize_change(change: &mut CanvasChange, document: &CanvasDocumentV2) {
-    let added: HashSet<NodeId> = change.added.iter().cloned().collect();
-    let removed: HashSet<NodeId> = change.removed.iter().cloned().collect();
-    change.added.retain(|id| !removed.contains(id));
-    change.removed.retain(|id| !added.contains(id));
-    change
-        .changed
-        .retain(|id| !added.contains(id) && !removed.contains(id));
-    let mut seen = HashSet::new();
-    change.added.retain(|id| seen.insert(id.clone()));
-    seen.clear();
-    change.removed.retain(|id| seen.insert(id.clone()));
-    seen.clear();
-    change.changed.retain(|id| seen.insert(id.clone()));
-    change.added.sort_by_key(|id| document.node_index(id));
-    change.changed.sort_by_key(|id| document.node_index(id));
 }
 
 #[cfg(test)]
