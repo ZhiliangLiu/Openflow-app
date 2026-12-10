@@ -8,7 +8,14 @@ publish.workspace = true
 [lib]
 path = "src/project_model.rs"
 
+[dependencies]
+chrono.workspace = true
+toml_edit.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
+
 [dev-dependencies]
+insta.workspace = true
 roxmltree = "=0.21.2"
 serde.workspace = true
 serde_json.workspace = true
