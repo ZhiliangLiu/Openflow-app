@@ -1,7 +1,8 @@
 use project_model::{
-    CompileResult, CompletionQuery, Consumer, CreativeDefaults, DiagnosticCode, FileDelta,
-    InputRole, MarkdownAnchor, MarkdownField, MarkdownFrontMatter, MarkdownHeading,
-    MarkdownSourceView, MediaFactEntry, MediaFacts, ModelSchema, ParameterRule, ParameterValueType,
+    CompilePlan, CompileResult, CompletionQuery, Consumer, CreativeDefaults, DiagnosticCode,
+    FileDelta, Freshness, FreshnessInput, InputRole, MarkdownAnchor, MarkdownField,
+    MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
+    ModelSchema, NodeCompileState, OutputVerification, ParameterRule, ParameterValueType,
     PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolId, Target,
     TextPromptPolicy, compile, complete, definition, hover, parse_source, plan_reference_repair,
     plan_rename, plan_run, reference_effect, resolve, update_snapshot,
@@ -552,6 +553,18 @@ fn plan_text(result: &CompileResult) -> String {
     }
 }
 
+fn ready_plan(
+    snapshot: &SemanticSnapshot,
+    node: &str,
+    schema: &ModelSchema,
+    facts: &MediaFacts,
+) -> CompilePlan {
+    match compile(snapshot, &symbol(node), schema, facts) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("the plan is ready: {}", plan_text(&other)),
+    }
+}
+
 #[test]
 fn compile_policy_covers_entities_consumers_and_fallbacks() {
     let snapshot = standard_project();
@@ -1027,8 +1040,22 @@ fn freshness_tracks_outputs_and_upstream_nodes() {
         Some(project_model::Freshness::Stale)
     );
     let update = SemanticUpdate::new()
-        .with_run_digest(project_model::RunDigest::new(symbol("a"), "digest-a"))
-        .with_run_digest(project_model::RunDigest::new(symbol("c"), "digest-c"));
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready("digest-a"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-a"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready("digest-c"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-c"),
+        );
     let snapshot = update_snapshot(Some(&snapshot), update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -1388,9 +1415,7 @@ fn two_node_cycles_are_invalid_instead_of_recursing() {
         .with_file(file_delta(
             "results/b.json",
             r#"{"version":2,"node":"b","src":"media/outputs/b-1.mp4"}"#,
-        ))
-        .with_run_digest(project_model::RunDigest::new(symbol("a"), "digest-a"))
-        .with_run_digest(project_model::RunDigest::new(symbol("b"), "digest-b"));
+        ));
     let snapshot = update_snapshot(None, update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -1649,8 +1674,22 @@ fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
             "results/c.json",
             r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
         ))
-        .with_run_digest(project_model::RunDigest::new(symbol("a"), "digest-a"))
-        .with_run_digest(project_model::RunDigest::new(symbol("c"), "digest-c"));
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready("digest-a"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-a"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready("digest-c"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-c"),
+        );
     let snapshot = update_snapshot(None, update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -1659,7 +1698,7 @@ fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
     let changed = first.replace("旧文本", "新文本");
     let update = SemanticUpdate::new()
         .with_file(file_delta("nodes/a.xml", &changed))
-        .without_run_digest(symbol("a"));
+        .without_freshness_input(symbol("a"));
     let snapshot = update_snapshot(Some(&snapshot), update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -2010,4 +2049,386 @@ fn reference_repair_reports_a_relocated_target_that_does_not_resolve() {
         .find("linxiao/default/missing")
         .expect("the usage is present");
     assert_eq!(error.range(), &(usage_start..usage_start + "linxiao".len()));
+}
+
+#[test]
+fn freshness_compares_current_fingerprints_and_output_verification() {
+    let node = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>旧文本</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", node))
+        .with_file(file_delta(
+            "results/a.json",
+            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let plan = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new());
+    let fingerprint = plan.fingerprint().to_owned();
+    let verified = FreshnessInput::new(
+        symbol("a"),
+        NodeCompileState::ready(fingerprint.clone()),
+        OutputVerification::Verified,
+    )
+    .with_run_fingerprint(fingerprint.clone());
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(verified),
+    );
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Fresh));
+    let unbound = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::unbound(fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint(fingerprint.clone()),
+        ),
+    );
+    assert_eq!(
+        unbound.freshness(&symbol("a")),
+        Some(Freshness::UnverifiedOutput)
+    );
+    let mismatched = FreshnessInput::new(
+        symbol("a"),
+        NodeCompileState::ready(fingerprint.clone()),
+        OutputVerification::Mismatched,
+    )
+    .with_run_fingerprint(fingerprint.clone());
+    let mismatched = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(mismatched),
+    );
+    assert_eq!(mismatched.freshness(&symbol("a")), Some(Freshness::Stale));
+    let changed = node.replace("旧文本", "新文本");
+    let changed = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/a.xml", &changed)),
+    );
+    let changed_plan = ready_plan(&changed, "a", &video_schema(), &MediaFacts::new());
+    assert_ne!(changed_plan.fingerprint(), fingerprint);
+    let stale = FreshnessInput::new(
+        symbol("a"),
+        NodeCompileState::ready(changed_plan.fingerprint()),
+        OutputVerification::Verified,
+    )
+    .with_run_fingerprint(fingerprint);
+    let stale = update_snapshot(
+        Some(&changed),
+        SemanticUpdate::new().with_freshness_input(stale),
+    );
+    assert_eq!(stale.freshness(&symbol("a")), Some(Freshness::Stale));
+    let pending = update_snapshot(
+        Some(&stale),
+        SemanticUpdate::new().with_freshness_input(FreshnessInput::new(
+            symbol("a"),
+            NodeCompileState::Pending,
+            OutputVerification::Verified,
+        )),
+    );
+    assert_eq!(
+        pending.freshness(&symbol("a")),
+        Some(Freshness::PendingFacts)
+    );
+    let invalid = update_snapshot(
+        Some(&stale),
+        SemanticUpdate::new().with_freshness_input(FreshnessInput::new(
+            symbol("a"),
+            NodeCompileState::Invalid,
+            OutputVerification::Verified,
+        )),
+    );
+    assert_eq!(invalid.freshness(&symbol("a")), Some(Freshness::Invalid));
+}
+
+#[test]
+fn freshness_propagates_stale_upstreams_but_respects_locks() {
+    let source = r#"<video-gen id="a" name="甲" locked="true">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>甲</prompt>
+</video-gen>
+"#;
+    let consumer = r#"<video-gen id="c" name="丙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{a}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", source))
+        .with_file(file_delta("nodes/c.xml", consumer))
+        .with_file(file_delta(
+            "results/a.json",
+            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
+        ))
+        .with_file(file_delta(
+            "results/c.json",
+            r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let source_fingerprint = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new())
+        .fingerprint()
+        .to_owned();
+    let consumer_plan = ready_plan(&snapshot, "c", &video_schema(), &MediaFacts::new());
+    let consumer_fingerprint = consumer_plan.fingerprint().to_owned();
+    let update = SemanticUpdate::new()
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready(source_fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("older-run"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready(consumer_fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint(consumer_fingerprint.clone()),
+        );
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Stale));
+    assert_eq!(snapshot.freshness(&symbol("c")), Some(Freshness::Fresh));
+    let update = SemanticUpdate::new().with_freshness_input(
+        FreshnessInput::new(
+            symbol("a"),
+            NodeCompileState::ready(source_fingerprint.clone()),
+            OutputVerification::Mismatched,
+        )
+        .with_run_fingerprint(source_fingerprint),
+    );
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Stale));
+    assert_eq!(snapshot.freshness(&symbol("c")), Some(Freshness::Stale));
+}
+
+#[test]
+fn fingerprints_bind_media_bytes_not_output_paths() {
+    let source_node = r#"<image-gen id="source" name="源">
+  <params provider="studio" model="image-preview" />
+  <prompt>源</prompt>
+</image-gen>
+"#;
+    let consumer = r#"<image-gen id="consumer" name="用户">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{source#image}</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/source.xml", source_node))
+        .with_file(file_delta("nodes/consumer.xml", consumer))
+        .with_file(file_delta(
+            "results/source.json",
+            r#"{"version":2,"node":"source","src":"media/outputs/source-1.png"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let mut facts = MediaFacts::new();
+    facts.insert(
+        "media/outputs/source-1.png",
+        MediaFactEntry::new().with_source_digest("digest-one"),
+    );
+    let first = ready_plan(&snapshot, "consumer", &image_schema(), &facts);
+    assert!(first.content_bound());
+    let moved = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta(
+            "results/source.json",
+            r#"{"version":2,"node":"source","src":"media/outputs/source-2.png"}"#,
+        )),
+    );
+    let mut moved_facts = MediaFacts::new();
+    moved_facts.insert(
+        "media/outputs/source-2.png",
+        MediaFactEntry::new().with_source_digest("digest-one"),
+    );
+    let second = ready_plan(&moved, "consumer", &image_schema(), &moved_facts);
+    assert_eq!(first.fingerprint(), second.fingerprint());
+    let mut changed_facts = MediaFacts::new();
+    changed_facts.insert(
+        "media/outputs/source-2.png",
+        MediaFactEntry::new().with_source_digest("digest-two"),
+    );
+    let third = ready_plan(&moved, "consumer", &image_schema(), &changed_facts);
+    assert_ne!(first.fingerprint(), third.fingerprint());
+    let incomplete = ready_plan(&snapshot, "consumer", &image_schema(), &MediaFacts::new());
+    let incomplete_moved = ready_plan(&moved, "consumer", &image_schema(), &MediaFacts::new());
+    assert!(!incomplete.content_bound());
+    assert_eq!(incomplete.fingerprint(), incomplete_moved.fingerprint());
+}
+
+#[test]
+fn fingerprints_follow_marker_points_and_ranges_but_not_names() {
+    let source_node = r#"<video-gen id="source" name="源">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>源</prompt>
+  <markers>
+    <marker id="point" name="点" t="1s" />
+    <marker id="range" name="段" start="2s" end="3s" />
+  </markers>
+</video-gen>
+"#;
+    let consumer = r#"<video-gen id="consumer" name="用户">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{source/point} 与 @{source/range}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/source.xml", source_node))
+        .with_file(file_delta("nodes/consumer.xml", consumer))
+        .with_file(file_delta(
+            "results/source.json",
+            r#"{"version":2,"node":"source","src":"media/outputs/source-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let mut facts = MediaFacts::new();
+    facts.insert(
+        "media/outputs/source-1.mp4",
+        MediaFactEntry::new().with_source_digest("digest-source"),
+    );
+    let first = ready_plan(&snapshot, "consumer", &video_schema(), &facts);
+    let renamed = source_node
+        .replace("name=\"点\"", "name=\"时间点\"")
+        .replace("name=\"段\"", "name=\"片段\"");
+    let renamed = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &renamed)),
+    );
+    let renamed_plan = ready_plan(&renamed, "consumer", &video_schema(), &facts);
+    assert_eq!(first.fingerprint(), renamed_plan.fingerprint());
+    let moved_point = source_node.replace("t=\"1s\"", "t=\"1.5s\"");
+    let moved_point = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &moved_point)),
+    );
+    let moved_point_plan = ready_plan(&moved_point, "consumer", &video_schema(), &facts);
+    assert_ne!(first.fingerprint(), moved_point_plan.fingerprint());
+    let moved_range = source_node.replace("start=\"2s\"", "start=\"2.25s\"");
+    let moved_range = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &moved_range)),
+    );
+    let moved_range_plan = ready_plan(&moved_range, "consumer", &video_schema(), &facts);
+    assert_ne!(first.fingerprint(), moved_range_plan.fingerprint());
+}
+
+#[test]
+fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
+    let twin = r#"<video-gen id="twin" name="双">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>双</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/twin-one.xml", twin))
+        .with_file(file_delta("nodes/twin-two.xml", twin))
+        .with_file(file_delta(
+            "results/twin.json",
+            r#"{"version":2,"node":"twin","src":"media/outputs/twin-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(
+        snapshot.freshness(&symbol("twin")),
+        Some(Freshness::Invalid)
+    );
+    assert!(plan_run(&snapshot, &[symbol("twin")]).is_err());
+    let first = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>甲</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="b" name="乙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>乙</prompt>
+</video-gen>
+"#;
+    let shared = r#"{"version":2,"node":"a","src":"media/outputs/shared.mp4"}"#;
+    let other = r#"{"version":2,"node":"b","src":"media/outputs/shared.mp4"}"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", first))
+        .with_file(file_delta("nodes/b.xml", second))
+        .with_file(file_delta("results/a.json", shared))
+        .with_file(file_delta("results/b.json", other));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Invalid));
+    assert_eq!(snapshot.freshness(&symbol("b")), Some(Freshness::Invalid));
+    assert!(plan_run(&snapshot, &[symbol("a")]).is_err());
+    let both_kinds = r#"<video-gen id="both" name="双份">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>双份</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/both.xml", both_kinds))
+        .with_file(file_delta(
+            "results/both.json",
+            r#"{"version":2,"node":"both","src":"media/outputs/both.mp4"}"#,
+        ))
+        .with_file(file_delta("results/both.md", "text output"));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(
+        snapshot.freshness(&symbol("both")),
+        Some(Freshness::Invalid)
+    );
+    assert!(plan_run(&snapshot, &[symbol("both")]).is_err());
+}
+
+#[test]
+fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
+    let node = r#"<video-gen id="consumer" name="用户">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{linxiao}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("nodes/consumer.xml", node))
+        .with_file(file_delta(
+            "results/consumer.json",
+            r#"{"version":2,"node":"consumer","src":"media/outputs/consumer.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let plan = ready_plan(&snapshot, "consumer", &video_schema(), &MediaFacts::new());
+    let fingerprint = plan.fingerprint().to_owned();
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(
+            FreshnessInput::new(
+                symbol("consumer"),
+                NodeCompileState::ready(fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint(fingerprint),
+        ),
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("consumer")),
+        Some(Freshness::Fresh)
+    );
+    let broken = r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>坏
+"#;
+    let broken = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("entities/linxiao.xml", broken)),
+    );
+    let resolved =
+        resolve(&broken, &target("@{linxiao}")).expect("the last valid source still resolves");
+    assert_eq!(resolved.display_name(), "林霄");
+    assert!(broken.text("entities/linxiao.xml").is_some());
+    assert!(
+        broken
+            .diagnostics("nodes/consumer.xml")
+            .iter()
+            .any(|diagnostic| { diagnostic.code().as_str() == "upstream_source_invalid" })
+    );
+    assert_eq!(
+        broken.freshness(&symbol("consumer")),
+        Some(Freshness::Invalid)
+    );
 }
