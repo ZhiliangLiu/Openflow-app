@@ -633,12 +633,11 @@ impl WorkspaceShell {
             if let Err(error) = handle
                 .reveal_storage_path(source.absolute_path().to_path_buf())
                 .await
-            {
-                if let Err(report) = cx.update(|_, cx| {
+                && let Err(report) = cx.update(|_, cx| {
                     ErrorCenter::report("assets.locate", error, cx);
-                }) {
-                    logging::warn!(reason = ?report, "asset locate error window unavailable");
-                }
+                })
+            {
+                logging::warn!(reason = ?report, "asset locate error window unavailable");
             }
         })
         .detach();

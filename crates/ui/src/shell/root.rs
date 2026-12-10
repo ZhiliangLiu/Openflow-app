@@ -1049,7 +1049,7 @@ impl AppShell {
             .w_full()
             .gap_2()
             .items_start()
-.when(has_tasks, move |footer| footer.child(task_center))
+            .when(has_tasks, move |footer| footer.child(task_center))
             .when(!collapsed, |footer| footer.child(self.mini_player.clone()))
             .child(
                 h_flex()

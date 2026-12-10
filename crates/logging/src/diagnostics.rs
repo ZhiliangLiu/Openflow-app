@@ -133,6 +133,7 @@ impl Export {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn export(
     reader: &Database,
     log_directory: &Path,

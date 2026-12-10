@@ -215,6 +215,7 @@ impl TaskRegistry {
                     cancel_token: CancellationToken::new(),
                     on_cancel: None,
                     project_id: None,
+                    retry: None,
                     last_published: Instant::now(),
                     flush: None,
                 },
