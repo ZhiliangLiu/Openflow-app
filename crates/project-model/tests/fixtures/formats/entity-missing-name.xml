@@ -1,0 +1,5 @@
+<entity id="linxiao" kind="character">
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+  </variant>
+</entity>

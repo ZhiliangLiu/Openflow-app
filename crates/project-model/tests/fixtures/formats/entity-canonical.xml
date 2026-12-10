@@ -1,0 +1,16 @@
+<entity id="linxiao" kind="character" name="林霄">
+  <alias>Lin Xiao</alias>
+  <alias>小霄</alias>
+  <summary>主角，左眉尾有一道浅疤</summary>
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+    <media id="front" src="media/imports/young.png" name="正面照" />
+    <media id="clip" src="media/imports/young.mp4" name="雨夜片段">
+      <alias>Rain clip</alias>
+    </media>
+    <media id="voice" src="media/imports/young.wav" />
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>须发花白。</desc>
+  </variant>
+</entity>

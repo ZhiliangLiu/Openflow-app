@@ -1,0 +1,7 @@
+<audio-gen id="voice-line" name="台词" locked="true">
+  <params provider="voice" model="voice-preview" mode="tts" />
+  <prompt>@{script/s02}</prompt>
+  <markers>
+    <marker id="line-start" name="开始" t="0ms" />
+  </markers>
+</audio-gen>

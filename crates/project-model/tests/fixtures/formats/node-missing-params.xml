@@ -1,0 +1,3 @@
+<image-gen id="poster" name="海报">
+  <prompt>@{linxiao}</prompt>
+</image-gen>

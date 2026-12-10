@@ -1,0 +1,11 @@
+<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>须发花白。</desc>
+  </variant>
+  <variant id="default" name="幼年">
+    <desc>短发。</desc>
+  </variant>
+</entity>

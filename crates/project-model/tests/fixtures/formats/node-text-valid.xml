@@ -1,0 +1,4 @@
+<text-gen id="draft" name="草稿">
+  <params provider="writer" model="text-preview" vision="true" doc-glossary="false" />
+  <prompt>@{linxiao#desc}</prompt>
+</text-gen>
