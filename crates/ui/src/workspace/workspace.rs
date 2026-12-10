@@ -66,6 +66,41 @@ const RIGHT_WIDTH_MAX: f32 = 640.0;
 const CENTER_WIDTH_MIN: f32 = 420.0;
 const STATUS_SEPARATOR: &str = " · ";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceRegion {
+    LeftPanel,
+    Main,
+    RightPanel,
+    StatusBar,
+}
+
+impl WorkspaceRegion {
+    fn adjacent(self, forward: bool, show_left: bool, show_right: bool) -> Self {
+        let order = match (show_left, show_right) {
+            (true, true) => &[
+                WorkspaceRegion::LeftPanel,
+                WorkspaceRegion::Main,
+                WorkspaceRegion::RightPanel,
+                WorkspaceRegion::StatusBar,
+            ][..],
+            (true, false) => &[
+                WorkspaceRegion::LeftPanel,
+                WorkspaceRegion::Main,
+                WorkspaceRegion::StatusBar,
+            ][..],
+            (false, true) => &[
+                WorkspaceRegion::Main,
+                WorkspaceRegion::RightPanel,
+                WorkspaceRegion::StatusBar,
+            ][..],
+            (false, false) => &[WorkspaceRegion::Main, WorkspaceRegion::StatusBar][..],
+        };
+        let position = order.iter().position(|region| *region == self).unwrap_or(0);
+        let step = if forward { 1 } else { order.len() - 1 };
+        order[(position + step) % order.len()]
+    }
+}
+
 struct SaveBadge {
     state: CanvasSaveBadgeState,
     label: SharedString,
@@ -88,6 +123,11 @@ pub struct WorkspaceShell {
     search: Entity<ProjectSearchPanel>,
     task_center: Entity<TaskCenterPopover>,
     compact_open: Option<Side>,
+    region: WorkspaceRegion,
+    left_focus: FocusHandle,
+    main_focus: FocusHandle,
+    right_focus: FocusHandle,
+    status_focus: FocusHandle,
     show_search: bool,
     run_task: Option<app::TaskHandle<app::CanvasRunOutput>>,
     error: Option<app::AppError>,
@@ -131,6 +171,11 @@ impl WorkspaceShell {
             search,
             task_center,
             compact_open: None,
+            region: WorkspaceRegion::Main,
+            left_focus: cx.focus_handle(),
+            main_focus: cx.focus_handle(),
+            right_focus: cx.focus_handle(),
+            status_focus: cx.focus_handle(),
             show_search: false,
             run_task: None,
             error: None,
@@ -376,6 +421,30 @@ impl WorkspaceShell {
 
     fn is_compact(&self) -> bool {
         WindowClass::from_width(self.viewport_width) == WindowClass::Compact
+    }
+
+    pub fn cycle_region(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let compact = self.is_compact();
+        let show_left = !compact && !self.layout.left_collapsed;
+        let show_right = !compact && !self.layout.right_collapsed;
+        let region = self.region.adjacent(forward, show_left, show_right);
+        self.focus_region(region, window, cx);
+    }
+
+    fn focus_region(
+        &mut self,
+        region: WorkspaceRegion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.region = region;
+        match region {
+            WorkspaceRegion::LeftPanel => self.left_focus.focus(window, cx),
+            WorkspaceRegion::Main => self.main_focus.focus(window, cx),
+            WorkspaceRegion::RightPanel => self.right_focus.focus(window, cx),
+            WorkspaceRegion::StatusBar => self.status_focus.focus(window, cx),
+        }
+        cx.notify();
     }
 
     fn dismiss_side_panel(&mut self, side: Side, cx: &mut Context<Self>) {
@@ -1069,6 +1138,7 @@ impl WorkspaceShell {
             .min_h_0()
             .bg(canvas_surface)
             .id("workspace-center")
+            .track_focus(&self.main_focus)
             .child(self.center(cx))
             .test_support();
         let mut split = AppSplit::horizontal(group_id, &self.columns_state)
@@ -1083,7 +1153,12 @@ impl WorkspaceShell {
                         .range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
                         .collapsed(self.layout.left_collapsed)
                         .priority(1)
-                        .child(self.left.clone().cached(full_size())),
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .track_focus(&self.left_focus)
+                                .child(self.left.clone().cached(full_size())),
+                        ),
                 )
                 .panel(
                     SplitPanel::new("workspace-right")
@@ -1092,7 +1167,12 @@ impl WorkspaceShell {
                         .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
                         .collapsed(self.layout.right_collapsed)
                         .priority(0)
-                        .child(self.agent.clone().cached(full_size())),
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .track_focus(&self.right_focus)
+                                .child(self.agent.clone().cached(full_size())),
+                        ),
                 );
         }
         let split = split.on_persist(move |sizes, cx| {
@@ -1344,6 +1424,7 @@ impl Render for WorkspaceShell {
             .border_t(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
             .text_color(muted)
+            .track_focus(&self.status_focus)
             .child(
                 h_flex()
                     .gap_3()
@@ -1444,8 +1525,44 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext, px, size};
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::WorkspaceShell;
+    use super::{WorkspaceRegion, WorkspaceShell};
     use crate::state::{AppState, UiPreferences};
+
+    #[test]
+    fn region_cycling_visits_every_visible_workspace_region() {
+        let forward = [
+            WorkspaceRegion::LeftPanel,
+            WorkspaceRegion::Main,
+            WorkspaceRegion::RightPanel,
+            WorkspaceRegion::StatusBar,
+            WorkspaceRegion::LeftPanel,
+        ];
+        for pair in forward.windows(2) {
+            assert_eq!(pair[0].adjacent(true, true, true), pair[1]);
+        }
+        let backward = [
+            WorkspaceRegion::StatusBar,
+            WorkspaceRegion::RightPanel,
+            WorkspaceRegion::Main,
+            WorkspaceRegion::LeftPanel,
+            WorkspaceRegion::StatusBar,
+        ];
+        for pair in backward.windows(2) {
+            assert_eq!(pair[0].adjacent(false, true, true), pair[1]);
+        }
+        assert_eq!(
+            WorkspaceRegion::Main.adjacent(true, false, false),
+            WorkspaceRegion::StatusBar
+        );
+        assert_eq!(
+            WorkspaceRegion::StatusBar.adjacent(true, false, true),
+            WorkspaceRegion::Main
+        );
+        assert_eq!(
+            WorkspaceRegion::StatusBar.adjacent(true, true, false),
+            WorkspaceRegion::LeftPanel
+        );
+    }
 
     #[gpui_kit::test]
     fn open_workspace_refits_columns_when_the_window_shrinks_and_grows(cx: &mut TestAppContext) {

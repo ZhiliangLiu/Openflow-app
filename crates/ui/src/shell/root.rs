@@ -606,6 +606,14 @@ impl AppShell {
     }
 
     fn cycle_region(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route == Route::Workspace
+            && let Some(workspace) = self.workspace.clone()
+        {
+            workspace.update(cx, |workspace, cx| {
+                workspace.cycle_region(forward, window, cx)
+            });
+            return;
+        }
         let region = adjacent_region(self.region, forward, self.route.shows_home_sidebar());
         if region == self.region {
             return;
