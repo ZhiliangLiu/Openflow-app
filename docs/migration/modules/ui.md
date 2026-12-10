@@ -191,7 +191,7 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 
 ### Shell
 
-标题栏区分项目「版本历史」和助手「对话历史」。版本历史提供对照和文件/项目恢复，回收站显示媒体用量和到期状态。窄窗口的页签折叠与焦点按 [语义交互流程](project-model.md#用户体验与交互流程)。
+The title bar separates the project 「版本历史」 (version history) and the assistant 「对话历史」 (conversation history). Version history offers comparison and file / project restore, and the trash shows media usage and expiry state. Tab collapsing and focus in narrow windows follow the [semantic interaction flow](project-model.md#用户体验与交互流程).
 
 **Home shell (A1–A8, C4–C6)**: GPUI Kit `Sidebar`. Combine it with the content area using `h_flex().items_stretch().size_full()` to prevent the top bar from being clipped by a full-height column under the default centered alignment; set `flex_1().min_w_0().min_h_0()` on the content area. The sidebar is 240 px wide, can be manually collapsed to 72 px, and collapses automatically when the window is narrower than 900 px; switching navigation groups returns the content area to the top; repeated submission is disabled while a project is opening or being created.
 
@@ -208,18 +208,18 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 |---|---|---|
 | Title bar (`TitleBar`) | Breadcrumb "project / directory / file", save state `Tag`, history, share, run | Keep the window drag region; breadcrumb segments are clickable and locate the corresponding directory in the file tree; save state: saved, unsaved, saving, save failed, conflicted, and clicking the failed or conflicted state opens the corresponding handling; "History" opens the conversation history of the AI assistant; "Share" exports the project package (`project_export_file_name` generates a suggested name → `select_save_file` → `export_project`, the task enters the queue, and the completion notification offers "Reveal in Finder"); "Run" runs `run_canvas(All)` on the current canvas and is disabled when the center area is not a canvas |
 | Tab row (`TabBar`) | The pinned "Projects" entry, file tabs, "+", the segmented control on the right "Canvas / Document / Split" | Tabs show the icon, file name, the parent directory name when names collide (the root directory shows "Workspace"), an unsaved dot and a close button; a single click in the file tree opens a preview tab (replacing the current unmodified preview tab), and a double click, edit or "Keep open" pins it; middle click or ⌘W closes; drag to reorder; context menu: close, close other tabs, close tabs to the right, close all tabs, reopen closed tabs (stack depth 20, ⌘⇧T), keep open; "+" menu: new canvas, new document, open file; the segmented control switches the center mode; in split mode the left is the most recent document tab and the right the most recent canvas tab; selecting a tab of one kind switches to the corresponding mode automatically |
-| 左侧栏 | 文件、大纲、素材、技能、库 | 库支持实体、文档和生成节点，独立记忆宽度，并使用共享选择与媒体缩略图。 |
+| Left sidebar | Files, outline, assets, skills, Library | The Library supports entities, docs and generation nodes, remembers its width separately, and uses the shared selection and media thumbnails. |
 | Center area | Canvas, document or split | Split ratio adjustable; double-click the divider to restore 1:1 |
-| 右侧栏 | 页签：Inspector、AI 助手 | 320–640 px，默认 400，⌘J 折叠或展开。新建、双击或选中 `ref` 卡时切到 Inspector；助手中正在运行的回合继续，不抢焦点。 |
+| Right sidebar | Tabs: Inspector, AI assistant | 320–640 px, default 400, ⌘J collapses or expands. Creating, double-clicking or selecting a `ref` card switches to the Inspector; a turn already running in the assistant continues without taking focus. |
 | Status bar (`StatusBar`) | Left: save state, task summary ("n tasks running", "n tasks pending review"; click opens the task queue overlay); right: for a canvas "n nodes · m edges" and the zoom ratio, for a document "Rich text · saved" or "Markdown · UTF-8 / UTF-16" | Counts come from the projection and do not re-traverse the document; state changes are announced to assistive technology by `LiveRegion` |
 
-左侧栏页签：
+Left sidebar tabs:
 
 - **Files**: header actions: new file (default `文档.md`), new folder, refresh; tool row: filter box (200 ms debounce, recursively matching file names, paths and canvas node names), quick open, full-text search (⌘⇧F), locate the current tab, multi-select toggle (in multi-select, a batch bar shows "n items selected": copy, cut, delete, and batch operations report "n / m items done"). Virtualized rows, folders first, then sorted by suffix and name; canvas files expand to nodes (including group hierarchy); the `assets/<node ID>` directory shows the node name plus 8 ID characters. A single click previews and expands, a double click or Enter opens pinned; drag to move into a folder, hovering 650 ms expands automatically, and dropping into its own subtree is prohibited; keyboard support for arrow keys, Home/End, Space, ⇧F10, ⌘C/X/V, F2, Delete; context menu: focus on canvas, open with…, new file…, new folder…, reveal in Finder, copy, cut, paste, copy relative / absolute path, rename, delete (always confirms; copies are named "name copy", "name copy 2"). Expansion state is saved per project in `ui.workspace_layouts`. A collapsible outline section for the current tab is attached at the bottom (for a canvas "nodes · canvas name" with status dots, for a document the heading hierarchy).
 - **Outline**: a full-height view of the current tab's outline. A canvas lists nodes by group hierarchy and a document lists headings; clicking locates (canvas `center_on`, document scrolls to the heading). Both use virtual lists.
 - **Assets**: a browser of the project `assets/` and the global asset library: breadcrumb, type filter (all / images / videos / audio / other, with counts), grid, search, local upload, new folder, preview; item menu: insert into canvas, move to, reveal in Finder, rename, delete; items can be dragged to the canvas (C7), or "Add to canvas" places them at the viewport center (C9). The default folder tree expansion is controlled by `general.assetFoldersExpanded`.
 - **Skills**: the list from `list_skills`; clicking inserts `/skill:<name>` into the AI assistant input box.
-- **库**：项目中有 ID 的语义对象（实体、文档、生成节点），类别筛选、中文与拼音搜索、虚拟化缩略图网格和顶部快速新建行；单独记忆宽度（默认 280，220–420）。流程见[语义交互流程](project-model.md#用户体验与交互流程)。切换后，「素材」页签的项目部分改为浏览 `media/imports/`，只管原始媒体文件。
+- **Library**: the semantic objects with an ID in the project (entities, docs, generation nodes), a category filter, Chinese and Pinyin search, a virtualized thumbnail grid and a quick-create row at the top; the width is remembered separately (default 280, 220–420). See the [semantic interaction flow](project-model.md#用户体验与交互流程). After the cutover, the project part of the 「素材」 (Assets) tab browses `media/imports/` and covers raw media files only.
 
 **Settings shell (D)**: "Back" and the title "Settings" at the top of the sidebar; sections in order: general, text models, media models, appearance, personalization, connectors, plugins, developer, logs and diagnostics, about. Section pages use GPUI Kit `SettingPage`, `SettingGroup` and table components, following the layouts of prototype series D.
 
@@ -229,7 +229,7 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 
 ### Home and projects
 
-语义项目的 A4 新建表单复用现有对话框与字段组件，收集名称、可选描述、授权空目录、比例、分辨率、帧率和内容语言；创作预设为 16:9、1080p、24 fps 和当前界面语言。待发创作指令独立于项目描述。输入无效时在对应字段显示原因，创建失败保留输入。A1「继续创作」和 A2 项目卡显示清单名称、描述与封面；封面不可用时复用按项目 ID 生成的 `CoverArt`。A2 改名写清单的 `name`，打开检测到重复 ID 时显示「作为副本打开」和适用的「重新定位原项目」。打开的页签、工作区面板宽度和画布视口通过 `app` 读写本地项目状态。存储与错误处理见[项目目录和清单](project-model.md#项目目录和清单)。打开旧项目时，对话框提供「用 AI 迁移到新项目」，选择空目录后打开新项目与迁移助手；旧目录在界面和工具中均为只读来源。下文旧创建与改名路径仅作为切换前行为参考。
+The A4 creation form of a semantic project reuses the existing dialog and field components and collects the name, an optional description, an authorized empty directory, aspect ratio, resolution, frame rate and content language; creative defaults are 16:9, 1080p, 24 fps and the current interface language. The pending creation instruction is independent of the project description. An invalid input shows the reason on the corresponding field, and a failed creation keeps the input. A1 「继续创作」 (continue creating) and the A2 project card show the manifest name, description and cover; when the cover is unavailable, the `CoverArt` generated from the project ID is reused. Renaming in A2 writes the manifest `name`, and when a duplicate ID is detected on opening it shows 「作为副本打开」 (open as a copy) and, where applicable, 「重新定位原项目」 (relocate the original project). Open tabs, workspace panel widths and the canvas viewport read and write local project state through `app`. Storage and error handling are in [project directory and manifest](project-model.md#项目目录和清单). When a legacy project is opened, the dialog offers 「用 AI 迁移到新项目」 (migrate to a new project with AI); after an empty directory is chosen, the new project and the migration assistant open, and the legacy directory is a read-only source in both the interface and the tools. The legacy creation and rename paths below are kept only as a reference for the behavior before the cutover.
 
 **A1 Home**:
 
@@ -270,7 +270,7 @@ The global asset library root is `<data directory>/assets`, with listing and ope
 
 ### Canvas
 
-基础变体页签始终固定在实体 Inspector 第一位，可编辑内容，禁用删除和 ID 改名。视频引用 Chip 使用来源名加「首帧」或「尾帧」；补全将这两项放在其他帧选择器之前。语义项目使用 [实体库、Inspector 与画布交互](project-model.md#用户体验与交互流程) 和 [SCREENS](../../design/SCREENS.md#canvas-the-canvas-area-in-workspace)。生成、引用和资产节点切换到 `ref` 或 `media`，画布本地仅持久视图数据。旧节点形式及动作表仅为保留工具行为的参考。
+The base variant tab is always pinned first in the entity Inspector, its content is editable, and deletion and ID rename are disabled. A video reference chip uses the source name plus 「首帧」 (first frame) or 「尾帧」 (last frame); completion places these two before the other frame selectors. Semantic projects use [entity library, Inspector and canvas interaction](project-model.md#用户体验与交互流程) and [SCREENS](../../design/SCREENS.md#canvas-the-canvas-area-in-workspace). Generation, reference and asset nodes switch to `ref` or `media`, and the canvas persists view data locally only. The legacy node forms and action tables are kept only as a reference for the retained tool behavior.
 
 `CanvasPanel` is the controlled host of `node-graph`. Open canvases keep their task running state in the background; switching tabs does not interrupt in-flight generation.
 
@@ -333,9 +333,9 @@ Nodes that depend on `media`, `scene` or `plugins` are shown with the Simplified
 
 ### Documents
 
-文件树、画布列表和编辑器页签以 [对象显示名](project-model.md#对象标识与显示名) 排版，文件操作使用真实 ID 路径。普通改名修改显示字段，Inspector 提供单独的 ID 改名动作。编辑器按[引用源码与界面呈现](project-model.md#引用源码与界面呈现)处理 Chip、查找与源码切换。
+The file tree, canvas list and editor tabs show [object display names](project-model.md#对象标识与显示名), and file operations use real ID paths. An ordinary rename changes the display field, and the Inspector offers a separate ID rename action. The editor handles chips, search and source switching per [reference source and interface presentation](project-model.md#引用源码与界面呈现).
 
-语义 Markdown 源码与富文本保持同一源修订，支持 Chip、跳转、诊断与修复。版本历史恢复和文档改动进入同一项目撤销。
+Semantic Markdown source and rich text keep the same source revision and support chips, jumps, diagnostics and quick fixes. Version history restore and document changes enter the same project undo.
 
 `DocumentPanel` opens text files in the project ([app document session](app.md#document-sessions)). Header: the "Rich text / Source / Preview" segmented control and "Save". Canvas `.json` files cannot be opened as ordinary text and must be expanded in the file tree or opened as a canvas.
 
@@ -351,7 +351,7 @@ Nodes that depend on `media`, `scene` or `plugins` are shown with the Simplified
 
 ### AI assistant
 
-输入与聊天记录共用[引用源码与界面呈现](project-model.md#引用源码与界面呈现)。输入保存 ID，输出中的合法 ID 通过快照呈现名称，失效引用保留源码并给出诊断。
+The input box and the chat transcript share [reference source and interface presentation](project-model.md#引用源码与界面呈现). The input stores IDs; a valid ID in the output presents its name through a snapshot, and an invalid reference keeps the source and gives a diagnostic.
 
 The right column `AgentPanel`; each project can open multiple sessions and keeps the active session receiving streaming output when switched away.
 
@@ -698,7 +698,7 @@ Video and offscreen scenes obtain immutable, tightly packed CPU RGBA8 frames fro
 
 ### 3D and plugin views
 
-语义项目的全景、布光和多角度预览入口为 image-gen Inspector；采纳的取景图显示在该节点的结构输入中。见[项目模型决策 17](project-model.md#关键决策)。
+In a semantic project, the panorama, lighting and multi-angle preview entries are in the image-gen Inspector; an adopted framing image is shown in the structural input of that node. See [project-model decision 17](project-model.md#关键决策).
 
 - [scene](scene.md) owns its device and provides bounded-readback `PreviewFrame`s, displayed per the [frame composition spec](#frame-composition-for-video-and-offscreen-previews). Offscreen previews and captures for panorama, lighting and multi-angle are delivered separately. The home page and canvas entries of TrumanMap start a separate Bevy editor window through `app`, and process and release verification are in the [TrumanMap spec](trumanmap.md#process-and-window). The two paths are accepted separately.
 - Plugin `UiTree`: mapped to a fixed component set and theme tokens; plugins may not specify arbitrary styles or scripts; tree nodes and depth are limited; events are returned as `UiEvent`.
