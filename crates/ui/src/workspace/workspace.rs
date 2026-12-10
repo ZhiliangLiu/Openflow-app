@@ -696,6 +696,29 @@ impl WorkspaceShell {
     }
 
     fn save_badge(&self, cx: &App) -> Option<SaveBadge> {
+        if matches!(
+            self.tabs.active_target(),
+            Some(WorkspaceTabTarget::Document(_))
+        ) {
+            let document = self.document.as_ref()?.read(cx);
+            if !document.is_loaded() {
+                return None;
+            }
+            let (state, label) = if document.is_dirty() {
+                (
+                    CanvasSaveBadgeState::Unsaved,
+                    t!("workspace.status.unsaved"),
+                )
+            } else {
+                (CanvasSaveBadgeState::Saved, t!("workspace.status.saved"))
+            };
+            let label = label.into_owned();
+            return Some(SaveBadge {
+                state,
+                label: SharedString::from(label.clone()),
+                tooltip: SharedString::from(label),
+            });
+        }
         let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
         let state = self.app_state.read(cx).canvas_save_state(&canvas)?;
         let badge = canvas_save_badge_state(state);

@@ -18,8 +18,8 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, SectionHeader,
-    SegmentedControl, SegmentedItem, StatusDot, StatusTone, ToolbarSeparator, action_button,
-    check_menu_item, icon_button, textarea_style, typography,
+    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button, check_menu_item,
+    icon_button, textarea_style, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -75,7 +75,6 @@ pub struct DocumentPanel {
     document: Option<app::DocumentView>,
     mode: DocumentViewMode,
     error: Option<app::AppError>,
-    status: Option<String>,
     saved_text: Arc<str>,
     dirty: bool,
     conflict: bool,
@@ -123,7 +122,6 @@ impl DocumentPanel {
             document: None,
             mode: DocumentViewMode::Source,
             error: None,
-            status: None,
             saved_text: Arc::from(""),
             dirty: false,
             conflict: false,
@@ -204,9 +202,6 @@ impl DocumentPanel {
             return;
         }
         self.conflict = conflict;
-        if conflict {
-            self.status = None;
-        }
         cx.notify();
     }
 
@@ -285,11 +280,9 @@ impl DocumentPanel {
                 self.document = Some(document.clone());
                 self.conflict = false;
                 self.error = None;
-                self.status = Some(t!("doc.status.saved").into_owned());
                 self.refresh_dirty(cx);
             }
             Err(error) => {
-                self.status = None;
                 if error.code().as_str() == "app.conflict" {
                     self.conflict = true;
                     self.error = None;
@@ -357,10 +350,8 @@ impl DocumentPanel {
                         Ok(document) => {
                             panel.apply_loaded_document(document, window, cx);
                             panel.error = None;
-                            panel.status = Some(t!("doc.status.disk_loaded").into_owned());
                         }
                         Err(error) => {
-                            panel.status = None;
                             panel.error = Some(error);
                         }
                     }
@@ -443,7 +434,6 @@ impl DocumentPanel {
                 Err(error) => {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |panel, cx| {
-                            panel.status = None;
                             panel.error = Some(error);
                             cx.notify();
                         });
@@ -454,7 +444,6 @@ impl DocumentPanel {
             let Some(relative) = project_relative(&project_directory, target.path()) else {
                 if let Some(this) = this.upgrade() {
                     this.update(cx, |panel, cx| {
-                        panel.status = None;
                         panel.error = Some(app::AppError::new(app::ErrorCode::from_static(
                             "app.invalid_path",
                         )));
@@ -471,10 +460,8 @@ impl DocumentPanel {
                     match result {
                         Ok(_) => {
                             panel.error = None;
-                            panel.status = Some(t!("doc.status.copy_saved").into_owned());
                         }
                         Err(error) => {
-                            panel.status = None;
                             panel.error = Some(error);
                         }
                     }
@@ -493,6 +480,10 @@ impl DocumentPanel {
 
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.document.is_some()
     }
 
     pub fn set_mode(&mut self, mode: DocumentViewMode, cx: &mut Context<Self>) {
@@ -631,18 +622,6 @@ impl DocumentPanel {
     }
 }
 
-fn status_text(text: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    typography(
-        div(),
-        TypographyRole::Metadata,
-        theme.style.default_size,
-        cx,
-    )
-    .text_color(color)
-    .child(text.into())
-}
-
 fn changes_text(event: &InputEvent) -> bool {
     match event {
         InputEvent::Change => true,
@@ -695,17 +674,6 @@ impl Render for DocumentPanel {
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
         let colors = &theme.colors;
-        let encoding = self
-            .document
-            .as_ref()
-            .map(|document| match document.encoding() {
-                app::TextEncoding::Utf8 => "UTF-8",
-                app::TextEncoding::Utf8Bom => "UTF-8 BOM",
-                app::TextEncoding::Utf16Le => "UTF-16 LE",
-                app::TextEncoding::Utf16Be => "UTF-16 BE",
-                _ => "UTF-8",
-            })
-            .unwrap_or("UTF-8");
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
         let size = style.default_size;
@@ -811,43 +779,12 @@ impl Render for DocumentPanel {
                     })
                     .child(content),
             );
-        let status_bar = h_flex()
-            .flex_shrink_0()
-            .min_h(style.space.control_height)
-            .items_center()
-            .justify_between()
-            .gap(style.space.control_gap)
-            .px(style.space.panel_padding)
-            .border_t(style.border.width)
-            .border_color(colors.border.subtle)
-            .bg(colors.surface.panel)
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(style.space.control_gap)
-                    .child(status_text(encoding, colors.text.muted, cx))
-                    .when(self.dirty, |row| {
-                        row.child(status_text("·", colors.text.muted, cx))
-                            .child(StatusDot::new(StatusTone::Warning))
-                            .child(status_text(
-                                t!("doc.status.unsaved").into_owned(),
-                                colors.status.warning,
-                                cx,
-                            ))
-                    })
-                    .when_some(self.status.as_ref(), |row, status| {
-                        row.child(status_text("·", colors.text.muted, cx))
-                            .child(status_text(status.clone(), colors.text.muted, cx))
-                    }),
-            );
-
         v_flex()
             .size_full()
             .min_h_0()
             .bg(colors.surface.canvas)
             .child(self.toolbar(window, cx))
             .child(body)
-            .child(status_bar)
     }
 }
 
