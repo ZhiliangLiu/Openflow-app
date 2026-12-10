@@ -349,6 +349,11 @@ impl AppHandle {
                         .source(error)
                         .build()
                 })?;
+                if bytes.is_empty() || bytes.len() > 100 * 1024 * 1024 {
+                    return Err(AppError::new(ErrorCode::from_static(
+                        "agent.attachment_invalid",
+                    )));
+                }
                 let extension = sanitized_extension(&source);
                 let hash = attachment_store::sha256_hex(&bytes);
                 let root = attachment_store::attachment_root(ProjectStoreMode::Semantic);
