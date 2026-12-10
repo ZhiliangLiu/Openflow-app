@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,7 +9,9 @@ use std::sync::Mutex as StdMutex;
 
 use chrono::SecondsFormat;
 use chrono::Utc;
+use project_model::DiagnosticCode;
 use project_model::FileDelta;
+use project_model::FileTextEdits;
 use project_model::Freshness;
 use project_model::FreshnessInput;
 use project_model::ManifestDraft;
@@ -17,8 +21,11 @@ use project_model::MarkdownFrontMatter;
 use project_model::MarkdownHeading;
 use project_model::MarkdownSourceView;
 use project_model::ProjectManifest;
+use project_model::RelatedLocation;
+use project_model::RenameSubject;
 use project_model::SemanticSnapshot as CoreSemanticSnapshot;
 use project_model::SemanticUpdate;
+use project_model::Severity;
 use project_model::SourceFile;
 use project_model::SymbolId;
 use project_model::Target;
@@ -41,6 +48,8 @@ use workspace::WorkspacePath;
 use workspace::WorkspaceRoot;
 use workspace::WriteMode;
 
+use crate::project_transaction::AgentEditError;
+use crate::project_transaction::AgentTurnKey;
 use crate::*;
 
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
@@ -65,6 +74,37 @@ const PROJECT_DIRECTORIES: [&str; 13] = [
 const PROJECT_FILE_DIRECTORIES: [&str; 2] = [".openflow/journal", ".openflow/trash"];
 const CREATED_PARENT_DIRECTORIES: [&str; 2] = ["media", ".openflow"];
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SemanticRenameRequest {
+    Rename {
+        from: RenameSubject,
+        to: SymbolId,
+    },
+    RepairLast {
+        path: WorkspacePath,
+        revision: FileRevision,
+    },
+}
+
+impl SemanticRenameRequest {
+    pub fn rename(from: RenameSubject, to: SymbolId) -> Self {
+        Self::Rename { from, to }
+    }
+
+    pub fn repair_last(path: WorkspacePath, revision: FileRevision) -> Self {
+        Self::RepairLast { path, revision }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RepairEvidence {
+    pub(crate) before: Arc<[u8]>,
+    pub(crate) before_revision: FileRevision,
+    pub(crate) after: Arc<[u8]>,
+    pub(crate) after_revision: FileRevision,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SemanticSourceKind {
@@ -110,6 +150,7 @@ pub struct SemanticSnapshot {
     project: ProjectId,
     manifest: ProjectManifest,
     core: CoreSemanticSnapshot,
+    scanner_diagnostics: BTreeMap<String, Arc<[Diagnostic]>>,
 }
 
 impl SemanticSnapshot {
@@ -118,7 +159,28 @@ impl SemanticSnapshot {
             project,
             manifest,
             core,
+            scanner_diagnostics: BTreeMap::new(),
         }
+    }
+
+    fn with_scanner_diagnostics(
+        mut self,
+        scanner_diagnostics: BTreeMap<String, Arc<[Diagnostic]>>,
+    ) -> Self {
+        let mut merged = BTreeMap::new();
+        for (path, entries) in scanner_diagnostics {
+            let mut diagnostics = self.core.diagnostics(&path).to_vec();
+            diagnostics.extend(entries.iter().cloned());
+            diagnostics.sort_by(|left, right| {
+                left.range()
+                    .start
+                    .cmp(&right.range().start)
+                    .then_with(|| left.range().end.cmp(&right.range().end))
+            });
+            merged.insert(path, Arc::from(diagnostics));
+        }
+        self.scanner_diagnostics = merged;
+        self
     }
 
     pub fn version(&self) -> u64 {
@@ -130,6 +192,10 @@ impl SemanticSnapshot {
     }
 
     pub fn core(&self) -> &CoreSemanticSnapshot {
+        &self.core
+    }
+
+    pub fn language(&self) -> &CoreSemanticSnapshot {
         &self.core
     }
 
@@ -150,7 +216,10 @@ impl SemanticSnapshot {
     }
 
     pub fn diagnostics(&self, path: &str) -> &[Diagnostic] {
-        self.core.diagnostics(path)
+        match self.scanner_diagnostics.get(path) {
+            Some(diagnostics) => diagnostics,
+            None => self.core.diagnostics(path),
+        }
     }
 
     pub fn references(&self, target: &Target) -> &[Usage] {
@@ -159,6 +228,42 @@ impl SemanticSnapshot {
 
     pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {
         self.core.freshness(node)
+    }
+
+    pub fn manifest_overview(&self) -> ManifestOverview {
+        ManifestOverview {
+            id: self.manifest.id().clone(),
+            name: self.manifest.name().to_owned(),
+            description: self.manifest.description().map(bounded_description),
+            creative_defaults: self.manifest.creative_defaults().clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ManifestOverview {
+    id: ProjectId,
+    name: String,
+    description: Option<String>,
+    creative_defaults: project_model::CreativeDefaults,
+}
+
+impl ManifestOverview {
+    pub fn id(&self) -> &ProjectId {
+        &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn creative_defaults(&self) -> &project_model::CreativeDefaults {
+        &self.creative_defaults
     }
 }
 
@@ -318,6 +423,22 @@ impl ProjectLocalState {
         }
     }
 
+    pub fn rename_canvas(&mut self, from: &str, to: &str) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        if let Some(canvases) = root.get_mut("canvases").and_then(Value::as_object_mut)
+            && let Some(value) = canvases.remove(from)
+        {
+            canvases.insert(to.to_owned(), value);
+        }
+        if self.value.get("last_canvas").and_then(Value::as_str) == Some(from)
+            && let Some(root) = self.value.as_object_mut()
+        {
+            root.insert("last_canvas".to_owned(), Value::String(to.to_owned()));
+        }
+    }
+
     fn root_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
         if !self.value.is_object() {
             self.value = Value::Object(Default::default());
@@ -344,8 +465,14 @@ impl ProjectLocalState {
     }
 }
 
-fn markdown_view(revision: &str, bytes: &[u8]) -> Option<MarkdownSourceView> {
-    let text = std::str::from_utf8(bytes).ok()?;
+fn markdown_view(
+    path: &WorkspacePath,
+    revision: &str,
+    bytes: &[u8],
+) -> (Option<MarkdownSourceView>, Vec<Diagnostic>) {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return (None, Vec::new());
+    };
     let scan = text::scan_markdown(text);
     let headings = scan
         .headings()
@@ -389,37 +516,126 @@ fn markdown_view(revision: &str, bytes: &[u8]) -> Option<MarkdownSourceView> {
         }
         view = view.with_front_matter(converted);
     }
-    Some(view)
+    let diagnostics = scan
+        .errors()
+        .iter()
+        .map(|error| {
+            let mut diagnostic = Diagnostic::new(
+                DiagnosticCode::INVALID_MARKDOWN,
+                Severity::Error,
+                error.range(),
+                revision,
+            )
+            .with_expected(error.code().as_str().to_owned());
+            if let Some(related) = error.related_range() {
+                diagnostic = diagnostic.with_related(RelatedLocation::in_file(
+                    path.as_str().to_owned(),
+                    related,
+                    revision,
+                ));
+            }
+            diagnostic
+        })
+        .collect();
+    (Some(view), diagnostics)
 }
 
-fn parse_delta(path: &WorkspacePath, revision: &FileRevision, bytes: &[u8]) -> FileDelta {
-    let markdown = if source_kind(path) == Some(SemanticSourceKind::Document) {
-        markdown_view(revision.as_str(), bytes)
-    } else {
-        None
+fn canvas_view(revision: &str, bytes: &[u8]) -> Vec<Diagnostic> {
+    match CanvasDocumentV2::parse(bytes) {
+        Ok(_) => Vec::new(),
+        Err(error) => vec![
+            Diagnostic::new(
+                DiagnosticCode::new("invalid_canvas"),
+                Severity::Error,
+                0..bytes.len(),
+                revision,
+            )
+            .with_field("document")
+            .with_expected(error.code().as_str().to_owned()),
+        ],
+    }
+}
+
+fn parse_delta(
+    path: &WorkspacePath,
+    revision: &FileRevision,
+    bytes: &[u8],
+) -> (FileDelta, Vec<Diagnostic>) {
+    let kind = source_kind(path);
+    let mut diagnostics = Vec::new();
+    let markdown = match kind {
+        Some(SemanticSourceKind::Document) => {
+            let (view, errors) = markdown_view(path, revision.as_str(), bytes);
+            diagnostics.extend(errors);
+            view
+        }
+        Some(SemanticSourceKind::Canvas) => {
+            diagnostics.extend(canvas_view(revision.as_str(), bytes));
+            None
+        }
+        Some(
+            SemanticSourceKind::Manifest
+            | SemanticSourceKind::Entity
+            | SemanticSourceKind::Node
+            | SemanticSourceKind::Output,
+        )
+        | None => None,
     };
-    parse_source(
-        SourceFile::new(
-            path.as_str().to_owned(),
-            revision.as_str().to_owned(),
-            Arc::from(bytes),
+    (
+        parse_source(
+            SourceFile::new(
+                path.as_str().to_owned(),
+                revision.as_str().to_owned(),
+                Arc::from(bytes),
+            ),
+            markdown,
         ),
-        markdown,
+        diagnostics,
     )
+}
+
+fn bounded_description(description: &str) -> String {
+    let mut bounded = String::new();
+    for character in description.chars() {
+        if bounded.len().saturating_add(character.len_utf8()) > 512 {
+            break;
+        }
+        bounded.push(character);
+    }
+    bounded
+}
+
+fn upsert_scanner_diagnostics(
+    diagnostics: &mut BTreeMap<String, Arc<[Diagnostic]>>,
+    path: &str,
+    entries: Vec<Diagnostic>,
+) {
+    if entries.is_empty() {
+        diagnostics.remove(path);
+    } else {
+        diagnostics.insert(path.to_owned(), Arc::from(entries));
+    }
 }
 
 fn initial_snapshot(
     manifest: &ProjectManifest,
     sources: &BTreeMap<String, SemanticSourceInput>,
-) -> SemanticSnapshot {
+) -> (SemanticSnapshot, BTreeMap<String, Arc<[Diagnostic]>>) {
     let mut update = SemanticUpdate::new();
+    let mut scanner = BTreeMap::new();
     for source in sources.values() {
-        update = update.with_file(parse_delta(&source.path, &source.revision, &source.bytes));
+        let (delta, diagnostics) = parse_delta(&source.path, &source.revision, &source.bytes);
+        upsert_scanner_diagnostics(&mut scanner, source.path.as_str(), diagnostics);
+        update = update.with_file(delta);
     }
-    SemanticSnapshot::new(
-        manifest.id().clone(),
-        manifest.clone(),
-        update_snapshot(None, update),
+    (
+        SemanticSnapshot::new(
+            manifest.id().clone(),
+            manifest.clone(),
+            update_snapshot(None, update),
+        )
+        .with_scanner_diagnostics(scanner.clone()),
+        scanner,
     )
 }
 
@@ -484,6 +700,7 @@ struct SemanticData {
     manifest: ProjectManifest,
     snapshot: Arc<SemanticSnapshot>,
     sources: BTreeMap<String, SemanticSourceRecord>,
+    scanner_diagnostics: BTreeMap<String, Arc<[Diagnostic]>>,
     local_state: ProjectLocalState,
     local_state_revision: Option<FileRevision>,
     local_state_blocked: bool,
@@ -491,6 +708,8 @@ struct SemanticData {
     undo: crate::project_transaction::UndoStack,
     history_version: u64,
     watch_generation: u64,
+    checkpointed_turns: HashSet<AgentTurnKey>,
+    repair_evidence: BTreeMap<String, RepairEvidence>,
 }
 
 impl SemanticProject {
@@ -500,7 +719,8 @@ impl SemanticProject {
         epoch: ProjectEpoch,
     ) -> Result<SemanticOpen, AppError> {
         let inputs = discover_sources(workspace).await?;
-        let snapshot = Arc::new(initial_snapshot(&manifest, &inputs));
+        let (snapshot, scanner_diagnostics) = initial_snapshot(&manifest, &inputs);
+        let snapshot = Arc::new(snapshot);
         let sources = inputs
             .into_iter()
             .map(|(path, source)| {
@@ -522,6 +742,7 @@ impl SemanticProject {
                     manifest,
                     snapshot,
                     sources,
+                    scanner_diagnostics,
                     local_state,
                     local_state_revision,
                     local_state_blocked,
@@ -529,6 +750,8 @@ impl SemanticProject {
                     undo: crate::project_transaction::UndoStack::default(),
                     history_version: 0,
                     watch_generation: 0,
+                    checkpointed_turns: HashSet::new(),
+                    repair_evidence: BTreeMap::new(),
                 }),
                 lane: Mutex::new(()),
                 local_lane: Mutex::new(()),
@@ -642,11 +865,14 @@ impl SemanticProject {
             return Ok(None);
         }
         let mut update = SemanticUpdate::new();
+        let mut parsed_updates = Vec::with_capacity(updates.len());
+        for source in &updates {
+            let (delta, diagnostics) = parse_delta(&source.path, &source.revision, &source.bytes);
+            update = update.with_file(delta);
+            parsed_updates.push((source, diagnostics));
+        }
         for path in removed {
             update = update.remove_file(path.as_str());
-        }
-        for source in &updates {
-            update = update.with_file(parse_delta(&source.path, &source.revision, &source.bytes));
         }
         let mut changed_paths = removed.to_vec();
         changed_paths.extend(updates.iter().map(|source| source.path.clone()));
@@ -654,8 +880,9 @@ impl SemanticProject {
         let previous = data.snapshot.core.clone();
         for path in removed {
             data.sources.remove(path.as_str());
+            data.scanner_diagnostics.remove(path.as_str());
         }
-        for source in &updates {
+        for (source, diagnostics) in parsed_updates {
             if source.kind == SemanticSourceKind::Manifest
                 && let Ok(text) = std::str::from_utf8(&source.bytes)
                 && let (Some(manifest), _) =
@@ -668,6 +895,11 @@ impl SemanticProject {
                     data.identity_changed = true;
                 }
             }
+            upsert_scanner_diagnostics(
+                &mut data.scanner_diagnostics,
+                source.path.as_str(),
+                diagnostics,
+            );
             data.sources.insert(
                 source.path.as_str().to_owned(),
                 SemanticSourceRecord {
@@ -677,11 +909,10 @@ impl SemanticProject {
         }
         let core = update_snapshot(Some(&previous), update);
         let symbols = changed_symbols(&previous, &core, &changed_paths);
-        let current = Arc::new(SemanticSnapshot::new(
-            data.manifest.id().clone(),
-            data.manifest.clone(),
-            core,
-        ));
+        let current = Arc::new(
+            SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
+                .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
+        );
         data.snapshot = Arc::clone(&current);
         Ok(Some(SemanticSnapshotChange {
             snapshot: current,
@@ -703,11 +934,10 @@ impl SemanticProject {
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         let previous = data.snapshot.core.clone();
         let core = update_snapshot(Some(&previous), SemanticUpdate::new());
-        let snapshot = Arc::new(SemanticSnapshot::new(
-            data.manifest.id().clone(),
-            data.manifest.clone(),
-            core,
-        ));
+        let snapshot = Arc::new(
+            SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
+                .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
+        );
         data.snapshot = Arc::clone(&snapshot);
         SemanticSnapshotChange {
             snapshot,
@@ -739,11 +969,10 @@ impl SemanticProject {
         let previous = data.snapshot.core.clone();
         let core = update_snapshot(Some(&previous), update);
         let symbols = changed_symbols(&previous, &core, &changed_paths);
-        let snapshot = Arc::new(SemanticSnapshot::new(
-            data.manifest.id().clone(),
-            data.manifest.clone(),
-            core,
-        ));
+        let snapshot = Arc::new(
+            SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
+                .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
+        );
         data.snapshot = Arc::clone(&snapshot);
         Ok(SemanticSnapshotChange { snapshot, symbols })
     }
@@ -754,8 +983,10 @@ impl SemanticProject {
         files: &[crate::project_transaction::StepFile],
         history: crate::project_transaction::HistoryOutcome,
     ) -> Result<SnapshotOutcome, AppError> {
+        use crate::project_transaction::HistoryOutcome;
         let mut update = SemanticUpdate::new();
         let mut changed_paths = Vec::new();
+        let mut scanner_updates: Vec<(String, Vec<Diagnostic>)> = Vec::new();
         for file in files {
             if let Some(from) = &file.moved_from
                 && source_kind(from).is_some()
@@ -786,7 +1017,9 @@ impl SemanticProject {
                             data.identity_changed = true;
                         }
                     }
-                    update = update.with_file(parse_delta(&file.path, &revision, bytes));
+                    let (delta, diagnostics) = parse_delta(&file.path, &revision, bytes);
+                    scanner_updates.push((file.path.as_str().to_owned(), diagnostics));
+                    update = update.with_file(delta);
                 }
                 None => {
                     update = update.remove_file(file.path.as_str());
@@ -800,6 +1033,7 @@ impl SemanticProject {
                 && source_kind(from).is_some()
                 && data.sources.remove(from.as_str()).is_some()
             {
+                data.scanner_diagnostics.remove(from.as_str());
                 removed.push(from.clone());
             }
             if source_kind(&file.path).is_none() {
@@ -828,35 +1062,51 @@ impl SemanticProject {
                 }
             }
         }
+        for (path, diagnostics) in scanner_updates {
+            if diagnostics.is_empty() {
+                if files
+                    .iter()
+                    .any(|file| file.path.as_str() == path && file.after.is_some())
+                {
+                    data.scanner_diagnostics.remove(&path);
+                }
+            } else {
+                upsert_scanner_diagnostics(&mut data.scanner_diagnostics, &path, diagnostics);
+            }
+        }
+        for file in files {
+            if file.after.is_none() {
+                data.scanner_diagnostics.remove(file.path.as_str());
+            }
+        }
         let (current, symbols) = if changed_paths.is_empty() {
             (Arc::clone(&data.snapshot), Vec::new())
         } else {
             let previous = data.snapshot.core.clone();
             let core = update_snapshot(Some(&previous), update);
             let symbols = changed_symbols(&previous, &core, &changed_paths);
-            let current = Arc::new(SemanticSnapshot::new(
-                data.manifest.id().clone(),
-                data.manifest.clone(),
-                core,
-            ));
+            let current = Arc::new(
+                SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
+                    .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
+            );
             (current, symbols)
         };
         data.snapshot = Arc::clone(&current);
         let history_version = match history {
-            crate::project_transaction::HistoryOutcome::Record => {
+            HistoryOutcome::Record => {
                 let version = data.history_version.saturating_add(1);
                 data.history_version = version;
                 data.undo.record(files.to_vec());
                 version
             }
-            crate::project_transaction::HistoryOutcome::Publish => data.history_version,
-            crate::project_transaction::HistoryOutcome::Undo => {
+            HistoryOutcome::Publish | HistoryOutcome::Agent => data.history_version,
+            HistoryOutcome::Undo => {
                 let version = data.history_version.saturating_add(1);
                 data.history_version = version;
                 data.undo.undo_succeeded();
                 version
             }
-            crate::project_transaction::HistoryOutcome::Redo => {
+            HistoryOutcome::Redo => {
                 let version = data.history_version.saturating_add(1);
                 data.history_version = version;
                 data.undo.redo_succeeded();
@@ -880,6 +1130,47 @@ impl SemanticProject {
             can_undo,
             can_redo,
         })
+    }
+
+    pub(crate) fn agent_turn_checkpointed(&self, turn: &AgentTurnKey) -> bool {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.checkpointed_turns.contains(turn)
+    }
+
+    pub(crate) fn mark_agent_turn_checkpointed(&self, turn: &AgentTurnKey) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.checkpointed_turns.insert(turn.clone());
+    }
+
+    pub(crate) fn append_agent_step(
+        &self,
+        turn: &AgentTurnKey,
+        files: &[crate::project_transaction::StepFile],
+    ) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.undo.append_agent_step(turn, files.to_vec());
+    }
+
+    pub(crate) fn finish_agent_turn(&self, turn: &AgentTurnKey) -> bool {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        if !data.undo.finish_agent_turn(turn) {
+            data.checkpointed_turns.remove(turn);
+            return false;
+        }
+        data.history_version = data.history_version.saturating_add(1);
+        data.checkpointed_turns.remove(turn);
+        true
+    }
+
+    pub(crate) fn record_repair_evidence(&self, path: &WorkspacePath, evidence: RepairEvidence) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.repair_evidence
+            .insert(path.as_str().to_owned(), evidence);
+    }
+
+    pub(crate) fn repair_evidence(&self, path: &WorkspacePath) -> Option<RepairEvidence> {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.repair_evidence.get(path.as_str()).cloned()
     }
 
     pub(crate) fn undo_step(&self) -> Option<crate::project_transaction::UndoStep> {
@@ -1596,6 +1887,1135 @@ impl AppHandle {
         }
         Ok(updated)
     }
+    pub async fn rename_symbol(
+        &self,
+        from: RenameSubject,
+        to: SymbolId,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let epoch = handle.project_epoch()?;
+            let request = SemanticRenameRequest::rename(from, to);
+            let (receipt, _) = handle
+                .rename_inner(epoch, request, None, cancel)
+                .await
+                .map_err(AgentEditError::into_app_error)?;
+            Ok(receipt)
+        })
+        .await
+    }
+
+    pub async fn rename_for_agent(
+        &self,
+        epoch: ProjectEpoch,
+        turn: AgentTurnKey,
+        request: SemanticRenameRequest,
+        cancel: CancellationToken,
+    ) -> Result<(TransactionReceipt, Arc<SemanticSnapshot>), AgentEditError> {
+        let handle = self.clone();
+        match self
+            .on_runtime(async move {
+                Ok(handle
+                    .rename_inner(epoch, request, Some(turn), cancel)
+                    .await)
+            })
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(AgentEditError::Error(error)),
+        }
+    }
+
+    async fn rename_inner(
+        &self,
+        epoch: ProjectEpoch,
+        request: SemanticRenameRequest,
+        turn: Option<AgentTurnKey>,
+        cancel: CancellationToken,
+    ) -> Result<(TransactionReceipt, Arc<SemanticSnapshot>), AgentEditError> {
+        let (project_id, workspace, semantic) = self
+            .transaction_target(Some(&epoch))
+            .map_err(AgentEditError::from)?;
+        let mut lane = Some(semantic.lane.lock().await);
+        self.validate_epoch(&semantic, Some(&epoch))
+            .map_err(AgentEditError::from)?;
+        if semantic.identity_changed() {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.manifest.identity_changed",
+            )));
+        }
+        let snapshot = semantic.snapshot();
+        let generation = semantic.watch_generation();
+        let directory_before = workspace
+            .directory_manifest(&cancel)
+            .await
+            .map_err(AgentEditError::from)?;
+        let mut plan = RenamePlanFiles::default();
+        match &request {
+            SemanticRenameRequest::Rename { from, to } => {
+                self.plan_rename_subject(
+                    &workspace, &semantic, &snapshot, from, to, &cancel, &mut plan,
+                )
+                .await?;
+            }
+            SemanticRenameRequest::RepairLast { path, revision } => {
+                self.plan_repair_last(
+                    &workspace, &semantic, &snapshot, path, revision, &cancel, &mut plan,
+                )
+                .await?;
+            }
+        }
+        let patches = plan
+            .into_patches(&workspace, &cancel)
+            .await
+            .map_err(AgentEditError::from)?;
+        self.verify_planned_patches_current(&workspace, &patches, &cancel)
+            .await?;
+        self.verify_rename_coverage(&workspace, &semantic, &snapshot, &cancel)
+            .await?;
+        let directory_after = workspace
+            .directory_manifest(&cancel)
+            .await
+            .map_err(AgentEditError::from)?;
+        if directory_before.digest() != directory_after.digest()
+            || generation != semantic.watch_generation()
+        {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        }
+        if let Some(turn) = &turn
+            && !semantic.agent_turn_checkpointed(turn)
+        {
+            drop(lane.take());
+            self.checkpoint_before_agent_edit(epoch.clone(), cancel.clone())
+                .await
+                .map_err(AgentEditError::Error)?;
+            semantic.mark_agent_turn_checkpointed(turn);
+            lane = Some(semantic.lane.lock().await);
+            self.validate_epoch(&semantic, Some(&epoch))
+                .map_err(AgentEditError::from)?;
+            if semantic.identity_changed() {
+                return Err(AgentEditError::Error(app_error(
+                    "project_model.manifest.identity_changed",
+                )));
+            }
+            self.verify_planned_patches_current(&workspace, &patches, &cancel)
+                .await?;
+            self.verify_rename_coverage(&workspace, &semantic, &snapshot, &cancel)
+                .await?;
+            let directory_rechecked = workspace
+                .directory_manifest(&cancel)
+                .await
+                .map_err(AgentEditError::from)?;
+            if directory_rechecked.digest() != directory_before.digest()
+                || generation != semantic.watch_generation()
+            {
+                return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+            }
+        }
+        let history = if turn.is_some() {
+            crate::project_transaction::HistoryOutcome::Agent
+        } else {
+            crate::project_transaction::HistoryOutcome::Record
+        };
+        let result = self
+            .publish_planned_patches(
+                project_id,
+                &workspace,
+                &semantic,
+                patches,
+                &cancel,
+                history,
+                turn.as_ref(),
+            )
+            .await?;
+        let rekey = match &request {
+            SemanticRenameRequest::Rename {
+                from: RenameSubject::Reference(target),
+                to,
+            } => {
+                let root = target.root().filter(|root| {
+                    target.members().is_empty()
+                        && *root != to
+                        && snapshot.row(root.as_str()).is_some_and(|row| {
+                            row.category() == project_model::SymbolCategory::GenerationNode
+                        })
+                });
+                root.map(|root| (root.clone(), to.clone()))
+            }
+            SemanticRenameRequest::RepairLast { path, .. } => {
+                let evidence = semantic.repair_evidence(path);
+                let pair = evidence.and_then(|evidence| {
+                    let old = root_identity(path, &evidence.before)?;
+                    let new = root_identity(path, &evidence.after)?;
+                    if old == new {
+                        return None;
+                    }
+                    Some((old, new))
+                });
+                if source_kind(path) == Some(SemanticSourceKind::Node) {
+                    pair
+                } else {
+                    None
+                }
+            }
+            SemanticRenameRequest::Rename { .. } => None,
+        };
+        if let Some((from, to)) = rekey {
+            crate::project_transaction::rekey_generation_ownership(&workspace, &epoch, &from, &to)
+                .await
+                .map_err(AgentEditError::from)?;
+        }
+        drop(lane);
+        if let SemanticRenameRequest::Rename {
+            from: RenameSubject::Canvas(canvas),
+            to,
+        } = &request
+        {
+            let mut state = semantic.local_state();
+            state.rename_canvas(canvas.as_str(), to.as_str());
+            if let Err(error) = semantic.save_local_state(&workspace, state).await {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "canvas local state rekey failed"
+                );
+            }
+        }
+        Ok(result)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "rename planning threads the live project state"
+    )]
+    async fn plan_rename_subject(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<SemanticProject>,
+        snapshot: &Arc<SemanticSnapshot>,
+        from: &RenameSubject,
+        to: &SymbolId,
+        cancel: &CancellationToken,
+        plan: &mut RenamePlanFiles,
+    ) -> Result<(), AgentEditError> {
+        match from {
+            RenameSubject::Canvas(canvas) => {
+                self.plan_canvas_rename(workspace, semantic, snapshot, canvas, to, cancel, plan)
+                    .await
+            }
+            RenameSubject::Reference(target) => {
+                let root = target.root().cloned().ok_or_else(|| {
+                    AgentEditError::Error(app_error("project_model.ref.root_missing"))
+                })?;
+                if target.members().is_empty() && &root == to {
+                    return Err(AgentEditError::Error(app_error(
+                        "project_model.invalid_schema",
+                    )));
+                }
+                let rename_plan = project_model::plan_rename(snapshot.core(), from, to)
+                    .map_err(diagnostic_edit_error)?;
+                for file in rename_plan.files() {
+                    add_file_text_edits(plan, file, snapshot)?;
+                }
+                if target.members().is_empty() {
+                    let definition = snapshot.row(root.as_str()).ok_or_else(|| {
+                        AgentEditError::Error(app_error("project_model.ref.root_missing"))
+                    })?;
+                    let old_path =
+                        WorkspacePath::parse(definition.file()).map_err(AgentEditError::from)?;
+                    let new_path = renamed_path(&old_path, to).ok_or_else(|| {
+                        AgentEditError::Error(app_error("project_model.invalid_schema"))
+                    })?;
+                    if semantic.source_revision(&new_path).is_some()
+                        || workspace
+                            .stat(&new_path)
+                            .await
+                            .map_err(AgentEditError::from)?
+                            .is_some()
+                    {
+                        return Err(AgentEditError::Error(app_error(
+                            "project_model.duplicate_id",
+                        )));
+                    }
+                    plan.moves.insert(old_path.as_str().to_owned(), new_path);
+                    self.plan_result_moves(workspace, semantic, &root, to, cancel, plan)
+                        .await?;
+                    self.plan_canvas_reference_rename(
+                        workspace, semantic, &root, None, to, cancel, plan,
+                    )
+                    .await?;
+                } else {
+                    self.plan_canvas_reference_rename(
+                        workspace,
+                        semantic,
+                        &root,
+                        Some(target.members()),
+                        to,
+                        cancel,
+                        plan,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            _ => Err(AgentEditError::Error(app_error(
+                "project_model.invalid_schema",
+            ))),
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "rename planning threads the live project state"
+    )]
+    async fn plan_canvas_rename(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<SemanticProject>,
+        _snapshot: &Arc<SemanticSnapshot>,
+        canvas: &SymbolId,
+        to: &SymbolId,
+        cancel: &CancellationToken,
+        plan: &mut RenamePlanFiles,
+    ) -> Result<(), AgentEditError> {
+        if to.is_base_variant() {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.invalid_schema",
+            )));
+        }
+        let mut found: Option<(WorkspacePath, FileRevision, Arc<[u8]>)> = None;
+        for path in source_paths(semantic) {
+            if source_kind(&path) != Some(SemanticSourceKind::Canvas) {
+                continue;
+            }
+            let content = workspace
+                .read(&path, cancel)
+                .await
+                .map_err(AgentEditError::from)?;
+            let (bytes, revision) = content.into_parts();
+            if semantic.source_revision(&path).as_ref() != Some(&revision) {
+                return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+            }
+            let document = match CanvasDocumentV2::parse(&bytes) {
+                Ok(document) => document,
+                Err(error) => {
+                    return Err(AgentEditError::Error(error.into()));
+                }
+            };
+            if document.id() == to.as_str() {
+                return Err(AgentEditError::Error(app_error(
+                    "project_model.duplicate_id",
+                )));
+            }
+            if document.id() == canvas.as_str() {
+                if found.is_some() {
+                    return Err(AgentEditError::Error(app_error(
+                        "project_model.duplicate_id",
+                    )));
+                }
+                found = Some((path, revision, Arc::from(bytes)));
+            }
+        }
+        let Some((path, revision, observed)) = found else {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.ref.root_missing",
+            )));
+        };
+        let new_path = renamed_path(&path, to)
+            .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+        if semantic.source_revision(&new_path).is_some()
+            || workspace
+                .stat(&new_path)
+                .await
+                .map_err(AgentEditError::from)?
+                .is_some()
+        {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.duplicate_id",
+            )));
+        }
+        let tokens = json_value_tokens(&observed);
+        let root_object = observed.iter().position(|byte| *byte == b'{');
+        let mut edits = Vec::new();
+        for token in &tokens {
+            if token.key.as_deref() != Some("id")
+                || token.value != canvas.as_str()
+                || token.object != root_object
+            {
+                continue;
+            }
+            edits.push((token.range.clone(), to.as_str().to_owned()));
+            break;
+        }
+        if edits.is_empty() {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.invalid_schema",
+            )));
+        }
+        plan.files.insert(
+            path.as_str().to_owned(),
+            PlannedFile {
+                path: path.clone(),
+                revision,
+                observed,
+                edits,
+            },
+        );
+        plan.moves.insert(path.as_str().to_owned(), new_path);
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "rename planning threads the live project state"
+    )]
+    async fn plan_canvas_reference_rename(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<SemanticProject>,
+        root: &SymbolId,
+        member_prefix: Option<&[SymbolId]>,
+        to: &SymbolId,
+        cancel: &CancellationToken,
+        plan: &mut RenamePlanFiles,
+    ) -> Result<(), AgentEditError> {
+        for path in source_paths(semantic) {
+            if source_kind(&path) != Some(SemanticSourceKind::Canvas) {
+                continue;
+            }
+            let content = workspace
+                .read(&path, cancel)
+                .await
+                .map_err(AgentEditError::from)?;
+            let (bytes, revision) = content.into_parts();
+            if semantic.source_revision(&path).as_ref() != Some(&revision) {
+                return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+            }
+            if let Err(error) = CanvasDocumentV2::parse(&bytes) {
+                return Err(AgentEditError::Error(error.into()));
+            }
+            let tokens = json_value_tokens(&bytes);
+            let mut targets: BTreeMap<usize, String> = BTreeMap::new();
+            for token in &tokens {
+                if token.key.as_deref() == Some("target")
+                    && let Some(object) = token.object
+                {
+                    targets.insert(object, token.value.clone());
+                }
+            }
+            let mut edits = Vec::new();
+            for token in &tokens {
+                match token.key.as_deref() {
+                    Some("target") => {
+                        if let Some(replacement) =
+                            rename_reference_value(&token.value, root, member_prefix, to)
+                        {
+                            edits.push((token.range.clone(), replacement));
+                        }
+                    }
+                    Some("activeVariant") => {
+                        let Some(prefix) = member_prefix else {
+                            continue;
+                        };
+                        let Some(member) = prefix.last() else {
+                            continue;
+                        };
+                        if token.value != member.as_str() {
+                            continue;
+                        }
+                        let data_object = token
+                            .parent_object
+                            .filter(|parent| targets.contains_key(parent))
+                            .or_else(|| token.object.filter(|object| targets.contains_key(object)));
+                        let Some(target) = data_object.and_then(|object| targets.get(&object))
+                        else {
+                            continue;
+                        };
+                        if reference_matches_member(target, root, prefix) {
+                            edits.push((token.range.clone(), to.as_str().to_owned()));
+                        }
+                    }
+                    Some(_) | None => {}
+                }
+            }
+            if edits.is_empty() {
+                continue;
+            }
+            let entry = plan.files.entry(path.as_str().to_owned());
+            match entry {
+                std::collections::btree_map::Entry::Occupied(mut occupied) => {
+                    occupied.get_mut().edits.extend(edits);
+                }
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    vacant.insert(PlannedFile {
+                        path,
+                        revision,
+                        observed: Arc::from(bytes),
+                        edits,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn plan_result_moves(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<SemanticProject>,
+        root: &SymbolId,
+        to: &SymbolId,
+        cancel: &CancellationToken,
+        plan: &mut RenamePlanFiles,
+    ) -> Result<(), AgentEditError> {
+        for path in source_paths(semantic) {
+            if source_kind(&path) != Some(SemanticSourceKind::Output) {
+                continue;
+            }
+            let stem = path
+                .as_str()
+                .rsplit('/')
+                .next()
+                .and_then(|name| name.rsplit_once('.'))
+                .map(|(stem, _)| stem);
+            if stem != Some(root.as_str()) {
+                continue;
+            }
+            let content = workspace
+                .read(&path, cancel)
+                .await
+                .map_err(AgentEditError::from)?;
+            let (bytes, revision) = content.into_parts();
+            if semantic.source_revision(&path).as_ref() != Some(&revision) {
+                return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+            }
+            let new_path = renamed_path(&path, to)
+                .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+            if snapshot_has_path(semantic, &new_path) {
+                return Err(AgentEditError::Error(app_error(
+                    "project_model.duplicate_id",
+                )));
+            }
+            let mut edits = Vec::new();
+            if path.as_str().ends_with(".json") {
+                for token in json_value_tokens(&bytes) {
+                    if token.key.as_deref() == Some("node") && token.value == root.as_str() {
+                        edits.push((token.range.clone(), to.as_str().to_owned()));
+                        break;
+                    }
+                }
+            }
+            plan.files.insert(
+                path.as_str().to_owned(),
+                PlannedFile {
+                    path: path.clone(),
+                    revision,
+                    observed: Arc::from(bytes),
+                    edits,
+                },
+            );
+            plan.moves.insert(path.as_str().to_owned(), new_path);
+            plan.trusted_moves.insert(path.as_str().to_owned());
+        }
+        Ok(())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "repair planning threads the live project state"
+    )]
+    async fn plan_repair_last(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<SemanticProject>,
+        snapshot: &Arc<SemanticSnapshot>,
+        path: &WorkspacePath,
+        revision: &FileRevision,
+        cancel: &CancellationToken,
+        plan: &mut RenamePlanFiles,
+    ) -> Result<(), AgentEditError> {
+        let evidence = semantic
+            .repair_evidence(path)
+            .ok_or_else(|| AgentEditError::Error(app_error("project_model.stale_plan")))?;
+        if &evidence.after_revision != revision
+            || evidence.before_revision == evidence.after_revision
+        {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        }
+        let category = source_kind(path)
+            .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+        let old_root = root_identity(path, &evidence.before)
+            .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+        let new_root = root_identity(path, &evidence.after)
+            .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+        if old_root == new_root {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        }
+        let Some(before_text) = std::str::from_utf8(&evidence.before).ok() else {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        };
+        let Some(after_text) = std::str::from_utf8(&evidence.after).ok() else {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        };
+        let (prefix, suffix) = common_edges(before_text, after_text);
+        let before_end = before_text.len().saturating_sub(suffix);
+        let after_end = after_text.len().saturating_sub(suffix);
+        let Some(old_range) =
+            identifier_at_change(before_text, old_root.as_str(), prefix, before_end)
+        else {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        };
+        let Some(new_range) =
+            identifier_at_change(after_text, new_root.as_str(), prefix, after_end)
+        else {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        };
+        if before_text.get(old_range.clone()) != Some(old_root.as_str())
+            || after_text.get(new_range.clone()) != Some(new_root.as_str())
+            || before_text.get(..old_range.start) != after_text.get(..new_range.start)
+            || before_text.get(old_range.end..) != after_text.get(new_range.end..)
+        {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        }
+        let content = workspace
+            .read(path, cancel)
+            .await
+            .map_err(AgentEditError::from)?;
+        let (current, current_revision) = content.into_parts();
+        if current_revision != evidence.after_revision || current != evidence.after.as_ref() {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        }
+        let repairs = project_model::plan_reference_repair(snapshot.core(), &old_root, &new_root)
+            .map_err(diagnostic_edit_error)?;
+        for file in &repairs {
+            add_file_text_edits(plan, file, snapshot)?;
+        }
+        self.plan_canvas_reference_rename(
+            workspace, semantic, &old_root, None, &new_root, cancel, plan,
+        )
+        .await?;
+        if category == SemanticSourceKind::Node {
+            self.plan_result_moves(workspace, semantic, &old_root, &new_root, cancel, plan)
+                .await?;
+        }
+        let new_path = renamed_path(path, &new_root)
+            .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+        if snapshot_has_path(semantic, &new_path)
+            || workspace
+                .stat(&new_path)
+                .await
+                .map_err(AgentEditError::from)?
+                .is_some()
+        {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.duplicate_id",
+            )));
+        }
+        plan.files
+            .entry(path.as_str().to_owned())
+            .or_insert(PlannedFile {
+                path: path.clone(),
+                revision: current_revision.clone(),
+                observed: Arc::from(current),
+                edits: Vec::new(),
+            });
+        plan.moves.insert(path.as_str().to_owned(), new_path);
+        Ok(())
+    }
+
+    async fn verify_planned_patches_current(
+        &self,
+        workspace: &Workspace,
+        patches: &[ProjectPatch],
+        cancel: &CancellationToken,
+    ) -> Result<(), AgentEditError> {
+        for patch in patches {
+            let (path, observed) = match patch {
+                ProjectPatch::AgentReplace { path, observed, .. }
+                | ProjectPatch::AgentDelete { path, observed, .. } => (path, observed),
+                ProjectPatch::AgentMove { from, observed, .. }
+                | ProjectPatch::TrustedResultMove { from, observed, .. } => (from, observed),
+                ProjectPatch::AgentCreate { .. }
+                | ProjectPatch::Write { .. }
+                | ProjectPatch::Text { .. }
+                | ProjectPatch::Manifest { .. }
+                | ProjectPatch::Canvas { .. }
+                | ProjectPatch::Delete { .. }
+                | ProjectPatch::MoveFile { .. } => continue,
+            };
+            let content = workspace
+                .read(path, cancel)
+                .await
+                .map_err(AgentEditError::from)?;
+            let (bytes, _) = content.into_parts();
+            if bytes != observed.as_ref() {
+                return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+            }
+        }
+        Ok(())
+    }
+
+    async fn verify_rename_coverage(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<SemanticProject>,
+        snapshot: &Arc<SemanticSnapshot>,
+        cancel: &CancellationToken,
+    ) -> Result<(), AgentEditError> {
+        for path in source_paths(semantic) {
+            let Some(kind) = source_kind(&path) else {
+                continue;
+            };
+            let content = match workspace.read(&path, cancel).await {
+                Ok(content) => content,
+                Err(WorkspaceError::NotFound) => {
+                    return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+                }
+                Err(error) => return Err(AgentEditError::Error(error.into())),
+            };
+            let (bytes, revision) = content.into_parts();
+            if semantic.source_revision(&path).as_ref() != Some(&revision) {
+                return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+            }
+            if kind == SemanticSourceKind::Canvas {
+                if let Err(error) = CanvasDocumentV2::parse(&bytes) {
+                    return Err(AgentEditError::Error(error.into()));
+                }
+                continue;
+            }
+            if snapshot
+                .diagnostics(path.as_str())
+                .iter()
+                .any(Diagnostic::has_error)
+            {
+                let blocking = snapshot
+                    .diagnostics(path.as_str())
+                    .iter()
+                    .find(|diagnostic| blocks_rename_coverage(diagnostic));
+                if let Some(diagnostic) = blocking {
+                    return Err(AgentEditError::Error(diagnostic_app_error(diagnostic)));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RenamePlanFiles {
+    files: BTreeMap<String, PlannedFile>,
+    moves: BTreeMap<String, WorkspacePath>,
+    trusted_moves: BTreeSet<String>,
+}
+
+struct PlannedFile {
+    path: WorkspacePath,
+    revision: FileRevision,
+    observed: Arc<[u8]>,
+    edits: Vec<(Range<usize>, String)>,
+}
+
+impl RenamePlanFiles {
+    async fn into_patches(
+        self,
+        workspace: &Workspace,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ProjectPatch>, AppError> {
+        let RenamePlanFiles {
+            files,
+            moves,
+            trusted_moves,
+        } = self;
+        let planned_paths: BTreeSet<String> = files.keys().cloned().collect();
+        let mut patches = Vec::new();
+        for (path, planned) in files {
+            let bytes = apply_planned_edits(&planned.observed, &planned.edits)?;
+            match moves.get(&path) {
+                Some(to) if trusted_moves.contains(&path) => {
+                    patches.push(ProjectPatch::trusted_result_move(
+                        planned.path,
+                        to.clone(),
+                        planned.observed,
+                        planned.revision,
+                        bytes,
+                    ))
+                }
+                Some(to) => patches.push(ProjectPatch::agent_move(
+                    planned.path,
+                    to.clone(),
+                    planned.observed,
+                    planned.revision,
+                    None,
+                    bytes,
+                )),
+                None => patches.push(ProjectPatch::agent_replace(
+                    planned.path,
+                    planned.observed,
+                    planned.revision,
+                    None,
+                    bytes,
+                )),
+            }
+        }
+        for (from, to) in moves {
+            if planned_paths.contains(&from) {
+                continue;
+            }
+            let path = WorkspacePath::parse(&from)?;
+            let content = workspace.read(&path, cancel).await?;
+            let (bytes, revision) = content.into_parts();
+            let observed: Arc<[u8]> = Arc::from(bytes.clone());
+            if trusted_moves.contains(&from) {
+                patches.push(ProjectPatch::trusted_result_move(
+                    path, to, observed, revision, bytes,
+                ));
+            } else {
+                patches.push(ProjectPatch::agent_move(
+                    path, to, observed, revision, None, bytes,
+                ));
+            }
+        }
+        Ok(patches)
+    }
+}
+
+fn add_file_text_edits(
+    plan: &mut RenamePlanFiles,
+    file: &FileTextEdits,
+    snapshot: &Arc<SemanticSnapshot>,
+) -> Result<(), AgentEditError> {
+    let path = WorkspacePath::parse(file.path()).map_err(AgentEditError::from)?;
+    let observed: Arc<[u8]> = match snapshot.text(file.path()) {
+        Some(text) => Arc::from(text.as_bytes()),
+        None => {
+            return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+        }
+    };
+    if FileRevision::from_bytes(&observed).as_str() != file.revision() {
+        return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
+    }
+    let revision = FileRevision::from_bytes(&observed);
+    let edits = file
+        .edits()
+        .iter()
+        .map(|edit| (edit.range().clone(), edit.replacement().to_owned()))
+        .collect();
+    match plan.files.entry(path.as_str().to_owned()) {
+        std::collections::btree_map::Entry::Occupied(mut occupied) => {
+            occupied.get_mut().edits.extend(edits);
+        }
+        std::collections::btree_map::Entry::Vacant(vacant) => {
+            vacant.insert(PlannedFile {
+                path,
+                revision,
+                observed,
+                edits,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn apply_planned_edits(
+    observed: &[u8],
+    edits: &[(Range<usize>, String)],
+) -> Result<Vec<u8>, AppError> {
+    let text =
+        std::str::from_utf8(observed).map_err(|_| app_error("project_model.invalid_markdown"))?;
+    let mut sorted = edits.to_vec();
+    sorted.sort_by_key(|(range, _)| std::cmp::Reverse((range.start, range.end)));
+    let mut result = text.to_owned();
+    let mut previous_start = text.len();
+    for (range, replacement) in sorted {
+        if range.start > range.end
+            || range.end > previous_start
+            || text.get(range.clone()).is_none()
+        {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        previous_start = range.start;
+        result.replace_range(range, &replacement);
+    }
+    Ok(result.into_bytes())
+}
+
+fn source_paths(semantic: &Arc<SemanticProject>) -> Vec<WorkspacePath> {
+    semantic
+        .snapshot_state()
+        .sources
+        .keys()
+        .filter_map(|path| WorkspacePath::parse(path).ok())
+        .collect()
+}
+
+fn snapshot_has_path(semantic: &Arc<SemanticProject>, path: &WorkspacePath) -> bool {
+    semantic
+        .snapshot_state()
+        .sources
+        .contains_key(path.as_str())
+}
+
+fn renamed_path(path: &WorkspacePath, id: &SymbolId) -> Option<WorkspacePath> {
+    let text = path.as_str();
+    let (parent, name) = match text.rsplit_once('/') {
+        Some((parent, name)) => (parent, name),
+        None => ("", text),
+    };
+    let (_, extension) = name.rsplit_once('.')?;
+    let renamed = if parent.is_empty() {
+        format!("{}.{}", id.as_str(), extension)
+    } else {
+        format!("{parent}/{}.{}", id.as_str(), extension)
+    };
+    WorkspacePath::parse(&renamed).ok()
+}
+
+#[derive(Clone)]
+struct JsonValueToken {
+    key: Option<String>,
+    range: Range<usize>,
+    value: String,
+    object: Option<usize>,
+    parent_object: Option<usize>,
+}
+
+fn json_value_tokens(bytes: &[u8]) -> Vec<JsonValueToken> {
+    let mut tokens = Vec::new();
+    let mut key: Option<String> = None;
+    let mut objects: Vec<usize> = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let Some(byte) = bytes.get(index).copied() else {
+            break;
+        };
+        match byte {
+            b'"' => {
+                let Some(end) = json_string_end(bytes, index) else {
+                    break;
+                };
+                let Some(value) = serde_json::from_slice::<String>(&bytes[index..end]).ok() else {
+                    index = end;
+                    continue;
+                };
+                let mut lookahead = end;
+                while lookahead < bytes.len()
+                    && bytes
+                        .get(lookahead)
+                        .is_some_and(|byte| byte.is_ascii_whitespace())
+                {
+                    lookahead += 1;
+                }
+                if bytes.get(lookahead).copied() == Some(b':') {
+                    key = Some(value);
+                } else {
+                    tokens.push(JsonValueToken {
+                        key: key.take(),
+                        range: index.saturating_add(1)..end.saturating_sub(1),
+                        value,
+                        object: objects.last().copied(),
+                        parent_object: objects.iter().rev().nth(1).copied(),
+                    });
+                }
+                index = end;
+            }
+            b'{' => {
+                objects.push(index);
+                index += 1;
+            }
+            b'}' => {
+                objects.pop();
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    tokens
+}
+
+fn json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start.checked_add(1)?;
+    while index < bytes.len() {
+        match bytes.get(index).copied()? {
+            b'\\' => index += 2,
+            b'"' => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn reference_matches_member(value: &str, root: &SymbolId, member_prefix: &[SymbolId]) -> bool {
+    let Some(reference) = project_model::parse_reference(value) else {
+        return false;
+    };
+    let Some(address) = reference.symbol() else {
+        return false;
+    };
+    if address.root().text() != root.as_str() {
+        return false;
+    }
+    let members = address.members();
+    if members.len() < member_prefix.len() {
+        return false;
+    }
+    members
+        .iter()
+        .zip(member_prefix.iter())
+        .all(|(member, expected)| member.text() == expected.as_str())
+}
+
+fn rename_reference_value(
+    value: &str,
+    root: &SymbolId,
+    member_prefix: Option<&[SymbolId]>,
+    to: &SymbolId,
+) -> Option<String> {
+    let reference = project_model::parse_reference(value)?;
+    let address = reference.symbol()?;
+    if address.root().text() != root.as_str() {
+        return None;
+    }
+    let (span, identifier) = match member_prefix {
+        None => (address.root().span(), address.root().text()),
+        Some(prefix) => {
+            let members = address.members();
+            if members.len() < prefix.len() {
+                return None;
+            }
+            for (target, expected) in members.iter().zip(prefix.iter()) {
+                if target.text() != expected.as_str() {
+                    return None;
+                }
+            }
+            let index = prefix.len().checked_sub(1)?;
+            let target = members.get(index)?;
+            (target.span(), target.text())
+        }
+    };
+    if value.get(span.clone())? != identifier {
+        return None;
+    }
+    let mut updated = String::with_capacity(value.len() + to.as_str().len());
+    updated.push_str(value.get(..span.start)?);
+    updated.push_str(to.as_str());
+    updated.push_str(value.get(span.end..)?);
+    Some(updated)
+}
+
+pub(crate) fn root_identity(path: &WorkspacePath, bytes: &[u8]) -> Option<SymbolId> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    match source_kind(path)? {
+        SemanticSourceKind::Entity => project_model::parse_entity(text, "")
+            .value()
+            .map(|entity| entity.id().clone()),
+        SemanticSourceKind::Node => project_model::parse_generation_node(text, "")
+            .value()
+            .map(|node| node.id().clone()),
+        SemanticSourceKind::Document => {
+            let scan = text::scan_markdown(text);
+            let id = scan.front_matter()?.id().text();
+            SymbolId::parse(id).ok()
+        }
+        SemanticSourceKind::Manifest | SemanticSourceKind::Canvas | SemanticSourceKind::Output => {
+            None
+        }
+    }
+}
+
+fn is_identifier_character(character: Option<char>) -> bool {
+    character.is_some_and(|character| {
+        character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || character == '_'
+            || character == '-'
+    })
+}
+
+fn common_edges(left: &str, right: &str) -> (usize, usize) {
+    let left_bytes = left.as_bytes();
+    let right_bytes = right.as_bytes();
+    let prefix = left_bytes
+        .iter()
+        .zip(right_bytes.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let limit = left_bytes
+        .len()
+        .min(right_bytes.len())
+        .saturating_sub(prefix);
+    let mut suffix = 0usize;
+    while suffix < limit {
+        let left_index = left_bytes.len().saturating_sub(1).saturating_sub(suffix);
+        let right_index = right_bytes.len().saturating_sub(1).saturating_sub(suffix);
+        if left_bytes.get(left_index) != right_bytes.get(right_index) {
+            break;
+        }
+        suffix += 1;
+    }
+    (prefix, suffix)
+}
+
+fn identifier_at_change(
+    text: &str,
+    identifier: &str,
+    start: usize,
+    end: usize,
+) -> Option<Range<usize>> {
+    let mut found = None;
+    for (index, _) in text.match_indices(identifier) {
+        let occurrence_end = index.saturating_add(identifier.len());
+        let before = text
+            .get(..index)
+            .and_then(|prefix| prefix.chars().next_back());
+        let after = text
+            .get(occurrence_end..)
+            .and_then(|suffix| suffix.chars().next());
+        if is_identifier_character(before) || is_identifier_character(after) {
+            continue;
+        }
+        if index <= end && start <= occurrence_end {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index..occurrence_end);
+        }
+    }
+    found
+}
+
+fn blocks_rename_coverage(diagnostic: &Diagnostic) -> bool {
+    let code = diagnostic.code().as_str();
+    code.starts_with("invalid_")
+        || code == "upstream_source_invalid"
+        || code.starts_with("xml.")
+        || code.starts_with("entity.")
+        || code.starts_with("manifest.")
+}
+
+fn diagnostic_edit_error(diagnostic: Diagnostic) -> AgentEditError {
+    AgentEditError::Error(diagnostic_app_error(&diagnostic))
+}
+
+fn diagnostic_app_error(diagnostic: &Diagnostic) -> AppError {
+    let raw = diagnostic.code().as_str();
+    let mut segments = raw.split('.');
+    let text = match (segments.next(), segments.next(), segments.next()) {
+        (Some(module), Some(name), None) => format!("{module}.{name}"),
+        (_, Some(_), Some(_)) => {
+            let name = raw.rsplit('.').next().unwrap_or("invalid_schema");
+            format!("project_model.{name}")
+        }
+        _ => format!("project_model.{raw}"),
+    };
+    let code = match ErrorCode::parse(&text) {
+        Ok(code) => code,
+        Err(_) => ErrorCode::from_static("project_model.invalid_schema"),
+    };
+    let mut builder = AppError::builder(code);
+    if let Some(field) = diagnostic.field() {
+        builder = builder.param("field", field.to_owned());
+    }
+    builder.build()
 }
 
 fn is_media_path(path: &WorkspacePath) -> bool {
@@ -1880,6 +3300,22 @@ mod tests {
         assert_eq!(initial_canvas_name("zh-CN"), "主画布");
         assert_eq!(initial_canvas_name("en"), "Main");
         assert_eq!(initial_canvas_name("fr-FR"), "Main");
+    }
+
+    #[test]
+    fn invalid_canvas_reports_a_diagnostic() {
+        let diagnostics = canvas_view("rev", b"{\"openflowCanvas\":true}");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code().as_str(), "invalid_canvas");
+        assert_eq!(diagnostics[0].range(), &(0..23));
+    }
+
+    #[test]
+    fn manifest_overview_bounds_the_description_by_utf8_bytes() {
+        let description = "é".repeat(400);
+        let bounded = bounded_description(&description);
+        assert!(bounded.len() <= 512);
+        assert!(bounded.is_char_boundary(bounded.len()));
     }
 
     #[test]

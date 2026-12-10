@@ -38,11 +38,11 @@ pub use connectors::{
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
 pub use project_model::{
-    CompilePlan, CompileResult, CreativeDefaults, Diagnostic, Freshness, FreshnessInput,
-    ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema, ModelTask,
-    NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RunLayers, SkipReason,
-    SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target, Usage, code_actions, complete,
-    definition, hover,
+    CompilePlan, CompileResult, CreativeDefaults, Diagnostic, FileTextEdits, Freshness,
+    FreshnessInput, ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema,
+    ModelTask, NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RenamePlan,
+    RenameSubject, RunLayers, SkipReason, SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target,
+    TextEdit, Usage, code_actions, complete, definition, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
@@ -533,24 +533,42 @@ impl AppHandle {
 
     pub fn semantic_candidate_takes(
         &self,
-        _node: SymbolId,
+        node: SymbolId,
     ) -> Result<TaskHandle<Vec<CandidateTake>>, AppError> {
-        Err(generation_not_ready())
+        let handle = self.clone();
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let future = async move {
+            handle
+                .semantic_candidate_takes_inner(node, task_cancel)
+                .await
+        };
+        Ok(crate::project_history::task_handle(future, Some(cancel)))
     }
 
     pub fn resume_semantic_generation(
         &self,
-        _task: TaskId,
+        task: TaskId,
     ) -> Result<TaskHandle<Vec<CandidateTake>>, AppError> {
-        Err(generation_not_ready())
+        let handle = self.clone();
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let future = async move {
+            handle
+                .resume_semantic_generation_inner(task, task_cancel)
+                .await
+        };
+        Ok(crate::project_history::task_handle(future, Some(cancel)))
     }
 
     pub async fn adopt_semantic_take(
         &self,
-        _request: AdoptSemanticTake,
-        _cancel: CancellationToken,
+        request: AdoptSemanticTake,
+        cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
-        Err(generation_not_ready())
+        let handle = self.clone();
+        self.on_runtime(async move { handle.adopt_semantic_take_inner(request, cancel).await })
+            .await
     }
 }
 
@@ -1826,10 +1844,6 @@ pub struct CandidateTake {
 }
 
 impl CandidateTake {
-    #[expect(
-        dead_code,
-        reason = "the semantic delivery implementation constructs candidate takes during task 3C"
-    )]
     pub(crate) fn new(
         id: CandidateTakeId,
         project: ProjectId,
@@ -1848,19 +1862,11 @@ impl CandidateTake {
         }
     }
 
-    #[expect(
-        dead_code,
-        reason = "the semantic delivery implementation records candidate cost during task 3C"
-    )]
     pub(crate) fn with_cost(mut self, cost: CandidateCost) -> Self {
         self.cost = Some(cost);
         self
     }
 
-    #[expect(
-        dead_code,
-        reason = "the semantic delivery implementation records trash expiry during task 3C"
-    )]
     pub(crate) fn with_trash_expiry(mut self, expires_at_milliseconds: i64) -> Self {
         self.trash_expires_at_milliseconds = Some(expires_at_milliseconds);
         self
@@ -1983,9 +1989,12 @@ pub struct RunQuoteEntry {
 }
 
 impl RunQuoteEntry {
-    #[expect(
-        dead_code,
-        reason = "the semantic scheduling implementation constructs quote entries during task 3C"
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(
+            dead_code,
+            reason = "the semantic scheduling implementation constructs quote entries during task 3C"
+        )
     )]
     pub(crate) fn new(
         node: SymbolId,
@@ -2048,9 +2057,12 @@ pub struct RunQuote {
 }
 
 impl RunQuote {
-    #[expect(
-        dead_code,
-        reason = "the semantic scheduling implementation mints quotes during task 3C"
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(
+            dead_code,
+            reason = "the semantic scheduling implementation mints quotes during task 3C"
+        )
     )]
     pub(crate) fn new(
         id: TaskId,

@@ -41,14 +41,15 @@ pub use project_history::{
     RestoreScope, RestoreTarget,
 };
 pub use project_transaction::{
-    ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionId, TransactionReceipt,
+    AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch,
+    ProjectTransaction, TransactionId, TransactionReceipt,
 };
 pub use project_trash::{
     MediaTrashCandidate, MediaTrashRequest, TrashEntry, TrashId, TrashMoveReport, TrashPage,
     TrashPurgeApproval, TrashQuery, TrashReason, TrashReport,
 };
 pub use runtime::AppHandle;
-pub use semantic::{ProjectLocalState, SemanticSnapshot};
+pub use semantic::{ManifestOverview, ProjectLocalState, SemanticRenameRequest, SemanticSnapshot};
 pub use semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, SemanticProviderIdentity,
     SemanticProviderRequest, SemanticRunScope,

@@ -146,9 +146,6 @@ workspace.library.filter.generation_nodes:
 workspace.library.filter.documents:
   en: 'Docs'
   zh-CN: '文档'
-workspace.library.filter.canvases:
-  en: 'Canvases'
-  zh-CN: '画布'
 workspace.library.kind.entity:
   en: 'Entity'
   zh-CN: '实体'
@@ -158,15 +155,12 @@ workspace.library.kind.generation_node:
 workspace.library.kind.document:
   en: 'Document'
   zh-CN: '文档'
-workspace.library.kind.canvas:
-  en: 'Canvas'
-  zh-CN: '画布'
 workspace.library.empty_title:
   en: 'The library is empty'
   zh-CN: '库还是空的'
 workspace.library.empty_body:
-  en: 'Create an entity to start building the project.'
-  zh-CN: '新建实体，开始搭建项目。'
+  en: 'Entities, documents and generation nodes appear here.'
+  zh-CN: '实体、文档和生成节点会显示在这里。'
 workspace.library.no_results:
   en: 'No matching objects'
   zh-CN: '没有匹配的对象'

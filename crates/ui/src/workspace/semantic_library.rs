@@ -14,6 +14,8 @@ use crate::design::{
 };
 use crate::state::{AppState, AppStateEvent};
 
+const SEARCH_RESULT_LIMIT: usize = 50;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LibraryFilter {
     #[default]
@@ -21,7 +23,6 @@ pub enum LibraryFilter {
     Entities,
     GenerationNodes,
     Documents,
-    Canvases,
 }
 
 impl LibraryFilter {
@@ -31,7 +32,6 @@ impl LibraryFilter {
             LibraryFilter::Entities => entry.group == LibraryEntryGroup::Entity,
             LibraryFilter::GenerationNodes => entry.group == LibraryEntryGroup::GenerationNode,
             LibraryFilter::Documents => entry.group == LibraryEntryGroup::Document,
-            LibraryFilter::Canvases => entry.group == LibraryEntryGroup::Canvas,
         }
     }
 }
@@ -41,7 +41,6 @@ pub enum LibraryEntryGroup {
     Entity,
     GenerationNode,
     Document,
-    Canvas,
 }
 
 impl LibraryEntryGroup {
@@ -50,7 +49,6 @@ impl LibraryEntryGroup {
             LibraryEntryGroup::Entity => concept(Concept::Projects),
             LibraryEntryGroup::GenerationNode => concept(Concept::Generate),
             LibraryEntryGroup::Document => concept(Concept::Document),
-            LibraryEntryGroup::Canvas => concept(Concept::Canvas),
         })
     }
 }
@@ -186,7 +184,6 @@ fn group_rank(group: LibraryEntryGroup) -> u8 {
         LibraryEntryGroup::Entity => 0,
         LibraryEntryGroup::GenerationNode => 1,
         LibraryEntryGroup::Document => 2,
-        LibraryEntryGroup::Canvas => 3,
     }
 }
 
@@ -201,6 +198,7 @@ pub fn search_entries(entries: &[LibraryEntry], query: &str) -> Vec<usize> {
         .filter_map(|(index, entry)| entry_score(entry, &query).map(|score| (score, index)))
         .collect::<Vec<_>>();
     matches.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    matches.truncate(SEARCH_RESULT_LIMIT);
     matches.into_iter().map(|(_, index)| index).collect()
 }
 
@@ -237,7 +235,23 @@ fn entry_score(entry: &LibraryEntry, query: &str) -> Option<u8> {
     if normalize_query(&entry.id).contains(query) {
         return Some(7);
     }
+    if is_subsequence(&entry.normalized_name, query) {
+        return Some(8);
+    }
+    if is_subsequence(&entry.pinyin, query) || is_subsequence(&entry.initials, query) {
+        return Some(9);
+    }
+    if is_subsequence(&normalize_query(&entry.id), query) {
+        return Some(10);
+    }
     None
+}
+
+fn is_subsequence(haystack: &str, needle: &str) -> bool {
+    let mut candidates = haystack.chars();
+    needle
+        .chars()
+        .all(|character| candidates.any(|candidate| candidate == character))
 }
 
 fn normalize_query(value: &str) -> String {
@@ -283,7 +297,6 @@ pub struct SemanticLibrary {
     search: Entity<InputState>,
     filter: LibraryFilter,
     entries: Vec<LibraryEntry>,
-    canvases: Vec<LibraryEntry>,
     selected: Option<String>,
     snapshot_version: Option<u64>,
     focus_handle: FocusHandle,
@@ -312,7 +325,6 @@ impl SemanticLibrary {
             if version != this.snapshot_version {
                 this.refresh(cx);
             }
-            cx.notify();
         });
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(
@@ -320,7 +332,6 @@ impl SemanticLibrary {
                 AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
             ) {
                 this.refresh(cx);
-                this.load_canvases(cx);
             }
         });
         let mut library = Self {
@@ -328,7 +339,6 @@ impl SemanticLibrary {
             search,
             filter: LibraryFilter::All,
             entries: Vec::new(),
-            canvases: Vec::new(),
             selected: None,
             snapshot_version: None,
             focus_handle,
@@ -336,7 +346,6 @@ impl SemanticLibrary {
             _subscriptions: vec![search_subscription, app_subscription, state_subscription],
         };
         library.refresh(cx);
-        library.load_canvases(cx);
         library
     }
 
@@ -353,66 +362,11 @@ impl SemanticLibrary {
             .map(|snapshot| entries_from_snapshot(snapshot))
             .unwrap_or_default();
         if let Some(selected) = self.selected.as_deref()
-            && !self
-                .all_entries()
-                .iter()
-                .any(|entry| entry.address == selected)
+            && !self.entries.iter().any(|entry| entry.address == selected)
         {
             self.selected = None;
         }
         cx.notify();
-    }
-
-    fn load_canvases(&mut self, cx: &mut Context<Self>) {
-        let handle = self.app_state.read(cx).handle().clone();
-        let generation = self.snapshot_version;
-        cx.spawn(async move |this, cx| {
-            let mut canvases = Vec::new();
-            let mut pending = vec![String::from("canvases")];
-            while let Some(directory) = pending.pop() {
-                let Ok(path) = app::WorkspacePath::parse(&directory) else {
-                    continue;
-                };
-                let Ok(entries) = handle.list_project_entries(&path).await else {
-                    continue;
-                };
-                for entry in entries {
-                    if entry.is_directory() {
-                        pending.push(entry.path().as_str().to_owned());
-                    } else if entry.path().as_str().ends_with(".json") {
-                        let path = entry.path().as_str().to_owned();
-                        let name = path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&path)
-                            .trim_end_matches(".json")
-                            .to_owned();
-                        canvases.push(LibraryEntry::new(
-                            path.clone(),
-                            name,
-                            path,
-                            LibraryEntryGroup::Canvas,
-                        ));
-                    }
-                }
-            }
-            sort_entries(&mut canvases);
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |library, cx| {
-                    if library.snapshot_version == generation {
-                        library.canvases = canvases;
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn all_entries(&self) -> Vec<LibraryEntry> {
-        let mut entries = self.entries.clone();
-        entries.extend(self.canvases.iter().cloned());
-        entries
     }
 
     pub fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -438,11 +392,15 @@ impl SemanticLibrary {
 
     pub fn visible_entries(&self, cx: &App) -> Vec<LibraryEntry> {
         let query = self.search.read(cx).value().to_owned();
-        let entries = self.all_entries();
+        let entries = self
+            .entries
+            .iter()
+            .filter(|entry| self.filter.accepts(entry))
+            .cloned()
+            .collect::<Vec<_>>();
         search_entries(&entries, &query)
             .into_iter()
             .filter_map(|index| entries.get(index).cloned())
-            .filter(|entry| self.filter.accepts(entry))
             .collect()
     }
 
@@ -603,7 +561,7 @@ impl Render for SemanticLibrary {
         let panel = cx.entity();
         let selected = self.selected.clone();
         let filter = self.filter;
-        let has_entries = !self.all_entries().is_empty();
+        let has_entries = !self.entries.is_empty();
         let filters = [
             (LibraryFilter::All, t!("workspace.library.filter.all")),
             (
@@ -617,10 +575,6 @@ impl Render for SemanticLibrary {
             (
                 LibraryFilter::Documents,
                 t!("workspace.library.filter.documents"),
-            ),
-            (
-                LibraryFilter::Canvases,
-                t!("workspace.library.filter.canvases"),
             ),
         ];
         let mut segmented = SegmentedControl::new("semantic-library-filter", filter).small();

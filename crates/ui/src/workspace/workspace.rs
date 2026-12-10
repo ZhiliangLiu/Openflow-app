@@ -799,8 +799,6 @@ impl WorkspaceShell {
         self.left.update(cx, |left, cx| left.show_library(cx));
         self.history_open = false;
         self.trash_open = false;
-        self.library
-            .update(cx, |library, cx| library.focus(window, cx));
         if self.is_compact() {
             self.library_overlay = true;
             self.compact_open = None;
@@ -812,6 +810,14 @@ impl WorkspaceShell {
         self.persist_local_state(cx);
         self.reset_columns(cx);
         cx.notify();
+        self.focus_library(window, cx);
+    }
+
+    fn focus_library(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        window.defer(cx, move |window, cx| {
+            library.update(cx, |library, cx| library.focus(window, cx));
+        });
     }
 
     pub fn open_inspector(
@@ -842,6 +848,8 @@ impl WorkspaceShell {
         self.layout.right_collapsed = false;
         self.history_open = false;
         self.trash_open = false;
+        self.library_overlay = false;
+        self.compact_open = None;
         if self.is_compact() {
             self.left_auto_collapsed = true;
         }
@@ -1867,7 +1875,8 @@ impl WorkspaceShell {
         let inspector = self.inspector_active(cx);
         let compact = self.is_compact();
         let show_left = !compact && !self.layout.left_collapsed && !self.left_auto_collapsed;
-        let show_right = !self.layout.right_collapsed && (!compact || inspector);
+        let show_right = !self.layout.right_collapsed
+            && (!compact || self.right_tab == WorkspaceRightTab::Inspector);
         let left_priority = if inspector { 0 } else { 1 };
         let right_priority = if inspector { 1 } else { 0 };
         let mut split = AppSplit::horizontal(group_id, &self.columns_state)
@@ -2095,7 +2104,7 @@ impl WorkspaceShell {
             Side::Right => (
                 "workspace-right-overlay",
                 self.right_width(),
-                self.agent.clone().cached(full_size()).into_any_element(),
+                self.right_panel(cx),
             ),
         };
         let workspace = cx.entity().downgrade();
@@ -2451,8 +2460,7 @@ impl Render for WorkspaceShell {
                 }
                 this.toggle_left_panel(cx);
                 if this.library_overlay {
-                    this.library
-                        .update(cx, |library, cx| library.focus(window, cx));
+                    this.focus_library(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {

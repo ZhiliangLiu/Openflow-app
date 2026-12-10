@@ -12,7 +12,7 @@ use project_model::{
     TypedParams,
 };
 use providers::{MediaRequest, MediaType, PriceRequest, TextRequest};
-use types::{CancellationToken, RunId, TaskId};
+use types::{RunId, TaskId};
 use workspace::{FileRevision, Workspace, WorkspacePath};
 
 use crate::*;
@@ -578,17 +578,5 @@ impl SemanticAttempt {
 
     pub(crate) fn output_baselines(&self) -> &[SemanticFileBaseline] {
         &self.output_baselines
-    }
-}
-
-impl AppHandle {
-    pub(crate) async fn execute_semantic_generation(
-        &self,
-        _scope: &SemanticRunScope,
-        _attempt: SemanticAttempt,
-        _request: SemanticProviderRequest,
-        _cancel: CancellationToken,
-    ) -> Result<Vec<CandidateTake>, AppError> {
-        Err(generation_not_ready())
     }
 }

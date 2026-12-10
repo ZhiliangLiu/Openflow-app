@@ -112,6 +112,7 @@ pub struct LeftSidebarPanel {
     filter: Entity<InputState>,
     semantic_labels: HashMap<String, (String, String)>,
     semantic_version: Option<u64>,
+    semantic_project: Option<String>,
     children: HashMap<String, Vec<TreeEntry>>,
     loading: HashSet<String>,
     expanded: HashSet<String>,
@@ -151,6 +152,7 @@ impl LeftSidebarPanel {
             filter,
             semantic_labels: HashMap::new(),
             semantic_version: None,
+            semantic_project: None,
             children: HashMap::new(),
             loading: HashSet::new(),
             expanded: HashSet::new(),
@@ -195,7 +197,6 @@ impl LeftSidebarPanel {
         panel._subscriptions.push(subscription);
         let observed = cx.observe(&app_state, |this, _, cx| {
             this.refresh_semantic_labels(cx);
-            cx.notify();
         });
         panel._subscriptions.push(observed);
         panel.refresh_semantic_labels(cx);
@@ -207,30 +208,37 @@ impl LeftSidebarPanel {
     fn refresh_semantic_labels(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let version = snapshot.as_ref().map(|snapshot| snapshot.version());
-        if version == self.semantic_version {
+        let project = self
+            .app_state
+            .read(cx)
+            .project()
+            .and_then(|project| project.project_id())
+            .map(str::to_owned);
+        if version == self.semantic_version && project == self.semantic_project {
             return;
         }
         self.semantic_version = version;
+        self.semantic_project = project;
         self.semantic_labels.clear();
-        let Some(snapshot) = snapshot else {
-            return;
-        };
-        for row in snapshot.core().root_symbols() {
-            if matches!(
-                row.category(),
-                app::SymbolCategory::Entity
-                    | app::SymbolCategory::GenerationNode
-                    | app::SymbolCategory::Document
-            ) {
-                self.semantic_labels.insert(
-                    row.file().to_owned(),
-                    (
-                        row.display_name().to_owned(),
-                        row.root().as_str().to_owned(),
-                    ),
-                );
+        if let Some(snapshot) = snapshot {
+            for row in snapshot.core().root_symbols() {
+                if matches!(
+                    row.category(),
+                    app::SymbolCategory::Entity
+                        | app::SymbolCategory::GenerationNode
+                        | app::SymbolCategory::Document
+                ) {
+                    self.semantic_labels.insert(
+                        row.file().to_owned(),
+                        (
+                            row.display_name().to_owned(),
+                            row.root().as_str().to_owned(),
+                        ),
+                    );
+                }
             }
         }
+        cx.notify();
     }
 
     pub(crate) fn tab_key(&self) -> &'static str {

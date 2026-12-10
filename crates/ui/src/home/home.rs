@@ -714,22 +714,53 @@ impl HomeView {
     fn refresh_attachment_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scale = window.scale_factor();
         let items = self.image_attachments(cx);
+        let covers = self.cover_paths();
         let key = items
             .iter()
             .map(|item| (item.id().clone(), item.revision_tag()))
+            .chain(covers.iter().map(|cover| {
+                (
+                    ElementId::Name(SharedString::from(format!(
+                        "home-project-cover-{}",
+                        cover.display()
+                    ))),
+                    self.recent_generation,
+                )
+            }))
             .collect::<Vec<_>>();
         if key == self.thumbnail_key && scale == self.thumbnail_scale {
             return;
         }
         self.thumbnail_key = key;
         self.thumbnail_scale = scale;
-        let requests = items
+        let mut requests = items
             .into_iter()
             .map(|item| attachment_request(item, scale))
             .collect::<Vec<_>>();
+        requests.extend(
+            covers
+                .iter()
+                .map(|cover| self.home_cover_request(cover, scale)),
+        );
         self.thumbnail_cache.update(cx, |cache, cx| {
             cache.replace_interest(requests, Vec::new(), window, cx);
         });
+    }
+
+    fn cover_paths(&self) -> Vec<PathBuf> {
+        let mut paths = self
+            .recent_details
+            .values()
+            .filter_map(|details| match details {
+                ProjectDetails::Ready(summary) => summary.cover().map(Path::to_path_buf),
+                ProjectDetails::Loading | ProjectDetails::Missing | ProjectDetails::Unavailable => {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        paths
     }
 
     fn image_attachments(&self, _cx: &App) -> Vec<MediaItem> {
@@ -1583,12 +1614,12 @@ impl HomeView {
             .into_any_element()
     }
 
-    fn home_cover_image(&self, cover: &Path, window: &Window, cx: &App) -> Option<ImageSource> {
+    fn home_cover_item(&self, cover: &Path) -> MediaItem {
         let label = cover
             .file_name()
             .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
             .unwrap_or_default();
-        let item = MediaItem::new(
+        MediaItem::new(
             ElementId::Name(SharedString::from(format!(
                 "home-project-cover-{}",
                 cover.display()
@@ -1596,14 +1627,22 @@ impl HomeView {
             label,
             app::AssetType::Image,
             MediaSource::LocalFile(cover.to_path_buf()),
-        );
-        let request = ThumbnailRequest::new(
-            item,
+        )
+        .revision(self.recent_generation)
+    }
+
+    fn home_cover_request(&self, cover: &Path, scale: f32) -> ThumbnailRequest {
+        ThumbnailRequest::new(
+            self.home_cover_item(cover),
             GeometrySize::new(px(480.), px(300.)),
-            window.scale_factor(),
+            scale,
             MediaFit::Cover,
             DecodeTier::Thumbnail,
-        );
+        )
+    }
+
+    fn home_cover_image(&self, cover: &Path, window: &Window, cx: &App) -> Option<ImageSource> {
+        let request = self.home_cover_request(cover, window.scale_factor());
         let presentation = self.thumbnail_cache.read(cx).presentation(&request);
         presentation.image().cloned().map(ImageSource::Render)
     }
