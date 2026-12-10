@@ -173,6 +173,12 @@ connectors.web_search.provider:
 connectors.web_search.max_results:
   en: 'Max results'
   zh-CN: '最大结果数'
+connectors.web_search.results_value:
+  en: '%{count} results'
+  zh-CN: '%{count} 条'
+connectors.web_search.results_value_one:
+  en: '%{count} result'
+  zh-CN: '%{count} 条'
 connectors.web_search.timeout:
   en: 'Timeout (ms)'
   zh-CN: '超时（毫秒）'

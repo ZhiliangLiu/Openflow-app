@@ -21,7 +21,7 @@ use crate::design::{
     select_style, selection_switch, settings_row, typography,
 };
 use crate::format;
-use crate::i18n::localize_error;
+use crate::i18n::{localize_count, localize_error};
 use crate::settings::{
     SettingsChoice, caption, card_row, card_rows, choice_select, detail_row, detail_rows,
     input_field, is_select_confirm, page_header, textarea_field,
@@ -1243,15 +1243,28 @@ impl Render for ConnectorsPage {
                             .aria_label(t!("connectors.web_search.tavily_key").into_owned()),
                     ),
                 )
-                .child(Field::new(t!("connectors.current")).child(read_only_value(
-                    format!(
-                        "{} · {} · {}",
-                        provider_label(&search.provider),
-                        format::integer(i64::from(search.max_results)),
-                        format::elapsed(Duration::from_millis(search.timeout_ms)),
-                    ),
-                    cx,
-                )))
+                .child(
+                    FieldRow::new()
+                        .child(
+                            Field::new(t!("connectors.web_search.provider"))
+                                .child(read_only_value(provider_label(&search.provider), cx)),
+                        )
+                        .child(Field::new(t!("connectors.web_search.max_results")).child(
+                            read_only_value(
+                                localize_count(
+                                    "connectors.web_search.results_value",
+                                    usize::from(search.max_results),
+                                ),
+                                cx,
+                            ),
+                        ))
+                        .child(Field::new(t!("connectors.web_search.timeout")).child(
+                            read_only_value(
+                                format::elapsed(Duration::from_millis(search.timeout_ms)),
+                                cx,
+                            ),
+                        )),
+                )
                 .child(caption(
                     if search.deepseek_configured {
                         t!("connectors.web_search.deepseek_ready")
