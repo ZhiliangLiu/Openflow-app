@@ -68,7 +68,9 @@ For dependency rules see [`../AGENTS.md`](../AGENTS.md).
 
 Generation adapters export parameter, role, type and capacity rules keyed by model, mode and catalog revision. The built-in adapters declare the complete schema for the first release; a built-in model without a declared schema is rejected before generation and quoting. [Semantic compilation](project-model.md#compile-by-context) emits neutral text fragments and slots; it reuses the video `ReferenceSlot` and `reference_order` and extends roles and other request slot orders as needed. The adapter renders slots as this protocol's placeholders/attachments and gives preview and submission the same rendering; unknown parameters are diagnosed before submission. Applicable project creative defaults and node overrides are both validated against the schema of the selected model and mode; a ratio, resolution, frame rate, language or combination that cannot be expressed reports a diagnostic before quoting and submission, located at the manifest key or node field that supplies the value. The `{{ref N}}` validation of existing concrete adapters applies only to their own rendering.
 
-Declared template and plugin models without their own `MediaProviderPlugin::parameter_schema` use a permissive generic schema because template version 1 has no parameter rules and a plugin may declare only its model list; declaration remains the gate, so a model absent from the descriptor list cannot generate or quote. `MediaClient::generate` validates a request assembled without `render_generation` with the same parameter, requiredness, negative-prompt and slot checks before any network call.
+`ProviderRegistry::semantic_model_schema` returns only a schema the adapter declares through `MediaProviderPlugin::parameter_schema`; a model whose provider does not declare one is rejected with `providers.schema_unavailable`. `MediaClient::render_generation` resolves the schema through this strict lookup, so semantic rendering never falls back to arbitrary parameters. `ProviderRegistry::model_schema` keeps the legacy permissive fallback for direct requests and the existing adapters until task 5A: a declared media model without an explicit schema receives the generic role list. Text models have no registry entry; `ModelParameterSchema::text` and `text_model_schema` build a declared text schema from the configured `ModelConfig`, including its `vision` capability, and `TextClient::model_schema` exposes it on the existing client. Text schemas declare `vision` and `doc-glossary`, reject unknown parameters, and only accept image inputs when vision is declared.
+
+For the legacy lookup, declared template and plugin models without their own `MediaProviderPlugin::parameter_schema` use a permissive generic schema because template version 1 has no parameter rules and a plugin may declare only its model list; declaration remains the gate, so a model absent from the descriptor list cannot generate or quote. `MediaClient::generate` validates a request assembled without `render_generation` with the same parameter, requiredness, negative-prompt and slot checks before any network call.
 
 1. **Text**: `TextClient::stream(request, cancel)` returns an event stream. Events include text deltas, thinking deltas, tool call started, tool argument deltas, tool call finished, usage, finish reason, errors. The three protocols map to the same event type; tool argument fragments are assembled according to provider differences before the complete JSON is exposed.
 2. **Media generation**: after `app` assigns a task ID, `MediaClient::generate` returns a `TaskEvent` stream. Synchronous providers return results directly; asynchronous providers submit, save the remote task identifier, poll and download. Checkpoints wait for confirmation through `TaskCheckpointSink`; recovery enters through `resume`.
@@ -201,7 +203,7 @@ Artifact addresses returned by adapters are downloaded uniformly by `MediaClient
    | After acceptance (`Accepted`) | Keep the remote ID in memory for this run, continue polling and downloading, and do not attempt remote cancellation; expose the persistence failure to the host through the progress code `providers.checkpoint_unsaved`, and still emit terminal events as usual |
    | Result list (`ResultsAvailable`) | Return `ResultUnknown` with the remote ID, and stop downloading |
 
-    When the asset list contains both URLs and bytes, write `assets` to the checkpoint only if all entries are URLs; when it contains bytes, write only `asset_count`, and download the byte results directly or hand them to the host for publication without putting them in the checkpoint.
+    When the asset list contains both URLs and bytes, write `assets` to the checkpoint only if all entries are URLs; when it contains bytes, write only `asset_count`, and download the byte results directly or hand them to the host for publication without putting them in the checkpoint. A `MediaClient` created with `with_inline_asset_delivery` calls `InlineAssetDelivery::stage` for every result that carries bytes before the stream reports a terminal success. If staging fails, the task ends as `ResultUnknown` with the saved remote handle when one exists, and the request is never replayed to recover missing bytes. When the result-list checkpoint cannot be saved, the task ends as `ResultUnknown` with the saved remote handle when one exists; inline results are first staged through the hook when configured, so their bytes stay recoverable without replaying the request.
 
     Checkpoint fields are maintained by both sides, with the merge rules below:
 
@@ -228,6 +230,7 @@ impl TextClient {
         -> Result<BoxStream<'static, Result<TextEvent, ProviderError>>, ProviderError>;
     pub async fn list_models(&self, cancel: CancellationToken)
         -> Result<Vec<DiscoveredModel>, ProviderError>;
+    pub fn model_schema(&self, model: &str) -> Result<ModelParameterSchema, SchemaDiagnostic>;
 }
 
 pub struct ProviderConfig {
@@ -452,6 +455,7 @@ pub struct ToolDefinition { pub name: String, pub description: String, pub param
 pub struct MediaClient;
 impl MediaClient {
     pub fn new(registry: ProviderRegistry, checkpoints: Arc<dyn TaskCheckpointSink>) -> Result<Self, ProviderError>;
+    pub fn with_inline_asset_delivery(self, delivery: Arc<dyn InlineAssetDelivery>) -> Self;
     pub fn generate(&self, task_id: TaskId, request: MediaRequest, cancel: CancellationToken)
         -> BoxStream<'static, TaskEvent<Vec<GeneratedMedia>>>;
     pub fn resume(&self, task_id: TaskId, checkpoint: MediaCheckpoint, verified_indices: BTreeSet<usize>, cancel: CancellationToken)
@@ -459,8 +463,14 @@ impl MediaClient {
     pub async fn price(&self, request: PriceRequest, cancel: CancellationToken) -> Result<Option<ProviderPrice>, ProviderError>;
     pub async fn balance(&self, provider_id: &str, cancel: CancellationToken) -> Result<ProviderBalance, ProviderError>;
     pub fn model_schema(&self, provider_id: &str, model: &str) -> Result<ModelParameterSchema, SchemaDiagnostic>;
+    pub fn semantic_model_schema(&self, provider_id: &str, model: &str) -> Result<ModelParameterSchema, SchemaDiagnostic>;
     pub fn render_generation(&self, selection: MediaSelection, neutral: NeutralRequest)
         -> Result<RenderedGeneration, RenderFailure>;
+}
+
+pub trait InlineAssetDelivery: Send + Sync {
+    fn stage<'a>(&'a self, task_id: &'a TaskId, assets: &'a [GeneratedMedia])
+        -> BoxFuture<'a, Result<(), ProviderError>>;
 }
 
 pub struct ProviderRegistry;
@@ -470,6 +480,8 @@ impl ProviderRegistry {
     pub fn register_template(&mut self, config: MediaProviderConfig, document: &[u8], secret: Secret<String>) -> Result<(), ProviderError>;
     pub fn register_plugin(&mut self, config: MediaProviderConfig, plugin: Arc<dyn MediaProviderPlugin>) -> Result<(), ProviderError>;
     pub fn list_providers(&self) -> Vec<ProviderDescriptor>;
+    pub fn model_schema(&self, provider_id: &str, model: &str) -> Result<ModelParameterSchema, SchemaDiagnostic>;
+    pub fn semantic_model_schema(&self, provider_id: &str, model: &str) -> Result<ModelParameterSchema, SchemaDiagnostic>;
 }
 
 pub struct ProviderDescriptor {
@@ -566,7 +578,8 @@ pub struct ModelParameterSchema {
     pub provider_id: String,
     pub model: String,
     pub family: String,
-    pub media_type: MediaType,
+    pub media_type: Option<MediaType>,
+    pub supports_vision: bool,
     pub parameters: Vec<ParameterSpec>,
     pub input_roles: Vec<InputRoleSpec>,
     pub supports_negative_prompt: bool,
@@ -574,11 +587,16 @@ pub struct ModelParameterSchema {
     pub allow_unknown_parameters: bool,
 }
 impl ModelParameterSchema {
+    pub fn new(provider_id: impl Into<String>, model: impl Into<String>, family: impl Into<String>, media_type: MediaType) -> Self;
+    pub fn text(provider_id: impl Into<String>, model: impl Into<String>, family: impl Into<String>) -> Self;
+    pub fn is_text(&self) -> bool;
+    pub fn with_vision(self) -> Self;
     pub fn parameter(&self, key: &str) -> Option<&ParameterSpec>;
     pub fn input_role(&self, role: ReferenceRole) -> Option<&InputRoleSpec>;
     pub fn resolve(&self, creative: &CreativeValues, overrides: &Map<String, Value>) -> ResolvedParameters;
     pub fn validate_generation_request(&self, request: &MediaRequest) -> Vec<SchemaDiagnostic>;
 }
+pub fn text_model_schema(provider_id: &str, model: &ModelConfig) -> ModelParameterSchema;
 pub struct CreativeValues {
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
@@ -586,21 +604,52 @@ pub struct CreativeValues {
     pub language: Option<String>,
 }
 pub struct SchemaDiagnostic { pub code: SchemaDiagnosticCode, pub parameter: String, pub location: String }
-pub struct ResolvedParameters { pub values: Map<String, Value>, pub diagnostics: Vec<SchemaDiagnostic> }
-pub enum PromptPart { Text(String), Media { role: ReferenceRole, input: MediaInput } }
+pub enum ParameterOrigin { SchemaDefault, CreativeDefault, ExplicitOverride }
+pub struct ResolvedParameters {
+    pub values: Map<String, Value>,
+    pub origins: BTreeMap<String, ParameterOrigin>,
+    pub diagnostics: Vec<SchemaDiagnostic>,
+}
+pub struct PromptAttachment { pub role: ReferenceRole, pub input: MediaInput }
+pub enum PromptPart {
+    Text(String),
+    Media { role: ReferenceRole, input: MediaInput },
+    Slot { index: usize },
+}
 pub struct NeutralRequest {
     pub parts: Vec<PromptPart>,
+    pub attachments: Vec<PromptAttachment>,
     pub negative_prompt: Option<String>,
     pub creative: CreativeValues,
     pub overrides: Map<String, Value>,
 }
+pub struct LoweredSlot {
+    pub attachment: usize,
+    pub role: ReferenceRole,
+    pub media_type: Option<MediaType>,
+    pub index: usize,
+    pub mask: bool,
+    pub occurrences: usize,
+    pub reference_position: Option<usize>,
+}
+pub struct LoweredGeneration {
+    pub prompt: String,
+    pub negative_prompt: Option<String>,
+    pub parameters: Map<String, Value>,
+    pub origins: BTreeMap<String, ParameterOrigin>,
+    pub slots: Vec<LoweredSlot>,
+}
+pub fn lower_generation(schema: &ModelParameterSchema, neutral: &NeutralRequest)
+    -> Result<LoweredGeneration, RenderFailure>;
 pub struct RenderedGeneration { pub request: MediaRequest, pub parameters: Map<String, Value> }
 pub struct RenderFailure { pub diagnostics: Vec<SchemaDiagnostic> }
 pub fn render_generation(schema: &ModelParameterSchema, selection: MediaSelection, neutral: NeutralRequest)
     -> Result<RenderedGeneration, RenderFailure>;
 ```
 
-`ModelParameterSchema::resolve` applies schema defaults, then project creative values, then node overrides; a later layer wins. A creative value passes through the parameter's `value_map` and then the declared value type, so a model tier such as `1080p` can resolve to a model parameter value such as `1.5K`. Required parameters are checked after all layers. A diagnostic points at `schema.default.<key>`, `creative_defaults.<key>` or `params.<key>` according to the layer that supplied the rejected value. `render_generation` is the single neutral rendering step for preview and submission: it joins text fragments, binds media fragments to slot roles in encounter order, renders the effective parameters into the request, and returns every diagnostic instead of submitting. `InputSlot` preserves the role and source index of every image or audio input so an adapter with a dedicated style, mask or voice slot can tell them apart. Video slots use `ReferenceSlot::Role` for style, attachment, voice, background and lip-sync media, and the plain `ReferenceSlot::Media` form for reference images, reference videos and ordinary audio. `validate_generation_request` applies the same parameter, requiredness, negative-prompt and slot checks to a request that a caller assembled without rendering; `MediaClient::generate` and `MediaClient::price` reject undeclared models and requests that fail validation.
+`ModelParameterSchema::resolve` applies schema defaults, then project creative values, then node overrides; a later layer wins. `origins` records which of those three layers supplied each accepted value. A creative value passes through the parameter's `value_map` and then the declared value type, so a model tier such as `1080p` can resolve to a model parameter value such as `1.5K`. Required parameters are checked after all layers. A diagnostic points at `schema.default.<key>`, `creative_defaults.<key>` or `params.<key>` according to the layer that supplied the rejected value. `lower_generation` runs the same resolution, prompt concatenation, slot validation and combination checks as `render_generation` but returns the prompt, parameters, origins and slot metadata without building a `MediaRequest`, so a quote and a preview can run before materialization. `render_generation` is the single neutral rendering step for preview and submission: it joins text fragments, binds attachments to slot roles in encounter order, renders the effective parameters into the request, and returns every diagnostic instead of submitting. `NeutralRequest::attachments` is the indexed attachment list; `PromptPart::Slot(index)` marks an inline occurrence of one attachment, and the same index may occur more than once. `PromptPart::Media` attachments join the effective list after the declared attachments, in part order. For video, each slot occurrence renders a `{{ref N}}` marker whose `N` is the attachment's position in `reference_order`, so duplicate occurrences share one attachment and one reference while both markers remain in the prompt. `PromptPart::Media` keeps the earlier encounter-ordered form for existing callers and adds no marker. `InputSlot` preserves the role and source index of every image or audio input so an adapter with a dedicated style, mask or voice slot can tell them apart. Video slots use `ReferenceSlot::Role` for style, attachment, voice, background and lip-sync media, and the plain `ReferenceSlot::Media` form for reference images, reference videos and ordinary audio. `validate_generation_request` applies the same parameter, requiredness, negative-prompt and slot checks to a request that a caller assembled without rendering; `MediaClient::generate` and `MediaClient::price` reject undeclared models and requests that fail validation.
+
+A text schema has `media_type == None` and `is_text()` returns true, and it carries `supports_vision`. `text_model_schema` reads the configured model's `vision` (or `supportsVision`) capability; without it, `vision` accepts only `false` and image inputs are rejected, while `doc-glossary` remains available. `render_generation` rejects a text schema with `providers.unsupported_request`; text generation uses `lower_generation` plus `TextClient::stream`.
 
 | Stable code under `providers.` | Condition |
 |---|---|
@@ -609,6 +658,7 @@ pub fn render_generation(schema: &ModelParameterSchema, selection: MediaSelectio
 | `schema_unavailable` | The selected model is not declared by its provider |
 | `slot_unavailable`, `slot_count`, `slot_media_type` | A slot role is not accepted by the model, exceeds its capacity, or receives the wrong media type |
 | `negative_prompt_unsupported` | The request carries a negative prompt and the model declares no support |
+| `unsupported_request` | The schema does not describe a media request, such as a text schema passed to `render_generation` |
 
 - `TextRequest::new` takes the selected model ID and messages; the system prompt, tools, thinking level and output limit are supplied by builders. `TextClient::new` validates the configuration, and `stream` validates the model, tools, messages and budgets before sending.
 - `ToolCallStarted` provides both the protocol block ID and the call ID. The block ID only associates deltas within the same stream; the call ID is used to return tool results. For OpenAI Responses the two correspond to the output item ID and the `call_id` respectively; other protocols may use the same value.
@@ -746,6 +796,8 @@ The acceptance items follow. Run `cargo test -p providers`; all HTTP uses a loca
 - **Download**: `MediaTimeouts.download` takes effect; redirect following, no authentication across hosts, private target rejection; magic byte detection and the extension whitelist; 401/403/404/410 trigger one refresh; a download failure returns `ResultUnknown`.
 - **Requests**: `VideoMode` arrays, `reference_order` and `{{ref N}}` validation, per-item limits; `RequestTooLarge` budget kinds and image index, upstream 413 mapping; `MessageBlock` video and document blocks; `$defs` stripping from tool schemas; `node_generation` limits.
 - **File uploads**: DeepSeek uploads for the three protocols, cache hits, expiry validation, one retry for invalid IDs, the 64 MiB/200 MiB/600 image limits.
+- **Semantic schemas and slots**: strict lookup returns only declared schemas while the legacy lookup keeps the generic fallback; text schemas declare parameters and vision from `ModelConfig`; lowering reports parameters, origins and slot metadata without materializing; repeated inline slots share one attachment and keep one marker per occurrence, matching `reference_order`.
+- **Inline asset delivery**: the delivery hook receives byte results before a task succeeds; a hook failure ends in `ResultUnknown` without resubmitting; when the result checkpoint cannot be saved, inline results are still staged and reported as succeeded.
 - **Read-only deadlines**: 30 seconds for model lists, 8 seconds for price, 20 seconds for balance; a `Retry-After` exceeding the remaining deadline is not retried.
 - **Real protocols**: verification against real providers is not part of the default tests; see `issues/providers-real-protocol-fixtures.md`.
 
