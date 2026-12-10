@@ -10,6 +10,7 @@ mod operations;
 mod path;
 mod platform;
 mod private_temporary;
+mod repository;
 mod settings;
 mod settings_watch;
 mod watch;
