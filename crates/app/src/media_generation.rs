@@ -1,4 +1,10 @@
-#![cfg_attr(not(feature = "test-support"), allow(dead_code))]
+#![cfg_attr(
+    not(feature = "test-support"),
+    expect(
+        dead_code,
+        reason = "task 3C part A wires the semantic execution entry points"
+    )
+)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
@@ -7,15 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use agent::ModelStream;
+use chrono::{SecondsFormat, Utc};
 use futures::future::BoxFuture;
 use providers::{
     CheckpointAsset, CheckpointFile, GeneratedMedia, InlineAssetDelivery, MediaCheckpoint,
-    MediaClient, MediaProviderConfig, MediaProviderPlugin, MediaSource, MediaType, ProviderError,
-    ProviderRegistry, ProviderTaskData, SubmissionStage, TaskCheckpointSink, TextClient, TextEvent,
-    TextRequest,
+    MediaClient, MediaProviderConfig, MediaProviderPlugin, MediaSource, MediaType, MessageBlock,
+    ProviderError, ProviderRegistry, ProviderTaskData, SubmissionStage, TaskCheckpointSink,
+    TextEvent, TextRequest,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, Notify, oneshot};
 use types::{AppError, CancellationToken, ErrorCode, TaskEvent, TaskId};
 use uuid::Uuid;
@@ -29,7 +37,10 @@ use crate::adapters::media_checkpoint::restore_legacy_blob;
 use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
+use crate::adapters::model_stream::AppModelStream;
 use crate::adapters::task_checkpoint_sink::MediaTaskCheckpointSink;
+use crate::project_history::{managed_files, mentions_path};
+use crate::project_trash::{stored_trash_entries, trash_entry_path};
 #[cfg(feature = "test-support")]
 use crate::semantic_run::RunQuoteBinding;
 use crate::semantic_run::{
@@ -39,8 +50,8 @@ use crate::semantic_run::{
 use crate::tasks::{TaskDescriptor, TaskRetryInput};
 use crate::{
     AdoptSemanticTake, CandidateCost, CandidateTake, CandidateTakeId, CandidateTakePreview,
-    MediaRequest, ModelSelection, ProjectId, ProjectPatch, ProjectTransaction, SymbolId,
-    TransactionReceipt,
+    MediaRequest, ModelSelection, ProjectEpoch, ProjectId, ProjectPatch, ProjectTransaction,
+    SymbolId, TransactionReceipt, TrashId, TrashReason,
 };
 use crate::{
     AppHandle, AssetType, CanvasId, GenerationOutput, GenerationRequest, NodeId, TaskHandle,
@@ -48,6 +59,8 @@ use crate::{
 };
 #[cfg(feature = "test-support")]
 use crate::{RunId, RunQuote, RunQuoteEntry, RunQuoteReason, RunQuoteState};
+#[cfg(feature = "test-support")]
+use providers::{Message, MessageRole};
 
 const MEDIA_TASKS_V2_DIR: &str = "mediaTasks/v2";
 const GENERATED_ASSETS_DIR: &str = "assets/generated";
@@ -2558,6 +2571,8 @@ fn now_microseconds() -> i64 {
 
 const SEMANTIC_TASKS_DIRECTORY: &str = ".openflow/tasks";
 const SEMANTIC_CANDIDATES_DIRECTORY: &str = ".openflow/tasks/candidates";
+const SEMANTIC_OUTPUTS_DIRECTORY: &str = "media/outputs";
+const SEMANTIC_AUXILIARY_FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SEMANTIC_RECORD_VERSION: u32 = 1;
 const SEMANTIC_RECORD_LIMIT: u64 = 4 * 1024 * 1024;
 const SEMANTIC_TEXT_LIMIT: u64 = 32 * 1024 * 1024;
@@ -2567,7 +2582,7 @@ const SEMANTIC_EXCERPT_CHARACTERS: usize = 200;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum SemanticTaskState {
-    Fenced,
+    Pending,
     Running,
     Ready,
     Adopted,
@@ -2579,7 +2594,7 @@ enum SemanticTaskState {
 impl SemanticTaskState {
     fn is_terminal(self) -> bool {
         match self {
-            Self::Fenced | Self::Running => false,
+            Self::Pending | Self::Running => false,
             Self::Ready | Self::Adopted | Self::Failed | Self::Cancelled | Self::ResultUnknown => {
                 true
             }
@@ -2635,6 +2650,13 @@ impl StoredSemanticBaseline {
             digest: baseline.digest().map(str::to_owned),
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSemanticRequest {
+    compiled_text: String,
+    parameters: Value,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2713,6 +2735,9 @@ struct SemanticTaskRecord {
     provider: StoredProviderIdentity,
     model: String,
     engine: StoredSemanticEngine,
+    request: StoredSemanticRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_digest: Option<String>,
     state: SemanticTaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error_code: Option<String>,
@@ -2740,6 +2765,7 @@ struct LoadedSemanticRecord {
 struct SemanticTaskStore {
     workspace: Workspace,
     project: ProjectId,
+    epoch: ProjectEpoch,
     task_id: TaskId,
     runtime_id: u64,
     coordinator: Arc<MediaCoordinator>,
@@ -2788,22 +2814,70 @@ fn semantic_task_record_path(task_id: &TaskId) -> Result<WorkspacePath, AppError
     WorkspacePath::parse(&format!("{SEMANTIC_TASKS_DIRECTORY}/{stem}.json")).map_err(AppError::from)
 }
 
+fn semantic_candidate_name(
+    node: &str,
+    task_id: &TaskId,
+    index: u32,
+    extension: &str,
+) -> Result<String, AppError> {
+    let stem = canonical_task_stem(task_id)?;
+    Ok(format!("{node}-{stem}-{index}.{extension}"))
+}
+
 fn semantic_candidate_path(
+    node: &str,
     task_id: &TaskId,
     index: u32,
     extension: &str,
 ) -> Result<WorkspacePath, AppError> {
-    let stem = canonical_task_stem(task_id)?;
+    let name = semantic_candidate_name(node, task_id, index, extension)?;
+    WorkspacePath::parse(&format!("{SEMANTIC_CANDIDATES_DIRECTORY}/{name}")).map_err(AppError::from)
+}
+
+fn semantic_text_candidate_path(node: &str, task_id: &TaskId) -> Result<WorkspacePath, AppError> {
+    semantic_candidate_path(node, task_id, 0, "md")
+}
+
+fn semantic_output_path(
+    node: &str,
+    hash: &str,
+    extension: &str,
+) -> Result<WorkspacePath, AppError> {
+    let prefix = hash.get(..12).unwrap_or(hash);
     WorkspacePath::parse(&format!(
-        "{SEMANTIC_CANDIDATES_DIRECTORY}/{stem}-{index}.{extension}"
+        "{SEMANTIC_OUTPUTS_DIRECTORY}/{node}-{prefix}.{extension}"
     ))
     .map_err(AppError::from)
 }
 
-fn semantic_text_candidate_path(task_id: &TaskId) -> Result<WorkspacePath, AppError> {
-    let stem = canonical_task_stem(task_id)?;
-    WorkspacePath::parse(&format!("{SEMANTIC_CANDIDATES_DIRECTORY}/{stem}-0.md"))
-        .map_err(AppError::from)
+fn semantic_trash_file_path(id: &TrashId, file_name: &str) -> Result<WorkspacePath, AppError> {
+    WorkspacePath::parse(&format!(".openflow/trash/files/{id}/{file_name}")).map_err(AppError::from)
+}
+
+async fn create_semantic_trash_directories(
+    workspace: &Workspace,
+    id: &TrashId,
+) -> Result<(), AppError> {
+    for path in [
+        ".openflow/trash".to_owned(),
+        ".openflow/trash/entries".to_owned(),
+        ".openflow/trash/files".to_owned(),
+        format!(".openflow/trash/files/{id}"),
+    ] {
+        workspace
+            .create_directory(&WorkspacePath::parse(&path)?)
+            .await?;
+    }
+    Ok(())
+}
+
+fn semantic_trash_id(path: &WorkspacePath) -> Option<TrashId> {
+    let rest = path.as_str().strip_prefix(".openflow/trash/files/")?;
+    let (id, file_name) = rest.split_once('/')?;
+    if file_name.is_empty() || file_name.contains('/') {
+        return None;
+    }
+    TrashId::parse(id).ok()
 }
 
 async fn read_semantic_record(
@@ -2823,14 +2897,52 @@ async fn read_semantic_record(
     };
     let entry_key = content.entry_key().clone();
     let (bytes, revision) = content.into_parts();
-    let record: SemanticTaskRecord =
+    let mut record: SemanticTaskRecord =
         serde_json::from_slice(&bytes).map_err(|_| app_error("app.task_not_resumable"))?;
+    reconcile_semantic_candidates(workspace, &mut record, &CancellationToken::new()).await?;
     validate_semantic_record(project_id, task_id, &record)?;
     Ok(Some(LoadedSemanticRecord {
         record,
         revision,
         entry_key,
     }))
+}
+
+async fn reconcile_semantic_candidates(
+    workspace: &Workspace,
+    record: &mut SemanticTaskRecord,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let mut stored_entries = None;
+    for candidate in &mut record.candidates {
+        if candidate.path.starts_with(".openflow/trash/files/") {
+            continue;
+        }
+        let path = WorkspacePath::parse(&candidate.path)?;
+        if workspace.stat(&path).await?.is_some() {
+            continue;
+        }
+        if stored_entries.is_none() {
+            stored_entries = Some(stored_trash_entries(workspace, cancel).await?);
+        }
+        let Some(entries) = stored_entries.as_ref() else {
+            continue;
+        };
+        let Some(stored) = entries.iter().find(|stored| {
+            stored.entry.original_path() == &path
+                && stored.entry.blake3() == candidate.hash
+                && stored.entry.size() == candidate.size
+        }) else {
+            continue;
+        };
+        let file_path = stored.entry.file_path()?;
+        candidate.path = file_path.as_str().to_owned();
+        if candidate.text_path.is_some() {
+            candidate.text_path = Some(candidate.path.clone());
+        }
+        candidate.expires_at_milliseconds = stored.entry.expires_at().timestamp_millis();
+    }
+    Ok(())
 }
 
 fn validate_semantic_record(
@@ -2860,27 +2972,41 @@ fn validate_semantic_record(
         if !indices.insert(candidate.index) {
             return Err(app_error("app.task_not_resumable"));
         }
-        let expected = match &candidate.text_path {
-            Some(text_path) => {
-                let expected = semantic_text_candidate_path(task_id)?;
-                if text_path != expected.as_str() {
-                    return Err(app_error("app.task_not_resumable"));
-                }
-                expected
-            }
-            None => {
-                let extension = extension_for_mime(&candidate.mime_type);
-                let expected = semantic_candidate_path(task_id, candidate.index, extension)?;
-                if candidate.path != expected.as_str() {
-                    return Err(app_error("app.task_not_resumable"));
-                }
-                expected
-            }
+        let extension = if candidate.text_path.is_some() {
+            "md"
+        } else {
+            extension_for_mime(&candidate.mime_type)
         };
+        let expected_name =
+            semantic_candidate_name(&record.node, task_id, candidate.index, extension)?;
+        let file_name = candidate
+            .path
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| app_error("app.task_not_resumable"))?;
+        if file_name != expected_name {
+            return Err(app_error("app.task_not_resumable"));
+        }
+        if candidate.path.starts_with(SEMANTIC_CANDIDATES_DIRECTORY) {
+            let expected =
+                semantic_candidate_path(&record.node, task_id, candidate.index, extension)?;
+            if candidate.path != expected.as_str() {
+                return Err(app_error("app.task_not_resumable"));
+            }
+        } else if candidate.path.starts_with(".openflow/trash/files/") {
+            if semantic_trash_id(&WorkspacePath::parse(&candidate.path)?).is_none() {
+                return Err(app_error("app.task_not_resumable"));
+            }
+        } else {
+            return Err(app_error("app.task_not_resumable"));
+        }
         if candidate.size == 0 || candidate.hash.len() != 64 {
             return Err(app_error("app.task_not_resumable"));
         }
-        if !expected.as_str().starts_with(SEMANTIC_CANDIDATES_DIRECTORY) {
+        if let Some(text_path) = &candidate.text_path
+            && text_path != &candidate.path
+        {
             return Err(app_error("app.task_not_resumable"));
         }
     }
@@ -2893,6 +3019,7 @@ impl SemanticTaskStore {
         runtime_id: u64,
         coordinator: Arc<MediaCoordinator>,
         project: ProjectId,
+        epoch: ProjectEpoch,
         task_id: TaskId,
         record: SemanticTaskRecord,
     ) -> Result<Arc<Self>, AppError> {
@@ -2918,6 +3045,7 @@ impl SemanticTaskStore {
         Ok(Arc::new(Self {
             workspace,
             project,
+            epoch,
             task_id,
             runtime_id,
             coordinator,
@@ -2935,6 +3063,7 @@ impl SemanticTaskStore {
         runtime_id: u64,
         coordinator: Arc<MediaCoordinator>,
         project: ProjectId,
+        epoch: ProjectEpoch,
         task_id: TaskId,
         record: SemanticTaskRecord,
     ) -> Result<Arc<Self>, AppError> {
@@ -2943,6 +3072,7 @@ impl SemanticTaskStore {
             runtime_id,
             Arc::clone(&coordinator),
             project.clone(),
+            epoch.clone(),
             task_id.clone(),
             record.clone(),
         )
@@ -2970,8 +3100,15 @@ impl SemanticTaskStore {
                     }
                     .into());
                 }
-                let store =
-                    Self::restore(workspace, runtime_id, coordinator, project, task_id, loaded)?;
+                let store = Self::restore(
+                    workspace,
+                    runtime_id,
+                    coordinator,
+                    project,
+                    epoch,
+                    task_id,
+                    loaded,
+                )?;
                 store.reauthorize().await?;
                 Ok(store)
             }
@@ -2991,7 +3128,7 @@ impl SemanticTaskStore {
             }
             .into());
         }
-        state.record.state = SemanticTaskState::Fenced;
+        state.record.state = SemanticTaskState::Pending;
         state.record.error_code = None;
         state.record.fence = Some(StoredSubmissionFence {
             granted_at_milliseconds: now_milliseconds(),
@@ -3005,6 +3142,7 @@ impl SemanticTaskStore {
         runtime_id: u64,
         coordinator: Arc<MediaCoordinator>,
         project: ProjectId,
+        epoch: ProjectEpoch,
         task_id: TaskId,
         loaded: LoadedSemanticRecord,
     ) -> Result<Arc<Self>, AppError> {
@@ -3012,6 +3150,7 @@ impl SemanticTaskStore {
         Ok(Arc::new(Self {
             workspace,
             project,
+            epoch,
             task_id,
             runtime_id,
             coordinator,
@@ -3077,7 +3216,7 @@ impl SemanticTaskStore {
         let mut state = self.inner.lock().await;
         let merged = merge_semantic_checkpoint(state.record.checkpoint.as_ref(), checkpoint);
         state.record.checkpoint = Some(merged);
-        if matches!(state.record.state, SemanticTaskState::Fenced) {
+        if matches!(state.record.state, SemanticTaskState::Pending) {
             state.record.state = SemanticTaskState::Running;
         }
         self.persist_locked(&mut state, &CancellationToken::new())
@@ -3094,6 +3233,7 @@ impl SemanticTaskStore {
         let mut ordered: Vec<&GeneratedMedia> = assets.iter().collect();
         ordered.sort_by_key(|asset| asset.index);
         let created_at_milliseconds = now_milliseconds();
+        let node = state.record.node.clone();
         for asset in ordered {
             let index = u32::try_from(asset.index)
                 .map_err(|_| ProviderError::bad_response("asset index"))?;
@@ -3104,7 +3244,7 @@ impl SemanticTaskStore {
                 .find(|candidate| candidate.index == index)
                 .cloned();
             let extension = extension_for_mime(&asset.mime_type);
-            let path = semantic_candidate_path(&self.task_id, index, extension)
+            let path = semantic_candidate_path(&node, &self.task_id, index, extension)
                 .map_err(|_| ProviderError::bad_response("asset path"))?;
             match &asset.source {
                 MediaSource::Bytes(bytes) => {
@@ -3201,7 +3341,7 @@ impl SemanticTaskStore {
         cost: Option<CandidateCost>,
     ) -> Result<(), AppError> {
         let mut state = self.inner.lock().await;
-        let path = semantic_text_candidate_path(&self.task_id)?;
+        let path = semantic_text_candidate_path(&state.record.node, &self.task_id)?;
         let directory =
             WorkspacePath::parse(SEMANTIC_CANDIDATES_DIRECTORY).map_err(AppError::from)?;
         self.workspace.create_directory(&directory).await?;
@@ -3256,27 +3396,136 @@ impl SemanticTaskStore {
 
     async fn mark_ready(
         &self,
+        handle: &AppHandle,
         cancel: &CancellationToken,
         cost: Option<CandidateCost>,
     ) -> Result<Vec<CandidateTake>, AppError> {
-        let mut state = self.inner.lock().await;
-        if state.record.candidates.is_empty() {
-            return Err(ProviderError::bad_response("provider returned no candidate").into());
-        }
-        if let Some(cost) = cost {
-            for candidate in &mut state.record.candidates {
-                candidate.cost_total = cost.total();
-                candidate.cost_price = Some(cost.price().to_owned());
+        {
+            let mut state = self.inner.lock().await;
+            if state.record.candidates.is_empty() {
+                return Err(ProviderError::bad_response("provider returned no candidate").into());
             }
+            if let Some(cost) = cost {
+                for candidate in &mut state.record.candidates {
+                    candidate.cost_total = cost.total();
+                    candidate.cost_price = Some(cost.price().to_owned());
+                }
+            }
+            state.record.state = SemanticTaskState::Ready;
+            state.record.error_code = None;
+            self.persist_locked(&mut state, cancel).await?;
         }
-        state.record.state = SemanticTaskState::Ready;
-        state.record.error_code = None;
-        self.persist_locked(&mut state, cancel).await?;
+        if let Err(error) = self.trash_ready_candidates(handle, cancel).await {
+            logging::warn!(
+                error.code = %error.code(),
+                "semantic candidate trash update failed"
+            );
+        }
+        let state = self.inner.lock().await;
         Ok(stored_candidate_takes(
             &state.record,
             now_milliseconds(),
             &self.project,
         ))
+    }
+
+    async fn trash_ready_candidates(
+        &self,
+        handle: &AppHandle,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        let (node, task_id, candidates) = {
+            let state = self.inner.lock().await;
+            let candidates = state
+                .record
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.path.starts_with(SEMANTIC_CANDIDATES_DIRECTORY))
+                .map(|candidate| (candidate.index, candidate.path.clone()))
+                .collect::<Vec<_>>();
+            (
+                state.record.node.clone(),
+                state.record.task_id.clone(),
+                candidates,
+            )
+        };
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let removed_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let expires_at_milliseconds = semantic_candidate_expiry(now.timestamp_millis());
+        let mut patches = Vec::new();
+        let mut moved = Vec::new();
+        for (index, path) in candidates {
+            let path = WorkspacePath::parse(&path)?;
+            let content = match self.workspace.read(&path, cancel).await {
+                Ok(content) => content,
+                Err(WorkspaceError::NotFound) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let (bytes, revision) = content.into_parts();
+            let Some(file_name) = path
+                .as_str()
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+            else {
+                continue;
+            };
+            let trash = TrashId::new();
+            create_semantic_trash_directories(&self.workspace, &trash).await?;
+            let trash_file = semantic_trash_file_path(&trash, file_name)?;
+            let record = SemanticTrashEntryRecord {
+                version: 1,
+                original_path: path.as_str(),
+                blake3: blake3::hash(&bytes).to_hex().to_string(),
+                size: bytes.len() as u64,
+                reason: TrashReason::CandidateNotAdopted,
+                removed_at: removed_at.clone(),
+                symbol: Some(&node),
+                candidate: Some(format!("{task_id}:{index}")),
+            };
+            let encoded =
+                serde_json::to_vec_pretty(&record).map_err(|_| app_error("app.worker_failed"))?;
+            patches.push(ProjectPatch::move_file(
+                path.clone(),
+                trash_file.clone(),
+                revision,
+            ));
+            patches.push(ProjectPatch::write(
+                trash_entry_path(&trash)?,
+                encoded,
+                None,
+            ));
+            moved.push((
+                path.as_str().to_owned(),
+                trash_file,
+                expires_at_milliseconds,
+            ));
+        }
+        if patches.is_empty() {
+            return Ok(());
+        }
+        let transaction = ProjectTransaction::new(self.epoch.clone())
+            .with_patches(patches)
+            .without_undo();
+        handle
+            .commit_project_edit(transaction, cancel.clone())
+            .await?;
+        let mut state = self.inner.lock().await;
+        for (old_path, trash_file, expires_at_milliseconds) in moved {
+            for candidate in &mut state.record.candidates {
+                if candidate.path == old_path {
+                    candidate.path = trash_file.as_str().to_owned();
+                    if candidate.text_path.is_some() {
+                        candidate.text_path = Some(candidate.path.clone());
+                    }
+                    candidate.expires_at_milliseconds = expires_at_milliseconds;
+                }
+            }
+        }
+        self.persist_locked(&mut state, cancel).await
     }
 
     async fn mark_terminal(
@@ -3415,9 +3664,136 @@ fn attempt_cost(attempt: &SemanticAttempt) -> Option<CandidateCost> {
     Some(CandidateCost::new(price.total_amount, price.price.clone()))
 }
 
+fn text_request_body(request: &TextRequest) -> String {
+    let mut parts = Vec::new();
+    if let Some(system) = &request.system {
+        parts.push(system.clone());
+    }
+    for message in &request.messages {
+        for block in &message.blocks {
+            if let MessageBlock::Text(text) = block {
+                parts.push(text.clone());
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
+fn media_request_parameters(request: &MediaRequest) -> Value {
+    let selection = request.selection();
+    let mut values = selection.other.clone();
+    values.insert(
+        "provider".to_owned(),
+        Value::String(selection.provider_id.clone()),
+    );
+    values.insert("model".to_owned(), Value::String(selection.model.clone()));
+    match request {
+        MediaRequest::Image(image) => {
+            if let Some(negative) = &image.negative_prompt {
+                values.insert(
+                    "negative-prompt".to_owned(),
+                    Value::String(negative.clone()),
+                );
+            }
+            if let Some(ratio) = &image.ratio {
+                values.insert("aspect-ratio".to_owned(), Value::String(ratio.clone()));
+            }
+            if let Some(size) = &image.size {
+                values.insert("resolution".to_owned(), Value::String(size.clone()));
+            }
+            if let Some(quality) = &image.quality {
+                values.insert("quality".to_owned(), Value::String(quality.clone()));
+            }
+            if let Some(format) = &image.output_format {
+                values.insert("output-format".to_owned(), Value::String(format.clone()));
+            }
+            if let Some(count) = image.n {
+                values.insert("image-count".to_owned(), Value::from(count));
+            }
+        }
+        MediaRequest::Video(video) => {
+            if let Some(negative) = &video.negative_prompt {
+                values.insert(
+                    "negative-prompt".to_owned(),
+                    Value::String(negative.clone()),
+                );
+            }
+            if let Some(ratio) = &video.ratio {
+                values.insert("aspect-ratio".to_owned(), Value::String(ratio.clone()));
+            }
+            if let Some(resolution) = &video.resolution {
+                values.insert("resolution".to_owned(), Value::String(resolution.clone()));
+            }
+            if let Some(duration) = video.duration {
+                values.insert("duration".to_owned(), Value::from(duration));
+            }
+            if let Some(frame_rate) = video.frame_rate {
+                values.insert("fps".to_owned(), Value::from(frame_rate));
+            }
+            if let Some(generate_audio) = video.generate_audio {
+                values.insert("generate-audio".to_owned(), Value::Bool(generate_audio));
+            }
+            if let Some(watermark) = video.watermark {
+                values.insert("watermark".to_owned(), Value::Bool(watermark));
+            }
+        }
+        MediaRequest::Audio(audio) => {
+            if let Some(voice) = &audio.voice {
+                values.insert("voice".to_owned(), Value::String(voice.clone()));
+            }
+            if let Some(speed) = audio.speed {
+                values.insert("speed".to_owned(), Value::from(speed));
+            }
+            if let Some(volume) = audio.volume {
+                values.insert("volume".to_owned(), Value::from(volume));
+            }
+            if let Some(pitch) = audio.pitch {
+                values.insert("pitch".to_owned(), Value::from(pitch));
+            }
+            if let Some(emotion) = &audio.emotion {
+                values.insert("emotion".to_owned(), Value::String(emotion.clone()));
+            }
+            if let Some(language) = &audio.language {
+                values.insert("language".to_owned(), Value::String(language.clone()));
+            }
+            if let Some(format) = &audio.format {
+                values.insert("format".to_owned(), Value::String(format.clone()));
+            }
+            if let Some(sample_rate) = audio.sample_rate {
+                values.insert("sample-rate".to_owned(), Value::from(sample_rate));
+            }
+            if let Some(bitrate) = audio.bitrate_kbps {
+                values.insert("bitrate-kbps".to_owned(), Value::from(bitrate));
+            }
+        }
+        _ => {}
+    }
+    Value::Object(values)
+}
+
+fn stored_semantic_request(request: &SemanticProviderRequest) -> StoredSemanticRequest {
+    match request {
+        SemanticProviderRequest::Media { request, .. } => StoredSemanticRequest {
+            compiled_text: request.prompt().to_owned(),
+            parameters: media_request_parameters(request),
+        },
+        SemanticProviderRequest::Text { request, selection } => StoredSemanticRequest {
+            compiled_text: text_request_body(request),
+            parameters: json!({
+                "provider": selection.provider_id,
+                "model": selection.model_id,
+                "thinking": request.thinking.as_str(),
+                "max-output-tokens": request.max_output_tokens,
+                "tools": request.tools.len(),
+            }),
+        },
+    }
+}
+
 fn semantic_record(
     scope: &SemanticRunScope,
     attempt: &SemanticAttempt,
+    request: &SemanticProviderRequest,
     identity: &SemanticProviderIdentity,
     model: String,
     engine: StoredSemanticEngine,
@@ -3433,7 +3809,13 @@ fn semantic_record(
         provider: StoredProviderIdentity::from_identity(identity),
         model,
         engine,
-        state: SemanticTaskState::Fenced,
+        request: stored_semantic_request(request),
+        source_digest: attempt
+            .source_baselines()
+            .first()
+            .and_then(|baseline| baseline.digest())
+            .map(str::to_owned),
+        state: SemanticTaskState::Pending,
         error_code: None,
         created_at_milliseconds: now,
         updated_at_milliseconds: now,
@@ -3629,34 +4011,6 @@ impl AppHandle {
         Self::semantic_media_client_from_registry(registry, store)
     }
 
-    async fn semantic_text_client(
-        &self,
-        selection: &ModelSelection,
-    ) -> Result<TextClient, AppError> {
-        let values = crate::adapters::model_stream::provider_values_from_settings(self);
-        let mut matched = None;
-        for value in &values {
-            let (config, secret) =
-                providers::provider_config_from_value(value).map_err(AppError::from)?;
-            if config.id != selection.provider_id {
-                continue;
-            }
-            let revision =
-                crate::adapters::model_resolver::connection_digest(&config, secret.expose());
-            if !selection.connection_revision.is_empty()
-                && revision != selection.connection_revision
-            {
-                return Err(app_error("providers.invalid_config"));
-            }
-            matched = Some((config, secret));
-            break;
-        }
-        let (mut config, secret) =
-            matched.ok_or_else(|| app_error("providers.model_unavailable"))?;
-        config.protocol = selection.protocol;
-        TextClient::new(config, secret).map_err(AppError::from)
-    }
-
     async fn execute_semantic_text(
         &self,
         scope: &SemanticRunScope,
@@ -3673,10 +4027,14 @@ impl AppHandle {
             selection.protocol.as_str(),
             selection.connection_revision.clone(),
         );
-        let client = self.semantic_text_client(&selection).await?;
+        let model_stream = AppModelStream::new(Arc::downgrade(&self.0));
         let record = semantic_record(
             scope,
             attempt,
+            &SemanticProviderRequest::Text {
+                request: request.clone(),
+                selection: selection.clone(),
+            },
             &identity,
             selection.model_id.clone(),
             StoredSemanticEngine::Text,
@@ -3686,6 +4044,7 @@ impl AppHandle {
             scope.runtime_id(),
             Arc::clone(&self.0.media),
             scope.epoch().project().clone(),
+            scope.epoch().clone(),
             attempt.attempt_id().clone(),
             record,
         )
@@ -3694,7 +4053,25 @@ impl AppHandle {
             "providers.result_unknown" | "app.task_not_resumable" => error,
             _ => AppError::from(ProviderError::NotSubmitted),
         })?;
-        let mut stream = client.stream(request, cancel.clone()).await?;
+        let mut stream = match model_stream
+            .stream(selection, request, cancel.clone())
+            .await
+        {
+            Ok(stream) => stream,
+            Err(error) => {
+                let local = error.is_local();
+                let app_error: AppError = error.into();
+                let state = if local {
+                    SemanticTaskState::Failed
+                } else {
+                    SemanticTaskState::ResultUnknown
+                };
+                store
+                    .mark_terminal(&cancel, state, Some(app_error.code().as_str()))
+                    .await?;
+                return Err(app_error);
+            }
+        };
         let mut body = String::new();
         let cost = attempt_cost(attempt);
         loop {
@@ -3720,7 +4097,7 @@ impl AppHandle {
                 Ok(TextEvent::TextDelta { text, .. }) => body.push_str(&text),
                 Ok(TextEvent::Finished { .. }) => {
                     store.stage_text(&cancel, &body, cost).await?;
-                    return store.mark_ready(&cancel, None).await;
+                    return store.mark_ready(self, &cancel, None).await;
                 }
                 Ok(
                     TextEvent::ThinkingDelta { .. }
@@ -3760,6 +4137,10 @@ impl AppHandle {
         let record = semantic_record(
             scope,
             attempt,
+            &SemanticProviderRequest::Media {
+                request: request.clone(),
+                identity: identity.clone(),
+            },
             &identity,
             request.selection().model.clone(),
             StoredSemanticEngine::Media,
@@ -3769,6 +4150,7 @@ impl AppHandle {
             scope.runtime_id(),
             Arc::clone(&self.0.media),
             scope.epoch().project().clone(),
+            scope.epoch().clone(),
             attempt.attempt_id().clone(),
             record,
         )
@@ -3798,6 +4180,7 @@ impl AppHandle {
             scope.runtime_id(),
             Arc::clone(&self.0.media),
             scope.epoch().project().clone(),
+            scope.epoch().clone(),
             task_id.clone(),
             loaded,
         )?;
@@ -3898,7 +4281,7 @@ impl AppHandle {
                         .stage_assets(cancel, &output)
                         .await
                         .map_err(AppError::from)?;
-                    return store.mark_ready(cancel, cost).await;
+                    return store.mark_ready(self, cancel, cost).await;
                 }
                 TaskEvent::ResultUnknown { error, .. } => {
                     store
@@ -4049,13 +4432,14 @@ impl AppHandle {
                 let unknown: AppError = ProviderError::ResultUnknown { remote_id }.into();
                 if matches!(
                     existing.record.state,
-                    SemanticTaskState::Fenced | SemanticTaskState::Running
+                    SemanticTaskState::Pending | SemanticTaskState::Running
                 ) {
                     let store = SemanticTaskStore::restore(
                         scope.workspace().clone(),
                         scope.runtime_id(),
                         Arc::clone(&self.0.media),
                         scope.epoch().project().clone(),
+                        scope.epoch().clone(),
                         task_id,
                         existing,
                     )?;
@@ -4178,6 +4562,7 @@ impl AppHandle {
                 scope.runtime_id(),
                 Arc::clone(&self.0.media),
                 scope.epoch().project().clone(),
+                scope.epoch().clone(),
                 task,
                 loaded,
             )?;
@@ -4269,48 +4654,91 @@ impl AppHandle {
         let node = request.node().as_str().to_owned();
         let result_json = WorkspacePath::parse(&format!("results/{node}.json"))?;
         let result_markdown = WorkspacePath::parse(&format!("results/{node}.md"))?;
+        let existing_output = read_output_source(&workspace, &result_json, &cancel).await?;
+        if let Some((_, owner, _)) = &existing_output
+            && owner != &node
+        {
+            return Err(app_error("project_model.output_owner_conflict"));
+        }
+        let staged = WorkspacePath::parse(&candidate.path)?;
+        let (candidate_bytes, candidate_revision) =
+            read_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+        let candidate_trash = semantic_trash_id(&staged);
         let mut patches = Vec::new();
-        if candidate.text_path.is_some() {
-            let staged = WorkspacePath::parse(&candidate.path)?;
-            let body = workspace
-                .read_limited(&staged, SEMANTIC_TEXT_LIMIT, &cancel)
-                .await
-                .map_err(|error| match error {
-                    WorkspaceError::NotFound => app_error("project_model.media_purged"),
-                    error => error.into(),
-                })?;
-            let (bytes, _) = body.into_parts();
-            verify_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+        let new_output = if candidate.text_path.is_some() {
             let expected = current_revision(&workspace, &result_markdown, &cancel).await?;
             patches.push(ProjectPatch::write(
                 result_markdown.clone(),
-                bytes,
+                candidate_bytes,
                 expected,
             ));
-            if let Some(revision) = current_revision(&workspace, &result_json, &cancel).await? {
-                patches.push(ProjectPatch::delete(result_json, revision));
+            if staged != result_markdown {
+                patches.push(ProjectPatch::delete(
+                    staged.clone(),
+                    candidate_revision.clone(),
+                ));
             }
+            append_candidate_trash_entry_delete(
+                &workspace,
+                candidate_trash.as_ref(),
+                &cancel,
+                &mut patches,
+            )
+            .await?;
+            None
         } else {
-            let staged = WorkspacePath::parse(&candidate.path)?;
-            verify_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
-            let bytes = workspace.read(&staged, &cancel).await?;
-            let (bytes, _) = bytes.into_parts();
             let extension = extension_for_mime(&candidate.mime_type);
-            let hash_prefix = candidate.hash.get(..12).unwrap_or(candidate.hash.as_str());
-            let output_path =
-                WorkspacePath::parse(&format!("media/outputs/{node}-{hash_prefix}.{extension}"))?;
+            let output_path = semantic_output_path(&node, &candidate.hash, extension)?;
             if output_owner_conflict(&workspace, &node, output_path.as_str(), &cancel).await? {
                 return Err(app_error("project_model.output_owner_conflict"));
             }
             match workspace.read(&output_path, &cancel).await {
                 Ok(content) => {
                     let (existing, _) = content.into_parts();
-                    if existing != bytes {
+                    if existing != candidate_bytes {
                         return Err(app_error("app.conflict"));
                     }
+                    if staged != output_path {
+                        patches.push(ProjectPatch::delete(
+                            staged.clone(),
+                            candidate_revision.clone(),
+                        ));
+                    }
+                    append_candidate_trash_entry_delete(
+                        &workspace,
+                        candidate_trash.as_ref(),
+                        &cancel,
+                        &mut patches,
+                    )
+                    .await?;
                 }
                 Err(WorkspaceError::NotFound) => {
-                    patches.push(ProjectPatch::write(output_path.clone(), bytes, None));
+                    if candidate_trash.is_some() {
+                        patches.push(ProjectPatch::move_file(
+                            staged.clone(),
+                            output_path.clone(),
+                            candidate_revision.clone(),
+                        ));
+                        append_candidate_trash_entry_delete(
+                            &workspace,
+                            candidate_trash.as_ref(),
+                            &cancel,
+                            &mut patches,
+                        )
+                        .await?;
+                    } else {
+                        patches.push(ProjectPatch::write(
+                            output_path.clone(),
+                            candidate_bytes,
+                            None,
+                        ));
+                        if staged != output_path {
+                            patches.push(ProjectPatch::delete(
+                                staged.clone(),
+                                candidate_revision.clone(),
+                            ));
+                        }
+                    }
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -4321,7 +4749,25 @@ impl AppHandle {
                 expected,
             ));
             if let Some(revision) = current_revision(&workspace, &result_markdown, &cancel).await? {
-                patches.push(ProjectPatch::delete(result_markdown, revision));
+                patches.push(ProjectPatch::delete(result_markdown.clone(), revision));
+            }
+            Some(output_path)
+        };
+        if let Some((old_source, _, _)) = existing_output {
+            let old_path = WorkspacePath::parse(&old_source)?;
+            if new_output.as_ref() != Some(&old_path)
+                && old_path != staged
+                && !superseded_output_is_referenced(
+                    &workspace,
+                    &semantic,
+                    &old_path,
+                    &[result_json, result_markdown],
+                    &cancel,
+                )
+                .await?
+            {
+                append_superseded_output_trash(&workspace, &node, &old_path, &cancel, &mut patches)
+                    .await?;
             }
         }
         let transaction = ProjectTransaction::new(request.epoch().clone()).with_patches(patches);
@@ -4333,6 +4779,7 @@ impl AppHandle {
             runtime_id,
             Arc::clone(&self.0.media),
             project.clone(),
+            request.epoch().clone(),
             task_id,
             loaded.clone(),
         )?;
@@ -4350,22 +4797,146 @@ fn log_semantic_terminal(result: Result<(), AppError>) {
     }
 }
 
-async fn verify_candidate_bytes(
+async fn read_candidate_bytes(
     workspace: &Workspace,
     path: &WorkspacePath,
     candidate: &StoredSemanticCandidate,
     cancel: &CancellationToken,
-) -> Result<(), AppError> {
-    let digest = workspace
-        .digest_file(path, cancel)
+) -> Result<(Vec<u8>, FileRevision), AppError> {
+    let content = workspace
+        .read(path, cancel)
         .await
         .map_err(|error| match error {
             WorkspaceError::NotFound => app_error("project_model.media_purged"),
             error => error.into(),
         })?;
-    if digest.size() != candidate.size || digest.blake3() != candidate.hash {
+    let (bytes, revision) = content.into_parts();
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    if bytes.len() as u64 != candidate.size || digest != candidate.hash {
         return Err(app_error("app.conflict"));
     }
+    Ok((bytes, revision))
+}
+
+async fn append_candidate_trash_entry_delete(
+    workspace: &Workspace,
+    trash: Option<&TrashId>,
+    cancel: &CancellationToken,
+    patches: &mut Vec<ProjectPatch>,
+) -> Result<(), AppError> {
+    let Some(trash) = trash else {
+        return Ok(());
+    };
+    let entry_path = trash_entry_path(trash)?;
+    if let Some(revision) = current_revision(workspace, &entry_path, cancel).await? {
+        patches.push(ProjectPatch::delete(entry_path, revision));
+    }
+    Ok(())
+}
+
+async fn superseded_output_is_referenced(
+    workspace: &Workspace,
+    semantic: &Arc<crate::semantic::SemanticProject>,
+    path: &WorkspacePath,
+    replacing: &[WorkspacePath],
+    cancel: &CancellationToken,
+) -> Result<bool, AppError> {
+    let head = workspace
+        .repository_head(cancel)
+        .await
+        .map_err(crate::project_history::repository_error)?;
+    let head_paths = semantic
+        .history
+        .head_paths(workspace, head.as_ref(), cancel)
+        .await?;
+    if head_paths.contains(path.as_str()) {
+        return Ok(true);
+    }
+    for managed in managed_files(workspace, cancel).await? {
+        if replacing.contains(&managed) || managed == *path {
+            continue;
+        }
+        let content = match workspace
+            .read_limited(&managed, SEMANTIC_AUXILIARY_FILE_LIMIT, cancel)
+            .await
+        {
+            Ok(content) => content,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(WorkspaceError::FileTooLarge) => return Ok(true),
+            Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+            Err(error) => return Err(error.into()),
+        };
+        let (bytes, _) = content.into_parts();
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        if mentions_path(&text, path.as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[derive(Serialize)]
+struct SemanticTrashEntryRecord<'a> {
+    version: u32,
+    original_path: &'a str,
+    blake3: String,
+    size: u64,
+    reason: TrashReason,
+    removed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbol: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidate: Option<String>,
+}
+
+async fn append_superseded_output_trash(
+    workspace: &Workspace,
+    node: &str,
+    old_path: &WorkspacePath,
+    cancel: &CancellationToken,
+    patches: &mut Vec<ProjectPatch>,
+) -> Result<(), AppError> {
+    if !old_path.as_str().starts_with(SEMANTIC_OUTPUTS_DIRECTORY) {
+        return Ok(());
+    }
+    let content = match workspace.read(old_path, cancel).await {
+        Ok(content) => content,
+        Err(WorkspaceError::NotFound) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let (bytes, revision) = content.into_parts();
+    let file_name = old_path
+        .as_str()
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| app_error("app.invalid_path"))?;
+    let trash = TrashId::new();
+    create_semantic_trash_directories(workspace, &trash).await?;
+    let trash_file = semantic_trash_file_path(&trash, file_name)?;
+    let record = SemanticTrashEntryRecord {
+        version: 1,
+        original_path: old_path.as_str(),
+        blake3: blake3::hash(&bytes).to_hex().to_string(),
+        size: bytes.len() as u64,
+        reason: TrashReason::TakeSuperseded,
+        removed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        symbol: Some(node),
+        candidate: None,
+    };
+    let encoded = serde_json::to_vec_pretty(&record).map_err(|_| app_error("app.worker_failed"))?;
+    patches.push(ProjectPatch::move_file(
+        old_path.clone(),
+        trash_file,
+        revision,
+    ));
+    patches.push(ProjectPatch::write(
+        trash_entry_path(&trash)?,
+        encoded,
+        None,
+    ));
     Ok(())
 }
 
@@ -4398,12 +4969,11 @@ impl SemanticTaskStore {
 
 #[cfg(feature = "test-support")]
 impl AppHandle {
-    pub async fn semantic_generation_execute_media_for_test(
+    async fn semantic_test_run(
         &self,
-        node: SymbolId,
+        node: &SymbolId,
         attempt_id: TaskId,
-        request: MediaRequest,
-    ) -> Result<Vec<CandidateTake>, AppError> {
+    ) -> Result<(SemanticRunScope, SemanticAttempt), AppError> {
         let runtime_id = {
             let state = self.state();
             state.available()?;
@@ -4419,10 +4989,13 @@ impl AppHandle {
         }
         let source_path = WorkspacePath::parse(row.file())?;
         let source_revision = semantic.source_revision(&source_path);
+        let source_digest = source_revision
+            .as_ref()
+            .map(|revision| revision.as_str().to_owned());
         let sources = vec![SemanticFileBaseline::new(
             source_path,
             source_revision,
-            None,
+            source_digest,
         )];
         let mut outputs = Vec::new();
         for path in [
@@ -4444,18 +5017,6 @@ impl AppHandle {
             };
             outputs.push(baseline);
         }
-        let provider = self
-            .0
-            .ports
-            .semantic_media_provider()
-            .cloned()
-            .ok_or_else(|| app_error("providers.model_unavailable"))?;
-        let descriptor = provider.descriptor();
-        let identity = SemanticProviderIdentity::new(
-            descriptor.id,
-            provider.adapter_identity().to_owned(),
-            format!("test-{}", provider.adapter_identity()),
-        );
         let epoch = semantic.epoch().clone();
         let binding = RunQuoteBinding::new(
             vec![node.clone()],
@@ -4486,7 +5047,7 @@ impl AppHandle {
         let attempt = SemanticAttempt::new(
             RunId::new(),
             attempt_id,
-            node,
+            node.clone(),
             row.revision().to_owned(),
             quote,
             sources,
@@ -4499,10 +5060,64 @@ impl AppHandle {
             SemanticReadToken::new(snapshot.version(), semantic.watch_generation()),
             snapshot,
         );
+        Ok((scope, attempt))
+    }
+
+    pub async fn semantic_generation_execute_media_for_test(
+        &self,
+        node: SymbolId,
+        attempt_id: TaskId,
+        request: MediaRequest,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let provider = self
+            .0
+            .ports
+            .semantic_media_provider()
+            .cloned()
+            .ok_or_else(|| app_error("providers.model_unavailable"))?;
+        let descriptor = provider.descriptor();
+        let identity = SemanticProviderIdentity::new(
+            descriptor.id,
+            provider.adapter_identity().to_owned(),
+            format!("test-{}", provider.adapter_identity()),
+        );
+        let (scope, attempt) = self.semantic_test_run(&node, attempt_id).await?;
         self.execute_semantic_generation(
             &scope,
             attempt,
             SemanticProviderRequest::Media { request, identity },
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub async fn semantic_generation_execute_text_for_test(
+        &self,
+        node: SymbolId,
+        attempt_id: TaskId,
+        prompt: String,
+        provider_id: String,
+        model_id: String,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let (scope, attempt) = self.semantic_test_run(&node, attempt_id).await?;
+        let selection = ModelSelection::new(
+            provider_id,
+            crate::Protocol::OpenAiCompletions,
+            model_id,
+            128_000,
+            8_192,
+        );
+        let request = TextRequest::new(
+            selection.model_id.clone(),
+            vec![Message::new(
+                MessageRole::User,
+                vec![MessageBlock::Text(prompt)],
+            )],
+        );
+        self.execute_semantic_generation(
+            &scope,
+            attempt,
+            SemanticProviderRequest::Text { request, selection },
             CancellationToken::new(),
         )
         .await
