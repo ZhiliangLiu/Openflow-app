@@ -416,7 +416,7 @@ impl ProjectsView {
         let sort = self.sort;
         let (arranged, total) = {
             let state = self.app_state.read(cx);
-            let projects = self.registry_projects(&state);
+            let projects = self.registry_projects(state);
             let visible = visible_project_indices(
                 projects
                     .iter()
@@ -523,18 +523,17 @@ impl ProjectsView {
                 .insert(directory.clone(), ProjectDetails::Loading);
             self.in_flight_details += 1;
             let generation = self.registry_generation;
+            let handle = handle.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let details = load_project_details(&handle, &directory).await;
-                if let Some(this) = this.upgrade()
-                    && let Err(error) = this.update_in(cx, |view, window, cx| {
-                        view.in_flight_details = view.in_flight_details.saturating_sub(1);
-                        if view.registry_generation == generation {
-                            view.details.insert(directory, details);
-                            cx.notify();
-                        }
-                        view.pump_details(window, cx);
-                    })
-                {
+                if let Err(error) = this.update_in(cx, |view, window, cx| {
+                    view.in_flight_details = view.in_flight_details.saturating_sub(1);
+                    if view.registry_generation == generation {
+                        view.details.insert(directory, details);
+                        cx.notify();
+                    }
+                    view.pump_details(window, cx);
+                }) {
                     logging::warn!(reason = %error, "project detail update failed");
                 }
             })
@@ -544,7 +543,7 @@ impl ProjectsView {
 
     fn project_at(&self, index: usize, cx: &App) -> Option<app::ProjectSummary> {
         let state = self.app_state.read(cx);
-        let projects = self.registry_projects(&state);
+        let projects = self.registry_projects(state);
         projects.get(index).cloned()
     }
 
@@ -792,10 +791,10 @@ impl ProjectsView {
                         let handle = handle.clone();
                         let directory = directory.clone();
                         let restore = restore.clone();
-                        cx.spawn_in(window, async move |this, cx| {
-                            let result = handle.rename_project(&directory, &name).await;
-                            if let Some(this) = this.upgrade()
-                                && let Err(error) = this.update_in(cx, |state, window, cx| {
+                        window
+                            .spawn(cx, async move |cx| {
+                                let result = handle.rename_project(&directory, &name).await;
+                                if let Err(error) = rename.update_in(cx, |state, window, cx| {
                                     state.submitting = false;
                                     match result {
                                         Ok(_) => {
@@ -812,12 +811,11 @@ impl ProjectsView {
                                             cx.notify();
                                         }
                                     }
-                                })
-                            {
-                                logging::warn!(reason = %error, "rename dialog update failed");
-                            }
-                        })
-                        .detach();
+                                }) {
+                                    logging::warn!(reason = %error, "rename dialog update failed");
+                                }
+                            })
+                            .detach();
                         false
                     }
                 })
@@ -875,7 +873,7 @@ impl ProjectsView {
         let set_open = {
             let view = view.clone();
             let directory = directory.clone();
-            move |open: &bool, _, cx: &mut App| {
+            move |open: &bool, _: &mut Window, cx: &mut App| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |view, cx| {
                         view.open_menu = open.then(|| directory.clone());
@@ -928,9 +926,9 @@ impl ProjectsView {
             } else {
                 t!("projects.action.reveal_generic")
             };
-            let mut menu = AppMenu::new();
+            let mut app_menu = AppMenu::new();
             if !missing {
-                menu = menu
+                app_menu = app_menu
                     .item(
                         item(
                             t!("projects.card.open").into_owned().into(),
@@ -964,21 +962,22 @@ impl ProjectsView {
                         .icon(concept(Concept::Reveal)),
                     );
             }
-            menu.item(
-                item(
-                    t!("projects.action.relocate").into_owned().into(),
-                    ProjectAction::Relocate,
-                    true,
+            app_menu
+                .item(
+                    item(
+                        t!("projects.action.relocate").into_owned().into(),
+                        ProjectAction::Relocate,
+                        true,
+                    )
+                    .icon(concept(Concept::FolderOpen)),
                 )
-                .icon(concept(Concept::FolderOpen)),
-            )
-            .separator()
-            .item(
-                item(remove_label.clone(), ProjectAction::Remove, !is_current)
-                    .icon(concept(Concept::Close))
-                    .danger(),
-            )
-            .build(menu)
+                .separator()
+                .item(
+                    item(remove_label.clone(), ProjectAction::Remove, !is_current)
+                        .icon(concept(Concept::Close))
+                        .danger(),
+                )
+                .build(menu)
         })
         .on_open_change(set_open)
     }
@@ -1147,6 +1146,10 @@ impl ProjectsView {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The project card threads its data, handlers and layout through one call."
+    )]
     fn render_card(
         &mut self,
         data: CardData,
@@ -1272,7 +1275,7 @@ impl ProjectsView {
             let mut row = Row::new(row_id.clone())
                 .label(data.project.name().to_owned())
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.run_action(action, target.clone(), window, cx);
+                    this.run_action(action, target.clone(), None, window, cx);
                 }))
                 .trailing_actions(menu);
             if let Some(status) = status {
@@ -1420,141 +1423,6 @@ impl Render for RenameState {
 
 pub(crate) fn project_card_surface(id: impl Into<ElementId>, _cx: &App) -> InteractiveSurface {
     Surface::new().padding(Pixels::ZERO).interactive(id)
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ProjectCardLayout {
-    pub grid: bool,
-    pub show_canvases: bool,
-    pub show_last_opened: bool,
-}
-
-pub(crate) fn project_card(
-    project: &app::ProjectSummary,
-    details: Option<&ProjectDetails>,
-    is_current: bool,
-    layout: ProjectCardLayout,
-    menu: Option<AnyElement>,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.global::<AppTheme>().clone();
-    let size = theme.style.default_size;
-    let missing = matches_missing(details);
-    let overview = match details {
-        Some(ProjectDetails::Ready(overview)) => Some(overview),
-        Some(ProjectDetails::Loading | ProjectDetails::Missing | ProjectDetails::Unavailable)
-        | None => None,
-    };
-    let status = if missing {
-        Some(StatusBadge::new(
-            StatusTone::Danger,
-            t!("projects.status.missing"),
-        ))
-    } else if is_current {
-        Some(StatusBadge::new(
-            StatusTone::Info,
-            t!("projects.status.current"),
-        ))
-    } else {
-        None
-    };
-    let canvases = overview
-        .map(|overview| {
-            t!(
-                "projects.card.canvases",
-                count = integer(overview.canvas_count() as i64)
-            )
-            .into_owned()
-        })
-        .unwrap_or_else(|| "\u{2014}".to_owned());
-    let opened = overview
-        .and_then(|overview| overview.last_opened_ms())
-        .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
-        .unwrap_or_else(|| "\u{2014}".to_owned());
-    let cover = CoverArt::new(
-        &project.directory().display().to_string(),
-        project.name().to_owned().into(),
-    )
-    .status(status);
-    if layout.grid {
-        Surface::new()
-            .padding(Pixels::ZERO)
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .w_full()
-                    .h(theme.style.size_metrics(ControlSize::Medium).button_height * 4.)
-                    .overflow_hidden()
-                    .child(cover),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_1()
-                    .p(theme.style.space.panel_padding)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_start()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        typography(div(), TypographyRole::Control, size, cx)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .truncate()
-                                            .child(project.name().to_owned()),
-                                    )
-                                    .child(
-                                        typography(div(), TypographyRole::Caption, size, cx)
-                                            .text_color(theme.colors.text.secondary)
-                                            .truncate()
-                                            .child(format!("{canvases} · {opened}")),
-                                    ),
-                            )
-                            .children(menu),
-                    ),
-            )
-            .into_any_element()
-    } else {
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_4()
-            .px(theme.style.space.control_padding_x)
-            .child(
-                div().flex_1().min_w_0().child(
-                    typography(div(), TypographyRole::Control, size, cx)
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(project.name().to_owned()),
-                ),
-            )
-            .when(layout.show_canvases, |row| {
-                row.child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(theme.colors.text.secondary)
-                        .child(canvases),
-                )
-            })
-            .when(layout.show_last_opened, |row| {
-                row.child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(opened),
-                )
-            })
-            .children(menu)
-            .into_any_element()
-    }
 }
 
 pub(crate) async fn load_project_details(
@@ -1897,7 +1765,7 @@ impl Render for ProjectsView {
             }));
         let sort = self.sort;
         let sort_view = cx.weak_entity();
-        let sort_menu = move |menu: PopupMenu, _, _cx: &mut Context<PopupMenu>| {
+        let sort_menu = move |menu: PopupMenu, _: &mut Window, _cx: &mut Context<PopupMenu>| {
             let recent = sort == ProjectSort::LastOpened;
             let recent_view = sort_view.clone();
             let name_view = sort_view.clone();
@@ -1950,7 +1818,7 @@ impl Render for ProjectsView {
                 )
                 .id("projects-view-list"),
             )
-            .on_change(cx.listener(|this, mode, _, cx| {
+            .on_change(cx.listener(|this, mode: &ProjectViewMode, _, cx| {
                 this.prefs.update(cx, |prefs, cx| {
                     prefs.set_projects_view(mode.preference(), cx)
                 });
@@ -2078,7 +1946,7 @@ impl Render for ProjectsView {
                                     )
                                     .id("projects-view-list-stacked"),
                                 )
-                                .on_change(cx.listener(|this, mode, _, cx| {
+                                .on_change(cx.listener(|this, mode: &ProjectViewMode, _, cx| {
                                     this.prefs.update(cx, |prefs, cx| {
                                         prefs.set_projects_view(mode.preference(), cx)
                                     });
@@ -2359,6 +2227,7 @@ mod tests {
     use app::test_support::TestAppHarness;
     use gpui_kit::assets::IconName;
     use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
+    use gpui_kit::component::button::ButtonVariants as _;
     use gpui_kit::component::input::InputState;
     use gpui_kit::component::menu::DropdownMenu;
     use gpui_kit::component::{Icon, Root, WindowExt as _};
@@ -2411,9 +2280,9 @@ mod tests {
                         .icon(Icon::new(IconName::Ellipsis))
                         .accessibility_label("More")
                         .tooltip("More")
-                        .dropdown_menu(move |menu, _, _cx| {
+                        .dropdown_menu(move |menu, _, menu_cx| {
                             menus_opened.set(menus_opened.get() + 1);
-                            menu.item(menu_item("Rename", true, cx))
+                            menu.item(menu_item("Rename", true, menu_cx))
                         }),
                 )
         }

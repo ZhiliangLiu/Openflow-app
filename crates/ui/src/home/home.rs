@@ -49,6 +49,15 @@ const MENU_COMMAND_LIMIT: usize = 10;
 const RECENT_LIMIT: usize = 4;
 const THUMBNAIL_BUDGET: usize = 16_777_216;
 
+type QuickStartTemplate = (
+    &'static str,
+    &'static str,
+    &'static str,
+    IconName,
+    Category,
+    Option<&'static str>,
+);
+
 thread_local! {
     static REVEAL_CONSUMED: Cell<bool> = const { Cell::new(false) };
 }
@@ -246,14 +255,12 @@ impl HomeView {
             let handle = handle.clone();
             cx.spawn(async move |this, cx| {
                 let details = load_project_details(&handle, &directory).await;
-                if let Some(this) = this.upgrade()
-                    && let Err(error) = this.update(cx, |view, cx| {
-                        if view.recent_generation == generation {
-                            view.recent_details.insert(directory, details);
-                            cx.notify();
-                        }
-                    })
-                {
+                if let Err(error) = this.update(cx, |view, cx| {
+                    if view.recent_generation == generation {
+                        view.recent_details.insert(directory, details);
+                        cx.notify();
+                    }
+                }) {
                     logging::debug!(reason = ?error, "recent project overview dropped");
                 }
             })
@@ -269,31 +276,29 @@ impl HomeView {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let models = handle.text_model_choices().await;
-            if let Some(this) = this.upgrade()
-                && let Err(error) = this.update(cx, |view, cx| {
-                    if view.text_models_generation != generation {
-                        return;
+            if let Err(error) = this.update(cx, |view, cx| {
+                if view.text_models_generation != generation {
+                    return;
+                }
+                view.text_models_loaded = true;
+                match models {
+                    Ok(models) => {
+                        let previous = view.selected_model.take();
+                        view.selected_model = previous.and_then(|selection| {
+                            models
+                                .iter()
+                                .find(|choice| choice.selection() == &selection)
+                                .map(|choice| choice.selection().clone())
+                        });
+                        view.text_models = models;
                     }
-                    view.text_models_loaded = true;
-                    match models {
-                        Ok(models) => {
-                            let previous = view.selected_model.take();
-                            view.selected_model = previous.and_then(|selection| {
-                                models
-                                    .iter()
-                                    .find(|choice| choice.selection() == &selection)
-                                    .map(|choice| choice.selection().clone())
-                            });
-                            view.text_models = models;
-                        }
-                        Err(error) => {
-                            view.text_models_failed = true;
-                            ErrorCenter::report("home.text_models", error, cx);
-                        }
+                    Err(error) => {
+                        view.text_models_failed = true;
+                        ErrorCenter::report("home.text_models", error, cx);
                     }
-                    cx.notify();
-                })
-            {
+                }
+                cx.notify();
+            }) {
                 logging::debug!(reason = ?error, "home model list dropped");
             }
         })
@@ -368,7 +373,7 @@ impl HomeView {
             let updated = this.update_in(cx, |view, window, cx| {
                 view.starting = false;
                 match sent {
-                    Ok(()) => {
+                    Ok(_) => {
                         view.attachments.clear();
                         view.composer
                             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -421,21 +426,19 @@ impl HomeView {
             let opened = handle
                 .open_project(app::ProjectLocation::new(directory))
                 .await;
-            if let Some(this) = this.upgrade()
-                && let Err(error) = this.update(cx, |view, cx| {
-                    view.project_switching = false;
-                    if view.project_generation == generation {
-                        match opened {
-                            Ok(_) => {
-                                view.attachments.clear();
-                                view.thumbs_cleared();
-                            }
-                            Err(error) => ErrorCenter::report("home.open_project", error, cx),
+            if let Err(error) = this.update(cx, |view, cx| {
+                view.project_switching = false;
+                if view.project_generation == generation {
+                    match opened {
+                        Ok(_) => {
+                            view.attachments.clear();
+                            view.thumbs_cleared();
                         }
+                        Err(error) => ErrorCenter::report("home.open_project", error, cx),
                     }
-                    cx.notify();
-                })
-            {
+                }
+                cx.notify();
+            }) {
                 logging::debug!(reason = ?error, "home project switch dropped");
             }
         })
@@ -454,16 +457,14 @@ impl HomeView {
             let opened = handle
                 .open_project(app::ProjectLocation::new(directory))
                 .await;
-            if let Some(this) = this.upgrade()
-                && let Err(error) = this.update(cx, |view, cx| {
-                    view.project_switching = false;
-                    match opened {
-                        Ok(_) => cx.emit(Navigate(Route::Workspace)),
-                        Err(error) => ErrorCenter::report("home.open_project", error, cx),
-                    }
-                    cx.notify();
-                })
-            {
+            if let Err(error) = this.update(cx, |view, cx| {
+                view.project_switching = false;
+                match opened {
+                    Ok(_) => cx.emit(Navigate(Route::Workspace)),
+                    Err(error) => ErrorCenter::report("home.open_project", error, cx),
+                }
+                cx.notify();
+            }) {
                 logging::debug!(reason = ?error, "home recent project open dropped");
             }
         })
@@ -487,9 +488,6 @@ impl HomeView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let picked = receiver.await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
             match picked {
                 Ok(Ok(Some(paths))) => {
                     if let Err(error) = this.update(cx, |view, cx| {
@@ -575,17 +573,11 @@ impl HomeView {
                     }
                     true
                 });
-                match applied {
-                    Ok(true) => {}
-                    Ok(false) | Err(_) => {
-                        stale = true;
-                        break;
-                    }
+                if !applied {
+                    stale = true;
+                    break;
                 }
             }
-            let Some(this) = this.upgrade() else {
-                return;
-            };
             if let Err(error) = this.update(cx, |view, cx| {
                 if stale {
                     return;
@@ -616,14 +608,8 @@ impl HomeView {
         let project = self.current_directory(cx);
         cx.spawn_in(window, async move |this, cx| {
             let read = handle.read_project_file(&workspace_path).await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
             let text = match read {
-                Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(text) => Some(text),
-                    Err(_) => None,
-                },
+                Ok(bytes) => String::from_utf8(bytes).ok(),
                 Err(_) => None,
             };
             if let Err(error) = this.update_in(cx, |view, window, cx| {
@@ -1169,7 +1155,7 @@ impl HomeView {
                 app::AssetType::Model3d,
                 app::AssetType::Other,
             ])
-            .on_drop_paths(cx.listener(|this, paths, _, cx| {
+            .on_drop_paths(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
                 this.add_attachment_paths(paths.to_vec(), cx);
             }))
             .child(
@@ -1391,14 +1377,7 @@ impl HomeView {
         let columns = quick_start_columns(window_class, usable, layout.reading_width);
         let min_height =
             style.size_metrics(Size::Medium).button_height * 2. + style.space.panel_padding;
-        let templates: [(
-            &'static str,
-            &'static str,
-            &'static str,
-            IconName,
-            Category,
-            Option<&'static str>,
-        ); 4] = [
+        let templates: [QuickStartTemplate; 4] = [
             (
                 "home-quick-blank",
                 "home.quickstart.blank",
@@ -2603,7 +2582,8 @@ mod tests {
                 view.read(cx)
                     .composer
                     .read(cx)
-                    .focus_handle(cx)
+                    .presentation()
+                    .focus_handle()
                     .is_focused(window)
             );
             let attach = window.find("home-attach").bounds().size;
@@ -2666,12 +2646,13 @@ mod tests {
             HomeView::new(app_state, prefs, window, cx)
         });
         for _ in 0..200 {
-            let loaded = cx.update(|cx| !view.read(cx).app_state.read(cx).projects().is_empty());
+            let loaded =
+                window.update(|_, cx| !view.read(cx).app_state.read(cx).projects().is_empty());
             if loaded {
                 break;
             }
             runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(5)));
-            cx.run_until_parked();
+            window.run_until_parked();
         }
         let card_id = format!("home-project-{}", directory.display());
         window.update(|window, cx| {
@@ -2685,7 +2666,7 @@ mod tests {
         });
         let mut opened = false;
         for _ in 0..200 {
-            let current = cx.update(|cx| {
+            let current = window.update(|_, cx| {
                 view.read(cx)
                     .app_state
                     .read(cx)
@@ -2697,7 +2678,7 @@ mod tests {
                 break;
             }
             runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(5)));
-            cx.run_until_parked();
+            window.run_until_parked();
         }
         assert!(
             opened,

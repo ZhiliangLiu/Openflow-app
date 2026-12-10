@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app::{AppError, AssetPath, AssetQuery, AssetSort, AssetType};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{
     ElementExt as _, ResizableState, Root, RootPlugin as _, Side, h_flex, v_flex,
 };
@@ -13,11 +14,15 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Size as ControlSize,
-    WindowExt as _,
+    Disableable as _, Icon, Selectable as _, Sizable as _, Size as ControlSize, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    WeakEntity, Window, div, px,
+};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
@@ -106,7 +111,7 @@ impl AssetTypeCounts {
         Self::from_types(entries.iter().map(app::AssetEntry::asset_type))
     }
 
-    fn count(self, filter: Option<AssetType>) -> usize {
+    fn count(&self, filter: Option<AssetType>) -> usize {
         match filter {
             None => {
                 self.image + self.video + self.audio + self.document + self.model3d + self.other
@@ -313,12 +318,12 @@ fn entry_id(path: &AssetPath) -> ElementId {
 
 fn frozen_targets(
     selected: &[ElementId],
-    mut lookup: impl FnMut(&ElementId) -> Option<AssetRef>,
+    lookup: impl FnMut(&ElementId) -> Option<AssetRef>,
     bulk: bool,
 ) -> Vec<AssetRef> {
     selected
         .iter()
-        .filter_map(|id| lookup(id))
+        .filter_map(lookup)
         .filter(|target| !target.is_root())
         .filter(|target| !bulk || !target.directory)
         .collect()
@@ -328,7 +333,7 @@ fn scope_matches(
     targets: &[AssetRef],
     current: &AssetPath,
     selected: &[ElementId],
-    mut lookup: impl FnMut(&ElementId) -> Option<AssetRef>,
+    lookup: impl FnMut(&ElementId) -> Option<AssetRef>,
 ) -> bool {
     if targets.is_empty() || targets.iter().any(AssetRef::is_root) {
         return false;
@@ -341,7 +346,7 @@ fn scope_matches(
     }) {
         return false;
     }
-    let current_targets: Vec<AssetRef> = selected.iter().filter_map(|id| lookup(id)).collect();
+    let current_targets: Vec<AssetRef> = selected.iter().filter_map(lookup).collect();
     if current_targets.len() != targets.len() {
         return false;
     }
@@ -836,14 +841,11 @@ impl AssetLibraryView {
         self._query_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUERY_DEBOUNCE).await;
             if let Some(this) = this.upgrade() {
-                let result = this.update(cx, |view, cx| {
+                this.update(cx, |view, cx| {
                     if view.page.generation == generation {
                         view.reload(cx);
                     }
                 });
-                if let Err(error) = result {
-                    logging::debug!(reason = ?error, "asset query debounce dropped");
-                }
             }
         }));
     }
@@ -874,7 +876,7 @@ impl AssetLibraryView {
                 None
             };
             if let Some(this) = this.upgrade() {
-                let result = this.update(cx, |view, cx| {
+                this.update(cx, |view, cx| {
                     if view.page.generation != generation {
                         return;
                     }
@@ -907,9 +909,6 @@ impl AssetLibraryView {
                     }
                     cx.notify();
                 });
-                if let Err(error) = result {
-                    logging::debug!(reason = ?error, "asset listing update dropped");
-                }
             }
         })
         .detach();
@@ -939,7 +938,7 @@ impl AssetLibraryView {
             request.sort = sort;
             let page = handle.list_assets(&directory, request).await;
             if let Some(this) = this.upgrade() {
-                let result = this.update(cx, |view, cx| {
+                this.update(cx, |view, cx| {
                     view.appending = false;
                     if view.page.generation != generation {
                         return;
@@ -965,9 +964,6 @@ impl AssetLibraryView {
                     }
                     cx.notify();
                 });
-                if let Err(error) = result {
-                    logging::debug!(reason = ?error, "asset append update dropped");
-                }
             }
         })
         .detach();
@@ -1345,16 +1341,13 @@ impl AssetLibraryView {
                 Err(error) => Err(error),
             };
             if let Some(this) = this.upgrade() {
-                let result = this.update(cx, |view, cx| {
+                this.update(cx, |view, cx| {
                     if let Err(error) = result {
                         ErrorCenter::report("assets.create_folder", error, cx);
                     }
                     view.reload(cx);
                     cx.notify();
                 });
-                if let Err(error) = result {
-                    logging::debug!(reason = ?error, "asset folder update dropped");
-                }
             }
         })
         .detach();
@@ -1381,39 +1374,30 @@ impl AssetLibraryView {
                 Ok(Err(_)) => {
                     logging::warn!("asset file picker failed");
                     if let Some(view) = view.upgrade() {
-                        let applied = view.update(cx, |view, cx| {
+                        view.update(cx, |view, cx| {
                             view.show_import_error(
                                 SharedString::from(t!("assets.import.picker_failed").into_owned()),
                                 cx,
                             );
                         });
-                        if let Err(error) = applied {
-                            logging::debug!(reason = ?error, "asset picker update dropped");
-                        }
                     }
                     return;
                 }
                 Err(_) => {
                     logging::warn!("asset file picker dropped");
                     if let Some(view) = view.upgrade() {
-                        let applied = view.update(cx, |view, cx| {
+                        view.update(cx, |view, cx| {
                             view.show_import_error(
                                 SharedString::from(t!("assets.import.picker_failed").into_owned()),
                                 cx,
                             );
                         });
-                        if let Err(error) = applied {
-                            logging::debug!(reason = ?error, "asset picker update dropped");
-                        }
                     }
                     return;
                 }
             };
             if let Some(view) = view.upgrade() {
-                let applied = view.update(cx, |view, cx| view.import_paths(paths, cx));
-                if let Err(error) = applied {
-                    logging::debug!(reason = ?error, "asset picker update dropped");
-                }
+                view.update(cx, |view, cx| view.import_paths(paths, cx));
             }
         })
         .detach();
@@ -1433,7 +1417,7 @@ impl AssetLibraryView {
                 Err(error) => Err(error),
             };
             if let Some(view) = view.upgrade() {
-                let applied = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     match result {
                         Ok(report) => {
                             if let Some(key) =
@@ -1449,9 +1433,6 @@ impl AssetLibraryView {
                     }
                     cx.notify();
                 });
-                if let Err(error) = applied {
-                    logging::debug!(reason = ?error, "asset import update dropped");
-                }
             }
         })
         .detach();
@@ -1461,14 +1442,7 @@ impl AssetLibraryView {
         if entry.asset_type() == AssetType::Directory {
             return (false, t!("assets.detail.file_required").into_owned().into());
         }
-        if self
-            .app_state
-            .read(cx)
-            .snapshot()
-            .canvases()
-            .first()
-            .is_none()
-        {
+        if self.app_state.read(cx).snapshot().canvases().is_empty() {
             return (false, t!("assets.detail.no_canvas").into_owned().into());
         }
         (true, SharedString::default())
@@ -1514,7 +1488,7 @@ impl AssetLibraryView {
                             t!("assets.action.undo"),
                             move |_, cx| {
                                 let handle = undo_handle.clone();
-                                cx.spawn(async move |cx| {
+                                cx.spawn(async move |_cx| {
                                     if let Err(error) = handle.undo(&canvas).await {
                                         logging::warn!(
                                             reason = ?error,
@@ -1583,7 +1557,7 @@ impl AssetLibraryView {
                     let Some(confirm_view) = confirm_view.upgrade() else {
                         return false;
                     };
-                    let result = confirm_view.update(cx, |view, cx| {
+                    confirm_view.update(cx, |view, cx| {
                         view.confirm_delete(
                             std::slice::from_ref(&confirm_target),
                             &confirm_directory,
@@ -1591,14 +1565,7 @@ impl AssetLibraryView {
                             window,
                             cx,
                         )
-                    });
-                    match result {
-                        Ok(confirmed) => confirmed,
-                        Err(error) => {
-                            logging::warn!(reason = ?error, "asset view dropped before delete");
-                            false
-                        }
-                    }
+                    })
                 })
         });
     }
@@ -1635,7 +1602,7 @@ impl AssetLibraryView {
                 let Some(confirm_view) = confirm_view.upgrade() else {
                     return;
                 };
-                let result = confirm_view.update(cx, |view, cx| {
+                confirm_view.update(cx, |view, cx| {
                     view.confirm_delete(
                         &confirm_targets,
                         &confirm_directory,
@@ -1644,9 +1611,6 @@ impl AssetLibraryView {
                         cx,
                     );
                 });
-                if let Err(error) = result {
-                    logging::warn!(reason = ?error, "asset view dropped before bulk delete");
-                }
             });
             let name_rows: Vec<AnyElement> = names
                 .iter()
@@ -1672,6 +1636,7 @@ impl AssetLibraryView {
                 .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
                 .child(
                     v_flex()
+                        .id("assets-bulk-delete-names")
                         .w_full()
                         .max_h(px(200.))
                         .overflow_y_scroll()
@@ -1707,12 +1672,13 @@ impl AssetLibraryView {
             return false;
         }
         self.delete_in_flight = true;
+        let targets = targets.to_vec();
         let handle = self.app_state.read(cx).handle().clone();
         let view = cx.weak_entity();
         cx.spawn_in(window, async move |_this, cx| {
             let mut failures: Vec<(String, AppError)> = Vec::new();
             let mut deleted = 0usize;
-            for target in targets {
+            for target in &targets {
                 let recursive = target.directory;
                 match handle.delete_asset(&target.path, recursive).await {
                     Ok(()) => deleted += 1,
@@ -1730,17 +1696,13 @@ impl AssetLibraryView {
                 let Some(view) = view.upgrade() else {
                     return;
                 };
-                let result = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.delete_in_flight = false;
                     view.selected.clear();
                     view.selection_mode = false;
                     view.reload(cx);
                     cx.notify();
                 });
-                if let Err(error) = result {
-                    logging::warn!(reason = ?error, "asset delete update dropped");
-                    return;
-                }
                 let deleted = format::integer(deleted as i64);
                 if frozen.is_empty() {
                     Toast::success(t!("assets.delete.success", count = deleted)).push(window, cx);
@@ -1779,7 +1741,7 @@ impl AssetLibraryView {
         cx.spawn(async move |_this, cx| {
             let result = handle.settings().await;
             if let Some(view) = view.upgrade() {
-                let applied = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     view.preference_loading = false;
                     if view.preference_queue.serial != serial
                         || view.preference_queue.pending.is_some()
@@ -1805,9 +1767,6 @@ impl AssetLibraryView {
                         }
                     }
                 });
-                if let Err(error) = applied {
-                    logging::debug!(reason = ?error, "asset preference update dropped");
-                }
             }
         })
         .detach();
@@ -1835,7 +1794,8 @@ impl AssetLibraryView {
         cx.spawn(async move |_this, cx| {
             let result = persist_preferences(handle, pair).await;
             if let Some(view) = view.upgrade() {
-                let applied = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
+                    let saved = result.is_ok();
                     match result {
                         Ok(()) => {
                             view.preference_error = false;
@@ -1848,15 +1808,12 @@ impl AssetLibraryView {
                             view.preference_error = true;
                         }
                     }
-                    let next = view.preference_queue.finish(pair, result.is_ok());
+                    let next = view.preference_queue.finish(pair, saved);
                     if next {
                         view.flush_preferences(cx);
                     }
                     cx.notify();
                 });
-                if let Err(error) = applied {
-                    logging::debug!(reason = ?error, "asset preference save dropped");
-                }
             }
         })
         .detach();
@@ -1979,7 +1936,7 @@ impl AssetLibraryView {
 
     fn render_type_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
-        let counts = self.counts;
+        let counts = self.counts.clone();
         let selected = self.filter;
         let items = FILTERS.iter().copied().map(|filter| {
             let view = cx.weak_entity();
@@ -2045,7 +2002,7 @@ impl AssetLibraryView {
 
     fn type_menu(&self, cx: &mut Context<Self>) -> DropdownBuilder {
         let view = cx.weak_entity();
-        let counts = self.counts;
+        let counts = self.counts.clone();
         let selected = self.filter;
         Box::new(move |menu, window, cx| {
             let entries = FILTERS
@@ -2245,13 +2202,7 @@ impl AssetLibraryView {
                 .all(|entry| entry.asset_type() != AssetType::Directory);
         let bulk_add = all_files
             && selected.iter().all(|entry| supports_bulk_canvas(entry))
-            && self
-                .app_state
-                .read(cx)
-                .snapshot()
-                .canvases()
-                .first()
-                .is_some();
+            && !self.app_state.read(cx).snapshot().canvases().is_empty();
         let compare =
             selected.len() == 2 && images.len() == 2 && images[0].path() != images[1].path();
         let delete = all_files.then(|| {
@@ -2934,13 +2885,10 @@ impl AssetLibraryView {
                             return;
                         };
                         if let Some(view) = view.upgrade() {
-                            let result = view.update(cx, |view, cx| {
+                            view.update(cx, |view, cx| {
                                 view.detail_width = width;
                                 cx.notify();
                             });
-                            if let Err(error) = result {
-                                logging::debug!(reason = ?error, "asset detail width dropped");
-                            }
                         }
                     }),
             )
@@ -2963,10 +2911,12 @@ impl AssetLibraryView {
                     .on_dismiss({
                         let view = cx.weak_entity();
                         move |_, cx| {
-                            apply_to_view(&view, cx, |view, cx| {
-                                view.detail_open = false;
-                                cx.notify();
-                            });
+                            if let Some(view) = view.upgrade() {
+                                apply_to_view(&view, cx, |view, cx| {
+                                    view.detail_open = false;
+                                    cx.notify();
+                                });
+                            }
                         }
                     })
                     .child(self.render_detail(window, cx)),
@@ -3087,10 +3037,12 @@ impl AssetLibraryView {
                     .on_dismiss({
                         let view = cx.weak_entity();
                         move |_, cx| {
-                            apply_to_view(&view, cx, |view, cx| {
-                                view.detail_open = false;
-                                cx.notify();
-                            });
+                            if let Some(view) = view.upgrade() {
+                                apply_to_view(&view, cx, |view, cx| {
+                                    view.detail_open = false;
+                                    cx.notify();
+                                });
+                            }
                         }
                     })
                     .child(self.render_detail(window, cx)),
@@ -3166,12 +3118,9 @@ impl AssetLibraryView {
                 };
                 let size = bounds.size;
                 window.defer(cx, move |window, cx| {
-                    let result = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.observe_detail_frame(size, window, cx);
                     });
-                    if let Err(error) = result {
-                        logging::debug!(reason = ?error, "asset detail frame dropped");
-                    }
                 });
             })
             .child(
@@ -3283,7 +3232,7 @@ impl AssetLibraryView {
                 let Some(view) = view.upgrade() else {
                     return;
                 };
-                let result = view.update(cx, |view, cx| {
+                view.update(cx, |view, cx| {
                     if view.page.generation != generation || view.current != directory {
                         return;
                     }
@@ -3297,9 +3246,6 @@ impl AssetLibraryView {
                     };
                     view.preview(&entry, window, cx);
                 });
-                if let Err(error) = result {
-                    logging::debug!(reason = ?error, "asset preview dropped");
-                }
             });
             return;
         }
@@ -3332,13 +3278,11 @@ fn density_label(density: Density) -> SharedString {
 }
 
 fn apply_to_view(
-    view: &WeakEntity<AssetLibraryView>,
+    view: &Entity<AssetLibraryView>,
     cx: &mut App,
     update: impl FnOnce(&mut AssetLibraryView, &mut Context<AssetLibraryView>),
 ) {
-    if let Err(error) = view.update(cx, update) {
-        logging::debug!(reason = ?error, "asset view update dropped");
-    }
+    view.update(cx, update);
 }
 
 fn theme_control_gap(cx: &App) -> Pixels {
@@ -3386,6 +3330,7 @@ fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx:
             .actions(DialogActions::new().cancel(t!("shell.action.close")))
             .child(
                 v_flex()
+                    .id("assets-delete-failures-list")
                     .w_full()
                     .max_h(px(220.))
                     .overflow_y_scroll()
@@ -3441,11 +3386,10 @@ mod tests {
     use std::time::Duration;
 
     use app::test_support::TestAppHarness;
-    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Context, FocusHandle, IntoElement, MouseButton, ParentElement as _,
-        Render, TestAppContext, Window, div, px, size,
+        Context, FocusHandle, IntoElement, MouseButton, Render, TestAppContext, Window, div, px,
+        size,
     };
     use serde_json::{Map, Value};
     use theme::{ThemePreference, ThemeRegistry};
@@ -3632,7 +3576,7 @@ mod tests {
         let directory = sort_row_for("Zulu", "zulu", AssetType::Directory, None, None);
         let missing = sort_row_for("Bravo", "bravo.png", AssetType::Image, None, None);
         let small = sort_row_for("Alpha", "alpha.png", AssetType::Image, Some(1), Some(1));
-        let mut rows = vec![missing, small, directory];
+        let mut rows = [missing, small, directory];
 
         rows.sort_by(|left, right| compare_sort_rows(left, right, MediaSortColumn::Size, true));
         assert_eq!(rows[0].asset_type, AssetType::Directory);
@@ -3646,7 +3590,7 @@ mod tests {
 
         let tied_b = sort_row_for("Same", "b.png", AssetType::Image, Some(2), Some(2));
         let tied_a = sort_row_for("same", "a.png", AssetType::Image, Some(2), Some(2));
-        let mut ties = vec![tied_b, tied_a];
+        let mut ties = [tied_b, tied_a];
         ties.sort_by(|left, right| compare_sort_rows(left, right, MediaSortColumn::Name, false));
         assert_eq!(ties[0].path, "a.png");
     }
@@ -3720,7 +3664,7 @@ mod tests {
         let first = asset_ref("a.png", "a.png", false);
         let second = asset_ref("b.png", "b.png", false);
         let folder = asset_ref("folder", "folder", true);
-        let entries = vec![first.clone(), second.clone(), folder.clone()];
+        let entries = [first.clone(), second.clone(), folder.clone()];
         let lookup = |wanted: &ElementId| entries.iter().find(|entry| entry.id == *wanted).cloned();
 
         let single = frozen_targets(
@@ -3749,7 +3693,11 @@ mod tests {
             name: String::new(),
             directory: true,
         };
-        let root_scope = frozen_targets(&[root.id.clone()], |_| Some(root.clone()), false);
+        let root_scope = frozen_targets(
+            std::slice::from_ref(&root.id),
+            |_| Some(root.clone()),
+            false,
+        );
         assert!(root_scope.is_empty());
 
         assert!(scope_matches(
@@ -3767,7 +3715,7 @@ mod tests {
         assert!(!scope_matches(
             &[first.clone(), second.clone()],
             &AssetPath::root(),
-            &[second.id.clone()],
+            std::slice::from_ref(&second.id),
             lookup,
         ));
     }
@@ -4049,14 +3997,18 @@ mod tests {
                 window.activate_window();
                 window.render_frame(cx);
             });
-            window.advance_clock(Duration::from_millis(600));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(600));
             window.run_until_parked();
         }
         window.update(|window, cx| window.press("escape", cx));
         window.run_until_parked();
         for _ in 0..6 {
             window.update(|window, cx| window.render_frame(cx));
-            window.advance_clock(Duration::from_millis(600));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(600));
             window.run_until_parked();
         }
         window.update(|window, _| assert!(trigger.is_focused(window)));

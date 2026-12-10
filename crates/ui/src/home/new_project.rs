@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Size, WindowExt};
@@ -305,66 +304,58 @@ impl NewProjectDialog {
             let pick = pick_folder(SharedString::from(prompt), cx).await;
             match pick {
                 FolderPick::Cancelled => {
-                    if let Some(this) = this.upgrade()
-                        && let Err(error) = this.update_in(cx, |dialog, window, cx| {
-                            dialog.checking = false;
-                            window.refresh();
-                            cx.notify();
-                        })
-                    {
+                    if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.checking = false;
+                        window.refresh();
+                        cx.notify();
+                    }) {
                         logging::warn!(reason = %error, "new project dialog update failed");
                     }
                 }
                 FolderPick::Failed => {
-                    if let Some(this) = this.upgrade()
-                        && let Err(error) = this.update_in(cx, |dialog, window, cx| {
-                            dialog.checking = false;
-                            dialog.picker_failed = true;
-                            window.refresh();
-                            cx.notify();
-                        })
-                    {
+                    if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.checking = false;
+                        dialog.picker_failed = true;
+                        window.refresh();
+                        cx.notify();
+                    }) {
                         logging::warn!(reason = %error, "new project dialog update failed");
                     }
                 }
                 FolderPick::Selected(path) => {
-                    if let Some(this) = this.upgrade()
-                        && let Err(error) = this.update_in(cx, |dialog, window, cx| {
-                            dialog.path.update(cx, |input, cx| {
-                                input.set_value(path.display().to_string(), window, cx);
-                            });
-                            dialog.directory = None;
-                            dialog.status = None;
-                            dialog.error = None;
-                            window.refresh();
-                            cx.notify();
-                        })
-                    {
+                    if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.path.update(cx, |input, cx| {
+                            input.set_value(path.display().to_string(), window, cx);
+                        });
+                        dialog.directory = None;
+                        dialog.status = None;
+                        dialog.error = None;
+                        window.refresh();
+                        cx.notify();
+                    }) {
                         logging::warn!(reason = %error, "new project dialog update failed");
                     }
                     let status = handle.check_project_directory(&path).await;
-                    if let Some(this) = this.upgrade()
-                        && let Err(error) = this.update_in(cx, |dialog, window, cx| {
-                            dialog.checking = false;
-                            match status {
-                                Ok(status) => {
-                                    dialog.path.update(cx, |input, cx| {
-                                        input.set_value(path.display().to_string(), window, cx);
-                                    });
-                                    dialog.directory = Some(path);
-                                    dialog.status = Some(status);
-                                    dialog.error = None;
-                                }
-                                Err(error) => {
-                                    dialog.directory = None;
-                                    dialog.status = None;
-                                    dialog.error = Some(error);
-                                }
+                    if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.checking = false;
+                        match status {
+                            Ok(status) => {
+                                dialog.path.update(cx, |input, cx| {
+                                    input.set_value(path.display().to_string(), window, cx);
+                                });
+                                dialog.directory = Some(path);
+                                dialog.status = Some(status);
+                                dialog.error = None;
                             }
-                            window.refresh();
-                            cx.notify();
-                        })
-                    {
+                            Err(error) => {
+                                dialog.directory = None;
+                                dialog.status = None;
+                                dialog.error = Some(error);
+                            }
+                        }
+                        window.refresh();
+                        cx.notify();
+                    }) {
                         logging::warn!(reason = %error, "new project dialog update failed");
                     }
                 }
@@ -408,20 +399,18 @@ impl NewProjectDialog {
                     .await
             };
             let created = result.is_ok();
-            if let Some(this) = this.upgrade()
-                && let Err(error) = this.update_in(cx, |dialog, window, cx| match result {
-                    Ok(_) => {
-                        cx.emit(Navigate(Route::Workspace));
-                        window.close_dialog(cx);
-                    }
-                    Err(error) => {
-                        dialog.submitting = false;
-                        dialog.error = Some(error);
-                        window.refresh();
-                        cx.notify();
-                    }
-                })
-            {
+            if let Err(error) = this.update_in(cx, |dialog, window, cx| match result {
+                Ok(_) => {
+                    cx.emit(Navigate(Route::Workspace));
+                    window.close_dialog(cx);
+                }
+                Err(error) => {
+                    dialog.submitting = false;
+                    dialog.error = Some(error);
+                    window.refresh();
+                    cx.notify();
+                }
+            }) {
                 logging::warn!(reason = %error, "new project dialog update failed");
             }
             if created

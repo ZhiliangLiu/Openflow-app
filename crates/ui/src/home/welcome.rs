@@ -362,7 +362,6 @@ impl WelcomeView {
     fn welcome_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
-        let size = theme.style.default_size;
         let viewport = window.viewport_size();
         let compact = WindowClass::from_width(viewport.width) == WindowClass::Compact;
         let short = HeightClass::from_height(viewport.height) == HeightClass::Short;
