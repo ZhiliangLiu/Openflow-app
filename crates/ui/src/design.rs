@@ -119,10 +119,8 @@ pub fn button_state(button: Button, enabled: bool, loading: bool, cx: &App) -> B
                 style
             }
         })
-        .opacity(if enabled {
-            1.
-        } else {
-            theme.style.disabled_opacity()
+        .when(!enabled, |button| {
+            button.text_color(theme.colors.text.muted)
         });
     clickable(button, enabled && !loading)
 }
