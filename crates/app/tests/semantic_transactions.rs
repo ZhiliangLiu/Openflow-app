@@ -185,12 +185,13 @@ async fn manifest_field_revisions_reject_stale_edits_and_undo_restores_the_file(
     assert_eq!(receipt.paths().len(), 1);
     let after = std::fs::read_to_string(directory.join(MANIFEST)).expect("manifest");
     assert!(after.contains("edited"));
+    let canonical_directory = std::fs::canonicalize(&directory).expect("canonical directory");
     let current = handle
         .list_projects()
         .await
         .expect("projects")
         .into_iter()
-        .find(|summary| summary.directory() == directory.as_path())
+        .find(|summary| summary.directory() == canonical_directory.as_path())
         .expect("registered");
     assert_eq!(current.name(), "edited");
     let conflict = handle
@@ -620,7 +621,10 @@ async fn manifest_identity_conflicts_report_the_other_location() {
         .project_identity_conflicts(&copy_directory_path)
         .await
         .expect("conflicts");
-    assert_eq!(conflicts, vec![directory.clone()]);
+    assert_eq!(
+        conflicts,
+        vec![std::fs::canonicalize(&directory).expect("canonical directory")]
+    );
     let error = handle
         .open_semantic_project(app::ProjectLocation::new(copy_directory_path.clone()))
         .await
