@@ -39,6 +39,7 @@ const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_VIDEO_WIDTH: u32 = 3840;
 const MAX_VIDEO_HEIGHT: u32 = 2160;
 const MAX_EXTRACTION_WAITING: usize = 16;
+const MAX_COMMAND_BATCH: usize = 64;
 const LINEAR_PCM_FORMAT: u32 = 0x6C70_636D;
 const BLACK_LUMA_LIMIT: u32 = 8;
 
@@ -47,34 +48,37 @@ static LIVE_OUTPUTS: AtomicUsize = AtomicUsize::new(0);
 static LIVE_SURFACES: AtomicUsize = AtomicUsize::new(0);
 
 pub struct MacVideoSurface {
-    buffer: std::mem::ManuallyDrop<CFRetained<CVPixelBuffer>>,
-    released: bool,
+    buffer: CFRetained<CVPixelBuffer>,
+    lease: SurfaceLease,
+}
+
+struct SurfaceLease;
+
+impl SurfaceLease {
+    fn acquire() -> Self {
+        LIVE_SURFACES.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for SurfaceLease {
+    fn drop(&mut self) {
+        LIVE_SURFACES.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl MacVideoSurface {
     fn new(buffer: CFRetained<CVPixelBuffer>) -> Self {
-        LIVE_SURFACES.fetch_add(1, Ordering::SeqCst);
         Self {
-            buffer: std::mem::ManuallyDrop::new(buffer),
-            released: false,
+            buffer,
+            lease: SurfaceLease::acquire(),
         }
     }
 
-    pub fn into_pixel_buffer(mut self) -> CFRetained<CVPixelBuffer> {
-        self.released = true;
-        LIVE_SURFACES.fetch_sub(1, Ordering::SeqCst);
-        unsafe { std::mem::ManuallyDrop::take(&mut self.buffer) }
-    }
-}
-
-impl Drop for MacVideoSurface {
-    fn drop(&mut self) {
-        if !self.released {
-            LIVE_SURFACES.fetch_sub(1, Ordering::SeqCst);
-            unsafe {
-                std::mem::ManuallyDrop::drop(&mut self.buffer);
-            }
-        }
+    pub fn into_pixel_buffer(self) -> CFRetained<CVPixelBuffer> {
+        let Self { buffer, lease } = self;
+        drop(lease);
+        buffer
     }
 }
 
@@ -83,8 +87,9 @@ unsafe impl Send for MacVideoSurface {}
 struct MainObjects {
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
-    output: Option<Retained<AVPlayerItemVideoOutput>>,
+    output: Retained<AVPlayerItemVideoOutput>,
     asset: Retained<AVURLAsset>,
+    video_output: bool,
 }
 
 unsafe impl Send for MainObjects {}
@@ -92,7 +97,7 @@ unsafe impl Send for MainObjects {}
 impl Drop for MainObjects {
     fn drop(&mut self) {
         LIVE_SESSIONS.fetch_sub(1, Ordering::SeqCst);
-        if self.output.is_some() {
+        if self.video_output {
             LIVE_OUTPUTS.fetch_sub(1, Ordering::SeqCst);
         }
     }
@@ -263,6 +268,7 @@ impl Live {
         }
         self.position = native.current_time();
         self.status = PlaybackStatus::Paused;
+        self.buffering = false;
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
         Ok(())
     }
@@ -335,6 +341,7 @@ impl Live {
                 }
             }
             self.status = PlaybackStatus::Paused;
+            self.buffering = false;
             events.push(PlaybackEvent::State(self.session, self.snapshot()));
         }
         let Some(native) = self.native.as_ref() else {
@@ -388,78 +395,99 @@ impl Live {
         if self.native.is_none() || self.status == PlaybackStatus::Error {
             return;
         }
-        let (item_status, time_control) = {
-            let Some(native) = self.native.as_ref() else {
-                return;
-            };
-            (unsafe { native.objects.item.status() }, unsafe {
-                native.objects.player.timeControlStatus()
-            })
+        let item_status = match self.native.as_ref() {
+            Some(native) => unsafe { native.objects.item.status() },
+            None => return,
         };
         if item_status == AVPlayerItemStatus::Failed {
             self.fail(PlaybackError::CorruptMedia, events);
             return;
         }
-        if self.status == PlaybackStatus::Loading && item_status == AVPlayerItemStatus::ReadyToPlay
-        {
-            self.status = PlaybackStatus::Ready;
-            self.position = Duration::ZERO;
-            events.push(PlaybackEvent::State(self.session, self.snapshot()));
-            if self.video_enabled {
-                self.preroll = Some(Preroll {
-                    revision: self.revision,
-                    deadline: Instant::now() + PREROLL_TIMEOUT,
-                });
-            }
+        match self.status {
+            PlaybackStatus::Loading => self.tick_loading(item_status, events),
+            PlaybackStatus::Playing => self.tick_playing(events),
+            PlaybackStatus::Idle
+            | PlaybackStatus::Ready
+            | PlaybackStatus::Paused
+            | PlaybackStatus::Ended
+            | PlaybackStatus::Error => {}
         }
-        if self.status == PlaybackStatus::Playing {
-            self.position = self
-                .native
-                .as_ref()
-                .map(Native::current_time)
-                .unwrap_or(self.position);
-            let waiting = time_control
-                == objc2_av_foundation::AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate;
-            let buffering_changed = waiting != self.buffering;
-            self.buffering = waiting;
-            if self.video_enabled {
-                self.pull_frame(events);
-            }
-            if let Some(duration) = self.duration()
-                && !duration.is_zero()
-                && self.position.saturating_add(Duration::from_millis(20)) >= duration
-            {
-                if self.looping {
-                    if let Some(native) = self.native.as_mut() {
-                        unsafe {
-                            native.objects.player.seekToTime(zero_time());
-                            native.objects.player.setRate(rate_value(self.rate));
-                        }
-                        native.last_frame_pts = None;
+        self.tick_preroll(events);
+    }
+
+    fn tick_loading(&mut self, item_status: AVPlayerItemStatus, events: &mut Vec<PlaybackEvent>) {
+        if item_status != AVPlayerItemStatus::ReadyToPlay {
+            return;
+        }
+        self.status = PlaybackStatus::Ready;
+        self.position = Duration::ZERO;
+        events.push(PlaybackEvent::State(self.session, self.snapshot()));
+        if self.video_enabled {
+            self.preroll = Some(Preroll {
+                revision: self.revision,
+                deadline: Instant::now() + PREROLL_TIMEOUT,
+            });
+        }
+    }
+
+    fn tick_playing(&mut self, events: &mut Vec<PlaybackEvent>) {
+        let Some(time_control) = self
+            .native
+            .as_ref()
+            .map(|native| unsafe { native.objects.player.timeControlStatus() })
+        else {
+            return;
+        };
+        self.position = self
+            .native
+            .as_ref()
+            .map(Native::current_time)
+            .unwrap_or(self.position);
+        let waiting = time_control
+            == objc2_av_foundation::AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate;
+        let buffering_changed = waiting != self.buffering;
+        self.buffering = waiting;
+        if self.video_enabled {
+            self.pull_frame(events);
+        }
+        if let Some(duration) = self.duration()
+            && !duration.is_zero()
+            && self.position.saturating_add(Duration::from_millis(20)) >= duration
+        {
+            if self.looping {
+                if let Some(native) = self.native.as_mut() {
+                    unsafe {
+                        native.objects.player.seekToTime(zero_time());
+                        native.objects.player.setRate(rate_value(self.rate));
                     }
-                    self.position = Duration::ZERO;
-                    events.push(PlaybackEvent::State(self.session, self.snapshot()));
-                } else {
-                    self.status = PlaybackStatus::Ended;
-                    self.position = duration;
-                    self.buffering = false;
-                    events.push(PlaybackEvent::State(self.session, self.snapshot()));
+                    native.last_frame_pts = None;
                 }
-                self.last_state_publish = Instant::now();
-                return;
-            }
-            if buffering_changed || self.last_state_publish.elapsed() >= STATE_PUBLISH_INTERVAL {
-                self.last_state_publish = Instant::now();
+                self.position = Duration::ZERO;
+                events.push(PlaybackEvent::State(self.session, self.snapshot()));
+            } else {
+                self.status = PlaybackStatus::Ended;
+                self.position = duration;
+                self.buffering = false;
                 events.push(PlaybackEvent::State(self.session, self.snapshot()));
             }
+            self.last_state_publish = Instant::now();
+            return;
         }
-        if let Some(preroll) = self.preroll.take() {
-            let superseded = preroll.revision != self.revision;
-            let pulled = !superseded && self.pull_frame(events);
-            let expired = !superseded && !pulled && Instant::now() >= preroll.deadline;
-            if !superseded && !pulled && !expired {
-                self.preroll = Some(preroll);
-            }
+        if buffering_changed || self.last_state_publish.elapsed() >= STATE_PUBLISH_INTERVAL {
+            self.last_state_publish = Instant::now();
+            events.push(PlaybackEvent::State(self.session, self.snapshot()));
+        }
+    }
+
+    fn tick_preroll(&mut self, events: &mut Vec<PlaybackEvent>) {
+        let Some(preroll) = self.preroll.take() else {
+            return;
+        };
+        let superseded = preroll.revision != self.revision;
+        let pulled = !superseded && self.pull_frame(events);
+        let expired = !superseded && !pulled && Instant::now() >= preroll.deadline;
+        if !superseded && !pulled && !expired {
+            self.preroll = Some(preroll);
         }
     }
 
@@ -467,19 +495,20 @@ impl Live {
         let Some(native) = self.native.as_mut() else {
             return false;
         };
-        let Some(output) = native.objects.output.as_ref() else {
-            return false;
-        };
+        let output = &native.objects.output;
         let item_time = unsafe { native.objects.item.currentTime() };
         if !unsafe { output.hasNewPixelBufferForItemTime(item_time) } {
             return false;
         }
+        let mut display_time = zero_time();
         let Some(buffer) = (unsafe {
-            output.copyPixelBufferForItemTime_itemTimeForDisplay(item_time, std::ptr::null_mut())
+            output.copyPixelBufferForItemTime_itemTimeForDisplay(item_time, &mut display_time)
         }) else {
             return false;
         };
-        let Some(pts) = duration_from_seconds(cm_seconds(item_time)) else {
+        let Some(pts) = duration_from_seconds(cm_seconds(display_time))
+            .or_else(|| duration_from_seconds(cm_seconds(item_time)))
+        else {
             return false;
         };
         if native
@@ -549,6 +578,7 @@ impl Live {
             }
             None => {
                 self.video_enabled = false;
+                self.preroll = None;
                 Ok(())
             }
         }
@@ -556,14 +586,23 @@ impl Live {
 
     fn open_native(mut self, request: OpenRequest) -> Self {
         match open_on_main(request, self.volume, self.muted) {
-            Ok((objects, metadata)) => {
-                self.metadata = Some(Arc::new(metadata));
-                self.native = Some(Native {
-                    objects,
-                    frame_times: None,
-                    last_frame_pts: None,
-                });
-            }
+            Ok(objects) => match prepare_native(objects) {
+                Ok((objects, metadata)) => {
+                    self.metadata = Some(Arc::new(metadata));
+                    self.native = Some(Native {
+                        objects,
+                        frame_times: None,
+                        last_frame_pts: None,
+                    });
+                }
+                Err((objects, error)) => {
+                    if let Err(release_error) = release_on_main(objects, true) {
+                        logging::debug!(?release_error, "macos playback open release failed");
+                    }
+                    self.status = PlaybackStatus::Error;
+                    self.error = Some(error);
+                }
+            },
             Err(error) => {
                 self.status = PlaybackStatus::Error;
                 self.error = Some(error);
@@ -573,11 +612,29 @@ impl Live {
     }
 }
 
+fn prepare_native(
+    mut objects: MainObjects,
+) -> Result<(MainObjects, PlaybackMetadata), (MainObjects, PlaybackError)> {
+    let asset = objects.asset.as_super();
+    if !unsafe { asset.isPlayable() } {
+        return Err((objects, PlaybackError::UnsupportedCodec));
+    }
+    let metadata = read_metadata(asset);
+    if metadata.video.is_none() && metadata.audio.is_none() {
+        return Err((objects, PlaybackError::CorruptMedia));
+    }
+    objects.video_output = metadata.video.is_some();
+    if objects.video_output {
+        LIVE_OUTPUTS.fetch_add(1, Ordering::SeqCst);
+    }
+    Ok((objects, metadata))
+}
+
 fn open_on_main(
     request: OpenRequest,
     volume: f32,
     muted: bool,
-) -> Result<(MainObjects, PlaybackMetadata), PlaybackError> {
+) -> Result<MainObjects, PlaybackError> {
     let path = request.path.as_path();
     let file = std::fs::metadata(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => PlaybackError::FileMissing,
@@ -589,7 +646,7 @@ fn open_on_main(
     }
     let (sender, receiver) = mpsc::channel();
     let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
-        let result = create_on_main(&request, volume, muted);
+        let result = objc2::rc::autoreleasepool(|_| create_on_main(&request, volume, muted));
         if sender.send(result).is_err() {
             logging::debug!("macos playback main creation dropped");
         }
@@ -604,15 +661,11 @@ fn create_on_main(
     request: &OpenRequest,
     volume: f32,
     muted: bool,
-) -> Result<(MainObjects, PlaybackMetadata), PlaybackError> {
+) -> Result<MainObjects, PlaybackError> {
     let marker = MainThreadMarker::new().ok_or(PlaybackError::BackendUnavailable)?;
     let path = request.path.to_str().ok_or(PlaybackError::InvalidRequest)?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
     let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-    if !unsafe { asset.isPlayable() } {
-        return Err(PlaybackError::UnsupportedCodec);
-    }
-    let metadata = read_metadata(asset.as_super());
     let item =
         unsafe { AVPlayerItem::initWithAsset(marker.alloc::<AVPlayerItem>(), asset.as_super()) };
     let player = unsafe { AVPlayer::initWithPlayerItem(marker.alloc::<AVPlayer>(), Some(&item)) };
@@ -622,26 +675,18 @@ fn create_on_main(
         player.setVolume(volume);
         player.setMuted(muted);
     }
-    let output = if metadata.video.is_some() {
-        let output = create_video_output()?;
-        unsafe {
-            item.addOutput(output.as_super());
-        }
-        LIVE_OUTPUTS.fetch_add(1, Ordering::SeqCst);
-        Some(output)
-    } else {
-        None
-    };
+    let output = create_video_output();
+    unsafe {
+        item.addOutput(output.as_super());
+    }
     LIVE_SESSIONS.fetch_add(1, Ordering::SeqCst);
-    Ok((
-        MainObjects {
-            player,
-            item,
-            output,
-            asset,
-        },
-        metadata,
-    ))
+    Ok(MainObjects {
+        player,
+        item,
+        output,
+        asset,
+        video_output: false,
+    })
 }
 
 fn schedule_on_main(block: &RcBlock<dyn Fn()>) -> Result<(), PlaybackError> {
@@ -658,8 +703,10 @@ fn release_on_main(objects: MainObjects, wait: bool) -> Result<(), PlaybackError
     let (sender, receiver) = mpsc::channel();
     let holder = std::cell::RefCell::new(Some(objects));
     let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
-        let released = holder.borrow_mut().take();
-        drop(released);
+        objc2::rc::autoreleasepool(|_| {
+            let released = holder.borrow_mut().take();
+            drop(released);
+        });
         if sender.send(()).is_err() {
             logging::debug!("macos playback main release dropped");
         }
@@ -673,7 +720,7 @@ fn release_on_main(objects: MainObjects, wait: bool) -> Result<(), PlaybackError
     Ok(())
 }
 
-fn create_video_output() -> Result<Retained<AVPlayerItemVideoOutput>, PlaybackError> {
+fn create_video_output() -> Retained<AVPlayerItemVideoOutput> {
     let format = NSNumber::new_u32(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
     let surface: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
     let metal = NSNumber::new_bool(true);
@@ -682,12 +729,12 @@ fn create_video_output() -> Result<Retained<AVPlayerItemVideoOutput>, PlaybackEr
         ("IOSurfaceProperties", erase_object(&surface)),
         ("MetalCompatibility", erase_object(&metal)),
     ]);
-    Ok(unsafe {
+    unsafe {
         AVPlayerItemVideoOutput::initWithPixelBufferAttributes(
             AVPlayerItemVideoOutput::alloc(),
             Some(&attributes),
         )
-    })
+    }
 }
 
 enum Command {
@@ -861,7 +908,7 @@ impl Worker {
                 MAIN_LOOP_ACTIVE
             }
             Some(live) if live.preroll.is_some() => MAIN_LOOP_ACTIVE,
-            Some(_) => Duration::from_millis(25),
+            Some(_) => MAIN_LOOP_IDLE,
             None => MAIN_LOOP_IDLE,
         }
     }
@@ -1095,11 +1142,28 @@ fn playback_loop(
     loop {
         let timeout = worker.timeout();
         match receiver.recv_timeout(timeout) {
-            Ok(Command::Shutdown) => break,
             Ok(command) => {
+                let mut batch = Vec::new();
+                batch.push(command);
+                while batch.len() < MAX_COMMAND_BATCH {
+                    match receiver.try_recv() {
+                        Ok(command) => batch.push(command),
+                        Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
                 let mut events = Vec::new();
-                objc2::rc::autoreleasepool(|_| worker.handle(command, &mut events));
+                let mut shutdown = false;
+                for command in coalesce_commands(batch) {
+                    if matches!(command, Command::Shutdown) {
+                        shutdown = true;
+                        continue;
+                    }
+                    objc2::rc::autoreleasepool(|_| worker.handle(command, &mut events));
+                }
                 emit(&sink, events);
+                if shutdown {
+                    break;
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let mut events = Vec::new();
@@ -1159,6 +1223,57 @@ fn emit(sink: &PlaybackEventSink, events: Vec<PlaybackEvent>) {
     for event in events {
         sink(event);
     }
+}
+
+fn coalesce_commands(commands: Vec<Command>) -> Vec<Command> {
+    let mut position = false;
+    let mut rate = false;
+    let mut volume = false;
+    let mut muted = false;
+    let mut video_size = false;
+    let mut newest_revision = None;
+    let mut kept = Vec::with_capacity(commands.len());
+    for command in commands.into_iter().rev() {
+        let stale_completion = match &command {
+            Command::SeekCompleted { revision, .. } => {
+                newest_revision.is_some_and(|newest| *revision < newest)
+            }
+            Command::Open(..)
+            | Command::Play(..)
+            | Command::Pause(..)
+            | Command::Seek { .. }
+            | Command::Step { .. }
+            | Command::SetRate(..)
+            | Command::SetVolume(..)
+            | Command::SetMuted(..)
+            | Command::SetLooping(..)
+            | Command::SetVideoSize(..)
+            | Command::Close(..)
+            | Command::Shutdown => false,
+        };
+        let superseded = match command {
+            Command::Seek { revision, .. } | Command::Step { revision, .. } => {
+                newest_revision = Some(revision);
+                std::mem::replace(&mut position, true)
+            }
+            Command::SetRate(..) => std::mem::replace(&mut rate, true),
+            Command::SetVolume(..) => std::mem::replace(&mut volume, true),
+            Command::SetMuted(..) => std::mem::replace(&mut muted, true),
+            Command::SetVideoSize(..) => std::mem::replace(&mut video_size, true),
+            Command::Open(..)
+            | Command::Play(..)
+            | Command::Pause(..)
+            | Command::SeekCompleted { .. }
+            | Command::SetLooping(..)
+            | Command::Close(..)
+            | Command::Shutdown => false,
+        };
+        if !superseded && !stale_completion {
+            kept.push(command);
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 fn rate_value(rate: PlaybackRate) -> f32 {
@@ -1403,15 +1518,14 @@ fn run_extraction(
         return Err(PlaybackError::UnsupportedCodec);
     }
     let metadata = read_metadata(asset.as_super());
-    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     match &job.request {
         ExtractionRequest::Metadata => Ok(ExtractionResult::Metadata(metadata)),
         ExtractionRequest::Poster { max_size } => {
-            let (time, frame) = extract_poster(asset.as_super(), *max_size, cancel)?;
+            let (time, frame) = extract_poster(asset.as_super(), &metadata, *max_size, cancel)?;
             Ok(ExtractionResult::Poster(time, frame))
         }
         ExtractionRequest::ScrubFrames { count, max_size } => {
-            let frames = extract_scrub(asset.as_super(), *count, *max_size, deadline, cancel)?;
+            let frames = extract_scrub(asset.as_super(), &metadata, *count, *max_size, cancel)?;
             Ok(ExtractionResult::ScrubFrames(frames))
         }
         ExtractionRequest::Waveform { bins } => {
@@ -1438,10 +1552,10 @@ fn image_generator(
 
 fn extract_poster(
     asset: &AVAsset,
+    metadata: &PlaybackMetadata,
     max_size: PixelSize,
     cancel: &AtomicBool,
 ) -> Result<(Duration, BgraFrame), PlaybackError> {
-    let metadata = read_metadata(asset);
     let duration = metadata.duration.unwrap_or(Duration::ZERO);
     let first = Duration::from_secs(1).min(duration / 10);
     let second = Duration::from_secs(1).max(duration / 10);
@@ -1450,7 +1564,11 @@ fn extract_poster(
     if cancel.load(Ordering::SeqCst) {
         return Err(PlaybackError::Cancelled);
     }
+    let started = Instant::now();
     let first_image = generate_image(&generator, first, max_size);
+    if started.elapsed() >= EXTRACTION_TIMEOUT {
+        return Err(PlaybackError::TimedOut);
+    }
     match first_image {
         Ok((time, frame)) => {
             if !is_black(&frame) || second <= first {
@@ -1459,7 +1577,12 @@ fn extract_poster(
             if cancel.load(Ordering::SeqCst) {
                 return Err(PlaybackError::Cancelled);
             }
-            if let Ok((later_time, later)) = generate_image(&generator, second, max_size)
+            let started = Instant::now();
+            let later = generate_image(&generator, second, max_size);
+            if started.elapsed() >= EXTRACTION_TIMEOUT {
+                return Err(PlaybackError::TimedOut);
+            }
+            if let Ok((later_time, later)) = later
                 && !is_black(&later)
             {
                 return Ok((later_time, later));
@@ -1472,28 +1595,27 @@ fn extract_poster(
 
 fn extract_scrub(
     asset: &AVAsset,
+    metadata: &PlaybackMetadata,
     count: u16,
     max_size: PixelSize,
-    deadline: Instant,
     cancel: &AtomicBool,
 ) -> Result<Vec<(Duration, BgraFrame)>, PlaybackError> {
-    let metadata = read_metadata(asset);
     let duration = metadata.duration.unwrap_or(Duration::ZERO);
     let generator = image_generator(asset, max_size)?;
     let mut frames = Vec::new();
     for index in 0..count {
-        if cancel.load(Ordering::SeqCst) || Instant::now() >= deadline {
-            return if cancel.load(Ordering::SeqCst) {
-                Err(PlaybackError::Cancelled)
-            } else {
-                Err(PlaybackError::TimedOut)
-            };
+        if cancel.load(Ordering::SeqCst) {
+            return Err(PlaybackError::Cancelled);
         }
         let fraction = (2 * index as u64 + 1) as f64 / (2.0 * f64::from(count));
         let time = Duration::try_from_secs_f64(duration.as_secs_f64() * fraction)
             .unwrap_or(Duration::ZERO);
+        let started = Instant::now();
         if let Ok(frame) = generate_image(&generator, time, max_size) {
             frames.push(frame);
+        }
+        if started.elapsed() >= EXTRACTION_TIMEOUT {
+            return Err(PlaybackError::TimedOut);
         }
     }
     Ok(frames)
@@ -1689,4 +1811,51 @@ fn extract_waveform(
         peaks[bin * 2 + 1] = maximum[bin];
     }
     Ok(peaks)
+}
+
+#[cfg(test)]
+mod coalescing_tests {
+    use super::*;
+
+    fn seek(revision: u64) -> Command {
+        Command::Seek {
+            session: SessionId(1),
+            revision,
+            time: Duration::from_secs(1),
+            mode: SeekMode::Accurate,
+        }
+    }
+
+    fn completion(revision: u64) -> Command {
+        Command::SeekCompleted {
+            session: SessionId(1),
+            revision,
+            position: Duration::from_secs(1),
+            finished: true,
+        }
+    }
+
+    #[test]
+    fn drops_a_completion_superseded_by_a_newer_seek() {
+        let commands = coalesce_commands(vec![completion(1), seek(2)]);
+        assert_eq!(commands.len(), 1);
+        assert!(matches!(
+            commands.first(),
+            Some(Command::Seek { revision: 2, .. })
+        ));
+    }
+
+    #[test]
+    fn keeps_a_completion_for_the_newest_seek() {
+        let commands = coalesce_commands(vec![seek(2), completion(2)]);
+        assert_eq!(commands.len(), 2);
+        assert!(matches!(
+            commands.first(),
+            Some(Command::Seek { revision: 2, .. })
+        ));
+        assert!(matches!(
+            commands.get(1),
+            Some(Command::SeekCompleted { revision: 2, .. })
+        ));
+    }
 }

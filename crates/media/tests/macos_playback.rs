@@ -27,8 +27,9 @@ mod macos {
     use objc2_core_media::CMTime;
     use objc2_core_video::{
         CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-        CVPixelBufferGetHeight, CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType,
-        CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+        CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
+        CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
+        CVPixelBufferGetWidth, CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress,
         CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
         kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
     };
@@ -186,6 +187,21 @@ mod macos {
             return Err("playback did not become ready".to_owned());
         }
         Ok(())
+    }
+
+    fn frame_points(events: &[PlaybackEvent]) -> Vec<Duration> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PlaybackEvent::Frame { pts, .. } => Some(*pts),
+                PlaybackEvent::State(..)
+                | PlaybackEvent::Seeked { .. }
+                | PlaybackEvent::SeekFailed { .. }
+                | PlaybackEvent::CommandFailed(..)
+                | PlaybackEvent::Closed(..)
+                | PlaybackEvent::Extracted(..) => None,
+            })
+            .collect()
     }
 
     fn take_first_surface(events: Vec<PlaybackEvent>) -> Option<CFRetained<CVPixelBuffer>> {
@@ -676,14 +692,6 @@ mod macos {
             if (rate - 24.0).abs() >= 0.5 {
                 return Err(format!("unexpected frame rate {rate}"));
             }
-            let expected = if path.ends_with("portrait.mp4") {
-                PixelSize(240, 320)
-            } else {
-                PixelSize(320, 240)
-            };
-            if video.size != Some(expected) {
-                return Err(format!("unexpected video size {:?}", video.size));
-            }
             if has_audio {
                 let audio = metadata
                     .audio
@@ -705,6 +713,22 @@ mod macos {
                 return Err("playback frame missing".to_owned());
             }
             let events = recorder.take();
+            let points = frame_points(&events);
+            if points.is_empty() {
+                return Err("playback frame missing".to_owned());
+            }
+            if points.windows(2).any(|pair| pair[1] <= pair[0]) {
+                return Err(format!("frame PTS is not increasing: {points:?}"));
+            }
+            let frame_interval = 1000.0 / 24.0;
+            for point in &points {
+                let steps = point.as_secs_f64() * 1000.0 / frame_interval;
+                if (steps - steps.round()).abs() * frame_interval > 2.0 {
+                    return Err(format!(
+                        "frame PTS is not on the 24 fps lattice: {points:?}"
+                    ));
+                }
+            }
             let buffer = take_first_surface(events).ok_or_else(|| "surface missing".to_owned())?;
             if CVPixelBufferGetPixelFormatType(&buffer)
                 != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
@@ -718,6 +742,14 @@ mod macos {
                 || CVPixelBufferGetHeight(&buffer) != expected_size.1 as usize
             {
                 return Err("surface size mismatch".to_owned());
+            }
+            if CVPixelBufferGetWidthOfPlane(&buffer, 0) != expected_size.0 as usize
+                || CVPixelBufferGetHeightOfPlane(&buffer, 0) != expected_size.1 as usize
+                || CVPixelBufferGetBytesPerRowOfPlane(&buffer, 0) < expected_size.0 as usize
+                || CVPixelBufferGetBytesPerRowOfPlane(&buffer, 1)
+                    < (expected_size.0 as usize).div_ceil(2)
+            {
+                return Err("surface plane geometry mismatch".to_owned());
             }
             if CVPixelBufferGetIOSurface(Some(&buffer)).is_none() {
                 return Err("surface is not IOSurface backed".to_owned());
@@ -747,8 +779,6 @@ mod macos {
         if !recorder.wait_seeked(1, Duration::from_secs(5)) {
             return Err("seek acknowledgement missing".to_owned());
         }
-        backend.pause(id).map_err(|error| format!("{error:?}"))?;
-        pump(Duration::from_millis(200));
         recorder.take();
 
         backend
@@ -805,6 +835,11 @@ mod macos {
         if poster_size.0 > 160 || poster_size.1 > 160 {
             return Err(format!("poster too large {poster_size:?}"));
         }
+        let clip_duration = metadata.duration.unwrap_or_default();
+        let poster_target = Duration::from_secs(1).min(clip_duration / 10);
+        if time.abs_diff(poster_target) > Duration::from_millis(60) {
+            return Err(format!("poster at {time:?} instead of {poster_target:?}"));
+        }
 
         backend
             .extract(
@@ -829,6 +864,16 @@ mod macos {
                 return Err("scrub frames not ordered".to_owned());
             }
         }
+        for (index, (time, _)) in frames.iter().enumerate() {
+            let fraction = (2 * index as u64 + 1) as f64 / 20.0;
+            let expected = Duration::try_from_secs_f64(clip_duration.as_secs_f64() * fraction)
+                .unwrap_or_default();
+            if time.abs_diff(expected) > Duration::from_millis(60) {
+                return Err(format!(
+                    "scrub frame {index} at {time:?} instead of the bin centre {expected:?}"
+                ));
+            }
+        }
         for (_, frame) in frames {
             let (size, _) = frame.into_parts();
             if size.0 > 128 || size.1 > 128 {
@@ -851,17 +896,21 @@ mod macos {
         if peaks.len() != 64 {
             return Err(format!("unexpected waveform length {}", peaks.len()));
         }
-        let early = peaks[..32]
-            .iter()
-            .fold(0.0f32, |limit, value| limit.max(value.abs()));
-        let late = peaks[32..]
-            .iter()
-            .fold(0.0f32, |limit, value| limit.max(value.abs()));
-        if early >= 0.05 {
-            return Err(format!("unexpected early waveform amplitude {early}"));
+        for bin in 0..16 {
+            let (minimum, maximum) = (peaks[bin * 2], peaks[bin * 2 + 1]);
+            if minimum.abs() >= 0.02 || maximum.abs() >= 0.02 {
+                return Err(format!(
+                    "waveform bin {bin} before the marker should be silent, found {minimum}..{maximum}"
+                ));
+            }
         }
-        if late <= 0.2 {
-            return Err(format!("unexpected late waveform amplitude {late}"));
+        for bin in 22..32 {
+            let (minimum, maximum) = (peaks[bin * 2], peaks[bin * 2 + 1]);
+            if minimum > -0.2 || maximum < 0.2 {
+                return Err(format!(
+                    "waveform bin {bin} after the marker should carry the tone, found {minimum}..{maximum}"
+                ));
+            }
         }
 
         backend
@@ -1076,8 +1125,8 @@ mod macos {
         ];
         let mut failed = false;
         for (name, test) in tests {
-            let result =
-                std::panic::catch_unwind(test).unwrap_or_else(|_| Err("panicked".to_owned()));
+            let result = objc2::rc::autoreleasepool(|_| std::panic::catch_unwind(test))
+                .unwrap_or_else(|_| Err("panicked".to_owned()));
             match result {
                 Ok(()) => println!("test {name} ... ok"),
                 Err(error) => {

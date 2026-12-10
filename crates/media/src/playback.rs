@@ -161,8 +161,10 @@ impl BgraFrame {
 }
 
 #[cfg(target_os = "macos")]
+pub use self::macos::MacVideoSurface;
+#[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use self::macos::{MacVideoSurface, live_resource_counts};
+pub use self::macos::live_resource_counts;
 
 pub enum VideoPixels {
     Bgra(BgraFrame),
