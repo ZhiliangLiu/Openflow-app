@@ -104,6 +104,7 @@ impl Host {
                 GraphEvent::NodeResized(id, size) | GraphEvent::NodeMeasured(id, size) => {
                     if let Some(node) = self.nodes.iter_mut().find(|node| node.id == id) {
                         node.size = Some(size);
+                        node.size_is_provisional = false;
                     }
                 }
                 GraphEvent::Connected { from, to } => {

@@ -301,6 +301,8 @@ fn edge_presentation_controls_visibility_and_keeps_highlighted_edges(cx: &mut Te
 fn run_dot_requests_frames_only_inside_one_visible_pulse(cx: &mut TestAppContext) {
     let (nodes, edges) = edge_fixture();
     let (host, cx) = open_host(cx, nodes, edges);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     let edge = EdgeId::new("e");
     let running = Arc::new(HashSet::from([edge.clone()]));
     let start = cx.background_executor.now();
