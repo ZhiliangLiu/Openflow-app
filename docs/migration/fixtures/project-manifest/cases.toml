@@ -52,7 +52,7 @@ id = "orphan_model"
 before = 'video_provider = "studio"'
 after = ""
 diagnostic = "manifest.model_pair"
-field = "defaults.video_model"
+field = "model_defaults.video_model"
 
 [[case]]
 id = "local_state_in_manifest"

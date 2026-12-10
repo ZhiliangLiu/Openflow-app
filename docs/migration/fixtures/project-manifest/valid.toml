@@ -13,7 +13,7 @@ resolution = "1080p"
 fps = 24
 language = "zh-CN"
 
-[defaults]
+[model_defaults]
 text_provider = "studio"
 text_model = "script-preview"
 image_provider = "studio"

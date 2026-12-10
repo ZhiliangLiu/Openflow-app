@@ -49,6 +49,8 @@ The editor is custom-built. Block editing, cross-block selection and input metho
 
 The editor accepts only already-decoded source text. Saving produces bytes in the original encoding in `text`, and `app` saves by disk revision number. Opening, previewing, switching modes and IME pre-editing do not mark the document as changed. After an actual edit, the result is written back as a confirmable source block range, preserving unchanged hybrid HTML, image addresses and line breaks. Structures that cannot be edited faithfully keep their original text and the UI prompts to switch to source; this fallback still counts as a rich text compatibility gap. Images show a placeholder by default and are displayed after the host provides an authorized resource.
 
+合法的内联 `<br>` 映射为换行，`<u>…</u>` 映射为下划线。保留段内可编辑文字，未修改时保留标签的原始文本，结构修改后仍写内联标签。其他无法忠实映射的 HTML 通过 `has_opaque_blocks` 保留；常见换行或下划线不应使整个表格单元格失去编辑能力。
+
 ### IME, layout and accessibility
 
 Platform acceptance covers input composition, candidate window placement, cancel, replace and commit; the composition process only updates the display, and the actual commit forms one undo step. Measure first layout of long documents and long tables, scroll frame time and input-to-paint latency. Verify that table cells are keyboard accessible and that screen readers can read focus and content. Nested elements and table cells must expose roles and content to assistive technologies, measured on all three platforms.
@@ -161,6 +163,6 @@ The acceptance items follow. Run `cargo test -p rich-text`; host integration is 
 - **Behavior and data**: Task lists, cross-block editing, undo, find and replace, image and text paste, asset path authorization, relative links and source mode. Without manual edits the original bytes are identical; after changing one plain paragraph the existing complex tables and image paths remain identical.
 - **Performance and accessibility**: Measure first layout, scrolling and input latency for a 100,000-character document and long tables in a real window. Manually verify table navigation and selection reading with the keyboard and the system screen reader.
 
-## 编辑决定
+## Open questions
 
-合法的内联 `<br>` 映射为换行，`<u>…</u>` 映射为下划线。保留段内可编辑文字，未修改时保留标签的原始文本，结构修改后仍写内联标签。其他无法忠实映射的 HTML 通过 `has_opaque_blocks` 保留；常见换行或下划线不应使整个表格单元格失去编辑能力。
+None.
