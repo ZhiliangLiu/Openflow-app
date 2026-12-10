@@ -625,6 +625,7 @@ impl AgentManager {
             ) {
                 dependencies = dependencies.with_execution_host(host);
             }
+            dependencies = dependencies.with_project_context(handle.agent_project_context());
             let runtime = AgentRuntime::new(dependencies).map_err(AppError::from)?;
             Ok(Arc::new(Self {
                 handle: weak,
