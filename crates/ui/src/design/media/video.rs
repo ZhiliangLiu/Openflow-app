@@ -59,6 +59,7 @@ pub struct VideoPlayer {
     focus: FocusHandle,
     window: AnyWindowHandle,
     autoplay_enabled: bool,
+    play_on_ready: bool,
     autoplay_done: bool,
     loop_override: Option<bool>,
     return_applied: bool,
@@ -137,6 +138,7 @@ impl VideoPlayer {
             focus,
             window: window_handle,
             autoplay_enabled: true,
+            play_on_ready: false,
             autoplay_done: false,
             loop_override: None,
             return_applied: false,
@@ -165,6 +167,15 @@ impl VideoPlayer {
     pub fn autoplay_muted(mut self, enabled: bool) -> Self {
         self.autoplay_enabled = enabled;
         self
+    }
+
+    pub fn play_on_ready(mut self) -> Self {
+        self.play_on_ready = true;
+        self
+    }
+
+    pub fn toggle_transport(&mut self, cx: &mut Context<Self>) {
+        self.toggle_play(cx);
     }
 
     pub fn loop_(mut self, looping: bool) -> Self {
@@ -416,6 +427,8 @@ impl VideoPlayer {
             .as_ref()
             .and_then(|metadata| metadata.duration);
         let policy = autoplay_policy(self.source.origin_ref(), duration, cx.reduce_motion());
+        let forced = self.play_on_ready;
+        self.play_on_ready = false;
         let looping = self
             .loop_override
             .unwrap_or_else(|| loop_default(self.source.origin_ref(), duration));
@@ -424,7 +437,12 @@ impl VideoPlayer {
         if self.loop_override.is_none() {
             self.loop_override = Some(looping);
         }
-        if self.autoplay_enabled && policy.autoplay {
+        if forced {
+            self.runtime.update(cx, |runtime, cx| {
+                runtime.set_muted(session, true, cx);
+                runtime.play(session, cx);
+            });
+        } else if self.autoplay_enabled && policy.autoplay {
             self.runtime.update(cx, |runtime, cx| {
                 runtime.set_muted(session, true, cx);
                 runtime.play(session, cx);

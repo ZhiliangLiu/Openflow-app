@@ -3,6 +3,7 @@ pub mod audio;
 pub mod cache;
 pub mod card;
 pub mod compare;
+pub mod extract;
 pub mod frame;
 pub mod generation;
 pub mod grid;

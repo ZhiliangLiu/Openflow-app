@@ -331,6 +331,7 @@ impl AppShell {
             |this, _, event: &AppStateEvent, cx| match event {
                 AppStateEvent::ProjectChanged => {
                     media_playback::stop_current(cx);
+                    crate::design::media::extract::ExtractionService::clear_global(cx);
                     if this.app_state.read(cx).project().is_none() && this.route == Route::Workspace
                     {
                         this.navigate(Route::Home, cx);

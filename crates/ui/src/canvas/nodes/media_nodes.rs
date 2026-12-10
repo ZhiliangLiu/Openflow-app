@@ -12,7 +12,7 @@ use crate::design::media::frame::{MediaFit, MediaFrame};
 use crate::design::media::waveform::Waveform;
 use crate::design::typography;
 
-pub fn body(view: &NodeViewModel, zoom: f32, cx: &App) -> AnyElement {
+pub fn body(view: &NodeViewModel, zoom: f32, peaks: Option<Arc<[f32]>>, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let Some(media) = view.media.as_ref() else {
         return unavailable(cx);
@@ -37,25 +37,28 @@ pub fn body(view: &NodeViewModel, zoom: f32, cx: &App) -> AnyElement {
         .backdrop(theme_backdrop(theme.mode))
         .paint_size(Some(size(px(width), px(height))))
         .into_any_element(),
-        app::AssetType::Audio => v_flex()
-            .w(px(width))
-            .h(px(height.min(72. * zoom)))
-            .min_w_0()
-            .items_center()
-            .justify_center()
-            .rounded(theme.style.radius.sm)
-            .bg(theme.colors.surface.sunken)
-            .child(
-                div().w_full().px(theme.style.space.control_gap).child(
-                    Waveform::new(
-                        ElementId::Name(format!("node-waveform-{}", view.id.as_str()).into()),
-                        Arc::from(Vec::<f32>::new()) as Arc<[f32]>,
-                    )
-                    .enabled(false)
-                    .height(px(32. * zoom)),
-                ),
-            )
-            .into_any_element(),
+        app::AssetType::Audio => {
+            let peaks: Arc<[f32]> = peaks.unwrap_or_else(|| Arc::from(Vec::<f32>::new()));
+            v_flex()
+                .w(px(width))
+                .h(px(height.min(72. * zoom)))
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .rounded(theme.style.radius.sm)
+                .bg(theme.colors.surface.sunken)
+                .child(
+                    div().w_full().px(theme.style.space.control_gap).child(
+                        Waveform::new(
+                            ElementId::Name(format!("node-waveform-{}", view.id.as_str()).into()),
+                            peaks,
+                        )
+                        .enabled(false)
+                        .height(px(32. * zoom)),
+                    ),
+                )
+                .into_any_element()
+        }
         _ => unavailable(cx),
     }
 }

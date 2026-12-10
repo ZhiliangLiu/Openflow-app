@@ -42,6 +42,7 @@ pub struct AudioPlayer {
     on_open_external: Option<Rc<Handler>>,
     on_reveal: Option<Rc<Handler>>,
     return_applied: bool,
+    play_on_ready: bool,
     command_error: Option<PlaybackError>,
     _subscriptions: Vec<Subscription>,
 }
@@ -78,9 +79,19 @@ impl AudioPlayer {
             on_open_external: None,
             on_reveal: None,
             return_applied: false,
+            play_on_ready: false,
             command_error: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn play_on_ready(mut self) -> Self {
+        self.play_on_ready = true;
+        self
+    }
+
+    pub fn toggle_transport(&mut self, cx: &mut Context<Self>) {
+        self.toggle_play(cx);
     }
 
     pub fn peaks(mut self, peaks: Arc<[f32]>) -> Self {
@@ -151,6 +162,11 @@ impl AudioPlayer {
         self.snapshot = snapshot;
         self.command_error = command_error;
         self.apply_return_action(cx);
+        if self.play_on_ready && self.snapshot.status == PlaybackStatus::Ready {
+            self.play_on_ready = false;
+            self.runtime
+                .update(cx, |runtime, cx| runtime.play(session, cx));
+        }
         cx.notify();
     }
 

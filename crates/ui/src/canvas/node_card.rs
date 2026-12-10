@@ -18,9 +18,11 @@ use crate::canvas::nodes::{
 use crate::canvas::projection::{COLOR_BLOCK_SIZE, NodeMedia, NodeViewModel, ZoomTier};
 use crate::design::HoldToConfirmButton;
 use crate::design::icons::{Concept, concept};
+use crate::design::media::audio::AudioPlayer;
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache as MediaCache, ThumbnailPresentation, ThumbnailRequest,
 };
+use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
 use crate::design::media::generation::GenerationStatus;
 use crate::design::media::video::VideoPlayer;
@@ -51,13 +53,19 @@ impl NodeCardState {
 }
 
 #[derive(Clone)]
+pub enum NodePlaybackPlayer {
+    Video(Entity<VideoPlayer>),
+    Audio(Entity<AudioPlayer>),
+}
+
+#[derive(Clone)]
 pub struct NodePlayback {
     node: app::NodeId,
-    player: Entity<VideoPlayer>,
+    player: NodePlaybackPlayer,
 }
 
 impl NodePlayback {
-    pub fn new(node: app::NodeId, player: Entity<VideoPlayer>) -> Self {
+    pub fn new(node: app::NodeId, player: NodePlaybackPlayer) -> Self {
         Self { node, player }
     }
 
@@ -65,8 +73,30 @@ impl NodePlayback {
         &self.node
     }
 
-    pub fn player(&self) -> &Entity<VideoPlayer> {
+    pub fn player(&self) -> &NodePlaybackPlayer {
         &self.player
+    }
+
+    pub fn close(&self, cx: &mut App) {
+        match &self.player {
+            NodePlaybackPlayer::Video(player) => {
+                player.update(cx, |player, cx| player.close(cx));
+            }
+            NodePlaybackPlayer::Audio(player) => {
+                player.update(cx, |player, cx| player.close(cx));
+            }
+        }
+    }
+
+    pub fn toggle_transport(&self, cx: &mut App) {
+        match &self.player {
+            NodePlaybackPlayer::Video(player) => {
+                player.update(cx, |player, cx| player.toggle_transport(cx));
+            }
+            NodePlaybackPlayer::Audio(player) => {
+                player.update(cx, |player, cx| player.toggle_transport(cx));
+            }
+        }
     }
 }
 
@@ -77,17 +107,29 @@ pub struct NodeCardRenderer {
     focus: FocusHandle,
     actions: Option<NodeCardActionHandler>,
     playback: Rc<RefCell<Option<NodePlayback>>>,
+    extractor: Entity<ExtractionService>,
 }
 
 impl NodeCardRenderer {
-    pub fn new(thumbnails: Entity<MediaCache>, app: AppHandle, focus: FocusHandle) -> Self {
+    pub fn new(
+        thumbnails: Entity<MediaCache>,
+        app: AppHandle,
+        focus: FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        let extractor = ExtractionService::ensure(cx, Some(app.clone()));
         Self {
             thumbnails,
             app,
             focus,
             actions: None,
             playback: Rc::new(RefCell::new(None)),
+            extractor,
         }
+    }
+
+    pub fn extractor(&self) -> &Entity<ExtractionService> {
+        &self.extractor
     }
 
     pub fn playback(&self) -> Option<NodePlayback> {
@@ -321,11 +363,34 @@ impl NodeCardRenderer {
                     .filter(|playback| playback.node.as_str() == view.id.as_str())
                     .map(|playback| playback.player.clone());
                 match player {
-                    Some(player) => self.playback_body(player, view, zoom),
-                    None => media_nodes::body(view, zoom, cx),
+                    Some(NodePlaybackPlayer::Video(player)) => {
+                        self.playback_body(player, view, zoom)
+                    }
+                    Some(NodePlaybackPlayer::Audio(_)) | None => {
+                        media_nodes::body(view, zoom, None, cx)
+                    }
                 }
             }
-            NodeKind::Audio => media_nodes::body(view, zoom, cx),
+            NodeKind::Audio => {
+                let player = self
+                    .playback
+                    .borrow()
+                    .as_ref()
+                    .filter(|playback| playback.node.as_str() == view.id.as_str())
+                    .map(|playback| playback.player.clone());
+                match player {
+                    Some(NodePlaybackPlayer::Audio(player)) => {
+                        self.audio_playback_body(player, view, zoom)
+                    }
+                    Some(NodePlaybackPlayer::Video(_)) | None => {
+                        let peaks = view
+                            .media
+                            .as_ref()
+                            .and_then(|media| self.extractor.read(cx).peaks(&media.item));
+                        media_nodes::body(view, zoom, peaks, cx)
+                    }
+                }
+            }
             NodeKind::Scene => {
                 if view.node_type.contains("truman") {
                     truman_map::body(view, cx)
@@ -393,6 +458,25 @@ impl NodeCardRenderer {
                     });
                 });
             })
+            .child(player)
+            .into_any_element()
+    }
+
+    fn audio_playback_body(
+        &self,
+        player: Entity<AudioPlayer>,
+        view: &NodeViewModel,
+        zoom: f32,
+    ) -> AnyElement {
+        let aspect = view
+            .media
+            .as_ref()
+            .and_then(|media| media.aspect)
+            .or(Some(2.5));
+        let (width, _) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
+        div()
+            .w(px(width))
+            .flex_shrink_0()
             .child(player)
             .into_any_element()
     }

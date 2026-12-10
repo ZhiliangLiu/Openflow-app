@@ -21,12 +21,15 @@ use node_graph::{
 use rust_i18n::t;
 use theme::TypographyRole;
 
-use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, NodePlayback};
+use crate::canvas::node_card::{
+    NodeCardAction, NodeCardRenderer, NodePlayback, NodePlaybackPlayer,
+};
 use crate::canvas::nodes::{NodeKind, is_generation_node};
 use crate::canvas::projection::{
     COLOR_BLOCK_MAX_ZOOM, CanvasProjection, NodeMedia, ReferenceIndex, RunEdgeStarts,
 };
 use crate::design::icons::{Concept, concept, node_kind};
+use crate::design::media::audio::AudioPlayer;
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::MediaFit;
 use crate::design::media::generation::GenerationStatus;
@@ -111,7 +114,7 @@ impl CanvasPanel {
         let thumbnails = cx.new(|_| ThumbnailCache::new(handle.clone(), MEDIA_CACHE_BUDGET));
         let focus_handle = cx.focus_handle().tab_stop(true);
         let panel_handle = cx.weak_entity();
-        let node_card = NodeCardRenderer::new(thumbnails.clone(), handle, focus_handle.clone())
+        let node_card = NodeCardRenderer::new(thumbnails.clone(), handle, focus_handle.clone(), cx)
             .with_actions(Rc::new(move |action, node_id, window, cx| {
                 if let Some(panel) = panel_handle.upgrade() {
                     panel.update(cx, |panel, cx| {
@@ -1035,6 +1038,8 @@ impl CanvasPanel {
         let panel_weak = cx.weak_entity();
         let node_card = self.node_card.clone();
         let playback_card = self.node_card.clone();
+        let extraction_projection = Rc::clone(&self.projection);
+        let extractor = self.node_card.extractor().clone();
         let mut config = GraphConfig::default();
         config.min_zoom = 0.2;
         config.max_zoom = 8.0;
@@ -1074,8 +1079,20 @@ impl CanvasPanel {
                     .any(|id| id.as_str() == playback.node().as_str())
             {
                 playback_card.set_playback(None);
-                playback.player().update(cx, |player, cx| player.close(cx));
+                playback.close(cx);
             }
+            let extraction_items = extraction_items_from(&extraction_projection, visible, overscan);
+            let active_ids: Vec<ElementId> = extraction_items
+                .iter()
+                .map(|item| item.id().clone())
+                .collect();
+            let extraction = extractor.clone();
+            window.defer(cx, move |_window, cx| {
+                extraction.update(cx, |extractor, cx| {
+                    extractor.set_active(active_ids, cx);
+                    extractor.request_items(&extraction_items, cx);
+                });
+            });
             let padding = f32::from(app_theme(cx).style.space.node_padding);
             let cache_read = thumbnails.read(cx);
             let (visible_requests, overscan_requests) = media_requests_from(
@@ -1190,7 +1207,12 @@ impl CanvasPanel {
         }
         let view = self.projection.borrow().view_model(node).cloned()?;
         let media = view.media?;
-        (media.has_result && media.item.asset_type() == app::AssetType::Video).then(|| node.clone())
+        (media.has_result
+            && matches!(
+                media.item.asset_type(),
+                app::AssetType::Video | app::AssetType::Audio
+            ))
+        .then(|| node.clone())
     }
 
     fn stop_node_playback(&mut self, cx: &mut Context<Self>) {
@@ -1198,7 +1220,7 @@ impl CanvasPanel {
             return;
         };
         self.node_card.set_playback(None);
-        playback.player().update(cx, |player, cx| player.close(cx));
+        playback.close(cx);
         cx.notify();
     }
 
@@ -1208,12 +1230,13 @@ impl CanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
+        if let Some(playback) = self
             .node_card
             .playback()
-            .is_some_and(|playback| playback.node() == &node)
+            .filter(|playback| playback.node() == &node)
         {
-            self.stop_node_playback(cx);
+            playback.toggle_transport(cx);
+            cx.notify();
             return;
         }
         self.stop_node_playback(cx);
@@ -1223,6 +1246,7 @@ impl CanvasPanel {
         let Some(media) = view.media.clone() else {
             return;
         };
+        let asset_type = media.item.asset_type();
         let source = media.item.source().clone();
         let app = self.node_card.app().clone();
         let node_card = self.node_card.clone();
@@ -1264,11 +1288,21 @@ impl CanvasPanel {
                 };
                 let player_id = ElementId::Name(format!("node-playback-{}", node.as_str()).into());
                 let player_source = PlaybackSource::new(path).origin(PlaybackOrigin::Canvas);
-                let player = cx.new(|cx| {
-                    VideoPlayer::new(player_id, player_source, window, cx)
-                        .on_open_external(open_external)
-                        .on_reveal(reveal)
-                });
+                let player = match asset_type {
+                    app::AssetType::Video => NodePlaybackPlayer::Video(cx.new(|cx| {
+                        VideoPlayer::new(player_id, player_source, window, cx)
+                            .play_on_ready()
+                            .on_open_external(open_external)
+                            .on_reveal(reveal)
+                    })),
+                    app::AssetType::Audio => NodePlaybackPlayer::Audio(cx.new(|cx| {
+                        AudioPlayer::new(player_id, player_source, window, cx)
+                            .play_on_ready()
+                            .on_open_external(open_external)
+                            .on_reveal(reveal)
+                    })),
+                    _ => return,
+                };
                 node_card.set_playback(Some(NodePlayback::new(node.clone(), player)));
                 if let Some(panel) = panel.upgrade() {
                     panel.update(cx, |_, cx| cx.notify());
@@ -2194,6 +2228,27 @@ impl HighlightCache {
         self.edges = Arc::new(edges);
         Arc::clone(&self.edges)
     }
+}
+
+fn extraction_items_from(
+    projection: &Rc<RefCell<CanvasProjection>>,
+    visible: &[node_graph::NodeId],
+    overscan: &[node_graph::NodeId],
+) -> Vec<crate::design::media::frame::MediaItem> {
+    let projection = projection.borrow();
+    visible
+        .iter()
+        .chain(overscan.iter())
+        .filter_map(|id| {
+            let id = app::NodeId::parse(id.as_str()).ok()?;
+            let media = projection.media(&id)?;
+            matches!(
+                media.item.asset_type(),
+                app::AssetType::Video | app::AssetType::Audio
+            )
+            .then(|| media.item.clone())
+        })
+        .collect()
 }
 
 fn media_requests_from(

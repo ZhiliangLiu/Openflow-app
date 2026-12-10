@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use app::AppHandle;
 use app::playback::{
-    FrameStep, OpenRequest, PixelSize, PlaybackArbiter, PlaybackBackend, PlaybackError,
-    PlaybackEvent, PlaybackEventSink, PlaybackRate, PlaybackSnapshot, PlaybackStatus, PlaybackWork,
-    SeekMode, SessionId, VideoPixels,
+    ExtractionId, ExtractionRequest, ExtractionResult, FrameStep, OpenRequest, PixelSize,
+    PlaybackArbiter, PlaybackBackend, PlaybackError, PlaybackEvent, PlaybackEventSink,
+    PlaybackRate, PlaybackSnapshot, PlaybackStatus, PlaybackWork, SeekMode, SessionId, VideoPixels,
 };
 use gpui::{App, AppContext as _, Context, Entity, Global, RenderImage, SharedString, Window};
 use tokio::sync::mpsc::error::TrySendError;
@@ -21,6 +21,7 @@ pub const INACTIVITY: Duration = Duration::new(2, 0);
 pub const LOADING_DELAY: Duration = Duration::new(0, 200_000_000);
 pub const DEFAULT_DISPLAY_SIZE: PixelSize = PixelSize(1920, 1080);
 const PLAYBACK_CONTROL_LIMIT: usize = 256;
+const EXTRACTION_COMPLETION_LIMIT: usize = 64;
 
 #[derive(Default)]
 struct PendingEvents {
@@ -452,6 +453,8 @@ pub struct PlaybackRuntime {
     preferred_volume: f32,
     preferred_muted: bool,
     notifications: u64,
+    next_extraction: u64,
+    extractions: VecDeque<(ExtractionId, Result<ExtractionResult, PlaybackError>)>,
 }
 
 impl PlaybackRuntime {
@@ -466,6 +469,8 @@ impl PlaybackRuntime {
             preferred_volume: 1.,
             preferred_muted: false,
             notifications: 0,
+            next_extraction: 1,
+            extractions: VecDeque::new(),
         }
     }
 
@@ -546,6 +551,35 @@ impl PlaybackRuntime {
 
     pub fn notifications(&self) -> u64 {
         self.notifications
+    }
+
+    pub fn extract(
+        &mut self,
+        path: PathBuf,
+        request: ExtractionRequest,
+        cx: &mut Context<Self>,
+    ) -> Option<ExtractionId> {
+        let backend = self.backend.clone()?;
+        let id = ExtractionId(self.next_extraction);
+        self.next_extraction = self.next_extraction.saturating_add(1);
+        if let Err(error) = backend.extract(id, path, request) {
+            logging::debug!(error = ?error, "playback extraction rejected");
+            return None;
+        }
+        cx.notify();
+        Some(id)
+    }
+
+    pub fn cancel_extraction(&mut self, id: ExtractionId) {
+        if let Some(backend) = self.backend.clone() {
+            backend.cancel_extraction(id);
+        }
+    }
+
+    pub fn take_extraction(
+        &mut self,
+    ) -> Option<(ExtractionId, Result<ExtractionResult, PlaybackError>)> {
+        self.extractions.pop_front()
     }
 
     pub fn open(
@@ -901,7 +935,13 @@ impl PlaybackRuntime {
                 let next = self.arbiter.closed(session);
                 self.dispatch(next, cx);
             }
-            PlaybackEvent::Extracted(..) => {}
+            PlaybackEvent::Extracted(id, result) => {
+                if self.extractions.len() >= EXTRACTION_COMPLETION_LIMIT {
+                    self.extractions.pop_front();
+                    logging::debug!("playback extraction completions saturated");
+                }
+                self.extractions.push_back((id, result));
+            }
         }
         cx.notify();
     }

@@ -741,6 +741,7 @@ impl AssetLibraryView {
         let details_cache = cx.new(|_| ThumbnailCache::new(handle, DETAIL_CACHE_BYTES));
         let grid_state = cx.new(|cx| MediaGridState::new(grid_cache.clone(), cx));
         let grid_subscription = cx.observe(&grid_cache, |_, _, cx| cx.notify());
+        let grid_state_subscription = cx.observe(&grid_state, |_, _, cx| cx.notify());
         let details_subscription = cx.observe(&details_cache, |_, _, cx| cx.notify());
         let split_state = cx.new(|_| ResizableState::default());
         let collection_focus = grid_state.read(cx).root_focus();
@@ -796,7 +797,12 @@ impl AssetLibraryView {
             collection_focus,
             folder_focus: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
-            _subscriptions: vec![query_subscription, grid_subscription, details_subscription],
+            _subscriptions: vec![
+                query_subscription,
+                grid_subscription,
+                grid_state_subscription,
+                details_subscription,
+            ],
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(

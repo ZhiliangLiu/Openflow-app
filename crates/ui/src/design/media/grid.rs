@@ -17,7 +17,9 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use super::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use super::card::{Density, MediaCard};
+use super::extract::ExtractionService;
 use super::frame::{MediaFit, MediaItem, type_label};
+use super::playback::{PlaybackKind, PlaybackState};
 use crate::design::icons::{Concept, concept};
 use crate::design::{EmptyState, typography};
 
@@ -211,6 +213,8 @@ pub(crate) fn arrow_target(
 
 pub struct MediaGridState {
     cache: gpui::Entity<ThumbnailCache>,
+    extractor: gpui::Entity<ExtractionService>,
+    hover: Option<(ElementId, f32)>,
     focus_handles: HashMap<ElementId, FocusHandle>,
     focus: Option<ElementId>,
     anchor: Option<ElementId>,
@@ -220,14 +224,21 @@ pub struct MediaGridState {
     visible: HashMap<ElementId, Bounds<Pixels>>,
     container_width: Pixels,
     root_focus: FocusHandle,
-    _observation: gpui::Subscription,
+    _observations: Vec<gpui::Subscription>,
 }
 
 impl MediaGridState {
     pub fn new(cache: gpui::Entity<ThumbnailCache>, cx: &mut Context<Self>) -> Self {
-        let observation = cx.observe(&cache, |_, _, cx| cx.notify());
+        let app = cache.read(cx).app_handle().cloned();
+        let extractor = ExtractionService::ensure(cx, app);
+        let observations = vec![
+            cx.observe(&cache, |_, _, cx| cx.notify()),
+            cx.observe(&extractor, |_, _, cx| cx.notify()),
+        ];
         Self {
             cache,
+            extractor,
+            hover: None,
             focus_handles: HashMap::new(),
             focus: None,
             anchor: None,
@@ -237,8 +248,27 @@ impl MediaGridState {
             visible: HashMap::new(),
             container_width: px(0.),
             root_focus: cx.focus_handle(),
-            _observation: observation,
+            _observations: observations,
         }
+    }
+
+    pub(crate) fn extractor(&self) -> &gpui::Entity<ExtractionService> {
+        &self.extractor
+    }
+
+    pub(crate) fn hover_fraction(&self, id: &ElementId) -> Option<f32> {
+        self.hover
+            .as_ref()
+            .filter(|(hover, _)| hover == id)
+            .map(|(_, fraction)| *fraction)
+    }
+
+    pub(crate) fn set_hover(&mut self, hover: Option<(ElementId, f32)>, cx: &mut Context<Self>) {
+        if self.hover == hover {
+            return;
+        }
+        self.hover = hover;
+        cx.notify();
     }
 
     pub fn prepare(&mut self, items: &[MediaItem], cx: &mut Context<Self>) {
@@ -590,6 +620,15 @@ impl RenderOnce for MediaGrid {
                     })
                     .collect();
                 let ids: Vec<ElementId> = items.iter().map(|item| item.id().clone()).collect();
+                let extraction_items: Vec<MediaItem> = requests
+                    .iter()
+                    .chain(prefetch.iter())
+                    .map(|request| request.item.clone())
+                    .collect();
+                let active_ids: Vec<ElementId> = extraction_items
+                    .iter()
+                    .map(|item| item.id().clone())
+                    .collect();
                 let state = state.clone();
                 window.defer(cx, move |window, cx| {
                     let result = state.update(cx, |state, cx| {
@@ -599,6 +638,11 @@ impl RenderOnce for MediaGrid {
                         let cache = state.cache.clone();
                         cache.update(cx, |cache, cx| {
                             cache.replace_interest(requests.clone(), prefetch.clone(), window, cx);
+                        });
+                        let extractor = state.extractor.clone();
+                        extractor.update(cx, |extractor, cx| {
+                            extractor.set_active(active_ids, cx);
+                            extractor.request_items(&extraction_items, cx);
                         });
                     });
                     if let Err(error) = result {
@@ -916,6 +960,22 @@ fn grid_card(
     );
     let presentation = state.read(cx).cache.read(cx).presentation(&request);
     let focus = state.read(cx).source_focus(item.id());
+    let extractor = state.read(cx).extractor().clone();
+    let (poster, duration, frames, peaks, hover_fraction) = {
+        let service = extractor.read(cx);
+        (
+            service.poster(item),
+            service.duration(item),
+            service.frames(item),
+            service.peaks(item),
+            state.read(cx).hover_fraction(item.id()),
+        )
+    };
+    let audio_progress = item_audio_progress(item, cx);
+    let hover_state = state.clone();
+    let hover_extractor = extractor.clone();
+    let hover_item = item.clone();
+    let hover_id = item.id().clone();
     let mut card = MediaCard::new(item.id().clone(), item.clone())
         .density(density)
         .raster_aspect(raster_aspect)
@@ -923,6 +983,19 @@ fn grid_card(
         .selected(selected)
         .disabled(disabled)
         .presentation(presentation)
+        .poster(poster)
+        .duration(duration)
+        .waveform(peaks, audio_progress)
+        .hover_frames(frames, hover_fraction)
+        .on_hover_fraction(move |fraction, _, cx| {
+            if fraction.is_some() {
+                hover_extractor.update(cx, |service, cx| {
+                    service.request_frames(hover_item.clone(), cx)
+                });
+            }
+            let hover = fraction.map(|fraction| (hover_id.clone(), fraction));
+            hover_state.update(cx, |state, cx| state.set_hover(hover, cx));
+        })
         .on_open({
             let id = item.id().clone();
             let items = Arc::clone(items);
@@ -998,6 +1071,29 @@ fn grid_card(
         card = card.focus(focus);
     }
     card.into_any_element()
+}
+
+fn item_audio_progress(item: &MediaItem, cx: &App) -> Option<f32> {
+    if item.asset_type() != app::AssetType::Audio {
+        return None;
+    }
+    let (label, snapshot) = PlaybackState::current_snapshot(cx, PlaybackKind::Audio)?;
+    if label != *item.label()
+        || !matches!(
+            snapshot.status,
+            app::playback::PlaybackStatus::Playing
+                | app::playback::PlaybackStatus::Paused
+                | app::playback::PlaybackStatus::Ended
+        )
+    {
+        return None;
+    }
+    let duration = snapshot
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.duration)
+        .filter(|duration| !duration.is_zero())?;
+    Some((snapshot.position.as_secs_f64() / duration.as_secs_f64()) as f32)
 }
 
 fn toggle(selected: &[ElementId], id: &ElementId) -> Vec<ElementId> {
