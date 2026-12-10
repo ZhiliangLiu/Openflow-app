@@ -1,28 +1,50 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(target_os = "macos")]
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent::{AgentError, ExecutionHost};
+use agent::{AgentError, ExecutionHost, ToolError, ToolOutput, WorkspaceFileEdit};
 #[cfg(target_os = "macos")]
 use agent::{
-    ExecutionEnvironment, ExecutionRequest, WorkspaceDirectoryEntry, WorkspaceFileMetadata,
-    WorkspaceFiles, WorkspaceId,
+    ExecutionEnvironment, ExecutionRequest, ToolContext, WorkspaceDirectoryEntry,
+    WorkspaceFileMetadata, WorkspaceFiles, WorkspaceId,
 };
 use canvas::CanvasDocument;
+use project_model::{Diagnostic, Severity};
+use serde_json::{Value, json};
 use types::{CancellationToken, RunId};
-use workspace::{EntryType, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath};
+use workspace::{
+    EntryType, FileRevision, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath,
+};
 #[cfg(target_os = "macos")]
 use workspace::{PrivateTemporaryRoot, WorkspaceRoot, WriteMode, WriteOptions};
 
 #[cfg(target_os = "macos")]
 use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
-use crate::{AppHandle, CanvasId, Shared, StateMutex};
+use crate::project_transaction::{
+    AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
+};
+use crate::{AppError, AppHandle, CanvasId, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+const MAXIMUM_AGENT_DIAGNOSTICS: usize = 20;
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+const MAXIMUM_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+const MAXIMUM_FIX_TEXT_BYTES: usize = 1_000;
 
 #[derive(Default)]
 pub(crate) struct ExecutionTemporaries {
@@ -61,6 +83,572 @@ impl ExecutionTemporaries {
             .map(|(_, directories)| directories)
             .collect();
         drop(drained);
+    }
+}
+
+impl AppHandle {
+    #[allow(
+        dead_code,
+        reason = "the semantic workspace tools call the shared batch writer"
+    )]
+    pub(crate) async fn apply_agent_file_batch(
+        &self,
+        epoch: ProjectEpoch,
+        turn: AgentTurnKey,
+        edits: Vec<WorkspaceFileEdit>,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let patches = agent_file_patches(edits)?;
+        if patches.is_empty() {
+            let snapshot = self
+                .semantic_snapshot()
+                .map_err(|error| agent_tool_error(&error))?;
+            return Ok(agent_unchanged_output(&snapshot));
+        }
+        let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+        match self
+            .commit_agent_edit(turn, transaction, cancel.clone())
+            .await
+        {
+            Ok((receipt, snapshot)) => self.agent_batch_output(&receipt, &snapshot, &cancel).await,
+            Err(AgentEditError::Conflict(conflict)) => Ok(agent_conflict_output(&conflict)),
+            Err(AgentEditError::Manifest(diagnostics)) => Ok(agent_manifest_output(&diagnostics)),
+            Err(AgentEditError::Error(error)) => {
+                if error.code().as_str().ends_with("cancelled") {
+                    Err(ToolError::Cancelled)
+                } else {
+                    Ok(agent_failure_output(&error))
+                }
+            }
+        }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "the semantic workspace tools call the shared batch writer"
+    )]
+    async fn agent_batch_output(
+        &self,
+        receipt: &crate::project_transaction::TransactionReceipt,
+        snapshot: &Arc<crate::semantic::SemanticSnapshot>,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let (workspace, _) = self
+            .semantic_workspace()
+            .map_err(|error| agent_tool_error(&error))?;
+        let changed: BTreeSet<String> = receipt
+            .paths()
+            .iter()
+            .map(|path| path.as_str().to_owned())
+            .collect();
+        let mut files = Vec::with_capacity(receipt.paths().len());
+        let mut text = Vec::new();
+        for path in receipt.paths() {
+            let content = match workspace.read(path, cancel).await {
+                Ok(content) => Some(content),
+                Err(WorkspaceError::NotFound) => None,
+                Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
+                Err(error) => return Err(agent_workspace_tool_error(error)),
+            };
+            match content {
+                Some(content) => {
+                    let (_, revision) = content.into_parts();
+                    files.push(json!({
+                        "path": path.as_str(),
+                        "revision": revision.as_str(),
+                        "deleted": false,
+                    }));
+                    text.push(format!("{} {}", path.as_str(), revision.as_str()));
+                }
+                None => {
+                    files.push(json!({
+                        "path": path.as_str(),
+                        "revision": Value::Null,
+                        "deleted": true,
+                    }));
+                    text.push(format!("{} deleted", path.as_str()));
+                }
+            }
+        }
+        let entries = collect_agent_diagnostics(snapshot, &changed);
+        let omitted = entries.len().saturating_sub(MAXIMUM_AGENT_DIAGNOSTICS);
+        let selected = &entries[..entries.len().min(MAXIMUM_AGENT_DIAGNOSTICS)];
+        let mut diagnostic_bytes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        for entry in selected {
+            if !diagnostic_bytes.contains_key(&entry.path) {
+                let bytes = read_agent_file(&workspace, &entry.path, cancel).await?;
+                diagnostic_bytes.insert(entry.path.clone(), bytes);
+            }
+        }
+        let mut diagnostics = Vec::with_capacity(selected.len());
+        for entry in selected {
+            let bytes = diagnostic_bytes.get(&entry.path).and_then(Option::as_deref);
+            diagnostics.push(agent_diagnostic_value(
+                &entry.path,
+                &entry.diagnostic,
+                bytes,
+            ));
+            text.push(agent_diagnostic_line(&entry.path, &entry.diagnostic, bytes));
+        }
+        if omitted > 0 {
+            text.push(format!(
+                "{omitted} more diagnostics; run semantic_query with diagnosticsPath to list them"
+            ));
+        }
+        let details = json!({
+            "status": "committed",
+            "transaction": receipt.transaction().as_str(),
+            "version": receipt.version(),
+            "snapshotVersion": receipt.snapshot_version(),
+            "files": files,
+            "diagnostics": diagnostics,
+            "diagnosticsOmitted": omitted,
+        });
+        let mut summary = format!(
+            "Wrote {} file(s) at snapshot {}.",
+            receipt.paths().len(),
+            snapshot.version()
+        );
+        if !text.is_empty() {
+            summary.push('\n');
+            summary.push_str(&text.join("\n"));
+        }
+        Ok(ToolOutput::text(summary).with_details(details))
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_file_patches(edits: Vec<WorkspaceFileEdit>) -> Result<Vec<ProjectPatch>, ToolError> {
+    let mut patches = Vec::with_capacity(edits.len());
+    for edit in edits {
+        match edit {
+            WorkspaceFileEdit::Create { path, bytes } => {
+                patches.push(ProjectPatch::agent_create(
+                    agent_workspace_path(&path)?,
+                    bytes,
+                ));
+            }
+            WorkspaceFileEdit::Replace {
+                path,
+                base,
+                observed_revision,
+                bytes,
+            } => {
+                let revision = agent_revision(&base, &observed_revision)?;
+                patches.push(ProjectPatch::agent_replace(
+                    agent_workspace_path(&path)?,
+                    base,
+                    revision,
+                    None,
+                    bytes,
+                ));
+            }
+            WorkspaceFileEdit::Delete {
+                path,
+                base,
+                observed_revision,
+            } => {
+                let revision = agent_revision(&base, &observed_revision)?;
+                patches.push(ProjectPatch::agent_delete(
+                    agent_workspace_path(&path)?,
+                    base,
+                    revision,
+                    None,
+                ));
+            }
+            WorkspaceFileEdit::Move {
+                from,
+                to,
+                base,
+                observed_revision,
+                bytes,
+            } => {
+                let revision = agent_revision(&base, &observed_revision)?;
+                patches.push(ProjectPatch::agent_move(
+                    agent_workspace_path(&from)?,
+                    agent_workspace_path(&to)?,
+                    base,
+                    revision,
+                    None,
+                    bytes,
+                ));
+            }
+            _ => return Err(ToolError::InvalidArguments("edit".to_owned())),
+        }
+    }
+    Ok(patches)
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_workspace_path(text: &str) -> Result<WorkspacePath, ToolError> {
+    WorkspacePath::parse(text).map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_revision(base: &[u8], observed: &str) -> Result<FileRevision, ToolError> {
+    let revision = FileRevision::from_bytes(base);
+    if revision.as_str() != observed {
+        return Err(ToolError::InvalidArguments("observedRevision".to_owned()));
+    }
+    Ok(revision)
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_tool_error(error: &AppError) -> ToolError {
+    if error.code().as_str().ends_with("cancelled") {
+        ToolError::Cancelled
+    } else {
+        ToolError::Failed(error.code().as_str().to_owned())
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_workspace_tool_error(error: WorkspaceError) -> ToolError {
+    match error {
+        WorkspaceError::Cancelled => ToolError::Cancelled,
+        other => ToolError::Failed(other.code().as_str().to_owned()),
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_unchanged_output(snapshot: &crate::semantic::SemanticSnapshot) -> ToolOutput {
+    ToolOutput::text("No changes.").with_details(json!({
+        "status": "unchanged",
+        "snapshotVersion": snapshot.version(),
+        "files": [],
+        "diagnostics": [],
+        "diagnosticsOmitted": 0,
+    }))
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_failure_output(error: &AppError) -> ToolOutput {
+    let code = error.code().as_str().to_owned();
+    ToolOutput::failure(format!("Write rejected: {code}.")).with_details(json!({
+        "status": "failed",
+        "code": code,
+    }))
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_manifest_output(diagnostics: &[Diagnostic]) -> ToolOutput {
+    let values: Vec<Value> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            agent_diagnostic_value(crate::semantic::MANIFEST_PATH_TEXT, diagnostic, None)
+        })
+        .collect();
+    let lines: Vec<String> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            agent_diagnostic_line(crate::semantic::MANIFEST_PATH_TEXT, diagnostic, None)
+        })
+        .collect();
+    let mut summary = String::from("Manifest write rejected.");
+    if !lines.is_empty() {
+        summary.push('\n');
+        summary.push_str(&lines.join("\n"));
+    }
+    ToolOutput::failure(summary).with_details(json!({
+        "status": "failed",
+        "code": "project_model.invalid_manifest",
+        "diagnostics": values,
+        "diagnosticsOmitted": 0,
+    }))
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_conflict_output(conflict: &AgentEditConflict) -> ToolOutput {
+    let latest = conflict.latest();
+    let mut ranges = Vec::with_capacity(conflict.ranges().len());
+    let mut text_ranges = Vec::with_capacity(conflict.ranges().len());
+    for range in conflict.ranges() {
+        let (line, column) = latest
+            .map(|bytes| agent_text_position(bytes, range.start))
+            .unwrap_or((1, 1));
+        let (end_line, end_column) = latest
+            .map(|bytes| agent_text_position(bytes, range.end))
+            .unwrap_or((1, 1));
+        ranges.push(json!({
+            "start": range.start,
+            "end": range.end,
+            "line": line,
+            "column": column,
+            "endLine": end_line,
+            "endColumn": end_column,
+        }));
+        text_ranges.push(format!("{line}:{column}-{end_line}:{end_column}"));
+    }
+    let (fragment, truncated) =
+        bound_agent_text(conflict.fragment(), MAXIMUM_CONFLICT_FRAGMENT_BYTES);
+    let path = conflict.path().as_str().to_owned();
+    let revision = conflict
+        .revision()
+        .map(|revision| revision.as_str().to_owned());
+    let mut summary = format!("Revision conflict for {path}.");
+    if let Some(revision) = &revision {
+        summary.push_str(&format!(" Current revision {revision}."));
+    }
+    summary.push_str(" Re-read the file before retrying.");
+    if !text_ranges.is_empty() {
+        summary.push_str(&format!(" Conflicting ranges: {}.", text_ranges.join(", ")));
+    }
+    if !fragment.is_empty() {
+        summary.push_str("\nCurrent content near the conflict:\n");
+        summary.push_str(&fragment);
+    }
+    ToolOutput::failure(summary).with_details(json!({
+        "status": "conflict",
+        "code": "project_model.revision_conflict",
+        "path": path,
+        "revision": revision,
+        "ranges": ranges,
+        "fragment": {
+            "text": fragment,
+            "truncated": truncated,
+        },
+        "readHint": format!("Read {path} again before retrying."),
+    }))
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+struct AgentDiagnosticEntry {
+    path: String,
+    diagnostic: Diagnostic,
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn collect_agent_diagnostics(
+    snapshot: &crate::semantic::SemanticSnapshot,
+    changed: &BTreeSet<String>,
+) -> Vec<AgentDiagnosticEntry> {
+    let mut candidates: BTreeSet<String> = changed.clone();
+    for row in snapshot.symbols() {
+        candidates.insert(row.file().to_owned());
+    }
+    for path in changed {
+        for diagnostic in snapshot.diagnostics(path) {
+            for related in diagnostic.related() {
+                if let Some(related_path) = related.path() {
+                    candidates.insert(related_path.to_owned());
+                }
+            }
+        }
+    }
+    let mut entries = Vec::new();
+    for path in candidates {
+        for diagnostic in snapshot.diagnostics(&path) {
+            entries.push(AgentDiagnosticEntry {
+                path: path.clone(),
+                diagnostic: diagnostic.clone(),
+            });
+        }
+    }
+    entries.sort_by(|left, right| {
+        let left_primary = changed.contains(&left.path);
+        let right_primary = changed.contains(&right.path);
+        right_primary
+            .cmp(&left_primary)
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| {
+                left.diagnostic
+                    .range()
+                    .start
+                    .cmp(&right.diagnostic.range().start)
+            })
+            .then_with(|| {
+                left.diagnostic
+                    .range()
+                    .end
+                    .cmp(&right.diagnostic.range().end)
+            })
+            .then_with(|| {
+                left.diagnostic
+                    .code()
+                    .as_str()
+                    .cmp(right.diagnostic.code().as_str())
+            })
+    });
+    entries
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_diagnostic_value(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8]>) -> Value {
+    let (line, column) = bytes
+        .map(|bytes| agent_text_position(bytes, diagnostic.range().start))
+        .unwrap_or((1, 1));
+    let mut value = json!({
+        "path": path,
+        "revision": diagnostic.revision(),
+        "line": line,
+        "column": column,
+        "code": diagnostic.code().as_str(),
+        "message": agent_diagnostic_message(diagnostic),
+        "severity": diagnostic.severity().as_str(),
+        "pending": false,
+        "range": {
+            "start": diagnostic.range().start,
+            "end": diagnostic.range().end,
+        },
+    });
+    if let Some(fix) = diagnostic.fix() {
+        let (replacement, truncated) = bound_agent_text(fix.replacement(), MAXIMUM_FIX_TEXT_BYTES);
+        value["fix"] = json!({
+            "range": {
+                "start": fix.range().start,
+                "end": fix.range().end,
+            },
+            "replacement": replacement,
+            "truncated": truncated,
+        });
+    }
+    if !diagnostic.related().is_empty() {
+        let related: Vec<Value> = diagnostic
+            .related()
+            .iter()
+            .map(|location| {
+                json!({
+                    "path": location.path(),
+                    "revision": location.revision(),
+                    "range": {
+                        "start": location.range().start,
+                        "end": location.range().end,
+                    },
+                })
+            })
+            .collect();
+        value["related"] = Value::Array(related);
+    }
+    value
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_diagnostic_line(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8]>) -> String {
+    let (line, column) = bytes
+        .map(|bytes| agent_text_position(bytes, diagnostic.range().start))
+        .unwrap_or((1, 1));
+    format!(
+        "{path}:{line}:{column} [{}] {}",
+        diagnostic.code().as_str(),
+        agent_diagnostic_message(diagnostic)
+    )
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_diagnostic_message(diagnostic: &Diagnostic) -> String {
+    match (diagnostic.field(), diagnostic.expected()) {
+        (Some(field), Some(expected)) => format!("{field} expects {expected}"),
+        (Some(field), None) => format!("field {field}"),
+        (None, Some(expected)) => format!("expected {expected}"),
+        (None, None) => match diagnostic.severity() {
+            Severity::Error => "invalid value".to_owned(),
+            Severity::Warning => "warning".to_owned(),
+            Severity::Info => "information".to_owned(),
+            _ => "diagnostic".to_owned(),
+        },
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn agent_text_position(bytes: &[u8], offset: usize) -> (usize, usize) {
+    let offset = offset.min(bytes.len());
+    let line_start = bytes[..offset]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let line = bytes[..line_start]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+        + 1;
+    let column = String::from_utf8_lossy(&bytes[line_start..offset])
+        .chars()
+        .count()
+        + 1;
+    (line, column)
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+fn bound_agent_text(text: &str, maximum: usize) -> (String, bool) {
+    if text.len() <= maximum {
+        return (text.to_owned(), false);
+    }
+    let mut end = maximum;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
+}
+
+#[allow(
+    dead_code,
+    reason = "the semantic workspace tools call the shared batch writer"
+)]
+async fn read_agent_file(
+    workspace: &Workspace,
+    path: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<u8>>, ToolError> {
+    let Ok(path) = WorkspacePath::parse(path) else {
+        return Ok(None);
+    };
+    match workspace.read(&path, cancel).await {
+        Ok(content) => Ok(Some(content.into_parts().0)),
+        Err(WorkspaceError::NotFound) => Ok(None),
+        Err(WorkspaceError::Cancelled) => Err(ToolError::Cancelled),
+        Err(error) => Err(agent_workspace_tool_error(error)),
     }
 }
 
@@ -665,4 +1253,153 @@ fn system_time_ms(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use types::RunId;
+
+    use super::*;
+    use crate::{App, AppConfig, CreativeDefaults, NewSemanticProject, PlatformPorts};
+    use logging::LogConfig;
+
+    async fn create_file(handle: &AppHandle, epoch: &ProjectEpoch, path: &str, bytes: &[u8]) {
+        handle
+            .commit_project_edit(
+                ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::write(
+                    WorkspacePath::parse(path).expect("path"),
+                    bytes.to_vec(),
+                    None,
+                )),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create file");
+    }
+
+    #[tokio::test]
+    async fn agent_batch_writer_publishes_and_rejects_atomically() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        std::fs::create_dir_all(&data).expect("data directory");
+        std::fs::create_dir_all(&installation).expect("installation directory");
+        let config = AppConfig::new(
+            data,
+            installation,
+            LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = App::start(config, PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        let directory = temp.path().join("batch-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(
+                NewSemanticProject::new(directory.clone(), "Batch")
+                    .with_creative_defaults(CreativeDefaults::default()),
+            )
+            .await
+            .expect("create project");
+        let epoch = handle.project_epoch().expect("epoch");
+        let hero = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>".to_vec();
+        let other = b"<entity id=\"other\" kind=\"character\" name=\"Other\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>".to_vec();
+        create_file(&handle, &epoch, "entities/hero.xml", &hero).await;
+        create_file(&handle, &epoch, "entities/other.xml", &other).await;
+        let revision = FileRevision::from_bytes(&hero);
+        let updated = String::from_utf8(hero.clone())
+            .expect("utf8")
+            .replace("calm", "bold")
+            .into_bytes();
+        let turn = AgentTurnKey::new(RunId::new(), "batch-turn");
+        let output = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn.clone(),
+                vec![WorkspaceFileEdit::Replace {
+                    path: "entities/hero.xml".to_owned(),
+                    base: hero.clone(),
+                    observed_revision: revision.as_str().to_owned(),
+                    bytes: updated.clone(),
+                }],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("batch");
+        assert!(!output.failed);
+        let details = output.details.as_ref().expect("details");
+        assert_eq!(details["status"], json!("committed"));
+        assert_eq!(details["diagnosticsOmitted"], json!(0));
+        assert_eq!(
+            std::fs::read(directory.join("entities/hero.xml")).expect("read"),
+            updated
+        );
+
+        let stale = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn.clone(),
+                vec![WorkspaceFileEdit::Replace {
+                    path: "entities/hero.xml".to_owned(),
+                    base: hero.clone(),
+                    observed_revision: revision.as_str().to_owned(),
+                    bytes: String::from_utf8(hero.clone())
+                        .expect("utf8")
+                        .replace("calm", "angry")
+                        .into_bytes(),
+                }],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("stale batch");
+        assert!(stale.failed);
+        let stale_details = stale.details.as_ref().expect("details");
+        assert_eq!(stale_details["status"], json!("conflict"));
+        assert_eq!(stale_details["path"], json!("entities/hero.xml"));
+        assert_eq!(
+            std::fs::read(directory.join("entities/hero.xml")).expect("read"),
+            updated
+        );
+
+        let mixed = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn,
+                vec![
+                    WorkspaceFileEdit::Replace {
+                        path: "entities/other.xml".to_owned(),
+                        base: other.clone(),
+                        observed_revision: FileRevision::from_bytes(&other).as_str().to_owned(),
+                        bytes: String::from_utf8(other.clone())
+                            .expect("utf8")
+                            .replace("calm", "quiet")
+                            .into_bytes(),
+                    },
+                    WorkspaceFileEdit::Replace {
+                        path: "entities/hero.xml".to_owned(),
+                        base: hero.clone(),
+                        observed_revision: revision.as_str().to_owned(),
+                        bytes: String::from_utf8(hero)
+                            .expect("utf8")
+                            .replace("calm", "wild")
+                            .into_bytes(),
+                    },
+                ],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("mixed batch");
+        assert!(mixed.failed);
+        assert_eq!(
+            std::fs::read(directory.join("entities/other.xml")).expect("read"),
+            other
+        );
+        assert_eq!(
+            std::fs::read(directory.join("entities/hero.xml")).expect("read"),
+            updated
+        );
+        app.shutdown().await.expect("shutdown");
+    }
 }
