@@ -1,0 +1,7 @@
+---
+source: crates/project-model/tests/compile_policy.rs
+expression: summary
+---
+docs/script.md rev-1 199..204->senior
+entities/linxiao.xml rev-1 453..458->senior
+nodes/shot01.xml rev-1 217..222->senior

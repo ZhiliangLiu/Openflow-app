@@ -13,10 +13,16 @@ name = "references"
 path = "benches/references.rs"
 harness = false
 
+[[bench]]
+name = "semantic_snapshot"
+path = "benches/semantic_snapshot.rs"
+harness = false
+
 [dependencies]
 blake3.workspace = true
 chrono.workspace = true
 deunicode.workspace = true
+nucleo-matcher.workspace = true
 pinyin.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
@@ -29,4 +35,4 @@ uuid.workspace = true
 insta.workspace = true
 similar = "=2.7.0"
 toml.workspace = true
-yaml-rust2 = "0.11"
+yaml-rust2.workspace = true

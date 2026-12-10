@@ -1,0 +1,2158 @@
+use project_model::{
+    CompilePlan, CompileResult, CompletionQuery, Consumer, CreativeDefaults, FileDelta, Freshness,
+    FreshnessInput, InputRole, MarkdownAnchor, MarkdownField, MarkdownFrontMatter, MarkdownHeading,
+    MarkdownSourceView, MediaFactEntry, MediaFacts, ModelSchema, NodeCompileState,
+    OutputVerification, ParameterRule, ParameterValueType, PromptPart, ResolvedTarget,
+    SemanticSnapshot, SemanticUpdate, SourceFile, SymbolId, Target, TextPromptPolicy, compile,
+    complete, definition, hover, parse_source, plan_rename, plan_run, reference_effect, resolve,
+    update_snapshot,
+};
+use std::sync::Arc;
+
+fn source(path: &str, text: &str) -> SourceFile {
+    SourceFile::new(
+        path.to_owned(),
+        "rev-1".to_owned(),
+        Arc::from(text.as_bytes()),
+    )
+}
+
+fn file_delta(path: &str, text: &str) -> FileDelta {
+    parse_source(source(path, text), None)
+}
+
+fn target(value: &str) -> Target {
+    Target::parse(value).expect("the reference address is valid")
+}
+
+fn describe(resolved: &ResolvedTarget) -> String {
+    format!(
+        "address={} category={} name={} path={} summary={:?} description={:?} output={:?} media={:?} marker={:?}",
+        resolved.address(),
+        resolved.category().as_str(),
+        resolved.display_name(),
+        resolved.display_path(),
+        resolved.summary(),
+        resolved.description(),
+        resolved.output_text(),
+        resolved
+            .media()
+            .map(|media| (media.path().to_owned(), media.media_type())),
+        resolved.marker_time().cloned(),
+    )
+}
+
+fn reference_lines(snapshot: &SemanticSnapshot, path: &str) -> Vec<String> {
+    snapshot
+        .diagnostics(path)
+        .iter()
+        .map(|diagnostic| {
+            format!(
+                "{} {:?} {:?}",
+                diagnostic.code().as_str(),
+                diagnostic.severity().as_str(),
+                diagnostic.range()
+            )
+        })
+        .collect()
+}
+
+fn entity_xml() -> &'static str {
+    r#"<entity id="linxiao" kind="character" name="林霄">
+  <alias>Lin Xiao</alias>
+  <summary>主角，左眉尾有一道浅疤</summary>
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+    <media id="front" src="media/imports/young.png" name="正面照" />
+    <media id="clip" src="media/imports/young.mp4" name="雨夜片段" />
+    <media id="voice" src="media/imports/young.wav" />
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>须发花白。</desc>
+  </variant>
+</entity>
+"#
+}
+
+fn location_xml() -> &'static str {
+    r#"<entity id="inn" kind="location" name="客栈">
+  <summary>雨夜客栈</summary>
+  <variant id="default" name="夜景">
+    <desc>雨夜里透出暖黄灯光的木质客栈。</desc>
+    <media id="still" src="media/imports/inn.png" />
+  </variant>
+</entity>
+"#
+}
+
+fn style_xml() -> &'static str {
+    r#"<entity id="ink" kind="style" name="水墨">
+  <variant id="default" name="默认">
+    <desc>淡墨渲染，留白</desc>
+    <media id="sample" src="media/imports/ink.png" />
+  </variant>
+</entity>
+"#
+}
+
+fn voice_xml() -> &'static str {
+    r#"<entity id="narrator" kind="voice" name="旁白">
+  <variant id="default" name="默认">
+    <desc>低沉的男声</desc>
+    <media id="sample" src="media/imports/voice.wav" />
+  </variant>
+</entity>
+"#
+}
+
+fn script_markdown() -> &'static str {
+    "---\nid: script\nkind: script\nname: 客栈\nsummary: 第一集\naliases: [\"The Inn\"]\nsection_aliases:\n  s02: [\"Turn\"]\n---\n\n## 客栈初遇 {#s01}\n\n@{linxiao} 推开木门。\n\n## 转身 {#s02}\n\n@{linxiao/elder} 循声回头。\n"
+}
+
+fn script_view() -> MarkdownSourceView {
+    let text = script_markdown();
+    let id_range = range_of(text, "script");
+    let kind_start = text.find("kind: script").expect("the fixture has the kind");
+    let kind_range = kind_start + "kind: ".len()..kind_start + "kind: script".len();
+    let name_range = range_of(text, "客栈");
+    let summary_range = range_of(text, "第一集");
+    let alias_range = range_of(text, "The Inn");
+    let s01 = heading_pair(text, "客栈初遇", "s01");
+    let s02 = heading_pair(text, "转身", "s02");
+    let s01_start = line_start(text, s01.0.start);
+    let s02_start = line_start(text, s02.0.start);
+    let front_matter = MarkdownFrontMatter::new()
+        .with_id(MarkdownField::new("script", id_range))
+        .with_kind(MarkdownField::new("script", kind_range))
+        .with_name(MarkdownField::new("客栈", name_range))
+        .with_summary(MarkdownField::new("第一集", summary_range))
+        .with_aliases(vec![MarkdownField::new("The Inn", alias_range)])
+        .with_section_aliases(vec![(
+            MarkdownField::new("s02", 0..3),
+            vec![MarkdownField::new("Turn", range_of(text, "Turn"))],
+        )]);
+    let headings = vec![
+        MarkdownHeading::new(
+            2,
+            line_range(text, s01_start),
+            s01.0,
+            s01_start..s02_start,
+            Some(MarkdownAnchor::new("s01", s01.1.clone(), s01.2)),
+        ),
+        MarkdownHeading::new(
+            2,
+            line_range(text, s02_start),
+            s02.0,
+            s02_start..text.len(),
+            Some(MarkdownAnchor::new("s02", s02.1.clone(), s02.2)),
+        ),
+    ];
+    let body = text.find("\n## ").map(|index| index + 1).unwrap_or(0);
+    MarkdownSourceView::new("rev-1")
+        .with_front_matter(front_matter)
+        .with_headings(headings)
+        .with_scannable_ranges(std::iter::once(body..text.len()).collect())
+}
+
+fn range_of(text: &str, needle: &str) -> std::ops::Range<usize> {
+    let start = text.find(needle).expect("the fixture contains the needle");
+    start..start + needle.len()
+}
+
+fn line_start(text: &str, position: usize) -> usize {
+    text[..position].rfind('\n').map_or(0, |index| index + 1)
+}
+
+fn line_range(text: &str, start: usize) -> std::ops::Range<usize> {
+    match text[start..].find('\n') {
+        Some(offset) => start..start + offset,
+        None => start..text.len(),
+    }
+}
+
+fn heading_pair(
+    text: &str,
+    heading: &str,
+    anchor: &str,
+) -> (
+    std::ops::Range<usize>,
+    std::ops::Range<usize>,
+    std::ops::Range<usize>,
+) {
+    let heading_range = range_of(text, heading);
+    let anchor_pattern = format!("{{#{anchor}}}");
+    let anchor_range = range_of(text, &anchor_pattern);
+    let id_start = anchor_range.start + 2;
+    (
+        heading_range,
+        anchor_range,
+        id_start..id_start + anchor.len(),
+    )
+}
+
+fn document_delta(path: &str, text: &str, view: MarkdownSourceView) -> FileDelta {
+    parse_source(source(path, text), Some(view))
+}
+
+fn node_xml() -> &'static str {
+    r#"<video-gen id="shot01" name="转身">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="first-frame" target="shot02" />
+  </inputs>
+  <prompt>延续 @{script/s02}，@{linxiao/elder} 缓缓转身，@{linxiao/default/clip#last} 收尾。</prompt>
+  <markers>
+    <marker id="turn-end" name="转身定格" t="3.8s" />
+  </markers>
+</video-gen>
+"#
+}
+
+fn image_node_xml() -> &'static str {
+    r#"<image-gen id="shot02" name="定场">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{inn} 的雨夜定场。</prompt>
+</image-gen>
+"#
+}
+
+fn script_node_xml() -> &'static str {
+    r#"<text-gen id="script01" name="分镜文案">
+  <params provider="studio" model="script-preview" doc-glossary="true" vision="true" />
+  <prompt>按 @{script} 写出镜头说明。</prompt>
+</text-gen>
+"#
+}
+
+fn audio_node_xml() -> &'static str {
+    r#"<audio-gen id="voice01" name="旁白">
+  <params provider="studio" model="voice-preview" mode="tts" />
+  <prompt>@{narrator}</prompt>
+</audio-gen>
+"#
+}
+
+fn standard_project() -> SemanticSnapshot {
+    let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
+    update = update.with_file(file_delta("entities/linxiao.xml", entity_xml()));
+    update = update.with_file(file_delta("entities/inn.xml", location_xml()));
+    update = update.with_file(file_delta("entities/ink.xml", style_xml()));
+    update = update.with_file(file_delta("entities/narrator.xml", voice_xml()));
+    update = update.with_file(document_delta(
+        "docs/script.md",
+        script_markdown(),
+        script_view(),
+    ));
+    update = update.with_file(file_delta("nodes/shot01.xml", node_xml()));
+    update = update.with_file(file_delta("nodes/shot02.xml", image_node_xml()));
+    update = update.with_file(file_delta("nodes/voice01.xml", audio_node_xml()));
+    update = update.with_file(file_delta("nodes/script01.xml", script_node_xml()));
+    update = update.with_file(file_delta(
+        "results/shot02.json",
+        r#"{"version":2,"node":"shot02","src":"media/outputs/shot02-1.png"}"#,
+    ));
+    update_snapshot(None, update)
+}
+
+fn symbol(value: &str) -> SymbolId {
+    SymbolId::parse(value).expect("the symbol id is valid")
+}
+
+#[test]
+fn snapshot_resolves_members_and_collapses_the_base_variant() {
+    let snapshot = standard_project();
+    assert!(snapshot.diagnostics("docs/script.md").is_empty());
+    assert!(snapshot.diagnostics("nodes/shot01.xml").is_empty());
+    let resolved = [
+        "@{linxiao}",
+        "@{linxiao/default}",
+        "@{linxiao/elder}",
+        "@{linxiao/default/clip}",
+        "@{linxiao/default/front#image}",
+        "@{script}",
+        "@{script/s01}",
+        "@{script/s02#name}",
+        "@{shot01/turn-end}",
+        "@{media:imports/young.mp4#first}",
+    ]
+    .iter()
+    .map(|value| describe(&resolve(&snapshot, &target(value)).expect("the reference resolves")))
+    .collect::<Vec<_>>()
+    .join("\n");
+    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+        insta::assert_snapshot!("resolved_members", resolved);
+    });
+    let base = resolve(&snapshot, &target("@{linxiao}")).expect("the base entity resolves");
+    let explicit =
+        resolve(&snapshot, &target("@{linxiao/default}")).expect("the base variant resolves");
+    assert_eq!(base.address(), explicit.address());
+    assert_eq!(base.display_path(), explicit.display_path());
+    let media = resolve(&snapshot, &target("@{linxiao/default/clip}")).expect("the media resolves");
+    assert_eq!(
+        media.media().map(|media| media.path()),
+        Some("media/imports/young.mp4")
+    );
+}
+
+#[test]
+fn semantic_diagnostics_follow_the_dsl_rules() {
+    let prompt = "@{missing} @{linxiao/nope} @{script/s01#image} @{linxiao/default/front#last} @{shot01#name}";
+    let node = format!(
+        r#"<image-gen id="probe" name="诊断">
+  <params provider="studio" model="image-preview" />
+  <prompt>{prompt}</prompt>
+</image-gen>
+"#
+    );
+    let mut update = SemanticUpdate::new();
+    update = update.with_file(file_delta("entities/linxiao.xml", entity_xml()));
+    update = update.with_file(document_delta(
+        "docs/script.md",
+        script_markdown(),
+        script_view(),
+    ));
+    update = update.with_file(file_delta("nodes/probe.xml", &node));
+    update = update.with_file(file_delta("nodes/shot01.xml", node_xml()));
+    let snapshot = update_snapshot(None, update);
+    let lines = reference_lines(&snapshot, "nodes/probe.xml").join("\n");
+    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+        insta::assert_snapshot!("semantic_diagnostics", lines);
+    });
+    let codes = snapshot
+        .diagnostics("nodes/probe.xml")
+        .iter()
+        .map(|diagnostic| diagnostic.code().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"project_model.ref.root_missing".to_owned()));
+    assert!(codes.contains(&"project_model.ref.member_missing".to_owned()));
+    assert!(codes.contains(&"project_model.ref.selector_forbidden".to_owned()));
+}
+
+#[test]
+fn references_are_indexed_for_language_services() {
+    let snapshot = standard_project();
+    let usages = snapshot.references(&target("linxiao"));
+    assert!(!usages.is_empty());
+    assert!(usages.iter().any(|usage| usage.path() == "docs/script.md"));
+    let definition =
+        definition(&snapshot, &target("@{linxiao/elder}")).expect("the variant resolves");
+    assert_eq!(definition.path(), "entities/linxiao.xml");
+    let hovered = hover(&snapshot, &target("@{script/s02#name}")).expect("the section resolves");
+    assert_eq!(hovered.display_path(), "客栈 · 转身");
+    assert_eq!(hovered.address(), "script/s02#name");
+}
+
+#[test]
+fn completion_is_name_first_and_fuzzy() {
+    let snapshot = standard_project();
+    let source = "@{林";
+    let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 10));
+    assert_eq!(items.first().map(|item| item.label()), Some("林霄"));
+    assert_eq!(
+        items.first().map(|item| item.insert_text()),
+        Some("@{linxiao}")
+    );
+    let source = "@{linx";
+    let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 10));
+    assert_eq!(
+        items.first().map(|item| item.canonical_address()),
+        Some("linxiao")
+    );
+    let source = "@{linxiao/el";
+    let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 10));
+    assert_eq!(
+        items.first().map(|item| item.canonical_address()),
+        Some("linxiao/elder")
+    );
+    let source = "@{linxiao/default/clip#";
+    let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 10));
+    assert!(
+        items
+            .iter()
+            .any(|item| item.insert_text() == "@{linxiao/default/clip#first}")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item.insert_text() == "@{linxiao/default/clip#last}")
+    );
+    let source = "@{script/s01#";
+    let items = complete(&snapshot, CompletionQuery::new(source, source.len(), 10));
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].insert_text(), "@{script/s01#name}");
+}
+
+#[test]
+fn rename_plans_edits_across_files() {
+    let snapshot = standard_project();
+    let plan = plan_rename(
+        &snapshot,
+        &project_model::RenameSubject::Reference(target("linxiao/elder")),
+        &symbol("senior"),
+    )
+    .expect("the rename is valid");
+    let summary = plan
+        .files()
+        .iter()
+        .map(|file| {
+            let edits = file
+                .edits()
+                .iter()
+                .map(|edit| format!("{:?}->{}", edit.range(), edit.replacement()))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("{} {} {}", file.path(), file.revision(), edits)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+        insta::assert_snapshot!("rename_edits", summary);
+    });
+    assert!(
+        plan.files()
+            .iter()
+            .any(|file| file.path() == "docs/script.md")
+    );
+    assert!(
+        plan.files()
+            .iter()
+            .any(|file| file.path() == "entities/linxiao.xml")
+    );
+}
+
+fn image_schema() -> ModelSchema {
+    ModelSchema::new("studio", "image-preview")
+        .with_catalog_version("2026-12-11")
+        .with_capacity(2, 0, 0)
+        .with_style_slots(1)
+        .with_vision(true)
+        .with_role(InputRole::ReferenceImage)
+        .with_role(InputRole::StyleReference)
+        .with_role(InputRole::FirstFrame)
+        .with_parameter(
+            "aspect-ratio",
+            ParameterRule::new(ParameterValueType::Text).with_default("1:1"),
+        )
+        .with_parameter(
+            "resolution",
+            ParameterRule::new(ParameterValueType::Enum)
+                .with_allowed_values(["1080p", "1024", "2048"]),
+        )
+        .with_parameter(
+            "fps",
+            ParameterRule::new(ParameterValueType::Integer).with_numeric_range(1, 60),
+        )
+}
+
+fn video_schema() -> ModelSchema {
+    ModelSchema::new("studio", "video-preview")
+        .with_catalog_version("2026-12-11")
+        .with_capacity(2, 1, 1)
+        .with_vision(true)
+        .with_role(InputRole::ReferenceImage)
+        .with_role(InputRole::FirstFrame)
+        .with_role(InputRole::LastFrame)
+        .with_role(InputRole::ReferenceVideo)
+        .with_parameter(
+            "duration",
+            ParameterRule::new(ParameterValueType::Integer).with_required(true),
+        )
+}
+
+fn audio_schema(mode: project_model::AudioMode) -> ModelSchema {
+    ModelSchema::new("studio", "voice-preview")
+        .with_mode(mode)
+        .with_capacity(0, 0, 2)
+        .with_role(InputRole::VoiceReference)
+        .with_role(InputRole::AudioReference)
+        .with_voice_parameter("voice")
+        .with_parameter(
+            "mode",
+            ParameterRule::new(ParameterValueType::Enum)
+                .with_allowed_values(["tts", "music", "sfx"]),
+        )
+}
+
+fn text_schema(vision: bool) -> ModelSchema {
+    ModelSchema::new("studio", "script-preview")
+        .with_capacity(2, 0, 0)
+        .with_vision(vision)
+        .with_role(InputRole::ReferenceImage)
+        .with_parameter("language", ParameterRule::new(ParameterValueType::Text))
+}
+
+fn plan_text(result: &CompileResult) -> String {
+    match result {
+        CompileResult::Pending(requests) => format!(
+            "pending {}",
+            requests
+                .iter()
+                .map(|request| format!("{}:{}", request.path(), request.category().as_str()))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        CompileResult::Invalid(diagnostics) => format!(
+            "invalid {}",
+            diagnostics
+                .iter()
+                .map(|diagnostic| format!(
+                    "{} {:?} {}",
+                    diagnostic.code().as_str(),
+                    diagnostic.range(),
+                    diagnostic.field().unwrap_or("")
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        CompileResult::Ready(plan) => {
+            let prompt = plan
+                .prompt()
+                .iter()
+                .map(|part| match part {
+                    PromptPart::Text(text) => text.clone(),
+                    PromptPart::Slot(index) => format!("[slot {index}]"),
+                    PromptPart::Language(language) => format!("[language {language}]"),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            let slots = plan
+                .slots()
+                .iter()
+                .map(|slot| {
+                    format!(
+                        "{}:{}:{}",
+                        slot.index(),
+                        slot.role().as_str(),
+                        slot.source().identity()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let params = plan
+                .params()
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let diagnostics = plan
+                .diagnostics()
+                .iter()
+                .map(|diagnostic| {
+                    format!(
+                        "{} {}",
+                        diagnostic.code().as_str(),
+                        diagnostic.severity().as_str()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("ready prompt={prompt} slots={slots} params={params} diagnostics={diagnostics}")
+        }
+        _ => String::new(),
+    }
+}
+
+fn ready_plan(
+    snapshot: &SemanticSnapshot,
+    node: &str,
+    schema: &ModelSchema,
+    facts: &MediaFacts,
+) -> CompilePlan {
+    match compile(snapshot, &symbol(node), schema, facts) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("the plan is ready: {}", plan_text(&other)),
+    }
+}
+
+#[test]
+fn compile_policy_covers_entities_consumers_and_fallbacks() {
+    let snapshot = standard_project();
+    let cases = [
+        (
+            "character image",
+            "@{linxiao}",
+            Consumer::ImagePrompt,
+            image_schema(),
+        ),
+        (
+            "character video",
+            "@{linxiao}",
+            Consumer::VideoPrompt,
+            video_schema(),
+        ),
+        (
+            "character audio",
+            "@{linxiao}",
+            Consumer::AudioPrompt(project_model::AudioMode::Tts),
+            audio_schema(project_model::AudioMode::Tts),
+        ),
+        (
+            "character text",
+            "@{linxiao}",
+            Consumer::TextPrompt(TextPromptPolicy::new().with_vision(true)),
+            text_schema(true),
+        ),
+        (
+            "location image",
+            "@{inn}",
+            Consumer::ImagePrompt,
+            image_schema(),
+        ),
+        (
+            "style image",
+            "@{ink}",
+            Consumer::ImagePrompt,
+            image_schema(),
+        ),
+        (
+            "voice audio",
+            "@{narrator}",
+            Consumer::AudioPrompt(project_model::AudioMode::Tts),
+            audio_schema(project_model::AudioMode::Tts),
+        ),
+        (
+            "section text",
+            "@{script/s02}",
+            Consumer::TextPrompt(TextPromptPolicy::new()),
+            text_schema(false),
+        ),
+        (
+            "marker video",
+            "@{shot01/turn-end}",
+            Consumer::VideoPrompt,
+            video_schema(),
+        ),
+    ];
+    let mut output = String::new();
+    for (label, address, consumer, schema) in cases {
+        let resolved = resolve(&snapshot, &target(address)).expect("the target resolves");
+        let effect = reference_effect(&resolved, &target(address), consumer.clone(), &schema);
+        output.push_str(label);
+        output.push_str("\n  fragments=");
+        output.push_str(
+            &effect
+                .fragments()
+                .iter()
+                .map(|fragment| match fragment {
+                    project_model::EffectFragment::Text(text) => text.clone(),
+                    project_model::EffectFragment::DocumentBody { address } => {
+                        format!("body:{address}")
+                    }
+                    project_model::EffectFragment::Slot(index) => format!("slot:{index}"),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join("|"),
+        );
+        output.push_str("\n  slots=");
+        output.push_str(
+            &effect
+                .slots()
+                .iter()
+                .map(|slot| {
+                    format!(
+                        "{}:{}:{}",
+                        slot.role().as_str(),
+                        slot.transform().as_str(),
+                        slot.source().identity()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        output.push_str("\n  parameters=");
+        output.push_str(
+            &effect
+                .parameters()
+                .iter()
+                .map(|parameter| format!("{}={}", parameter.name(), parameter.value()))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        output.push_str("\n  diagnostics=");
+        output.push_str(
+            &effect
+                .diagnostics()
+                .iter()
+                .map(|diagnostic| {
+                    format!(
+                        "{} {}",
+                        diagnostic.code().as_str(),
+                        diagnostic.severity().as_str()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        output.push('\n');
+    }
+    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+        insta::assert_snapshot!("consumer_policy", output);
+    });
+}
+
+#[test]
+fn compile_plans_inherit_defaults_and_validate_the_schema() {
+    let snapshot = standard_project();
+    let image = compile(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    let video = compile(
+        &snapshot,
+        &symbol("shot01"),
+        &video_schema(),
+        &MediaFacts::new(),
+    );
+    let audio = compile(
+        &snapshot,
+        &symbol("voice01"),
+        &audio_schema(project_model::AudioMode::Tts),
+        &MediaFacts::new(),
+    );
+    let text = compile(
+        &snapshot,
+        &symbol("script01"),
+        &text_schema(true),
+        &MediaFacts::new(),
+    );
+    for (label, result) in [
+        ("image", image),
+        ("video", video),
+        ("audio", audio),
+        ("text", text),
+    ] {
+        println!("{label}: {}", plan_text(&result));
+    }
+    let image = compile(
+        &snapshot,
+        &symbol("shot02"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    assert!(matches!(image, CompileResult::Ready(_)));
+    let video = compile(
+        &snapshot,
+        &symbol("shot01"),
+        &video_schema(),
+        &MediaFacts::new(),
+    );
+    assert!(matches!(video, CompileResult::Pending(_)));
+    let audio = compile(
+        &snapshot,
+        &symbol("voice01"),
+        &audio_schema(project_model::AudioMode::Tts),
+        &MediaFacts::new(),
+    );
+    assert!(matches!(audio, CompileResult::Ready(_)));
+    let text = compile(
+        &snapshot,
+        &symbol("script01"),
+        &text_schema(true),
+        &MediaFacts::new(),
+    );
+    assert!(matches!(text, CompileResult::Ready(_)));
+}
+
+#[test]
+fn compile_reports_invalid_creative_defaults() {
+    let defaults = CreativeDefaults::default();
+    let mut update = SemanticUpdate::new().with_defaults(defaults);
+    update = update.with_file(file_delta("entities/inn.xml", location_xml()));
+    update = update.with_file(file_delta("nodes/shot02.xml", image_node_xml()));
+    let snapshot = update_snapshot(None, update);
+    let strict = ModelSchema::new("studio", "image-preview")
+        .with_capacity(1, 0, 0)
+        .with_role(InputRole::ReferenceImage)
+        .with_parameter(
+            "resolution",
+            ParameterRule::new(ParameterValueType::Enum).with_allowed_values(["2048"]),
+        );
+    let result = compile(&snapshot, &symbol("shot02"), &strict, &MediaFacts::new());
+    let codes = match result {
+        CompileResult::Invalid(diagnostics) => diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code().as_str().to_owned())
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    assert!(codes.contains(&"generation.invalid_creative_default".to_owned()));
+}
+
+#[test]
+fn compile_pends_on_missing_media_facts_and_binds_frames_once_known() {
+    let node = r#"<video-gen id="cut" name="剪辑">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{linxiao/default/clip#last} 的尾帧</prompt>
+</video-gen>
+"#;
+    let mut update = SemanticUpdate::new();
+    update = update.with_file(file_delta("entities/linxiao.xml", entity_xml()));
+    update = update.with_file(file_delta("nodes/cut.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let pending = compile(
+        &snapshot,
+        &symbol("cut"),
+        &video_schema(),
+        &MediaFacts::new(),
+    );
+    assert!(matches!(pending, CompileResult::Pending(_)));
+    let mut facts = MediaFacts::new();
+    facts.insert(
+        "media/imports/young.mp4",
+        MediaFactEntry::new()
+            .with_duration(project_model::TimeMilliseconds::from_milliseconds(4000))
+            .with_frame_times(vec![
+                project_model::TimeMilliseconds::from_milliseconds(0),
+                project_model::TimeMilliseconds::from_milliseconds(1000),
+                project_model::TimeMilliseconds::from_milliseconds(2000),
+                project_model::TimeMilliseconds::from_milliseconds(3000),
+            ]),
+    );
+    let ready = compile(&snapshot, &symbol("cut"), &video_schema(), &facts);
+    assert!(matches!(ready, CompileResult::Ready(_)));
+}
+
+#[test]
+fn text_prompts_bind_images_only_when_vision_is_enabled() {
+    let plain = r#"<text-gen id="plain" name="无图">
+  <params provider="studio" model="script-preview" />
+  <prompt>@{linxiao} 站在门口。</prompt>
+</text-gen>
+"#;
+    let explicit = r#"<text-gen id="explicit" name="显式图">
+  <params provider="studio" model="script-preview" />
+  <prompt>@{linxiao/default/front#image} 作为参考。</prompt>
+</text-gen>
+"#;
+    let vision = r#"<text-gen id="vision" name="有图">
+  <params provider="studio" model="script-preview" vision="true" />
+  <prompt>@{linxiao} 站在门口。</prompt>
+</text-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("nodes/plain.xml", plain))
+        .with_file(file_delta("nodes/vision.xml", vision))
+        .with_file(file_delta("nodes/explicit.xml", explicit));
+    let snapshot = update_snapshot(None, update);
+    let without_vision = compile(
+        &snapshot,
+        &symbol("plain"),
+        &text_schema(false),
+        &MediaFacts::new(),
+    );
+    assert!(plan_text(&without_vision).contains("slots= params="));
+    let with_vision = compile(
+        &snapshot,
+        &symbol("vision"),
+        &text_schema(true),
+        &MediaFacts::new(),
+    );
+    assert!(plan_text(&with_vision).contains("reference-image"));
+    let explicit_image = compile(
+        &snapshot,
+        &symbol("explicit"),
+        &text_schema(false),
+        &MediaFacts::new(),
+    );
+    assert!(plan_text(&explicit_image).contains("reference-image"));
+}
+
+#[test]
+fn graph_detects_cycles_and_plans_layers() {
+    let first = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{b}</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="b" name="乙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{a}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", first))
+        .with_file(file_delta("nodes/b.xml", second));
+    let snapshot = update_snapshot(None, update);
+    let cycle_codes = snapshot
+        .diagnostics("nodes/a.xml")
+        .iter()
+        .chain(snapshot.diagnostics("nodes/b.xml"))
+        .filter(|diagnostic| diagnostic.code().as_str() == "dependency_cycle")
+        .count();
+    assert!(cycle_codes >= 2);
+    assert!(plan_run(&snapshot, &[symbol("a")]).is_err());
+    let third = r#"<video-gen id="c" name="丙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{a}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", &first.replace("@{b}", "empty")))
+        .with_file(file_delta("nodes/c.xml", third));
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    let layers = plan_run(&snapshot, &[symbol("c")]).expect("the graph is acyclic");
+    let planned = layers
+        .layers()
+        .iter()
+        .map(|layer| {
+            layer
+                .iter()
+                .map(SymbolId::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    assert!(planned.starts_with('a') || planned.contains("a,b"));
+}
+fn compiled_snapshot() -> SemanticSnapshot {
+    standard_project()
+}
+
+#[test]
+fn compiled_plans_snapshot_the_policy() {
+    let snapshot = compiled_snapshot();
+    let mut facts = MediaFacts::new();
+    facts.insert(
+        "media/imports/young.mp4",
+        MediaFactEntry::new()
+            .with_duration(project_model::TimeMilliseconds::from_milliseconds(4000))
+            .with_frame_times(vec![
+                project_model::TimeMilliseconds::from_milliseconds(0),
+                project_model::TimeMilliseconds::from_milliseconds(1000),
+                project_model::TimeMilliseconds::from_milliseconds(2000),
+                project_model::TimeMilliseconds::from_milliseconds(3000),
+            ]),
+    );
+    let mut output = String::new();
+    for (label, node, schema) in [
+        ("image", "shot02", image_schema()),
+        ("video", "shot01", video_schema()),
+        (
+            "audio",
+            "voice01",
+            audio_schema(project_model::AudioMode::Tts),
+        ),
+        ("text", "script01", text_schema(true)),
+    ] {
+        output.push_str(label);
+        output.push_str(": ");
+        output.push_str(&plan_text(&compile(
+            &snapshot,
+            &symbol(node),
+            &schema,
+            &facts,
+        )));
+        output.push('\n');
+    }
+    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+        insta::assert_snapshot!("compiled_plans", output);
+    });
+    let text = plan_text(&compile(
+        &snapshot,
+        &symbol("script01"),
+        &text_schema(true),
+        &facts,
+    ));
+    assert!(text.contains("老年: 须发花白"));
+}
+
+#[test]
+fn compile_deduplicates_references_and_falls_back_on_capacity() {
+    let node = r#"<image-gen id="repeat" name="重复">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao} 与 @{linxiao/default}，还有 @{linxiao}。</prompt>
+</image-gen>
+"#;
+    let mut update = SemanticUpdate::new();
+    update = update.with_file(file_delta("entities/linxiao.xml", entity_xml()));
+    update = update.with_file(file_delta("nodes/repeat.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let plan = compile(
+        &snapshot,
+        &symbol("repeat"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    let text = plan_text(&plan);
+    assert!(text.contains("林霄: 黑发微乱，穿青色布衣。[slot 0] 与 林霄，还有 林霄。"));
+    let narrow = ModelSchema::new("studio", "image-preview")
+        .with_capacity(0, 0, 0)
+        .with_role(InputRole::ReferenceImage)
+        .with_parameter(
+            "resolution",
+            ParameterRule::new(ParameterValueType::Enum).with_allowed_values(["1080p"]),
+        );
+    let plan = compile(&snapshot, &symbol("repeat"), &narrow, &MediaFacts::new());
+    let text = plan_text(&plan);
+    assert!(text.contains("implicit_slot_dropped warning"));
+    let missing = r#"<image-gen id="needs" name="缺图">
+  <params provider="studio" model="image-preview" />
+  <inputs>
+    <ref role="first-frame" target="linxiao/elder" />
+  </inputs>
+  <prompt>没有媒体</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new().with_file(file_delta("nodes/needs.xml", missing));
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    let plan = compile(
+        &snapshot,
+        &symbol("needs"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    let text = plan_text(&plan);
+    assert!(text.contains("required_slot_unavailable"));
+}
+
+#[test]
+fn freshness_tracks_outputs_and_upstream_nodes() {
+    let first = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>甲</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="c" name="丙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{a}</prompt>
+</video-gen>
+"#;
+    let output_a = r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#;
+    let output_c = r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", first))
+        .with_file(file_delta("nodes/c.xml", second))
+        .with_file(file_delta("results/a.json", output_a))
+        .with_file(file_delta("results/c.json", output_c));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(
+        snapshot.freshness(&symbol("a")),
+        Some(project_model::Freshness::UnverifiedOutput)
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("c")),
+        Some(project_model::Freshness::Stale)
+    );
+    let update = SemanticUpdate::new()
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready("digest-a"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-a"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready("digest-c"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-c"),
+        );
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    assert_eq!(
+        snapshot.freshness(&symbol("a")),
+        Some(project_model::Freshness::Fresh)
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("c")),
+        Some(project_model::Freshness::Fresh)
+    );
+    let layers = plan_run(&snapshot, &[symbol("c")]).expect("the graph is acyclic");
+    assert!(layers.reused().iter().any(|node| node.as_str() == "c"));
+    assert_eq!(layers.node_count(), 0);
+}
+
+#[test]
+fn self_references_report_a_dependency_cycle() {
+    let node = r#"<video-gen id="loop" name="自引用">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{loop}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new().with_file(file_delta("nodes/loop.xml", node));
+    let snapshot = update_snapshot(None, update);
+    assert!(
+        snapshot
+            .diagnostics("nodes/loop.xml")
+            .iter()
+            .any(|diagnostic| { diagnostic.code().as_str() == "dependency_cycle" })
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("loop")),
+        Some(project_model::Freshness::Invalid)
+    );
+    assert!(plan_run(&snapshot, &[symbol("loop")]).is_err());
+}
+
+#[test]
+fn incremental_updates_only_re_resolve_affected_files() {
+    let snapshot = standard_project();
+    let before = reference_lines(&snapshot, "nodes/shot02.xml");
+    let update = SemanticUpdate::new().with_file(file_delta(
+        "entities/linxiao.xml",
+        &entity_xml()
+            .replace("elder", "senior")
+            .replace("老年", "暮年"),
+    ));
+    let updated = update_snapshot(Some(&snapshot), update);
+    assert_eq!(reference_lines(&updated, "nodes/shot02.xml"), before);
+    let diagnostics = updated.diagnostics("docs/script.md");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.code().as_str() == "project_model.ref.member_missing" })
+    );
+    let removed = SemanticUpdate::new().remove_file("entities/linxiao.xml");
+    let removed = update_snapshot(Some(&updated), removed);
+    assert!(
+        removed
+            .diagnostics("nodes/shot01.xml")
+            .iter()
+            .any(|diagnostic| { diagnostic.code().as_str() == "project_model.ref.root_missing" })
+    );
+}
+
+#[test]
+fn code_actions_retarget_a_misspelled_member() {
+    let node = r#"<image-gen id="typo" name="错字">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao/eldr}</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("nodes/typo.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let diagnostic = snapshot
+        .diagnostics("nodes/typo.xml")
+        .iter()
+        .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.member_missing")
+        .expect("the misspelled member is reported");
+    let repairs = project_model::code_actions(&snapshot, diagnostic);
+    assert_eq!(repairs.len(), 1);
+    let edits = repairs[0].edits();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].path(), "nodes/typo.xml");
+    assert_eq!(edits[0].edits()[0].replacement(), "elder");
+}
+
+fn entity_with_video_primary_media() -> &'static str {
+    r#"<entity id="clipentity" kind="character" name="片段角色">
+  <variant id="default" name="默认">
+    <desc>第一个媒体是视频。</desc>
+    <media id="clip" src="media/imports/clip.mp4" />
+    <media id="still" src="media/imports/clip.png" />
+  </variant>
+</entity>
+"#
+}
+
+#[test]
+fn duplicate_root_ids_report_ambiguity_until_one_file_is_removed() {
+    let first = r#"<entity id="twin" kind="character" name="甲">
+  <variant id="default" name="默认"><desc>甲</desc></variant>
+</entity>
+"#;
+    let second = r#"<entity id="twin" kind="character" name="乙">
+  <variant id="default" name="默认"><desc>乙</desc></variant>
+</entity>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/first.xml", first))
+        .with_file(file_delta("entities/second.xml", second));
+    let snapshot = update_snapshot(None, update);
+    assert!(resolve(&snapshot, &target("@{twin}")).is_err());
+    let codes = |path: &str| {
+        snapshot
+            .diagnostics(path)
+            .iter()
+            .map(|diagnostic| diagnostic.code().as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(codes("entities/first.xml").contains(&"duplicate_id".to_owned()));
+    assert!(codes("entities/second.xml").contains(&"duplicate_id".to_owned()));
+    assert!(
+        snapshot
+            .root_symbols()
+            .all(|row| row.root().as_str() != "twin")
+    );
+    let removed = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().remove_file("entities/first.xml"),
+    );
+    let resolved = resolve(&removed, &target("@{twin}")).expect("the remaining root resolves");
+    assert_eq!(resolved.display_name(), "乙");
+    assert!(
+        removed
+            .diagnostics("entities/second.xml")
+            .iter()
+            .all(|diagnostic| diagnostic.code().as_str() != "duplicate_id")
+    );
+}
+
+#[test]
+fn structured_input_references_keep_source_ranges_and_rename() {
+    let node = r#"<image-gen id="frame" name="帧">
+  <params provider="studio" model="image-preview" />
+  <inputs>
+    <ref role="reference-image" target="linxiao/elder" />
+  </inputs>
+  <prompt>参考</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("nodes/frame.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let plan = plan_rename(
+        &snapshot,
+        &project_model::RenameSubject::Reference(target("linxiao/elder")),
+        &symbol("senior"),
+    )
+    .expect("the rename is valid");
+    let edits = plan
+        .files()
+        .iter()
+        .filter(|file| file.path() == "nodes/frame.xml")
+        .flat_map(|file| file.edits().iter())
+        .map(|edit| (edit.range().clone(), edit.replacement().to_owned()))
+        .collect::<Vec<_>>();
+    let attribute_start = node
+        .find("linxiao/elder")
+        .expect("the fixture contains the target");
+    assert_eq!(
+        edits,
+        vec![(
+            attribute_start + "linxiao/".len()..attribute_start + "linxiao/elder".len(),
+            "senior".to_owned()
+        )]
+    );
+    let missing = r#"<image-gen id="broken" name="断">
+  <params provider="studio" model="image-preview" />
+  <inputs>
+    <ref role="reference-image" target="ghost" />
+  </inputs>
+  <prompt>参考</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new().with_file(file_delta("nodes/broken.xml", missing));
+    let snapshot = update_snapshot(None, update);
+    let diagnostic = snapshot
+        .diagnostics("nodes/broken.xml")
+        .iter()
+        .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.root_missing")
+        .expect("the missing input root is reported");
+    let attribute_start = missing
+        .find("target=\"ghost\"")
+        .expect("the fixture has the target")
+        + "target=\"".len();
+    assert_eq!(
+        diagnostic.range(),
+        &(attribute_start..attribute_start + "ghost".len())
+    );
+}
+
+#[test]
+fn entity_names_and_aliases_are_not_scanned_but_descriptions_are() {
+    let entity = r#"<entity id="linxiao" kind="character" name="林霄 @{ghost}">
+  <alias>@{ghost2}</alias>
+  <summary>参见 @{inn}</summary>
+  <variant id="default" name="少年">
+    <desc>与 @{inn} 同行。</desc>
+  </variant>
+</entity>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity))
+        .with_file(file_delta("entities/inn.xml", location_xml()));
+    let snapshot = update_snapshot(None, update);
+    assert!(
+        snapshot
+            .diagnostics("entities/linxiao.xml")
+            .iter()
+            .all(|diagnostic| !diagnostic.code().as_str().contains("root_missing"))
+    );
+    let references = snapshot.references(&target("inn"));
+    assert_eq!(references.len(), 2);
+}
+
+#[test]
+fn bare_text_nodes_expand_the_adopted_output() {
+    let writer = r#"<text-gen id="writer" name="写手">
+  <params provider="studio" model="script-preview" />
+  <prompt>写一段</prompt>
+</text-gen>
+"#;
+    let image = r#"<image-gen id="cover" name="封面">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{writer} 的画面</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/writer.xml", writer))
+        .with_file(file_delta("nodes/cover.xml", image))
+        .with_file(file_delta("results/writer.md", "已经采纳的正文"));
+    let snapshot = update_snapshot(None, update);
+    let plan = compile(
+        &snapshot,
+        &symbol("cover"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    let text = plan_text(&plan);
+    assert!(text.contains("已经采纳的正文"), "{text}");
+    assert!(!text.contains("写手 的画面"), "{text}");
+}
+
+#[test]
+fn completion_lists_only_selectors_valid_for_the_referenced_kind() {
+    let video_node = r#"<video-gen id="shot" name="镜头">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>镜头</prompt>
+</video-gen>
+"#;
+    let audio_node = r#"<audio-gen id="line" name="台词">
+  <params provider="studio" model="voice-preview" mode="tts" />
+  <prompt>台词</prompt>
+</audio-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta(
+            "entities/clipentity.xml",
+            entity_with_video_primary_media(),
+        ))
+        .with_file(file_delta("nodes/shot.xml", video_node))
+        .with_file(file_delta("nodes/line.xml", audio_node));
+    let snapshot = update_snapshot(None, update);
+    let selectors = |source: &str| {
+        complete(&snapshot, CompletionQuery::new(source, source.len(), 50))
+            .into_iter()
+            .map(|item| item.insert_text().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let entity = selectors("@{clipentity#");
+    assert!(!entity.iter().any(|selector| selector.ends_with("#first}")));
+    assert!(!entity.iter().any(|selector| selector.ends_with("#last}")));
+    assert!(entity.iter().any(|selector| selector.ends_with("#image}")));
+    let media = selectors("@{clipentity/default/clip#");
+    assert_eq!(
+        media.first().map(String::as_str),
+        Some("@{clipentity/default/clip#first}")
+    );
+    assert_eq!(
+        media.get(1).map(String::as_str),
+        Some("@{clipentity/default/clip#last}")
+    );
+    let video = selectors("@{shot#");
+    assert_eq!(video.first().map(String::as_str), Some("@{shot#first}"));
+    assert_eq!(video.get(1).map(String::as_str), Some("@{shot#last}"));
+    let audio = selectors("@{line#");
+    assert!(!audio.iter().any(|selector| selector.ends_with("#image}")));
+    assert!(audio.iter().any(|selector| selector.ends_with("#output}")));
+}
+
+#[test]
+fn audio_media_on_a_voice_entity_binds_an_audio_reference_not_an_image() {
+    let voice = r#"<entity id="narrator" kind="voice" name="旁白">
+  <variant id="default" name="默认">
+    <desc>低沉的男声</desc>
+    <media id="sample" src="media/imports/voice.wav" />
+  </variant>
+</entity>
+"#;
+    let node = r#"<video-gen id="movie" name="影片">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{narrator}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/narrator.xml", voice))
+        .with_file(file_delta("nodes/movie.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let resolved = resolve(&snapshot, &target("@{narrator}")).expect("the voice entity resolves");
+    let schema = video_schema().with_role(InputRole::AudioReference);
+    let effect = reference_effect(
+        &resolved,
+        &target("@{narrator}"),
+        Consumer::VideoPrompt,
+        &schema,
+    );
+    let roles = effect
+        .slots()
+        .iter()
+        .map(|slot| slot.role())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, vec![InputRole::AudioReference]);
+}
+
+#[test]
+fn two_node_cycles_are_invalid_instead_of_recursing() {
+    let first = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{b}</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="b" name="乙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{a}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", first))
+        .with_file(file_delta("nodes/b.xml", second))
+        .with_file(file_delta(
+            "results/a.json",
+            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
+        ))
+        .with_file(file_delta(
+            "results/b.json",
+            r#"{"version":2,"node":"b","src":"media/outputs/b-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(
+        snapshot.freshness(&symbol("a")),
+        Some(project_model::Freshness::Invalid)
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("b")),
+        Some(project_model::Freshness::Invalid)
+    );
+}
+
+#[test]
+fn prompt_text_decodes_numeric_character_references() {
+    let node = r#"<image-gen id="literal" name="字面">
+  <params provider="studio" model="image-preview" />
+  <prompt>写 &#64;{不是引用} 和 &amp; 符号</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new().with_file(file_delta("nodes/literal.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let plan = compile(
+        &snapshot,
+        &symbol("literal"),
+        &image_schema(),
+        &MediaFacts::new(),
+    );
+    let text = plan_text(&plan);
+    assert!(text.contains("写 @{不是引用} 和 & 符号"), "{text}");
+}
+
+#[test]
+fn time_markers_bind_their_point_or_interval_distinctly() {
+    let source = r#"<video-gen id="source" name="源">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>源</prompt>
+  <markers>
+    <marker id="start" name="起" t="0.5s" />
+    <marker id="end" name="止" start="1s" end="2s" />
+  </markers>
+</video-gen>
+"#;
+    let node = r#"<video-gen id="timed" name="时间">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{source/start} 与 @{source/end}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/source.xml", source))
+        .with_file(file_delta("nodes/timed.xml", node))
+        .with_file(file_delta(
+            "results/source.json",
+            r#"{"version":2,"node":"source","src":"media/outputs/source-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let plan = compile(
+        &snapshot,
+        &symbol("timed"),
+        &video_schema(),
+        &MediaFacts::new(),
+    );
+    let plan = match plan {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("the plan is ready: {}", plan_text(&other)),
+    };
+    let sources = plan
+        .slots()
+        .iter()
+        .map(|slot| (slot.source().identity(), slot.transform(), slot.role()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sources,
+        vec![
+            (
+                "marker:source/start".to_owned(),
+                project_model::SlotTransform::Time,
+                InputRole::ReferenceImage
+            ),
+            (
+                "marker:source/end".to_owned(),
+                project_model::SlotTransform::Range,
+                InputRole::ReferenceVideo
+            ),
+        ]
+    );
+}
+
+#[test]
+fn code_actions_make_an_anchorless_heading_referenceable() {
+    let text = "---\nid: doc\nkind: script\nname: 文档\n---\n\n## 转身\n\n@{linxiao} 回头。\n";
+    let id_range = range_of(text, "doc");
+    let kind_start = text.find("kind: script").expect("the fixture has the kind");
+    let kind_range = kind_start + "kind: ".len()..kind_start + "kind: script".len();
+    let name_range = range_of(text, "文档");
+    let heading_text = range_of(text, "转身");
+    let heading_line = line_start(text, heading_text.start);
+    let view = MarkdownSourceView::new("rev-1")
+        .with_front_matter(
+            MarkdownFrontMatter::new()
+                .with_id(MarkdownField::new("doc", id_range))
+                .with_kind(MarkdownField::new("script", kind_range))
+                .with_name(MarkdownField::new("文档", name_range)),
+        )
+        .with_headings(vec![MarkdownHeading::new(
+            2,
+            line_range(text, heading_line),
+            heading_text.clone(),
+            heading_line..text.len(),
+            None,
+        )])
+        .with_scannable_ranges(std::iter::once(heading_line..text.len()).collect());
+    let node = r#"<image-gen id="uses" name="引用">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{doc/zhuanshen}</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(document_delta("docs/doc.md", text, view))
+        .with_file(file_delta("nodes/uses.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let diagnostic = snapshot
+        .diagnostics("nodes/uses.xml")
+        .iter()
+        .find(|diagnostic| diagnostic.code().as_str() == "project_model.ref.member_missing")
+        .expect("the missing section is reported");
+    let repairs = project_model::code_actions(&snapshot, diagnostic);
+    let section = repairs
+        .iter()
+        .find(|repair| {
+            matches!(
+                repair.action(),
+                project_model::RepairAction::AddressSection { .. }
+            )
+        })
+        .expect("the section repair is offered");
+    assert_eq!(section.edits().len(), 1);
+    assert_eq!(section.edits()[0].path(), "docs/doc.md");
+    let edit = &section.edits()[0].edits()[0];
+    assert_eq!(edit.range(), &(heading_text.end..heading_text.end));
+    assert_eq!(edit.replacement(), " {#zhuanshen}");
+}
+
+#[test]
+fn document_aliases_and_section_alias_targets_are_validated() {
+    let text = "---\nid: doc\nkind: script\nname: 文档\naliases: [\"Same\", \"same\"]\nsection_aliases:\n  missing: [\"gone\"]\n---\n\n## 开场 {#start}\n\n正文\n";
+    let id_range = range_of(text, "doc");
+    let kind_start = text.find("kind: script").expect("the fixture has the kind");
+    let kind_range = kind_start + "kind: ".len()..kind_start + "kind: script".len();
+    let name_range = range_of(text, "文档");
+    let same_range = range_of(text, "\"Same\"");
+    let same_lower_range = range_of(text, "\"same\"");
+    let missing_range = range_of(text, "missing");
+    let gone_range = range_of(text, "\"gone\"");
+    let heading_range = range_of(text, "开场");
+    let anchor_pattern = range_of(text, "{#start}");
+    let anchor_id = anchor_pattern.start + 2..anchor_pattern.start + 2 + "start".len();
+    let heading_line = line_start(text, heading_range.start);
+    let view = MarkdownSourceView::new("rev-1")
+        .with_front_matter(
+            MarkdownFrontMatter::new()
+                .with_id(MarkdownField::new("doc", id_range))
+                .with_kind(MarkdownField::new("script", kind_range))
+                .with_name(MarkdownField::new("文档", name_range))
+                .with_aliases(vec![
+                    MarkdownField::new("Same", same_range),
+                    MarkdownField::new("same", same_lower_range),
+                ])
+                .with_section_aliases(vec![(
+                    MarkdownField::new("missing", missing_range),
+                    vec![MarkdownField::new("gone", gone_range)],
+                )]),
+        )
+        .with_headings(vec![MarkdownHeading::new(
+            2,
+            line_range(text, heading_line),
+            heading_range,
+            heading_line..text.len(),
+            Some(MarkdownAnchor::new("start", anchor_pattern, anchor_id)),
+        )])
+        .with_scannable_ranges(std::iter::once(heading_line..text.len()).collect());
+    let update = SemanticUpdate::new().with_file(document_delta("docs/doc.md", text, view));
+    let snapshot = update_snapshot(None, update);
+    let codes = snapshot
+        .diagnostics("docs/doc.md")
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.code().as_str().to_owned(),
+                diagnostic.field().map(str::to_owned),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&(
+        "identity.invalid_alias".to_owned(),
+        Some("aliases".to_owned())
+    )));
+    assert!(codes.contains(&(
+        "invalid_markdown".to_owned(),
+        Some("section_aliases".to_owned())
+    )));
+}
+
+#[test]
+fn system_context_inputs_inject_text_before_the_prompt() {
+    let node = r#"<text-gen id="context" name="上下文">
+  <params provider="studio" model="script-preview" />
+  <inputs>
+    <ref role="system-context" target="script/s02" />
+  </inputs>
+  <prompt>继续写</prompt>
+</text-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(document_delta(
+            "docs/script.md",
+            script_markdown(),
+            script_view(),
+        ))
+        .with_file(file_delta("nodes/context.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let plan = compile(
+        &snapshot,
+        &symbol("context"),
+        &text_schema(false),
+        &MediaFacts::new(),
+    );
+    let text = plan_text(&plan);
+    let context = text
+        .find("老年 循声回头。")
+        .expect("the context is injected");
+    let prompt = text.find("继续写").expect("the prompt is kept");
+    assert!(context < prompt, "{text}");
+}
+
+#[test]
+fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
+    let first = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>旧文本</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="c" name="丙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{a}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", first))
+        .with_file(file_delta("nodes/c.xml", second))
+        .with_file(file_delta(
+            "results/a.json",
+            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
+        ))
+        .with_file(file_delta(
+            "results/c.json",
+            r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
+        ))
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready("digest-a"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-a"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready("digest-c"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-c"),
+        );
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(
+        snapshot.freshness(&symbol("a")),
+        Some(project_model::Freshness::Fresh)
+    );
+    let changed = first.replace("旧文本", "新文本");
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", &changed))
+        .without_freshness_input(symbol("a"));
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    assert_eq!(
+        snapshot.freshness(&symbol("a")),
+        Some(project_model::Freshness::UnverifiedOutput)
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("c")),
+        Some(project_model::Freshness::Stale)
+    );
+}
+
+#[test]
+fn removing_an_output_re_resolves_its_references() {
+    let source = r#"<image-gen id="a" name="甲">
+  <params provider="studio" model="image-preview" />
+  <prompt>甲</prompt>
+</image-gen>
+"#;
+    let consumer = r#"<image-gen id="c" name="丙">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{a#image}</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", source))
+        .with_file(file_delta("nodes/c.xml", consumer))
+        .with_file(file_delta(
+            "results/a.json",
+            r#"{"version":2,"node":"a","src":"media/outputs/a-1.png"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    assert!(snapshot.diagnostics("nodes/c.xml").is_empty());
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().remove_file("results/a.json"),
+    );
+    assert!(
+        snapshot
+            .diagnostics("nodes/c.xml")
+            .iter()
+            .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.media_missing")
+    );
+}
+
+#[test]
+fn media_fact_results_re_resolve_raw_media_references() {
+    let node = r#"<image-gen id="uses-media" name="媒体">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{media:imports/missing.png}</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new().with_file(file_delta("nodes/uses_media.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let lines = snapshot
+        .diagnostics("nodes/uses_media.xml")
+        .iter()
+        .map(|diagnostic| format!("{} {:?}", diagnostic.code().as_str(), diagnostic.range()))
+        .collect::<Vec<_>>();
+    assert!(lines.is_empty(), "{lines:?}");
+    let facts = project_model::MediaFactResult::new(
+        "media/imports/missing.png",
+        "rev-1",
+        MediaFactEntry::new().with_error(project_model::MediaFactError::Missing),
+    );
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_media_facts(facts),
+    );
+    assert!(
+        snapshot
+            .diagnostics("nodes/uses_media.xml")
+            .iter()
+            .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.media_missing")
+    );
+}
+
+#[test]
+fn freshness_compares_current_fingerprints_and_output_verification() {
+    let node = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>旧文本</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", node))
+        .with_file(file_delta(
+            "results/a.json",
+            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let plan = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new());
+    let fingerprint = plan.fingerprint().to_owned();
+    let verified = FreshnessInput::new(
+        symbol("a"),
+        NodeCompileState::ready(fingerprint.clone()),
+        OutputVerification::Verified,
+    )
+    .with_run_fingerprint(fingerprint.clone());
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(verified),
+    );
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Fresh));
+    let unbound = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::unbound(fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint(fingerprint.clone()),
+        ),
+    );
+    assert_eq!(
+        unbound.freshness(&symbol("a")),
+        Some(Freshness::UnverifiedOutput)
+    );
+    let mismatched = FreshnessInput::new(
+        symbol("a"),
+        NodeCompileState::ready(fingerprint.clone()),
+        OutputVerification::Mismatched,
+    )
+    .with_run_fingerprint(fingerprint.clone());
+    let mismatched = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(mismatched),
+    );
+    assert_eq!(mismatched.freshness(&symbol("a")), Some(Freshness::Stale));
+    let changed = node.replace("旧文本", "新文本");
+    let changed = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/a.xml", &changed)),
+    );
+    let changed_plan = ready_plan(&changed, "a", &video_schema(), &MediaFacts::new());
+    assert_ne!(changed_plan.fingerprint(), fingerprint);
+    let stale = FreshnessInput::new(
+        symbol("a"),
+        NodeCompileState::ready(changed_plan.fingerprint()),
+        OutputVerification::Verified,
+    )
+    .with_run_fingerprint(fingerprint);
+    let stale = update_snapshot(
+        Some(&changed),
+        SemanticUpdate::new().with_freshness_input(stale),
+    );
+    assert_eq!(stale.freshness(&symbol("a")), Some(Freshness::Stale));
+    let pending = update_snapshot(
+        Some(&stale),
+        SemanticUpdate::new().with_freshness_input(FreshnessInput::new(
+            symbol("a"),
+            NodeCompileState::Pending,
+            OutputVerification::Verified,
+        )),
+    );
+    assert_eq!(
+        pending.freshness(&symbol("a")),
+        Some(Freshness::PendingFacts)
+    );
+    let invalid = update_snapshot(
+        Some(&stale),
+        SemanticUpdate::new().with_freshness_input(FreshnessInput::new(
+            symbol("a"),
+            NodeCompileState::Invalid,
+            OutputVerification::Verified,
+        )),
+    );
+    assert_eq!(invalid.freshness(&symbol("a")), Some(Freshness::Invalid));
+}
+
+#[test]
+fn freshness_propagates_stale_upstreams_but_respects_locks() {
+    let source = r#"<video-gen id="a" name="甲" locked="true">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>甲</prompt>
+</video-gen>
+"#;
+    let consumer = r#"<video-gen id="c" name="丙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{a}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", source))
+        .with_file(file_delta("nodes/c.xml", consumer))
+        .with_file(file_delta(
+            "results/a.json",
+            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
+        ))
+        .with_file(file_delta(
+            "results/c.json",
+            r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let source_fingerprint = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new())
+        .fingerprint()
+        .to_owned();
+    let consumer_plan = ready_plan(&snapshot, "c", &video_schema(), &MediaFacts::new());
+    let consumer_fingerprint = consumer_plan.fingerprint().to_owned();
+    let update = SemanticUpdate::new()
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready(source_fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("older-run"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready(consumer_fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint(consumer_fingerprint.clone()),
+        );
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Stale));
+    assert_eq!(snapshot.freshness(&symbol("c")), Some(Freshness::Fresh));
+    let update = SemanticUpdate::new().with_freshness_input(
+        FreshnessInput::new(
+            symbol("a"),
+            NodeCompileState::ready(source_fingerprint.clone()),
+            OutputVerification::Mismatched,
+        )
+        .with_run_fingerprint(source_fingerprint),
+    );
+    let snapshot = update_snapshot(Some(&snapshot), update);
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Stale));
+    assert_eq!(snapshot.freshness(&symbol("c")), Some(Freshness::Stale));
+}
+
+#[test]
+fn fingerprints_bind_media_bytes_not_output_paths() {
+    let source_node = r#"<image-gen id="source" name="源">
+  <params provider="studio" model="image-preview" />
+  <prompt>源</prompt>
+</image-gen>
+"#;
+    let consumer = r#"<image-gen id="consumer" name="用户">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{source#image}</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/source.xml", source_node))
+        .with_file(file_delta("nodes/consumer.xml", consumer))
+        .with_file(file_delta(
+            "results/source.json",
+            r#"{"version":2,"node":"source","src":"media/outputs/source-1.png"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let mut facts = MediaFacts::new();
+    facts.insert(
+        "media/outputs/source-1.png",
+        MediaFactEntry::new().with_source_digest("digest-one"),
+    );
+    let first = ready_plan(&snapshot, "consumer", &image_schema(), &facts);
+    assert!(first.content_bound());
+    let moved = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta(
+            "results/source.json",
+            r#"{"version":2,"node":"source","src":"media/outputs/source-2.png"}"#,
+        )),
+    );
+    let mut moved_facts = MediaFacts::new();
+    moved_facts.insert(
+        "media/outputs/source-2.png",
+        MediaFactEntry::new().with_source_digest("digest-one"),
+    );
+    let second = ready_plan(&moved, "consumer", &image_schema(), &moved_facts);
+    assert_eq!(first.fingerprint(), second.fingerprint());
+    let mut changed_facts = MediaFacts::new();
+    changed_facts.insert(
+        "media/outputs/source-2.png",
+        MediaFactEntry::new().with_source_digest("digest-two"),
+    );
+    let third = ready_plan(&moved, "consumer", &image_schema(), &changed_facts);
+    assert_ne!(first.fingerprint(), third.fingerprint());
+    let incomplete = ready_plan(&snapshot, "consumer", &image_schema(), &MediaFacts::new());
+    let incomplete_moved = ready_plan(&moved, "consumer", &image_schema(), &MediaFacts::new());
+    assert!(!incomplete.content_bound());
+    assert_eq!(incomplete.fingerprint(), incomplete_moved.fingerprint());
+}
+
+#[test]
+fn fingerprints_follow_marker_points_and_ranges_but_not_names() {
+    let source_node = r#"<video-gen id="source" name="源">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>源</prompt>
+  <markers>
+    <marker id="point" name="点" t="1s" />
+    <marker id="range" name="段" start="2s" end="3s" />
+  </markers>
+</video-gen>
+"#;
+    let consumer = r#"<video-gen id="consumer" name="用户">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{source/point} 与 @{source/range}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/source.xml", source_node))
+        .with_file(file_delta("nodes/consumer.xml", consumer))
+        .with_file(file_delta(
+            "results/source.json",
+            r#"{"version":2,"node":"source","src":"media/outputs/source-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let mut facts = MediaFacts::new();
+    facts.insert(
+        "media/outputs/source-1.mp4",
+        MediaFactEntry::new().with_source_digest("digest-source"),
+    );
+    let first = ready_plan(&snapshot, "consumer", &video_schema(), &facts);
+    let renamed = source_node
+        .replace("name=\"点\"", "name=\"时间点\"")
+        .replace("name=\"段\"", "name=\"片段\"");
+    let renamed = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &renamed)),
+    );
+    let renamed_plan = ready_plan(&renamed, "consumer", &video_schema(), &facts);
+    assert_eq!(first.fingerprint(), renamed_plan.fingerprint());
+    let moved_point = source_node.replace("t=\"1s\"", "t=\"1.5s\"");
+    let moved_point = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &moved_point)),
+    );
+    let moved_point_plan = ready_plan(&moved_point, "consumer", &video_schema(), &facts);
+    assert_ne!(first.fingerprint(), moved_point_plan.fingerprint());
+    let moved_range = source_node.replace("start=\"2s\"", "start=\"2.25s\"");
+    let moved_range = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("nodes/source.xml", &moved_range)),
+    );
+    let moved_range_plan = ready_plan(&moved_range, "consumer", &video_schema(), &facts);
+    assert_ne!(first.fingerprint(), moved_range_plan.fingerprint());
+}
+
+#[test]
+fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
+    let twin = r#"<video-gen id="twin" name="双">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>双</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/twin-one.xml", twin))
+        .with_file(file_delta("nodes/twin-two.xml", twin))
+        .with_file(file_delta(
+            "results/twin.json",
+            r#"{"version":2,"node":"twin","src":"media/outputs/twin-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(
+        snapshot.freshness(&symbol("twin")),
+        Some(Freshness::Invalid)
+    );
+    assert!(plan_run(&snapshot, &[symbol("twin")]).is_err());
+    let first = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>甲</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="b" name="乙">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>乙</prompt>
+</video-gen>
+"#;
+    let shared = r#"{"version":2,"node":"a","src":"media/outputs/shared.mp4"}"#;
+    let other = r#"{"version":2,"node":"b","src":"media/outputs/shared.mp4"}"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/a.xml", first))
+        .with_file(file_delta("nodes/b.xml", second))
+        .with_file(file_delta("results/a.json", shared))
+        .with_file(file_delta("results/b.json", other));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Invalid));
+    assert_eq!(snapshot.freshness(&symbol("b")), Some(Freshness::Invalid));
+    assert!(plan_run(&snapshot, &[symbol("a")]).is_err());
+    let both_kinds = r#"<video-gen id="both" name="双份">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>双份</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("nodes/both.xml", both_kinds))
+        .with_file(file_delta(
+            "results/both.json",
+            r#"{"version":2,"node":"both","src":"media/outputs/both.mp4"}"#,
+        ))
+        .with_file(file_delta("results/both.md", "text output"));
+    let snapshot = update_snapshot(None, update);
+    assert_eq!(
+        snapshot.freshness(&symbol("both")),
+        Some(Freshness::Invalid)
+    );
+    assert!(plan_run(&snapshot, &[symbol("both")]).is_err());
+}
+
+#[test]
+fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
+    let node = r#"<video-gen id="consumer" name="用户">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{linxiao}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("nodes/consumer.xml", node))
+        .with_file(file_delta(
+            "results/consumer.json",
+            r#"{"version":2,"node":"consumer","src":"media/outputs/consumer.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let plan = ready_plan(&snapshot, "consumer", &video_schema(), &MediaFacts::new());
+    let fingerprint = plan.fingerprint().to_owned();
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(
+            FreshnessInput::new(
+                symbol("consumer"),
+                NodeCompileState::ready(fingerprint.clone()),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint(fingerprint),
+        ),
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("consumer")),
+        Some(Freshness::Fresh)
+    );
+    let broken = r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>坏
+"#;
+    let broken = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_file(file_delta("entities/linxiao.xml", broken)),
+    );
+    let resolved =
+        resolve(&broken, &target("@{linxiao}")).expect("the last valid source still resolves");
+    assert_eq!(resolved.display_name(), "林霄");
+    assert!(broken.text("entities/linxiao.xml").is_some());
+    assert!(
+        broken
+            .diagnostics("nodes/consumer.xml")
+            .iter()
+            .any(|diagnostic| { diagnostic.code().as_str() == "upstream_source_invalid" })
+    );
+    assert_eq!(
+        broken.freshness(&symbol("consumer")),
+        Some(Freshness::Invalid)
+    );
+}
