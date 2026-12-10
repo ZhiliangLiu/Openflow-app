@@ -1435,7 +1435,7 @@ impl HomeView {
                                 )
                                 .child(
                                     typography(
-                                        div().w_full().min_w_0().truncate(),
+                                        div().w_full().min_w_0(),
                                         TypographyRole::Control,
                                         size,
                                         cx,
@@ -1700,6 +1700,7 @@ impl HomeView {
         let model_label = t!("home.checklist.model").into_owned();
         let project_label = t!("home.checklist.project").into_owned();
         let generation_label = t!("home.checklist.generation").into_owned();
+        let metrics = style.size_metrics(size);
         let model_step = step("home-checklist-model", has_model, model_label);
         let model_step = if has_model {
             model_step
@@ -1747,26 +1748,28 @@ impl HomeView {
                             generation_label,
                         ))
                         .child(
-                            div()
-                                .border_l(style.border.width * 3.)
-                                .border_color(theme.colors.border.subtle)
-                                .pl(style.space.control_gap)
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_start()
+                                .gap_1()
+                                .pl(style.space.control_padding_x + metrics.icon + metrics.gap)
                                 .child(
                                     typography(div(), TypographyRole::Caption, size, cx)
                                         .text_color(theme.colors.text.secondary)
                                         .child(t!("home.checklist.generation_hint")),
+                                )
+                                .child(
+                                    action_button("home-checklist-media-models", true, cx)
+                                        .ghost()
+                                        .xsmall()
+                                        .label(t!("home.checklist.open_media_models"))
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(Navigate(Route::Settings(
+                                                SettingsSection::MediaModels,
+                                            )));
+                                        })),
                                 ),
-                        )
-                        .child(
-                            action_button("home-checklist-media-models", true, cx)
-                                .ghost()
-                                .xsmall()
-                                .label(t!("home.checklist.open_media_models"))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(Navigate(Route::Settings(
-                                        SettingsSection::MediaModels,
-                                    )));
-                                })),
                         ),
                 )
                 .into_any_element(),
@@ -2263,10 +2266,17 @@ fn greeting_key(hour: u32) -> &'static str {
 }
 
 fn quick_start_columns(window_class: WindowClass, usable: Pixels, reading: Pixels) -> u16 {
-    if window_class == WindowClass::Regular {
-        return 3;
+    match window_class {
+        WindowClass::Compact => 2,
+        WindowClass::Regular => 3,
+        WindowClass::Wide | WindowClass::Ultra => {
+            if usable >= reading {
+                5
+            } else {
+                3
+            }
+        }
     }
-    if usable >= reading { 5 } else { 3 }
 }
 
 fn start_block_reason(input: &StartInput) -> Option<StartBlock> {
