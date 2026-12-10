@@ -92,6 +92,8 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Audio (type) | `AudioLines` | Currently uses `Mic` (`home/assets.rs:170`, `canvas/nodes.rs:31`); `Mic` means voice input only |
 | 3D / scene / Previs | `Box` | — |
 | Group | `Frame` | — |
+| Auto arrange | `LayoutGrid` | — |
+| Snap to grid | `Magnet` | — |
 | AI assistant | `Bot` | — |
 | Model (text model, model selector, LLM node) | `Cpu` | The settings "文本模型" (Text models) section (`shell/root.rs:85`) and LLM nodes (`canvas/nodes.rs:28`) use `Bot`, confusing them with the AI assistant |
 | Generate | `Sparkles` | — |

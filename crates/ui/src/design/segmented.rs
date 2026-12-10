@@ -8,7 +8,7 @@ use gpui_kit::{
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, TextRun, Toggled, Window, div, relative,
 };
-use theme::{AppTheme, Elevation, TypographyRole};
+use theme::{AppTheme, Elevation, Interaction, TypographyRole};
 
 use crate::motion::{self, MotionSpring};
 
@@ -100,6 +100,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let theme = cx.global::<AppTheme>().clone();
         let size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(size);
+        let selected_fill = theme.state_layer(theme.colors.surface.raised, Interaction::Selected);
         let count = self.items.len();
         let index = self
             .items
@@ -152,7 +153,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         div()
                             .size_full()
                             .rounded(theme.style.radius.sm)
-                            .bg(theme.colors.surface.raised)
+                            .bg(selected_fill)
                             .shadow(theme.shadow(Elevation::Control)),
                     ),
             );
@@ -199,7 +200,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     segment = segment.text_color(theme.colors.text.primary);
                     if !equal {
                         segment = segment
-                            .bg(theme.colors.surface.raised)
+                            .bg(selected_fill)
                             .shadow(theme.shadow(Elevation::Control));
                     }
                 } else {

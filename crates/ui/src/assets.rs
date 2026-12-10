@@ -15,6 +15,7 @@ gpui_kit::assets::icon_assets!(
         Clapperboard,
         FilePlus,
         Film,
+        Focus,
         FolderPlus,
         Hand,
         House,
@@ -26,6 +27,7 @@ gpui_kit::assets::icon_assets!(
         LayoutGrid,
         List,
         Logs,
+        Magnet,
         MousePointer2,
         Music,
         Paperclip,
@@ -201,6 +203,8 @@ mod tests {
             "icons/search.svg",
             "icons/house.svg",
             "icons/folder-plus.svg",
+            "icons/focus.svg",
+            "icons/magnet.svg",
         ] {
             assert!(
                 matches!(assets.load(path), Ok(Some(bytes)) if !bytes.is_empty()),
