@@ -21,7 +21,7 @@ use crate::design::{
     select_style, selection_switch, settings_row, typography,
 };
 use crate::format;
-use crate::i18n::localize_error;
+use crate::i18n::{localize_count, localize_error};
 use crate::settings::{
     SettingsChoice, caption, card_row, card_rows, choice_select, detail_row, detail_rows,
     input_field, is_select_confirm, page_header, textarea_field,
@@ -962,12 +962,14 @@ impl ConnectorsPage {
                     .variant(EmptyStateVariant::Inline)
                     .description(t!("connectors.mcp.empty_hint"))
                     .action(
-                        action_button("connector-empty-add", true, cx)
-                            .outline()
-                            .label(t!("connectors.mcp.add"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_add_connector(window, cx);
-                            })),
+                        h_flex().child(
+                            action_button("connector-empty-add", true, cx)
+                                .outline()
+                                .label(t!("connectors.mcp.add"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_add_connector(window, cx);
+                                })),
+                        ),
                     ),
                 )
                 .into_any_element();
@@ -1108,7 +1110,12 @@ impl Render for ConnectorsPage {
             return v_flex()
                 .w_full()
                 .gap_5()
-                .child(page_header(t!("settings.section.connectors"), None, cx))
+                .child(page_header(
+                    t!("settings.section.connectors"),
+                    None,
+                    None,
+                    cx,
+                ))
                 .child(caption(t!("connectors.loading"), cx))
                 .into_any_element();
         };
@@ -1238,15 +1245,28 @@ impl Render for ConnectorsPage {
                             .aria_label(t!("connectors.web_search.tavily_key").into_owned()),
                     ),
                 )
-                .child(Field::new(t!("connectors.current")).child(read_only_value(
-                    format!(
-                        "{} · {} · {}",
-                        provider_label(&search.provider),
-                        format::integer(i64::from(search.max_results)),
-                        format::elapsed(Duration::from_millis(search.timeout_ms)),
-                    ),
-                    cx,
-                )))
+                .child(
+                    FieldRow::new()
+                        .child(
+                            Field::new(t!("connectors.web_search.provider"))
+                                .child(read_only_value(provider_label(&search.provider), cx)),
+                        )
+                        .child(Field::new(t!("connectors.web_search.max_results")).child(
+                            read_only_value(
+                                localize_count(
+                                    "connectors.web_search.results_value",
+                                    usize::from(search.max_results),
+                                ),
+                                cx,
+                            ),
+                        ))
+                        .child(Field::new(t!("connectors.web_search.timeout")).child(
+                            read_only_value(
+                                format::elapsed(Duration::from_millis(search.timeout_ms)),
+                                cx,
+                            ),
+                        )),
+                )
                 .child(caption(
                     if search.deepseek_configured {
                         t!("connectors.web_search.deepseek_ready")
@@ -1397,6 +1417,7 @@ impl Render for ConnectorsPage {
             .gap_5()
             .child(page_header(
                 t!("settings.section.connectors"),
+                None,
                 Some(add_button.into_any_element()),
                 cx,
             ))

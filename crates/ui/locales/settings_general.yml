@@ -60,8 +60,8 @@ settings.general.language:
   en: 'Language'
   zh-CN: '语言'
 settings.general.notifications:
-  en: 'Agent notifications'
-  zh-CN: 'Agent 通知'
+  en: 'Assistant notifications'
+  zh-CN: 'AI 助手通知'
 settings.general.edge_color:
   en: 'Connection highlight'
   zh-CN: '节点连线高亮颜色'
@@ -111,8 +111,8 @@ settings.developer.gate_confirm:
   en: 'Enable developer options'
   zh-CN: '启用开发者选项'
 settings.developer.system_prompt:
-  en: 'Agent system prompt'
-  zh-CN: 'Agent 系统提示词'
+  en: 'Assistant system prompt'
+  zh-CN: 'AI 助手系统提示词'
 settings.general.asset_folders:
   en: 'Expand asset folders'
   zh-CN: '素材库文件夹默认展开'
@@ -219,8 +219,8 @@ settings.personalization.delete_memory_confirm:
   en: 'Delete local memory'
   zh-CN: '删除本地记忆'
 settings.developer.gate_body:
-  en: 'Developer options change how agents behave and can break the app. Continue only if you know what you are doing.'
-  zh-CN: '开发者选项会改变 Agent 的行为，也可能导致应用异常。请在明确后果后再继续。'
+  en: 'Developer options change how the Assistant behaves and can break the app. Continue only if you know what you are doing.'
+  zh-CN: '开发者选项会改变 AI 助手的行为，也可能导致应用异常。请在明确后果后再继续。'
 settings.developer.restore_default:
   en: 'Restore default'
   zh-CN: '恢复默认'
@@ -261,8 +261,8 @@ settings.general.appearance_description:
   en: 'Match the system or choose a light or dark appearance.'
   zh-CN: '跟随系统，或选择亮色或暗色外观。'
 settings.general.notifications_description:
-  en: 'Show desktop notifications for Agent activity.'
-  zh-CN: '为 Agent 活动显示桌面通知。'
+  en: 'Show desktop notifications for Assistant activity.'
+  zh-CN: '为 AI 助手活动显示桌面通知。'
 settings.general.asset_folders_description:
   en: 'Expand folders when opening the asset library.'
   zh-CN: '打开素材库时默认展开文件夹。'
@@ -297,8 +297,8 @@ settings.personalization.edit_memory:
   en: 'Edit memory'
   zh-CN: '编辑记忆'
 settings.personalization.memory_enabled_description:
-  en: 'Let the Agent use local memory across workspaces.'
-  zh-CN: '允许 Agent 在不同工作区使用本地记忆。'
+  en: 'Let the Assistant use local memory across workspaces.'
+  zh-CN: '允许 AI 助手在不同工作区使用本地记忆。'
 settings.personalization.danger_zone:
   en: 'Danger zone'
   zh-CN: '危险区'
