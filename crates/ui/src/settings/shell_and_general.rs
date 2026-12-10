@@ -2380,6 +2380,7 @@ impl SettingsShell {
         let gap = theme.style.space.control_gap;
         v_flex()
             .w_full()
+            .items_start()
             .gap(gap)
             .child(back)
             .when(!compact, |header| {
