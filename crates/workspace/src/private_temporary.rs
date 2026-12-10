@@ -13,6 +13,7 @@ use crate::files::Workspace;
 use crate::files::blocking;
 use crate::path::WorkspacePath;
 use crate::path::is_valid_segment;
+use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
 use crate::platform::EntryKind;
 use crate::platform::WorkspaceRoot;
@@ -160,7 +161,55 @@ pub struct PrivateTemporaryDirectory {
     owner: Option<File>,
 }
 
+pub(crate) struct PrivateTemporaryTarget {
+    root: WorkspaceRoot,
+    name: String,
+    path: PathBuf,
+    identity: EntryIdentity,
+}
+
+impl PrivateTemporaryTarget {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn create_file(&self, name: &str, mode: u32) -> Result<File, WorkspaceError> {
+        if !is_valid_segment(name) {
+            return Err(WorkspaceError::InvalidPath);
+        }
+        self.handle()?.create_temp_file(name, mode)
+    }
+
+    pub(crate) fn remove_file(&self, name: &str) -> Result<(), WorkspaceError> {
+        if !is_valid_segment(name) {
+            return Err(WorkspaceError::InvalidPath);
+        }
+        self.handle()?.remove_file(name)
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), WorkspaceError> {
+        self.handle()?.sync()
+    }
+
+    fn handle(&self) -> Result<DirectoryHandle, WorkspaceError> {
+        let handle = self.root.handle().open_dir(&self.name)?;
+        if handle.identity() != self.identity {
+            return Err(WorkspaceError::Conflict);
+        }
+        Ok(handle)
+    }
+}
+
 impl PrivateTemporaryDirectory {
+    pub(crate) fn target(&self) -> PrivateTemporaryTarget {
+        PrivateTemporaryTarget {
+            root: self.root.clone(),
+            name: self.name.clone(),
+            path: self.path.clone(),
+            identity: self.identity,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

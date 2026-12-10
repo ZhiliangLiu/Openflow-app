@@ -47,7 +47,7 @@ Internal: `types`, `logging`. Third-party:
 |---|---|---|
 | Decoding, transcoding, probing | `ffmpeg` / `ffprobe` child processes in the first phase | Probing, preview and export keep the legacy command constraints. Conditions for choosing in-process bindings are in [migration plan §3](../MIGRATION_PLAN.md#3-module-migration-and-dependency-selection) |
 | Audio I/O | `cpal 0.18.2` (recording, output), `symphonia` (decoding), `rubato` (resampling), `hound` (WAV), `mp3lame-encoder` or MP3 encoding through FFmpeg | Prefer the pure Rust path |
-| Images | `image`, `fast_image_resize`, `imageproc` | Thumbnails, tiled scaling |
+| Images | `image`, `fast_image_resize`, `imageproc`, `png 0.18` | Thumbnails, tiled scaling; `png` encodes extracted BGRA frames as RGBA PNG without pulling the full `image` decoder surface |
 | Async and processes | `tokio` (`process`), `process-wrap 11.0.0`, `crossbeam-queue 0.3.14` | Reuse the locked process wrapper and the allocation-free bounded queue. Job Objects on Windows, process groups on Unix |
 | Download and verification | `reqwest`, `sha2` | FFmpeg download |
 | Temporary directories | `tempfile` | |
@@ -314,6 +314,98 @@ impl MediaError {
 }
 ```
 
+Semantic media facts use `MediaFacts`, `FrameSchedule`, `FrameSelector`, `FrameLocation`, `MediaTimeRange`, `MediaFactRequest`, `FrameExtractionRequest`, `ExtractedFrame`, `MediaFactsBackend` and `FakeMediaFactsBackend` from `media::contracts`. Exact clips and BGRA encoding add the following items; `ClipMaterializer`, the request, the result, the error and the fake live in `media::contracts`, and the FFmpeg implementation lives in `media::clip`.
+
+```rust
+pub trait ClipMaterializer: Send + Sync {
+    fn materialize_clip(&self, request: &ClipMaterializationRequest, cancel: &CancellationToken) -> Result<MaterializedClip, ClipMaterializationError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ClipMaterializationRequest { }
+impl ClipMaterializationRequest {
+    pub fn video(facts: &MediaFacts, path: PathBuf, revision: impl Into<String>, range: MediaTimeRange) -> Result<Self, FrameSelectionError>;
+    pub fn audio(path: PathBuf, revision: impl Into<String>, range: MediaTimeRange) -> Self;
+    pub fn path(&self) -> &Path;
+    pub fn revision(&self) -> &str;
+    pub fn range(&self) -> MediaTimeRange;
+    pub fn content(&self) -> ClipContent;
+    pub fn clip_start(&self) -> Duration;
+    pub fn clip_end(&self) -> Duration;
+    pub fn clip_duration(&self) -> Duration;
+    pub fn media_clip_start(&self) -> Duration;
+    pub fn media_clip_end(&self) -> Duration;
+    pub fn last_frame_presentation(&self) -> Duration;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ClipContent {
+    Video { first_frame: u64, frame_count: u64, has_audio: bool },
+    Audio,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MaterializedClip { }
+impl MaterializedClip {
+    pub fn new(bytes: Vec<u8>, mime_type: impl Into<String>, clip_start: Duration, clip_end: Duration, frame_count: u64) -> Result<Self, ClipMaterializationError>;
+    pub fn bytes(&self) -> &[u8];
+    pub fn into_bytes(self) -> Vec<u8>;
+    pub fn mime_type(&self) -> &str;
+    pub fn clip_start(&self) -> Duration;
+    pub fn clip_end(&self) -> Duration;
+    pub fn frame_count(&self) -> u64;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClipMaterializationError {
+    CapabilityUnavailable,
+    InvalidRequest,
+    Cancelled,
+    InputUnavailable,
+    DecodeFailed,
+    EncodeFailed,
+    ExactBoundaryUnavailable,
+    MissingAudioTrack,
+    TooLarge,
+    TimedOut,
+}
+impl ClipMaterializationError {
+    pub fn code(&self) -> types::ErrorCode;
+}
+
+#[derive(Clone, Debug)]
+pub struct FfmpegClipMaterializer { }
+impl FfmpegClipMaterializer {
+    pub fn new(ffmpeg: PathBuf, ffprobe: PathBuf, staging_root: PathBuf) -> Self;
+    pub fn from_system_path(staging_root: PathBuf) -> Result<Self, ClipMaterializationError>;
+    pub fn ffmpeg_path(&self) -> &Path;
+    pub fn ffprobe_path(&self) -> &Path;
+    pub fn staging_root(&self) -> &Path;
+}
+
+pub struct FakeClipMaterializer { }
+impl FakeClipMaterializer {
+    pub fn new() -> Self;
+    pub fn set_result(&self, path: PathBuf, clip: MaterializedClip);
+    pub fn set_error(&self, path: PathBuf, error: ClipMaterializationError);
+    pub fn requests(&self) -> Vec<ClipMaterializationRequest>;
+}
+
+impl BgraFrame {
+    pub fn encode_png(&self) -> Result<Vec<u8>, PlaybackError>;
+}
+```
+
+`ClipMaterializationRequest::video` takes the facts that already selected the display frame and derives the first frame index, the frame count and the exact clip bounds from `MediaFacts::frames_in_range`. A range that starts inside a displayed frame begins at that covering frame, and the end is exclusive by frame start. `audio` materializes exactly the requested half-open time range. `clip_start` and `clip_end` are the actual presentation bounds of the materialized clip, so they may extend beyond the requested range when a frame covers it. `media_clip_start` and `media_clip_end` are the corresponding source timestamps used to keep an audio track aligned when the source has a non-zero timeline origin or an edit list. `revision` is the caller's source identity and is not interpreted by the materializer.
+
+`ClipMaterializer::materialize_clip` returns bytes and never writes a user-visible file. The FFmpeg implementation re-encodes exactly the selected frames with `trim`/`setpts`, `-fps_mode passthrough` and no MP4 edit list. It verifies the output frame count and timestamps against the request and returns `ExactBoundaryUnavailable` instead of returning a near match, so it never silently substitutes a constant frame rate or a nearby keyframe. Video output is H.264/AAC MP4 at the source aspect; audio output is 16-bit PCM WAV. The input path must already be an authorized staging path, and intermediate files live only in `staging_root` and are removed before returning. Cancellation terminates the child process and removes staging artifacts. A missing `ffmpeg` or `ffprobe` binary, or an unusable staging root, returns `CapabilityUnavailable` before any submission. The output cap is 512 MiB and a single request may run for at most 300 seconds. `FakeClipMaterializer` records every request and returns the scripted result, `CapabilityUnavailable` when none is set, or `Cancelled` before recording when the token is already cancelled.
+
+`BgraFrame::encode_png` writes an 8-bit RGBA PNG of the frame, converting BGRA byte order.
+
 `MediaSource::Path` is used only for authorized files covered by the caller's lease. When starting a child process from a path, `app` must read the limited file content through a relative path with `Workspace::read_limited`, then write it exclusively into a task-private input snapshot. Input snapshots are at most 100 MiB, matching the application import cap; larger files already inside the project return `media.too_large`. `stat` on the original path followed by handing it to FFmpeg to reopen is forbidden. A second input using a file path follows the same path; `MediaSource::Bytes` still goes through the same format, dimension and size limits, using an exclusive input snapshot under the `MediaConfig` private root. Inputs use the original self-contained allowlist, `-protocol_whitelist file`, at most 32 streams, and MOV disables external references. The process has fixed argv, working directory and environment, and FFmpeg never touches workspace original paths, the network or operator-supplied filters. The input source lease must be held until all pipes exit.
 
 `PlayerEvents::next` first returns the latest snapshot at subscription time, then returns only new snapshot sequence numbers; after the terminal state is delivered it returns `None`. A new seek clears the frame in the current snapshot, so subscribers can wait for the first frame of the new sequence before replacing the previous picture. Player controls are non-blocking; invalid floating-point control values keep the last valid value, and valid positions are clamped between 0 and the known duration. Invalid `PlayerOptions`, tool parameters, subtitles and detection settings return `media.invalid_input`. Fields persisted by the tool report match the legacy manifest, and relative paths are resolved and rewritten by `app`; existing reports are shown read-only in the UI, and unknown fields are preserved verbatim. `PlayerOptions::default()` uses the 1920×1080 preview limit; `FrameAnalysisOptions::default()` is equivalent to `FrameAnalysisOptions::new(SceneDetection::Adaptive)`. Progress codes `media.probing`, `media.analyzing`, `media.exporting` and `media.transcoding` record only the stage, and the real fraction is monotonic within 0–1 and reaches 1 on success. Storyboard output checks images, clips and audio by default, and `SceneDetection::Content` uses the corresponding threshold when selected through `FrameAnalysisOptions::new`.
@@ -330,6 +422,8 @@ impl MediaError {
 ### Events and errors
 
 `MediaError` (stable codes): `media.ffmpeg_missing` (`FfmpegRequired`, `ui` asks whether to download), `media.unsupported_format` (corresponds to 422), `media.too_large` (413), `media.timeout` (504), `media.invalid_input` (invalid tool request), `media.decode_failed`, `media.encode_failed`, `media.device_unavailable` (recording or playback device unavailable), `media.permission_denied` (microphone permission), `media.download_failed`, `media.checksum_mismatch`, `media.cancelled`. The progress `stage` is a stable stage code (`media.probing`, `media.transcoding`, `media.analyzing`, `media.exporting`, `downloading`, `verifying`, `installing`).
+
+`ClipMaterializationError` uses the stable codes `media.clip_unavailable` (`CapabilityUnavailable`, `app` reports that exact clip materialization is unavailable before submitting), `media.clip_invalid_input`, `media.clip_cancelled`, `media.clip_input_unavailable`, `media.clip_decode_failed`, `media.clip_encode_failed`, `media.clip_exact_boundary_unavailable` (`ExactBoundaryUnavailable`), `media.clip_audio_missing`, `media.clip_too_large` and `media.clip_timeout`.
 
 ### Data formats
 

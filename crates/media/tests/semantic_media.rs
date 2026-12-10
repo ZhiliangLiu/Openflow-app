@@ -2,9 +2,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use media::contracts::{
-    AudioFacts, ExtractedFrame, FactRequirements, FakeMediaFactsBackend, FrameExtractionRequest,
-    FrameLocation, FrameSchedule, FrameScheduleError, FrameSelectionError, FrameSelector,
-    MediaFactRequest, MediaFacts, MediaFactsBackend, MediaTimeRange, MediaType, ScheduledFrame,
+    AudioFacts, ClipContent, ClipMaterializationError, ClipMaterializationRequest,
+    ClipMaterializer, ExtractedFrame, FactRequirements, FakeClipMaterializer,
+    FakeMediaFactsBackend, FrameExtractionRequest, FrameLocation, FrameSchedule,
+    FrameScheduleError, FrameSelectionError, FrameSelector, MaterializedClip, MediaFactRequest,
+    MediaFacts, MediaFactsBackend, MediaTimeRange, MediaType, ScheduledFrame,
 };
 use media::playback::{BgraFrame, PixelSize, PlaybackError};
 use types::CancellationToken;
@@ -713,4 +715,150 @@ fn native_facts_backend_reports_unavailable() {
         media::playback::native_facts_backend(),
         Err(PlaybackError::BackendUnavailable)
     ));
+}
+
+#[test]
+fn bgra_frame_encodes_an_rgba_png() {
+    let frame =
+        BgraFrame::new(PixelSize(2, 1), vec![10, 20, 30, 255, 40, 50, 60, 128]).expect("frame");
+    let encoded = frame.encode_png().expect("png");
+
+    let decoder = png::Decoder::new(std::io::Cursor::new(encoded));
+    let mut reader = decoder.read_info().expect("png info");
+    let buffer_size = reader.output_buffer_size().expect("png buffer size");
+    let mut bytes = vec![0; buffer_size];
+    let info = reader.next_frame(&mut bytes).expect("png frame");
+    assert_eq!((info.width, info.height), (2, 1));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(
+        &bytes[..info.buffer_size()],
+        &[30, 20, 10, 255, 60, 50, 40, 128]
+    );
+}
+
+#[test]
+fn clip_request_selects_displayed_frames_and_exact_boundaries() {
+    let facts = video_facts(
+        schedule(&[(0, 100), (100, 200), (300, 100), (400, 500)]),
+        Duration::from_millis(900),
+    );
+    let range =
+        MediaTimeRange::new(Duration::from_millis(150), Duration::from_millis(350)).expect("range");
+    let request =
+        ClipMaterializationRequest::video(&facts, PathBuf::from("clip.mp4"), "revision-1", range)
+            .expect("request");
+    assert_eq!(request.range(), range);
+    assert_eq!(
+        request.content(),
+        ClipContent::Video {
+            first_frame: 1,
+            frame_count: 2,
+            has_audio: false,
+        }
+    );
+    assert_eq!(request.clip_start(), Duration::from_millis(100));
+    assert_eq!(request.clip_end(), Duration::from_millis(400));
+    assert_eq!(request.clip_duration(), Duration::from_millis(300));
+    assert_eq!(
+        request.last_frame_presentation(),
+        Duration::from_millis(300)
+    );
+
+    let shifted = video_facts(
+        schedule(&[(500, 100), (600, 200), (800, 100)]),
+        Duration::from_millis(900),
+    );
+    let shifted_range =
+        MediaTimeRange::new(Duration::from_millis(100), Duration::from_millis(400)).expect("range");
+    let shifted_request = ClipMaterializationRequest::video(
+        &shifted,
+        PathBuf::from("shifted.mp4"),
+        "revision-3",
+        shifted_range,
+    )
+    .expect("shifted request");
+    assert_eq!(shifted_request.clip_start(), Duration::from_millis(100));
+    assert_eq!(shifted_request.clip_end(), Duration::from_millis(400));
+    assert_eq!(
+        shifted_request.media_clip_start(),
+        Duration::from_millis(600)
+    );
+    assert_eq!(shifted_request.media_clip_end(), Duration::from_millis(900));
+
+    let audio_range =
+        MediaTimeRange::new(Duration::from_millis(50), Duration::from_millis(150)).expect("range");
+    let audio =
+        ClipMaterializationRequest::audio(PathBuf::from("tone.wav"), "revision-2", audio_range);
+    assert_eq!(audio.content(), ClipContent::Audio);
+    assert_eq!(audio.clip_start(), Duration::from_millis(50));
+    assert_eq!(audio.clip_end(), Duration::from_millis(150));
+}
+
+#[test]
+fn clip_materialization_errors_have_stable_codes() {
+    assert_eq!(
+        ClipMaterializationError::CapabilityUnavailable
+            .code()
+            .as_str(),
+        "media.clip_unavailable"
+    );
+    assert_eq!(
+        ClipMaterializationError::ExactBoundaryUnavailable
+            .code()
+            .as_str(),
+        "media.clip_exact_boundary_unavailable"
+    );
+}
+
+#[test]
+fn fake_clip_materializer_is_scripted_and_cancelable() {
+    let materializer = FakeClipMaterializer::new();
+    let path = PathBuf::from("clip.mp4");
+    let range =
+        MediaTimeRange::new(Duration::from_millis(100), Duration::from_millis(400)).expect("range");
+    let facts = video_facts(
+        schedule(&[(0, 100), (100, 200), (300, 100)]),
+        Duration::from_millis(400),
+    );
+    let request = ClipMaterializationRequest::video(&facts, path.clone(), "revision-1", range)
+        .expect("request");
+    assert_eq!(
+        materializer
+            .materialize_clip(&request, &CancellationToken::new())
+            .err(),
+        Some(ClipMaterializationError::CapabilityUnavailable)
+    );
+
+    let clip = MaterializedClip::new(
+        vec![1, 2, 3],
+        "video/mp4",
+        request.clip_start(),
+        request.clip_end(),
+        2,
+    )
+    .expect("clip");
+    materializer.set_result(path.clone(), clip.clone());
+    assert_eq!(
+        materializer.materialize_clip(&request, &CancellationToken::new()),
+        Ok(clip)
+    );
+    assert_eq!(
+        materializer.requests(),
+        vec![request.clone(), request.clone()]
+    );
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert_eq!(
+        materializer.materialize_clip(&request, &cancel).err(),
+        Some(ClipMaterializationError::Cancelled)
+    );
+
+    materializer.set_error(path, ClipMaterializationError::MissingAudioTrack);
+    assert_eq!(
+        materializer
+            .materialize_clip(&request, &CancellationToken::new())
+            .err(),
+        Some(ClipMaterializationError::MissingAudioTrack)
+    );
 }
