@@ -1,1 +1,598 @@
+extern crate gpui_kit as gpui;
 
+use std::rc::Rc;
+
+use gpui::component::tooltip::Tooltip;
+use gpui::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size, v_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
+};
+use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
+
+use super::cache::ThumbnailPresentation;
+use super::frame::{MediaFit, MediaFrame, MediaItem, MediaMetadata, type_label};
+use super::icons::{Concept, concept};
+use crate::design::typography;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl Density {
+    pub(crate) fn minimum_width(self) -> Pixels {
+        match self {
+            Self::Compact => px(120.),
+            Self::Standard => px(180.),
+            Self::Comfortable => px(260.),
+        }
+    }
+
+    pub(crate) fn aspect(self) -> f32 {
+        match self {
+            Self::Compact => 1.,
+            Self::Standard | Self::Comfortable => 4. / 3.,
+        }
+    }
+
+    pub(crate) fn gap(self, theme: &AppTheme) -> Pixels {
+        match self {
+            Self::Compact => theme.style.layout.grid_gutter_compact,
+            Self::Standard => theme.style.space.section_gap,
+            Self::Comfortable => theme.style.layout.grid_gutter,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SelectionChrome {
+    pub gap: Pixels,
+    pub stroke: Pixels,
+}
+
+impl SelectionChrome {
+    pub fn inset(self) -> Pixels {
+        self.gap + self.stroke
+    }
+}
+
+pub(crate) fn selection_chrome(theme: &AppTheme) -> SelectionChrome {
+    selection_chrome_for_style(&theme.style)
+}
+
+pub(crate) fn selection_chrome_for_style(style: &theme::StyleTokens) -> SelectionChrome {
+    SelectionChrome {
+        gap: style.focus_ring_width(),
+        stroke: style.focus_ring_width(),
+    }
+}
+
+fn secondary_copy(metadata: &MediaMetadata) -> Option<SharedString> {
+    let mut parts = Vec::new();
+    if let Some(bytes) = metadata.bytes {
+        parts.push(crate::format::size(bytes));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join(" · ").into())
+}
+
+fn extent_copy(metadata: &MediaMetadata) -> Option<SharedString> {
+    if let Some(duration) = metadata.duration {
+        return Some(crate::format::media_duration(duration).into());
+    }
+    metadata
+        .dimensions
+        .map(|(width, height)| crate::format::dimensions(width, height).into())
+        .or_else(|| {
+            metadata.image.as_ref().map(|image| {
+                let (width, height) = image.dimensions();
+                crate::format::dimensions(width, height).into()
+            })
+        })
+}
+
+fn type_size_copy(item: &MediaItem) -> SharedString {
+    let kind = type_label(item.asset_type());
+    match secondary_copy(item.metadata_ref()) {
+        Some(size) => rust_i18n::t!("media.grid.type_size", type = kind, size = size)
+            .into_owned()
+            .into(),
+        None => kind,
+    }
+}
+
+type OpenHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
+type ChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
+
+#[derive(IntoElement)]
+pub struct MediaCard {
+    id: ElementId,
+    entry: MediaItem,
+    density: Density,
+    selection_mode: bool,
+    selected: bool,
+    disabled: bool,
+    presentation: Option<ThumbnailPresentation>,
+    focus: Option<FocusHandle>,
+    size: Option<Size>,
+    raster_aspect: Option<f32>,
+    on_open: Option<Rc<OpenHandler>>,
+    on_change: Option<Rc<ChangeHandler>>,
+}
+
+impl MediaCard {
+    pub fn new(id: impl Into<ElementId>, entry: MediaItem) -> Self {
+        Self {
+            id: id.into(),
+            entry,
+            density: Density::default(),
+            selection_mode: false,
+            selected: false,
+            disabled: false,
+            presentation: None,
+            focus: None,
+            size: None,
+            raster_aspect: None,
+            on_open: None,
+            on_change: None,
+        }
+    }
+
+    pub fn density(mut self, density: Density) -> Self {
+        self.density = density;
+        self
+    }
+
+    pub fn selection_mode(mut self, selection_mode: bool) -> Self {
+        self.selection_mode = selection_mode;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    pub fn presentation(mut self, presentation: ThumbnailPresentation) -> Self {
+        self.presentation = Some(presentation);
+        self
+    }
+
+    pub fn focus(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
+        self
+    }
+
+    pub(crate) fn raster_aspect(mut self, aspect: f32) -> Self {
+        self.raster_aspect = Some(aspect);
+        self
+    }
+
+    pub fn on_open(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_change(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Sizable for MediaCard {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+}
+
+impl Disableable for MediaCard {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl Selectable for MediaCard {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+}
+
+impl RenderOnce for MediaCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let chrome = selection_chrome(&theme);
+        let size = self.size.unwrap_or(theme.style.default_size);
+        let density = self.density;
+        let selected = self.selected;
+        let selection_mode = self.selection_mode;
+        let disabled = self.disabled;
+        let hover_color = theme.state_layer(theme.colors.surface.raised, theme::Interaction::Hover);
+        let pressed_color =
+            theme.state_layer(theme.colors.surface.raised, theme::Interaction::Pressed);
+        let selected_color =
+            theme.state_layer(theme.colors.surface.raised, theme::Interaction::Selected);
+        let hover_border = theme.colors.border.default;
+        let mut surface = div()
+            .id(self.id.clone())
+            .w_full()
+            .min_w_0()
+            .p(chrome.inset())
+            .rounded(theme.style.radius.card)
+            .bg(if selected {
+                selected_color
+            } else {
+                theme.colors.surface.raised
+            })
+            .when(!disabled, |surface| {
+                surface
+                    .hover(move |style| {
+                        if selected {
+                            style.bg(hover_color)
+                        } else {
+                            style.bg(hover_color).border_color(hover_border)
+                        }
+                    })
+                    .active(move |style| style.bg(pressed_color))
+            })
+            .border(chrome.stroke)
+            .border_color(if selected {
+                theme.colors.accent.default
+            } else {
+                theme.colors.accent.default.alpha(0.)
+            })
+            .relative()
+            .when(disabled, |surface| {
+                surface.opacity(theme.style.disabled_opacity())
+            });
+        if let Some(focus) = self.focus.clone() {
+            surface = surface
+                .track_focus(&focus)
+                .focusable()
+                .focus_visible(|style| {
+                    style.shadow(
+                        theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.raised),
+                    )
+                });
+        }
+        let mut content = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap);
+        let mut raster = MediaFrame::new(
+            ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "raster".into()),
+            self.entry.source().clone(),
+        )
+        .asset_type(self.entry.asset_type())
+        .fit(MediaFit::Cover)
+        .aspect(Some(self.raster_aspect.unwrap_or_else(|| density.aspect())))
+        .focal(self.entry.focal_point());
+        if self.entry.asset_type() != app::AssetType::Image {
+            raster = raster.badge(super::frame::MediaBadge::Type(self.entry.asset_type()));
+        }
+        if let Some(presentation) = self.presentation.clone() {
+            raster = raster.presentation(presentation);
+        }
+        content = content.child(raster);
+        if density != Density::Compact {
+            content = content.child(
+                typography(div().min_w_0().truncate(), TypographyRole::Body, size, cx)
+                    .text_color(if disabled {
+                        theme.colors.text.muted
+                    } else {
+                        theme.colors.text.primary
+                    })
+                    .child(self.entry.label().clone()),
+            );
+        }
+        let details = match density {
+            Density::Compact => None,
+            Density::Standard | Density::Comfortable => Some(type_size_copy(&self.entry)),
+        };
+        if let Some(details) = details {
+            content = content.child(
+                typography(
+                    div().min_w_0().truncate(),
+                    TypographyRole::Caption,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.text.secondary)
+                .child(details),
+            );
+        }
+        if density == Density::Comfortable
+            && let Some(extent) = extent_copy(self.entry.metadata_ref())
+        {
+            content = content.child(
+                typography(
+                    div().min_w_0().truncate(),
+                    TypographyRole::Metadata,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.text.muted)
+                .child(extent),
+            );
+        }
+        surface = surface.child(content);
+        if selection_mode {
+            let (background, foreground, icon) = if selected {
+                (
+                    theme.colors.accent.default,
+                    theme.colors.text.on_accent,
+                    concept(Concept::Copied),
+                )
+            } else {
+                (
+                    theme.colors.surface.raised,
+                    theme.colors.text.muted,
+                    gpui::component::IconName::Circle,
+                )
+            };
+            let label = if selected {
+                rust_i18n::t!("media.card.deselect", name = self.entry.label()).into_owned()
+            } else {
+                rust_i18n::t!("media.card.select", name = self.entry.label()).into_owned()
+            };
+            let on_change = self.on_change.clone();
+            surface = surface.child(
+                div()
+                    .id(ElementId::NamedChild(
+                        std::sync::Arc::new(self.id.clone()),
+                        "select".into(),
+                    ))
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .size(px(18.))
+                    .rounded(theme.style.radius.full)
+                    .bg(background)
+                    .text_color(foreground)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .aria_label(label.clone())
+                    .on_click(move |_, window, cx| {
+                        if disabled {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if let Some(handler) = &on_change {
+                            handler(&!selected, window, cx);
+                        }
+                    })
+                    .child(Icon::new(icon).size(px(12.))),
+            );
+        }
+        let tooltip_text = tooltip_copy(&self.entry);
+        if disabled {
+            surface = surface.tooltip({
+                let text = rust_i18n::t!("media.card.unavailable").into_owned();
+                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+            });
+        } else if let Some(tooltip_text) = tooltip_text {
+            surface = surface
+                .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx));
+        }
+        let on_open = self.on_open.clone();
+        let on_change = self.on_change.clone();
+        surface
+            .on_click(move |event, window, cx| {
+                if disabled {
+                    return;
+                }
+                cx.stop_propagation();
+                let modifiers = event.modifiers();
+                if event.click_count() >= 2 || modifiers.shift || modifiers.secondary(cx) {
+                    if let Some(handler) = &on_open {
+                        handler(event, window, cx);
+                    }
+                } else if let Some(handler) = &on_change {
+                    let next = if selection_mode { !selected } else { true };
+                    handler(&next, window, cx);
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if disabled {
+                    return;
+                }
+                if event.keystroke.key == "enter" {
+                    cx.stop_propagation();
+                    if let Some(handler) = &on_open {
+                        handler(&ClickEvent::default(), window, cx);
+                    }
+                } else if event.keystroke.key == "space" {
+                    cx.stop_propagation();
+                    if selection_mode {
+                        if let Some(handler) = &on_change {
+                            handler(&!selected, window, cx);
+                        }
+                    } else if let Some(handler) = &on_open {
+                        handler(&ClickEvent::default(), window, cx);
+                    }
+                }
+            })
+            .shadow(theme.shadow(Elevation::Node))
+    }
+}
+
+fn tooltip_copy(item: &MediaItem) -> Option<SharedString> {
+    let mut parts = vec![
+        item.label().to_string(),
+        type_label(item.asset_type()).to_string(),
+    ];
+    if let Some(size) = secondary_copy(item.metadata_ref()) {
+        parts.push(size.to_string());
+    }
+    if let Some(extent) = extent_copy(item.metadata_ref()) {
+        parts.push(extent.to_string());
+    }
+    Some(parts.join("\n").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use gpui::test::TestWindowExt as _;
+    use gpui::{Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div, px};
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::super::frame::{MediaSource, MediaState};
+    use super::*;
+
+    fn install_theme(cx: &mut App) {
+        gpui::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    fn item() -> MediaItem {
+        MediaItem::new(
+            "card",
+            "photo.png",
+            app::AssetType::Image,
+            MediaSource::Placeholder(MediaState::Ready),
+        )
+    }
+
+    struct CardHost {
+        focus: FocusHandle,
+        opens: Rc<Cell<usize>>,
+        changes: Rc<Cell<usize>>,
+        disabled: bool,
+        selection_mode: bool,
+    }
+
+    impl Render for CardHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let opens = self.opens.clone();
+            let changes = self.changes.clone();
+            div().size(px(400.)).child(
+                MediaCard::new("card", item())
+                    .focus(self.focus.clone())
+                    .disabled(self.disabled)
+                    .selection_mode(self.selection_mode)
+                    .on_open(move |_, _, _| opens.set(opens.get() + 1))
+                    .on_change(move |_, _, _| changes.set(changes.get() + 1)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn card_keyboard_opens_and_toggles_without_opening(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let opens = Rc::new(Cell::new(0));
+        let changes = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, cx| CardHost {
+            focus: cx.focus_handle(),
+            opens: opens.clone(),
+            changes: changes.clone(),
+            disabled: false,
+            selection_mode: false,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(opens.get(), 1);
+        window.update(|window, cx| {
+            window.press("space", cx);
+        });
+        assert_eq!(opens.get(), 2);
+        assert_eq!(changes.get(), 0);
+        let selection_changes = Rc::new(Cell::new(0));
+        let (_, selection_window) = cx.add_window_view(|_, cx| CardHost {
+            focus: cx.focus_handle(),
+            opens: Rc::new(Cell::new(0)),
+            changes: selection_changes.clone(),
+            disabled: false,
+            selection_mode: true,
+        });
+        selection_window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("space", cx);
+        });
+        assert_eq!(selection_changes.get(), 1);
+        let disabled_opens = Rc::new(Cell::new(0));
+        let (_, disabled_window) = cx.add_window_view(|_, cx| CardHost {
+            focus: cx.focus_handle(),
+            opens: disabled_opens.clone(),
+            changes: Rc::new(Cell::new(0)),
+            disabled: true,
+            selection_mode: false,
+        });
+        disabled_window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(disabled_opens.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn card_check_target_toggles_without_opening(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let opens = Rc::new(Cell::new(0));
+        let changes = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, cx| CardHost {
+            focus: cx.focus_handle(),
+            opens: opens.clone(),
+            changes: changes.clone(),
+            disabled: false,
+            selection_mode: true,
+        });
+        let check =
+            ElementId::NamedChild(Arc::new(ElementId::Name("card".into())), "select".into());
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(check, cx);
+        });
+        assert_eq!(changes.get(), 1);
+        assert_eq!(opens.get(), 0);
+    }
+
+    #[test]
+    fn selection_ring_excludes_raster_bounds() {
+        let style = theme::StyleTokens::default();
+        let chrome = selection_chrome_for_style(&style);
+        assert_eq!(chrome.gap, px(2.));
+        assert_eq!(chrome.stroke, px(2.));
+        assert_eq!(chrome.inset(), px(4.));
+        assert!(chrome.inset() > px(0.));
+        assert_eq!(chrome.gap, style.focus_ring_width());
+    }
+
+    #[test]
+    fn density_thresholds_are_ordered() {
+        assert!(Density::Compact.minimum_width() < Density::Standard.minimum_width());
+        assert!(Density::Standard.minimum_width() < Density::Comfortable.minimum_width());
+    }
+}
