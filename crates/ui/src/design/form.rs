@@ -1,11 +1,13 @@
 use std::f32::consts::FRAC_PI_2;
 
 use gpui_kit::base::MotionReveal;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, ViewElement, Window,
+    div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -100,9 +102,22 @@ impl RenderOnce for Field {
                     .flex_col()
                     .gap_1p5()
                     .child(labels)
-                    .children(self.children),
+                    .children(self.children.into_iter().map(hug_checkbox)),
             )
             .when(has_details, |field| field.child(details))
+    }
+}
+
+fn hug_checkbox(mut child: AnyElement) -> AnyElement {
+    if child.downcast_mut::<ViewElement<Checkbox>>().is_some() {
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .child(child)
+            .into_any_element()
+    } else {
+        child
     }
 }
 
@@ -425,6 +440,35 @@ impl RenderOnce for FormActions {
                     .when_some(self.secondary, |actions, action| actions.child(action))
                     .when_some(self.primary, |actions, action| actions.child(action)),
             )
+    }
+}
+
+const FORM_ACTIONS_BAND_HEIGHT: Pixels = px(56.);
+
+#[derive(IntoElement)]
+pub struct FormActionsBand {
+    child: AnyElement,
+}
+
+impl FormActionsBand {
+    pub fn new(child: impl IntoElement) -> Self {
+        Self {
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl RenderOnce for FormActionsBand {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        div()
+            .w_full()
+            .h(FORM_ACTIONS_BAND_HEIGHT)
+            .flex_shrink_0()
+            .bg(theme.colors.surface.canvas)
+            .border_t(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .child(self.child)
     }
 }
 
