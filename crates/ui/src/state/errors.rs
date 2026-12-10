@@ -505,7 +505,7 @@ mod tests {
     #[gpui_kit::test]
     fn error_center_caps_all_items_including_blocking_ones(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let center = cx.new(|cx| ErrorCenter::new(cx));
+            let center = cx.new(ErrorCenter::new);
             for index in 0..25 {
                 center.update(cx, |center, cx| {
                     center.push_with(

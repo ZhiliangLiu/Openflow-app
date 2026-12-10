@@ -331,7 +331,7 @@ impl CanvasPanel {
 
     fn ensure_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = &self.composer {
-            input.read(cx).focus_handle().focus(window, cx);
+            input.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
         let input = cx.new(|cx| {
@@ -342,13 +342,13 @@ impl CanvasPanel {
             window,
             |this, input, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
-                    let value = input.read(cx).value().to_owned();
+                    let value = input.read(cx).value().to_string();
                     this.submit_composer(value, window, cx);
                 }
             },
         );
         self._subscriptions.push(subscription);
-        input.read(cx).focus_handle().focus(window, cx);
+        input.read(cx).focus_handle(cx).focus(window, cx);
         self.composer = Some(input);
         cx.notify();
     }
@@ -1149,7 +1149,7 @@ impl CanvasPanel {
                 .gap(theme.style.space.section_gap)
                 .child(match self.composer.clone() {
                     Some(input) => {
-                        let focused = input.read(cx).focus_handle().is_focused(window);
+                        let focused = input.read(cx).focus_handle(cx).is_focused(window);
                         input_style(
                             Input::new(&input).w_full().min_w_0(),
                             size,
@@ -1196,6 +1196,7 @@ impl CanvasPanel {
                 };
                 CanvasMenuTarget::Edge(edge)
             }
+            _ => return,
         };
         let panel = cx.weak_entity();
         let focus = self.focus_handle.clone();

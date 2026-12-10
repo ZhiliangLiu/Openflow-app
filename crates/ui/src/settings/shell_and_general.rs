@@ -390,7 +390,7 @@ fn section_caption(text: impl Into<SharedString>, cx: &App) -> Div {
         cx,
     )
     .text_color(theme.colors.text.secondary)
-    .child(text)
+    .child(text.into())
 }
 
 fn editor_status(count: usize, note: Option<(String, StatusTone)>, cx: &App) -> Div {
@@ -1120,7 +1120,7 @@ impl SettingsShell {
                         return true;
                     }
                     let handle = handle.clone();
-                    let view = view.clone();
+                    let view = view.downgrade();
                     cx.spawn(async move |cx| match handle.delete_local_memory().await {
                         Ok(()) => {
                             if let Some(view) = view.upgrade() {
@@ -1224,7 +1224,7 @@ impl SettingsShell {
     }
 
     fn developer_dirty(&self, cx: &App) -> bool {
-        self.developer_prompt.read(cx).value().to_string() != self.developer_loaded
+        self.developer_prompt.read(cx).value().as_ref() != self.developer_loaded
     }
 
     fn save_developer(&mut self, cx: &mut Context<Self>) {
@@ -1320,10 +1320,7 @@ impl SettingsShell {
                 UpdateOperation::Install => handle.install_update(),
             };
             let error = match task {
-                Ok(task) => match task.result().await {
-                    Ok(_) => None,
-                    Err(error) => Some(error),
-                },
+                Ok(task) => task.result().await.err(),
                 Err(error) => Some(error),
             };
             if let Some(this) = this.upgrade() {

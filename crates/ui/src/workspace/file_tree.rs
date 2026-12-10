@@ -543,7 +543,7 @@ impl LeftSidebarPanel {
         let name = leaf_name(path).to_owned();
         let panel = cx.entity();
         let target = path.to_owned();
-        window.open_app_dialog(cx, move |_, cx| {
+        window.open_app_dialog(cx, move |_, _cx| {
             let panel = panel.clone();
             let target = target.clone();
             let title = t!("file_tree.delete.title", name = name.clone()).into_owned();

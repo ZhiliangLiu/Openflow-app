@@ -1,6 +1,7 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Side, h_flex, v_flex};
+use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::label::Label;
@@ -969,7 +970,7 @@ impl WorkspaceShell {
             .into_any_element()
     }
 
-    fn mode_control(&self, size: Size, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mode_control(&self, size: ControlSize, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = match self.mode {
             CenterMode::Canvas => 0,
             CenterMode::Document => 1,
@@ -1098,7 +1099,7 @@ impl WorkspaceShell {
             let Some(workspace) = workspace.upgrade() else {
                 return;
             };
-            if let Err(error) = workspace.update(cx, |workspace, cx| {
+            workspace.update(cx, |workspace, cx| {
                 if workspace.is_compact() {
                     return;
                 }
@@ -1111,9 +1112,7 @@ impl WorkspaceShell {
                     workspace.layout.right_width = width;
                 }
                 workspace.persist_layout(cx);
-            }) {
-                logging::warn!(reason = ?error, "workspace column persistence failed");
-            }
+            });
         });
         let mut container = div().relative().size_full().child(split);
         if self.is_compact()
@@ -1144,11 +1143,7 @@ impl WorkspaceShell {
                 let Some(workspace) = workspace.upgrade() else {
                     return;
                 };
-                if let Err(error) =
-                    workspace.update(cx, |workspace, cx| workspace.dismiss_side_panel(side, cx))
-                {
-                    logging::warn!(reason = ?error, "workspace overlay close failed");
-                }
+                workspace.update(cx, |workspace, cx| workspace.dismiss_side_panel(side, cx));
             })
             .child(child)
             .into_any_element()

@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
@@ -642,7 +643,7 @@ impl Render for ProviderEditor {
             protocol = protocol.item(SegmentedItem::text(option, option.as_str()));
         }
         let fetch = MultiStateButton::new("text-provider-fetch", fetch_state)
-            .variant(ButtonVariant::Outline)
+            .outline()
             .label(ActionState::Idle, t!("models.text.fetch_models"))
             .label(
                 ActionState::Running { progress: None },
@@ -1492,13 +1493,13 @@ impl TextModelsPage {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_provider_editor(None, window, cx);
             }));
-        let edit_provider = cx.listener(|this, _: &ClickEvent, window, cx| {
+        let edit_provider = Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
             let provider = this.selected_entry().map(|entry| entry.config().clone());
             this.open_provider_editor(provider, window, cx);
-        });
-        let add_model = cx.listener(|this, _: &ClickEvent, window, cx| {
+        }));
+        let add_model = Rc::new(cx.listener(|this, _: &ClickEvent, window, cx| {
             this.open_model_editor(None, window, cx);
-        });
+        }));
         let provider_menu = action_button("text-provider-menu", selected_provider.is_some(), cx)
             .ghost()
             .compact()
@@ -1506,10 +1507,16 @@ impl TextModelsPage {
             .accessibility_label(t!("models.text.provider_menu"))
             .tooltip(t!("models.text.provider_menu"))
             .dropdown_menu(move |menu, window, cx| {
+                let add_model = add_model.clone();
+                let edit_provider = edit_provider.clone();
                 AppMenu::new()
-                    .item(AppMenuItem::new(t!("models.text.add_model")).on_select(add_model))
                     .item(
-                        AppMenuItem::new(t!("models.text.edit_provider")).on_select(edit_provider),
+                        AppMenuItem::new(t!("models.text.add_model"))
+                            .on_select(move |event, window, cx| add_model(event, window, cx)),
+                    )
+                    .item(
+                        AppMenuItem::new(t!("models.text.edit_provider"))
+                            .on_select(move |event, window, cx| edit_provider(event, window, cx)),
                     )
                     .build_in(menu, window, cx)
             });

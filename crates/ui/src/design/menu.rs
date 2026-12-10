@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Icon, IconName, Side};
+use gpui_kit::component::{Disableable, Side};
 use gpui_kit::{Action, App, ClickEvent, Context, FocusHandle, SharedString, Window};
 
 const MAX_MENU_COMMANDS: usize = 12;
@@ -70,7 +71,7 @@ impl AppMenuItem {
     fn into_popup_item(self) -> PopupMenuItem {
         let mut item = PopupMenuItem::new(self.label);
         if let Some(icon) = self.icon {
-            item = item.icon(Icon::new(icon));
+            item = item.icon(icon);
         }
         if let Some(action) = self.action {
             item = item.action(action);
@@ -275,9 +276,10 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use super::{AppMenu, AppMenuItem, MAX_MENU_COMMANDS};
+    use gpui_kit::assets::IconName;
     use gpui_kit::component::Disableable as _;
     use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-    use gpui_kit::component::{IconName, v_flex};
+    use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,

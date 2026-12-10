@@ -1,6 +1,5 @@
 use gpui_kit::base::v_flex;
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
 use rust_i18n::t;
@@ -193,7 +192,7 @@ fn open_save_copy_dialog(
         let state = state.clone();
         let input = input.clone();
         let size = cx.global::<AppTheme>().style.default_size;
-        let focused = input.read(cx).focus_handle().is_focused(window);
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
         AppDialog::new("canvas-save-copy")
             .size(DialogSize::Small)
             .title(t!("canvas.save.copy_title"))

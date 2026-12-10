@@ -18,13 +18,13 @@ use crate::design::{
     AppDialog, ColumnWidth, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, Field, FieldRow, FormActions, FormSection, InlineAlert, SectionHeader,
     SimpleTable, StatusBadge, StatusTone, Surface, TableColumn, TableRow, action_button,
-    select_style, selection_switch, settings_row, textarea_field, typography,
+    select_style, selection_switch, settings_row, typography,
 };
 use crate::format;
 use crate::i18n::localize_error;
 use crate::settings::{
     SettingsChoice, caption, card_row, card_rows, choice_select, detail_row, detail_rows,
-    input_field, is_select_confirm, page_header,
+    input_field, is_select_confirm, page_header, textarea_field,
 };
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
@@ -409,7 +409,9 @@ impl Render for AddConnectorDialog {
                                 .outline()
                                 .label(t!("connectors.mcp.import"))
                                 .on_click(move |_, window, cx| {
-                                    let imported = form.update(cx, |form, cx| form.import_json(cx));
+                                    let imported = form
+                                        .update(cx, |form, cx| form.import_json(cx))
+                                        .unwrap_or(false);
                                     if imported {
                                         window.close_dialog(cx);
                                     }
