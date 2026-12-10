@@ -87,8 +87,8 @@ media.grid.modified:
   en: 'Modified'
   zh-CN: '修改时间'
 media.grid.type_size:
-  en: '%{type} · %{size}'
-  zh-CN: '%{type} · %{size}'
+  en: '%{kind} · %{size}'
+  zh-CN: '%{kind} · %{size}'
 media.type.directory:
   en: 'Folder'
   zh-CN: '文件夹'

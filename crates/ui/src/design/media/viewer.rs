@@ -17,10 +17,10 @@ use gpui::component::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render, RenderImage, Role,
-    ScrollEvent, ScrollStrategy, SharedString, Size as GeometrySize,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render,
+    RenderImage, Role, ScrollEvent, ScrollStrategy, SharedString, Size as GeometrySize,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
     WeakFocusHandle, Window, div, img, px,
 };
@@ -1401,8 +1401,8 @@ impl MediaViewer {
                 .visible
                 .into_iter()
                 .filter_map(|index| match index {
-                    0 => Some(before),
-                    1 => Some(after),
+                    0 => Some(before.clone()),
+                    1 => Some(after.clone()),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -2853,6 +2853,7 @@ impl Render for MediaViewer {
         let prev_tooltip = prev_label.clone();
         let next_tooltip = next_label.clone();
         let prev = div()
+            .id("media-viewer-prev-hover")
             .absolute()
             .left(theme.style.layout.canvas_edge_margin)
             .top(px(nav_center))
@@ -2885,6 +2886,7 @@ impl Render for MediaViewer {
                 )
             });
         let next = div()
+            .id("media-viewer-next-hover")
             .absolute()
             .left(px(layout.center.size.width.as_f32()
                 - NAV_HIT_SIZE
@@ -3388,9 +3390,9 @@ mod tests {
 
     use super::super::frame::{MediaSource, MediaState};
     use super::*;
+    use gpui::Modifiers;
     use gpui::TestAppContext;
     use gpui::test::TestWindowExt as _;
-    use gpui::{AppContext as _, Modifiers};
     use theme::{ThemePreference, ThemeRegistry};
 
     fn install_theme(cx: &mut App) {
@@ -3746,14 +3748,18 @@ mod tests {
                 window.activate_window();
                 window.render_frame(cx);
             });
-            window.advance_clock(Duration::from_millis(600));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(600));
             window.run_until_parked();
         }
         window.update(|window, cx| window.press("escape", cx));
         window.run_until_parked();
         for _ in 0..6 {
             window.update(|window, cx| window.render_frame(cx));
-            window.advance_clock(Duration::from_millis(600));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(600));
             window.run_until_parked();
         }
         assert_eq!(restored.get(), 1);
@@ -3773,7 +3779,9 @@ mod tests {
                 window.activate_window();
                 window.render_frame(cx);
             });
-            window.advance_clock(Duration::from_millis(100));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(100));
             window.run_until_parked();
         }
         let visible = || {
@@ -3787,7 +3795,9 @@ mod tests {
         };
         assert!(visible());
         window.update(|window, cx| window.render_frame(cx));
-        window.advance_clock(Duration::from_millis(3000));
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(3000));
         window.run_until_parked();
         assert!(!visible());
         window.update(|window, cx| window.press("i", cx));
@@ -3872,13 +3882,18 @@ mod tests {
             });
             window.run_until_parked();
         }
-        let center = window.find("viewer-background").bounds().center();
+        let center = window
+            .update(|window, _| window.find("viewer-background"))
+            .bounds()
+            .center();
         window.simulate_click(center, Modifiers::default());
         assert_eq!(clicks.get(), 0);
         window.update(|window, cx| window.click("media-viewer-close", cx));
         for _ in 0..6 {
             window.update(|window, cx| window.render_frame(cx));
-            window.advance_clock(Duration::from_millis(200));
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(200));
             window.run_until_parked();
         }
         assert!(
@@ -3930,15 +3945,19 @@ mod tests {
             });
             window.run_until_parked();
         }
-        let prev = window.find("media-viewer-prev");
+        let prev = window.update(|window, _| window.find("media-viewer-prev"));
         assert_eq!(prev.disabled(), Some(true));
         assert!(localized_label(
             prev.label(),
             "This is the first item",
             "已是第一项"
         ));
-        assert!(window.try_find("media-viewer-prev-tooltip").is_some());
-        let next = window.find("media-viewer-next");
+        assert!(
+            window
+                .update(|window, _| window.try_find("media-viewer-prev-tooltip"))
+                .is_some()
+        );
+        let next = window.update(|window, _| window.find("media-viewer-next"));
         assert!(localized_label(next.label(), "Next item", "下一项"));
         assert_ne!(next.disabled(), Some(true));
         window.update(|window, cx| window.click("media-viewer-prev", cx));
@@ -3963,14 +3982,14 @@ mod tests {
                 .map(|session| session.index)),
             Some(2)
         );
-        let next = window.find("media-viewer-next");
+        let next = window.update(|window, _| window.find("media-viewer-next"));
         assert_eq!(next.disabled(), Some(true));
         assert!(localized_label(
             next.label(),
             "This is the last item",
             "已是最后一项"
         ));
-        let prev = window.find("media-viewer-prev");
+        let prev = window.update(|window, _| window.find("media-viewer-prev"));
         assert!(localized_label(prev.label(), "Previous item", "上一项"));
         assert_ne!(prev.disabled(), Some(true));
         window.update(|window, cx| window.click("media-viewer-next", cx));

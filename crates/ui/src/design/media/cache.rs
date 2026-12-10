@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use app::{AppHandle, AssetType};
-use gpui::{Context, ElementId, Pixels, RenderImage, Size, Task, Window, px};
+use gpui::{AppContext as _, Context, ElementId, Pixels, RenderImage, Size, Task, Window, px};
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
     RgbaImage,
@@ -738,7 +738,11 @@ pub(crate) fn decode_target(
     }
     let width = request.frame.width * request.scale;
     let height = request.frame.height * request.scale;
-    if !width.is_finite() || !height.is_finite() || width <= px(0.) || height <= px(0.) {
+    if !width.as_f32().is_finite()
+        || !height.as_f32().is_finite()
+        || width <= px(0.)
+        || height <= px(0.)
+    {
         return None;
     }
     let source_width = source_width as f32;
@@ -894,7 +898,7 @@ fn decode_reader<R: BufRead + Seek>(
     }
     decoded.metadata.format = format_name(format);
     decoded.rung = decoded.rung.max(resolve_decoded_rung(&decoded, request)?);
-    finish_decoding(decoded, request)
+    finish_decoding(decoded)
 }
 
 struct RawImage {
@@ -968,10 +972,7 @@ fn resolve_decoded_rung(decoded: &RawImage, request: &ThumbnailRequest) -> Resul
     Ok(rung_for(target, request.tier))
 }
 
-fn finish_decoding(
-    mut decoded: RawImage,
-    request: &ThumbnailRequest,
-) -> Result<DecodedImage, MediaState> {
+fn finish_decoding(mut decoded: RawImage) -> Result<DecodedImage, MediaState> {
     let (width, height) = decoded.metadata.dimensions;
     let (target_width, target_height) = rung_dimensions(width, height, decoded.rung);
     if (target_width, target_height) != (width, height) {
@@ -1067,7 +1068,7 @@ mod tests {
             static_frame(image::codecs::png::PngDecoder::new(reader.into_inner()).unwrap())
                 .unwrap();
         decoded.rung = resolve_decoded_rung(&decoded, request).unwrap();
-        finish_decoding(decoded, request).unwrap()
+        finish_decoding(decoded).unwrap()
     }
 
     #[test]
@@ -1182,10 +1183,17 @@ mod tests {
                 "orientation {orientation}"
             );
             let raw = decoded.image.as_bytes(0).unwrap();
-            let ids: Vec<u8> = raw.chunks_exact(4).map(|pixel| pixel[2]).collect();
+            let ids: Vec<u8> = raw
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[2])
+                .collect();
             assert_eq!(ids, order.to_vec(), "orientation {orientation}");
             assert!(
-                raw.chunks_exact(4)
+                raw.as_chunks::<4>()
+                    .0
+                    .iter()
                     .all(|pixel| pixel[0] == 9 && pixel[1] == 7 && pixel[3] == 255),
                 "orientation {orientation} color channels"
             );

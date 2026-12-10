@@ -3,7 +3,7 @@ extern crate gpui_kit as gpui;
 use std::rc::Rc;
 
 use gpui::component::tooltip::Tooltip;
-use gpui::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size, v_flex};
+use gpui::component::{Disableable, Icon, Selectable, Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -14,7 +14,7 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::cache::ThumbnailPresentation;
 use super::frame::{MediaFit, MediaFrame, MediaItem, MediaMetadata, type_label};
-use super::icons::{Concept, concept};
+use crate::design::icons::{Concept, concept};
 use crate::design::typography;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,7 +102,7 @@ fn extent_copy(metadata: &MediaMetadata) -> Option<SharedString> {
 fn type_size_copy(item: &MediaItem) -> SharedString {
     let kind = type_label(item.asset_type());
     match secondary_copy(item.metadata_ref()) {
-        Some(size) => rust_i18n::t!("media.grid.type_size", type = kind, size = size)
+        Some(size) => rust_i18n::t!("media.grid.type_size", kind = kind, size = size)
             .into_owned()
             .into(),
         None => kind,
@@ -216,7 +216,7 @@ impl Selectable for MediaCard {
 }
 
 impl RenderOnce for MediaCard {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let chrome = selection_chrome(&theme);
         let size = self.size.unwrap_or(theme.style.default_size);
@@ -344,7 +344,7 @@ impl RenderOnce for MediaCard {
                 (
                     theme.colors.surface.raised,
                     theme.colors.text.muted,
-                    gpui::component::IconName::Circle,
+                    gpui::assets::IconName::Circle,
                 )
             };
             let label = if selected {
@@ -394,6 +394,8 @@ impl RenderOnce for MediaCard {
         }
         let on_open = self.on_open.clone();
         let on_change = self.on_change.clone();
+        let click_open = on_open.clone();
+        let click_change = on_change.clone();
         surface
             .on_click(move |event, window, cx| {
                 if disabled {
@@ -402,10 +404,10 @@ impl RenderOnce for MediaCard {
                 cx.stop_propagation();
                 let modifiers = event.modifiers();
                 if event.click_count() >= 2 || modifiers.shift || modifiers.secondary(cx) {
-                    if let Some(handler) = &on_open {
+                    if let Some(handler) = &click_open {
                         handler(event, window, cx);
                     }
-                } else if let Some(handler) = &on_change {
+                } else if let Some(handler) = &click_change {
                     let next = if selection_mode { !selected } else { true };
                     handler(&next, window, cx);
                 }
@@ -455,7 +457,7 @@ mod tests {
     use std::sync::Arc;
 
     use gpui::test::TestWindowExt as _;
-    use gpui::{Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div, px};
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, div, px};
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::super::frame::{MediaSource, MediaState};

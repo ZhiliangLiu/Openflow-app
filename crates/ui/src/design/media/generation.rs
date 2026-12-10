@@ -6,11 +6,10 @@ use std::time::Duration;
 
 use gpui::component::button::Button;
 use gpui::component::shimmer::ShimmerText;
-use gpui::component::{Disableable as _, Icon, Sizable as _, Size, v_flex};
-use gpui::prelude::FluentBuilder as _;
+use gpui::component::{Disableable, Icon, Sizable, Size, v_flex};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -439,6 +438,7 @@ impl RenderOnce for GenerationFrame {
                         cx,
                         rust_i18n::t!("media.generation.running").into_owned(),
                     )
+                    .into_any_element()
                 }
             }
             GenerationStatus::Interrupted | GenerationStatus::ResultUnknown => {
@@ -473,7 +473,7 @@ impl RenderOnce for GenerationFrame {
             .overflow_hidden()
             .rounded(theme.style.radius.sm)
             .bg(match status {
-                GenerationStatus::Failed => theme.danger_surface(),
+                GenerationStatus::Failed => theme.danger_surface().into(),
                 _ => theme.media_checker_base(),
             })
             .flex()
@@ -584,7 +584,7 @@ mod tests {
     use std::cell::Cell;
 
     use gpui::test::TestWindowExt as _;
-    use gpui::{Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div, px};
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, div, px};
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::*;

@@ -611,14 +611,9 @@ impl RenderOnce for CompareView {
                         );
                         let observe = observe.clone();
                         window.defer(cx, move |_, cx| {
-                            if let Err(error) = observe.update(cx, |state, cx| {
+                            observe.update(cx, |state, cx| {
                                 state.observe_viewports(Some(before), Some(after), cx)
-                            }) {
-                                logging::debug!(
-                                    reason = %error,
-                                    "media compare viewport measurement dropped"
-                                );
-                            }
+                            });
                         });
                     })
                     .child(side_column(
@@ -845,14 +840,9 @@ impl RenderOnce for CompareView {
                         };
                         let observe = observe.clone();
                         window.defer(cx, move |_, cx| {
-                            if let Err(error) = observe.update(cx, |state, cx| {
+                            observe.update(cx, |state, cx| {
                                 state.observe_viewports(Some(viewport), Some(viewport), cx)
-                            }) {
-                                logging::debug!(
-                                    reason = %error,
-                                    "media compare slider measurement dropped"
-                                );
-                            }
+                            });
                         });
                     })
                     .child(captions)

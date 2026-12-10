@@ -4,7 +4,6 @@ use app::AppHandle;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::text::TextView;
@@ -136,28 +135,26 @@ impl AgentPanel {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let choices = handle.text_model_choices().await;
-            if let Some(this) = this.upgrade()
-                && let Err(error) = this.update(cx, |panel, cx| match choices {
-                    Ok(choices) => {
-                        panel.default_selection =
-                            choices.first().map(|choice| choice.selection().clone());
-                        let models = choices
-                            .into_iter()
-                            .map(|choice| {
-                                ComposerModel::new(
-                                    choice.label().to_owned(),
-                                    choice.selection().clone(),
-                                    choice.thinking_levels().to_vec(),
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                        panel
-                            .composer
-                            .update(cx, |composer, cx| composer.set_models(models, cx));
-                    }
-                    Err(error) => ErrorCenter::report("agent.models", error, cx),
-                })
-            {
+            if let Err(error) = this.update(cx, |panel, cx| match choices {
+                Ok(choices) => {
+                    panel.default_selection =
+                        choices.first().map(|choice| choice.selection().clone());
+                    let models = choices
+                        .into_iter()
+                        .map(|choice| {
+                            ComposerModel::new(
+                                choice.label().to_owned(),
+                                choice.selection().clone(),
+                                choice.thinking_levels().to_vec(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    panel
+                        .composer
+                        .update(cx, |composer, cx| composer.set_models(models, cx));
+                }
+                Err(error) => ErrorCenter::report("agent.models", error, cx),
+            }) {
                 logging::warn!(reason = ?error, "agent panel released before model choices");
             }
         })
@@ -317,11 +314,9 @@ impl AgentPanel {
             if let Err(error) = handle.answer_approval(approval.id().clone(), decision)
                 && let Some(this) = this.upgrade()
             {
-                if let Err(update_error) = this.update(cx, |panel, cx| {
+                this.update(cx, |panel, cx| {
                     panel.report_error(error, cx);
-                }) {
-                    logging::warn!(reason = ?update_error, "agent panel released before the approval error");
-                }
+                });
             }
         })
         .detach();
@@ -528,9 +523,6 @@ fn retry_countdown(cx: &mut Context<AgentPanel>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         loop {
             cx.background_executor().timer(RETRY_TICK).await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
             let keep_going = match this.update(cx, |panel, cx| {
                 let Some(remaining) = panel
                     .error

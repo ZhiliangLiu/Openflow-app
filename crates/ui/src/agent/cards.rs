@@ -349,7 +349,7 @@ fn render_attachments(
                 let item = attachment_item(id.clone(), attachment);
                 let request = message_image_request(&item, scale);
                 let presentation = thumbnails.read(cx).presentation(&request);
-                attachment_frame(id, item, presentation, images.clone(), index, app, cx)
+                attachment_frame(id, item, Some(presentation), images.clone(), index, app, cx)
             } else {
                 let id = ElementId::Name(format!("agent-attachment-{}-{position}", view.id).into());
                 AttachmentChip::new(id.clone(), attachment_item(id, attachment))

@@ -6,15 +6,15 @@ use std::time::Duration;
 use app::{AssetPath, AssetType, WorkspacePath};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, IntoElement, ObjectFit, ParentElement as _, Pixels, Point,
-    RenderOnce, SharedString, Size as GeometrySize, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, px,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Pixels, Point, RenderOnce, SharedString, Size as GeometrySize,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, TypographyRole};
 
 use super::cache::{ImageMetadata, ThumbnailPresentation};
-use super::icons::{Concept, asset_type, concept};
+use crate::design::icons::{Concept, asset_type, concept};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 const DEFAULT_ASPECT: f32 = 1.;
@@ -535,34 +535,32 @@ impl RenderOnce for MediaFrame {
                 gpui::component::tooltip::Tooltip::new(copy.clone()).build(window, cx)
             });
         }
-        if !small {
-            if let Some(copy) = state_copy {
-                frame = frame.child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .right(px(0.))
-                        .bottom(px(0.))
-                        .p(theme.style.space.control_gap)
-                        .bg(theme.scrim_soft())
-                        .text_color(theme.colors.text.secondary)
-                        .child(
-                            crate::design::typography(
-                                div(),
-                                TypographyRole::Caption,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .child(copy),
-                        ),
-                );
-            }
+        if !small && let Some(copy) = state_copy {
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .p(theme.style.space.control_gap)
+                    .bg(theme.scrim_soft())
+                    .text_color(theme.colors.text.secondary)
+                    .child(
+                        crate::design::typography(
+                            div(),
+                            TypographyRole::Caption,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .child(copy),
+                    ),
+            );
         }
         if let Some(badge) = explicit_badge {
-            frame = frame.child(badge_element(&theme, badge, cx));
+            frame = frame.child(badge_element(&theme, &self.id, badge, cx));
         }
         if let Some(badge) = extreme {
-            frame = frame.child(badge_element(&theme, badge, cx));
+            frame = frame.child(badge_element(&theme, &self.id, badge, cx));
         }
         frame
     }
@@ -587,7 +585,7 @@ fn reveal_fade(
     ready_at.saturating_duration_since(visible_since) >= EXPOSURE
 }
 
-fn badge_element(theme: &AppTheme, badge: MediaBadge, cx: &App) -> AnyElement {
+fn badge_element(theme: &AppTheme, frame: &ElementId, badge: MediaBadge, cx: &App) -> AnyElement {
     let (content, label, raised) = match badge {
         MediaBadge::Duration(duration) => {
             let text = crate::format::media_duration(duration);
@@ -618,6 +616,10 @@ fn badge_element(theme: &AppTheme, badge: MediaBadge, cx: &App) -> AnyElement {
     };
     let left = matches!(badge, MediaBadge::Type(_));
     div()
+        .id(ElementId::NamedChild(
+            Arc::new(frame.clone()),
+            "badge".into(),
+        ))
         .absolute()
         .bottom(px(2.))
         .when(left, |element| element.left(px(2.)))

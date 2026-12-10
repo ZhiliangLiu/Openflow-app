@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::component::{Disableable as _, Sizable as _, Size, h_flex, v_flex};
+use gpui::component::{Disableable, Sizable, Size, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, FocusHandle, InteractiveElement as _,
@@ -18,7 +18,7 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 use super::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use super::card::{Density, MediaCard};
 use super::frame::{MediaFit, MediaItem, type_label};
-use super::icons::{Concept, concept};
+use crate::design::icons::{Concept, concept};
 use crate::design::{EmptyState, typography};
 
 const ROWS_TARGET_HEIGHT: f32 = 200.;
@@ -131,9 +131,11 @@ pub(crate) fn justify_rows(aspects: &[f32], available: f32, gap: f32) -> Vec<Jus
             .iter()
             .map(|aspect| aspect.max(0.01) * height)
             .collect();
-        if !trailing && let Some(last) = widths.last_mut() {
+        if !trailing {
             let used: f32 = widths.iter().sum::<f32>() + gap * (count as f32 - 1.);
-            *last += available - used;
+            if let Some(last) = widths.last_mut() {
+                *last += available - used;
+            }
         }
         rows.push(JustifiedRow {
             start,
@@ -914,9 +916,10 @@ fn grid_card(
                         let anchor = state.read(cx).anchor.clone().unwrap_or_else(|| id.clone());
                         let selection = range_selection(&items, &anchor, &id);
                         let target = &mut *window;
+                        let focus_id = id.clone();
                         state.update(cx, move |state, cx| {
-                            state.anchor = Some(anchor.clone());
-                            state.focus_item(&id, target, cx);
+                            state.anchor = Some(focus_id.clone());
+                            state.focus_item(&focus_id, target, cx);
                         });
                         handler(&selection, window, cx);
                     }
@@ -924,9 +927,10 @@ fn grid_card(
                     if let Some(handler) = &change {
                         let selection = toggle(&selected_ids, &id);
                         let target = &mut *window;
+                        let focus_id = id.clone();
                         state.update(cx, move |state, cx| {
-                            state.anchor = Some(id.clone());
-                            state.focus_item(&id, target, cx);
+                            state.anchor = Some(focus_id.clone());
+                            state.focus_item(&focus_id, target, cx);
                         });
                         handler(&selection, window, cx);
                     }
@@ -953,9 +957,10 @@ fn grid_card(
                     Vec::new()
                 };
                 let target = &mut *window;
+                let focus_id = id.clone();
                 state.update(cx, move |state, cx| {
-                    state.anchor = Some(id.clone());
-                    state.focus_item(&id, target, cx);
+                    state.anchor = Some(focus_id.clone());
+                    state.focus_item(&focus_id, target, cx);
                 });
                 if let Some(handler) = &change {
                     handler(&selection, window, cx);
@@ -1024,6 +1029,9 @@ fn list_header(
                 .text_color(theme.colors.text.secondary)
                 .child(column.label());
             div()
+                .id(ElementId::Name(
+                    format!("media-grid-header-{}", column.label()).into(),
+                ))
                 .flex_1()
                 .min_w_0()
                 .on_click(move |_, window, cx| {

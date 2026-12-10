@@ -3,16 +3,17 @@ extern crate gpui_kit as gpui;
 use std::rc::Rc;
 
 use gpui::component::description_list::{DescriptionItem, DescriptionList};
-use gpui::component::{Icon, Sizable as _, Size, v_flex};
+use gpui::component::{Icon, Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
 use super::frame::{MediaItem, MediaMetadata};
-use super::icons::{Concept, concept};
+use crate::design::icons::{Concept, concept};
 use crate::design::{action_button, icon_button, typography};
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);

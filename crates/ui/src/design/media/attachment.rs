@@ -4,17 +4,17 @@ use std::rc::Rc;
 
 use app::AssetType;
 use gpui::component::tooltip::Tooltip;
-use gpui::component::{Disableable as _, Icon, Sizable as _, Size, h_flex};
+use gpui::component::{Disableable, Icon, Sizable, Size, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
 use super::cache::ThumbnailPresentation;
 use super::frame::{MediaFit, MediaFrame, MediaItem, type_label};
-use super::icons::{Concept, asset_type, concept};
+use crate::design::icons::{Concept, asset_type, concept};
 use crate::design::{icon_button, typography};
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);

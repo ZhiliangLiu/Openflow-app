@@ -1,6 +1,6 @@
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::ProgressCircle;
@@ -13,7 +13,7 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::design::wrap_text;
 use crate::design::{
-    ActionState, MultiStateButton, action_button, check_menu_item, textarea_style,
+    ActionState, MultiStateButton, action_button, check_menu_item, textarea_style, typography,
 };
 use crate::format;
 
