@@ -1,58 +1,81 @@
-use std::ops::Range;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex, v_virtual_list};
+use app::{AppError, AssetPath, AssetQuery, AssetSort, AssetType};
+use gpui_kit::base::{
+    ElementExt as _, ResizableState, Root, RootPlugin as _, Side, h_flex, v_flex,
+};
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::empty::{
-    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_kit::component::{
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Size as ControlSize,
+    WindowExt as _,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::{Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::canvas::node_card::{ThumbnailCache, ThumbnailKey};
-use crate::design::check_menu_item;
+use crate::design::dialog::AppDialogWindowExt as _;
+use crate::design::icons::{Concept, asset_type as asset_type_icon, concept};
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::card::Density;
+use crate::design::media::frame::{
+    MediaFit, MediaFrame, MediaItem, MediaMetadata, MediaSource, MediaState, RevealTarget,
+};
+use crate::design::media::grid::{MediaGrid, MediaGridState, MediaSortColumn, MediaView};
+use crate::design::media::info::MediaInfo;
+use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::toast::Toast;
 use crate::design::{
-    action_button, alert_dialog_style, clickable, danger_menu_item, dialog_width, icon_button,
-    input_style, menu_item, typography,
+    AppDialog, AppMenu, AppMenuItem, AppSplit, DialogActions, DialogSize, DialogVariant, DropZone,
+    EmptyState, EmptyStateVariant, FilterBar, HoldToConfirmButton, InlineAlert, OverlayPanel,
+    PageScaffold, PageWidth, Row, ScrollRegion, SearchField, SegmentedControl, SegmentedItem,
+    SelectionBar, SplitPanel, StatusTone, Surface, SurfaceVariant, action_button,
 };
-use crate::i18n::localize_count;
+use crate::format;
+use crate::i18n::localize_error;
+use crate::layout::WindowClass;
 use crate::shell::root::Navigate;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(180);
-const GRID_ROW_HEIGHT: f32 = 174.0;
-const GRID_MIN_CELL_WIDTH: f32 = 190.0;
-const GRID_GAP: f32 = 8.0;
-const PAGE_SIDE_INSET: f32 = 328.0;
+const GRID_CACHE_BYTES: usize = 134_217_728;
+const DETAIL_CACHE_BYTES: usize = 33_554_432;
 const FOLDER_PANEL_WIDTH: f32 = 216.0;
-const DETAIL_PANEL_WIDTH: f32 = 260.0;
-const PANEL_GAP: f32 = 16.0;
-const THUMBNAIL_BUCKET_PX: u16 = 160;
+const DETAIL_MIN_WIDTH: f32 = 260.0;
+const DETAIL_MAX_WIDTH: f32 = 420.0;
+const FOLDER_PANEL_MIN_CONTENT: f32 = 900.0;
+const DETAIL_SPLIT_MIN_CONTENT: f32 = 1100.0;
+const COMPACT_SLOT_WIDTH: f32 = 240.0;
+const DETAIL_FRAME_ASPECT: f32 = 4.0 / 3.0;
+const VIEW_KEY: &str = "view";
+const DENSITY_KEY: &str = "density";
 
-const FILTERS: [Option<app::AssetType>; 7] = [
+type DropdownBuilder = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+const FILTERS: [Option<AssetType>; 7] = [
     None,
-    Some(app::AssetType::Image),
-    Some(app::AssetType::Video),
-    Some(app::AssetType::Audio),
-    Some(app::AssetType::Document),
-    Some(app::AssetType::Model3d),
-    Some(app::AssetType::Other),
+    Some(AssetType::Image),
+    Some(AssetType::Video),
+    Some(AssetType::Audio),
+    Some(AssetType::Document),
+    Some(AssetType::Model3d),
+    Some(AssetType::Other),
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AssetPreferences {
+    view: MediaView,
+    density: Density,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct AssetTypeCounts {
     image: usize,
     video: usize,
@@ -63,34 +86,38 @@ struct AssetTypeCounts {
 }
 
 impl AssetTypeCounts {
-    fn from_entries(entries: &[app::AssetEntry]) -> Self {
+    fn from_types(types: impl IntoIterator<Item = AssetType>) -> Self {
         let mut counts = Self::default();
-        for entry in entries {
-            match entry.asset_type() {
-                app::AssetType::Image => counts.image += 1,
-                app::AssetType::Video => counts.video += 1,
-                app::AssetType::Audio => counts.audio += 1,
-                app::AssetType::Document => counts.document += 1,
-                app::AssetType::Model3d => counts.model3d += 1,
-                app::AssetType::Directory => {}
+        for asset_type in types {
+            match asset_type {
+                AssetType::Image => counts.image += 1,
+                AssetType::Video => counts.video += 1,
+                AssetType::Audio => counts.audio += 1,
+                AssetType::Document => counts.document += 1,
+                AssetType::Model3d => counts.model3d += 1,
+                AssetType::Directory => {}
                 _ => counts.other += 1,
             }
         }
         counts
     }
 
-    fn count(self, filter: Option<app::AssetType>) -> usize {
+    fn from_entries(entries: &[app::AssetEntry]) -> Self {
+        Self::from_types(entries.iter().map(app::AssetEntry::asset_type))
+    }
+
+    fn count(self, filter: Option<AssetType>) -> usize {
         match filter {
             None => {
                 self.image + self.video + self.audio + self.document + self.model3d + self.other
             }
-            Some(app::AssetType::Image) => self.image,
-            Some(app::AssetType::Video) => self.video,
-            Some(app::AssetType::Audio) => self.audio,
-            Some(app::AssetType::Document) => self.document,
-            Some(app::AssetType::Model3d) => self.model3d,
-            Some(app::AssetType::Other) => self.other,
-            Some(app::AssetType::Directory) => 0,
+            Some(AssetType::Image) => self.image,
+            Some(AssetType::Video) => self.video,
+            Some(AssetType::Audio) => self.audio,
+            Some(AssetType::Document) => self.document,
+            Some(AssetType::Model3d) => self.model3d,
+            Some(AssetType::Other) => self.other,
+            Some(AssetType::Directory) => 0,
             Some(_) => 0,
         }
     }
@@ -116,126 +143,561 @@ fn unique_folder_name(existing: &[&str], base: &str) -> String {
     format!("{base} {number}")
 }
 
-fn thumbnail_rows(visible: Range<usize>, row_count: usize) -> Range<usize> {
-    let screen = visible.len();
-    let start = visible.start.saturating_sub(screen);
-    let end = visible.end.saturating_add(screen).min(row_count);
-    start..end
-}
-
-fn available_columns(width: Pixels) -> usize {
-    let width = f32::from(width);
-    let per_column = GRID_MIN_CELL_WIDTH + GRID_GAP;
-    (((width + GRID_GAP) / per_column).floor() as usize).clamp(1, 6)
-}
-
-fn double_clicked(event: &ClickEvent) -> bool {
-    match event {
-        ClickEvent::Mouse(mouse) => mouse.down.click_count >= 2,
-        ClickEvent::Keyboard(_) => false,
-        ClickEvent::Touch(touch) => touch.tap_count >= 2,
-    }
-}
-
-fn filter_label(filter: Option<app::AssetType>) -> String {
+fn filter_label(filter: Option<AssetType>) -> SharedString {
     let key = match filter {
         None => "assets.filter.all",
-        Some(app::AssetType::Image) => "assets.filter.image",
-        Some(app::AssetType::Video) => "assets.filter.video",
-        Some(app::AssetType::Audio) => "assets.filter.audio",
-        Some(app::AssetType::Document) => "assets.filter.document",
-        Some(app::AssetType::Model3d) => "assets.filter.model3d",
-        Some(app::AssetType::Directory) => "assets.filter.folder",
-        Some(app::AssetType::Other) => "assets.filter.other",
+        Some(AssetType::Image) => "assets.filter.image",
+        Some(AssetType::Video) => "assets.filter.video",
+        Some(AssetType::Audio) => "assets.filter.audio",
+        Some(AssetType::Document) => "assets.filter.document",
+        Some(AssetType::Model3d) => "assets.filter.model3d",
+        Some(AssetType::Directory) => "assets.filter.folder",
+        Some(AssetType::Other) => "assets.filter.other",
         Some(_) => "assets.filter.other",
     };
-    t!(key).into_owned()
+    t!(key).into_owned().into()
 }
 
-fn sort_label(sort: app::AssetSort) -> String {
-    let key = match sort {
-        app::AssetSort::Name => "assets.sort.name",
-        app::AssetSort::ModifiedNewest => "assets.sort.modified",
-        app::AssetSort::Size => "assets.sort.size",
-        _ => "assets.sort.name",
+fn sort_label(column: MediaSortColumn) -> SharedString {
+    let key = match column {
+        MediaSortColumn::Name => "assets.sort.name",
+        MediaSortColumn::Modified => "assets.sort.modified",
+        MediaSortColumn::Size => "assets.sort.size",
+        MediaSortColumn::Type => "assets.sort.type",
+        MediaSortColumn::Extent => "assets.sort.extent",
     };
-    t!(key).into_owned()
+    t!(key).into_owned().into()
 }
 
-fn asset_type_icon(asset_type: app::AssetType) -> IconName {
+fn default_sort_descending(column: MediaSortColumn) -> bool {
+    matches!(column, MediaSortColumn::Modified | MediaSortColumn::Size)
+}
+
+fn app_sort(column: MediaSortColumn) -> AssetSort {
+    match column {
+        MediaSortColumn::Modified => AssetSort::ModifiedNewest,
+        MediaSortColumn::Size => AssetSort::Size,
+        MediaSortColumn::Name | MediaSortColumn::Type | MediaSortColumn::Extent => AssetSort::Name,
+    }
+}
+
+fn type_order(asset_type: AssetType) -> usize {
     match asset_type {
-        app::AssetType::Directory => IconName::Folder,
-        app::AssetType::Image => IconName::Image,
-        app::AssetType::Video => IconName::Play,
-        app::AssetType::Audio => IconName::Mic,
-        app::AssetType::Document => IconName::FileText,
-        app::AssetType::Model3d => IconName::Box,
-        app::AssetType::Other => IconName::File,
-        _ => IconName::File,
+        AssetType::Directory => 0,
+        AssetType::Image => 1,
+        AssetType::Video => 2,
+        AssetType::Audio => 3,
+        AssetType::Document => 4,
+        AssetType::Model3d => 5,
+        AssetType::Other => 6,
+        _ => 7,
     }
 }
 
-fn type_label(asset_type: app::AssetType) -> String {
-    filter_label(Some(asset_type))
+#[derive(Clone, Copy, Debug)]
+struct SortRow<'a> {
+    name: &'a str,
+    path: &'a str,
+    asset_type: AssetType,
+    size: Option<u64>,
+    modified_ms: Option<u64>,
+    dimensions: Option<(u32, u32)>,
 }
 
-fn format_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        return t!("assets.size.bytes", value = bytes).into_owned();
+fn sort_row(entry: &app::AssetEntry) -> SortRow<'_> {
+    SortRow {
+        name: entry.name(),
+        path: entry.path().as_str(),
+        asset_type: entry.asset_type(),
+        size: entry.size(),
+        modified_ms: entry.modified_ms(),
+        dimensions: None,
     }
-    let mut value = bytes as f64 / 1024.0;
-    let mut key = "assets.size.kb";
-    if value >= 1024.0 {
-        value /= 1024.0;
-        key = "assets.size.mb";
-    }
-    if value >= 1024.0 {
-        value /= 1024.0;
-        key = "assets.size.gb";
-    }
-    t!(key, value = format!("{value:.1}")).into_owned()
 }
 
-fn format_modified(modified_ms: Option<u64>) -> Option<String> {
-    let millis = modified_ms?;
-    let timestamp = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(millis))?;
-    Some(
-        chrono::DateTime::<chrono::Local>::from(timestamp)
-            .format("%Y-%m-%d %H:%M")
-            .to_string(),
+fn ordered_option<T: Ord>(
+    left: Option<T>,
+    right: Option<T>,
+    descending: bool,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            if descending {
+                right.cmp(&left)
+            } else {
+                left.cmp(&right)
+            }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn compare_sort_rows(
+    left: &SortRow<'_>,
+    right: &SortRow<'_>,
+    column: MediaSortColumn,
+    descending: bool,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let directory = right
+        .asset_type
+        .eq(&AssetType::Directory)
+        .cmp(&left.asset_type.eq(&AssetType::Directory));
+    if directory != Ordering::Equal {
+        return directory;
+    }
+    let primary = match column {
+        MediaSortColumn::Name => {
+            let ordering = left.name.to_lowercase().cmp(&right.name.to_lowercase());
+            if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
+        MediaSortColumn::Modified => {
+            ordered_option(left.modified_ms, right.modified_ms, descending)
+        }
+        MediaSortColumn::Size => ordered_option(left.size, right.size, descending),
+        MediaSortColumn::Type => {
+            let ordering = type_order(left.asset_type).cmp(&type_order(right.asset_type));
+            if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        }
+        MediaSortColumn::Extent => ordered_option(
+            left.dimensions
+                .map(|(width, height)| width as u64 * height as u64),
+            right
+                .dimensions
+                .map(|(width, height)| width as u64 * height as u64),
+            descending,
+        ),
+    };
+    primary
+        .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        .then_with(|| left.path.cmp(right.path))
+}
+
+#[derive(Clone, Debug)]
+struct AssetRef {
+    id: ElementId,
+    path: AssetPath,
+    name: String,
+    directory: bool,
+}
+
+impl AssetRef {
+    fn from_entry(entry: &app::AssetEntry) -> Self {
+        Self {
+            id: entry_id(entry.path()),
+            path: entry.path().clone(),
+            name: entry.name().to_owned(),
+            directory: entry.asset_type() == AssetType::Directory,
+        }
+    }
+
+    fn is_root(&self) -> bool {
+        self.path.as_str().is_empty()
+    }
+}
+
+fn entry_id(path: &AssetPath) -> ElementId {
+    ElementId::from(SharedString::from(path.as_str().to_owned()))
+}
+
+fn frozen_targets(
+    selected: &[ElementId],
+    mut lookup: impl FnMut(&ElementId) -> Option<AssetRef>,
+    bulk: bool,
+) -> Vec<AssetRef> {
+    selected
+        .iter()
+        .filter_map(|id| lookup(id))
+        .filter(|target| !target.is_root())
+        .filter(|target| !bulk || !target.directory)
+        .collect()
+}
+
+fn scope_matches(
+    targets: &[AssetRef],
+    current: &AssetPath,
+    selected: &[ElementId],
+    mut lookup: impl FnMut(&ElementId) -> Option<AssetRef>,
+) -> bool {
+    if targets.is_empty() || targets.iter().any(AssetRef::is_root) {
+        return false;
+    }
+    let prefix = current.as_str();
+    if targets.iter().any(|target| {
+        !prefix.is_empty()
+            && !(target.path.as_str() == prefix
+                || target.path.as_str().starts_with(&format!("{prefix}/")))
+    }) {
+        return false;
+    }
+    let current_targets: Vec<AssetRef> = selected.iter().filter_map(|id| lookup(id)).collect();
+    if current_targets.len() != targets.len() {
+        return false;
+    }
+    targets.iter().all(|expected| {
+        current_targets
+            .iter()
+            .any(|target| target.id == expected.id && target.path == expected.path)
+    })
+}
+
+fn retain_visible(selected: &mut Vec<ElementId>, visible: &[ElementId]) {
+    selected.retain(|id| visible.contains(id));
+}
+
+fn selection_mode_after(previous: bool, ids: &[ElementId]) -> bool {
+    if ids.is_empty() {
+        false
+    } else if ids.len() >= 2 {
+        true
+    } else {
+        previous
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PageState<Cursor> {
+    generation: u64,
+    cursor: Option<Cursor>,
+    loaded_cursor: Option<Cursor>,
+    truncated: bool,
+}
+
+impl<Cursor> Default for PageState<Cursor> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            cursor: None,
+            loaded_cursor: None,
+            truncated: false,
+        }
+    }
+}
+
+impl<Cursor: Clone + PartialEq> PageState<Cursor> {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.saturating_add(1);
+        self.cursor = None;
+        self.loaded_cursor = None;
+        self.truncated = false;
+        self.generation
+    }
+
+    fn accept_first(&mut self, generation: u64, next: Option<Cursor>, truncated: bool) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.cursor = next;
+        self.loaded_cursor = None;
+        self.truncated = truncated;
+        true
+    }
+
+    fn append_request(&self) -> Option<Cursor> {
+        let cursor = self.cursor.clone()?;
+        if self.loaded_cursor.as_ref() == Some(&cursor) {
+            return None;
+        }
+        Some(cursor)
+    }
+
+    fn accept_append(
+        &mut self,
+        generation: u64,
+        used: &Cursor,
+        next: Option<Cursor>,
+        truncated: bool,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.loaded_cursor = Some(used.clone());
+        self.cursor = next.filter(|cursor| cursor != used);
+        self.truncated = truncated;
+        true
+    }
+}
+
+#[derive(Default)]
+struct PreferenceQueue {
+    pending: Option<AssetPreferences>,
+    saving: bool,
+    serial: u64,
+}
+
+impl PreferenceQueue {
+    fn record(&mut self, preferences: AssetPreferences) {
+        self.serial = self.serial.saturating_add(1);
+        self.pending = Some(preferences);
+    }
+
+    fn begin_save(&mut self) -> Option<AssetPreferences> {
+        if self.saving {
+            return None;
+        }
+        let pending = self.pending.take()?;
+        self.saving = true;
+        Some(pending)
+    }
+
+    fn finish(&mut self, sent: AssetPreferences, succeeded: bool) -> bool {
+        self.saving = false;
+        if !succeeded && self.pending.is_none() {
+            self.pending = Some(sent);
+            return false;
+        }
+        self.pending.is_some()
+    }
+}
+
+fn preference_path(key: &str) -> Vec<String> {
+    vec![
+        "settings".to_owned(),
+        "ui".to_owned(),
+        "assets".to_owned(),
+        key.to_owned(),
+    ]
+}
+
+fn preference_patch(preferences: AssetPreferences) -> app::SettingsPatch {
+    app::SettingsPatch::default()
+        .with_path(
+            preference_path(VIEW_KEY),
+            serde_json::Value::String(view_key(preferences.view).to_owned()),
+        )
+        .with_path(
+            preference_path(DENSITY_KEY),
+            serde_json::Value::String(density_key(preferences.density).to_owned()),
+        )
+}
+
+fn view_key(view: MediaView) -> &'static str {
+    match view {
+        MediaView::Grid => "grid",
+        MediaView::Rows => "rows",
+        MediaView::List => "list",
+    }
+}
+
+fn density_key(density: Density) -> &'static str {
+    match density {
+        Density::Compact => "compact",
+        Density::Standard => "standard",
+        Density::Comfortable => "comfortable",
+    }
+}
+
+fn view_from_key(key: &str) -> Option<MediaView> {
+    match key {
+        "grid" => Some(MediaView::Grid),
+        "rows" => Some(MediaView::Rows),
+        "list" => Some(MediaView::List),
+        _ => None,
+    }
+}
+
+fn density_from_key(key: &str) -> Option<Density> {
+    match key {
+        "compact" => Some(Density::Compact),
+        "standard" => Some(Density::Standard),
+        "comfortable" => Some(Density::Comfortable),
+        _ => None,
+    }
+}
+
+fn decode_preferences(values: &serde_json::Map<String, serde_json::Value>) -> AssetPreferences {
+    let assets = values
+        .get("settings")
+        .and_then(|settings| settings.get("ui"))
+        .and_then(|ui| ui.get("assets"));
+    AssetPreferences {
+        view: assets
+            .and_then(|assets| assets.get(VIEW_KEY))
+            .and_then(serde_json::Value::as_str)
+            .and_then(view_from_key)
+            .unwrap_or_default(),
+        density: assets
+            .and_then(|assets| assets.get(DENSITY_KEY))
+            .and_then(serde_json::Value::as_str)
+            .and_then(density_from_key)
+            .unwrap_or_default(),
+    }
+}
+
+async fn persist_preferences(
+    handle: app::AppHandle,
+    preferences: AssetPreferences,
+) -> Result<(), AppError> {
+    let mut settings = handle.settings().await?;
+    let mut revision = settings.revision().clone();
+    let mut last_error = None;
+    for attempt in 0..3 {
+        let result = handle
+            .update_settings(revision.clone(), preference_patch(preferences))
+            .await;
+        match result {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let conflict = error.code().as_str() == "app.conflict";
+                if conflict && attempt < 2 {
+                    settings = handle.settings().await?;
+                    revision = settings.revision().clone();
+                    last_error = Some(error);
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| AppError::new(app::ErrorCode::from_static("app.conflict"))))
+}
+
+fn metadata_for(entry: &app::AssetEntry) -> MediaMetadata {
+    let mut metadata = MediaMetadata::default();
+    if let Some(bytes) = entry.size() {
+        metadata = metadata.bytes(bytes);
+    }
+    if let Some(modified) = entry.modified_ms() {
+        metadata = metadata.modified_ms(modified);
+    }
+    metadata
+}
+
+fn media_item(entry: &app::AssetEntry) -> MediaItem {
+    let source = match entry.asset_type() {
+        AssetType::Directory => MediaSource::Placeholder(MediaState::Ready),
+        _ => MediaSource::Asset(entry.path().clone()),
+    };
+    MediaItem::new(
+        entry_id(entry.path()),
+        entry.name().to_owned(),
+        entry.asset_type(),
+        source,
     )
+    .revision(entry.modified_ms().unwrap_or_default())
+    .metadata(metadata_for(entry))
+    .reveal_target(RevealTarget::Asset(entry.path().clone()))
 }
 
-fn thumbnail_key(entry: &app::AssetEntry) -> ThumbnailKey {
-    ThumbnailKey {
-        path: SharedString::from(entry.path().as_str()),
-        revision_tag: SharedString::from(entry.modified_ms().unwrap_or_default().to_string()),
-        bucket_px: THUMBNAIL_BUCKET_PX,
+fn viewer_sequence(items: &[MediaItem], selected: &ElementId) -> Option<(Vec<MediaItem>, usize)> {
+    let images: Vec<MediaItem> = items
+        .iter()
+        .filter(|item| item.asset_type() == AssetType::Image)
+        .cloned()
+        .collect();
+    let index = images.iter().position(|item| item.id() == selected)?;
+    Some((images, index))
+}
+
+fn supports_bulk_canvas(entry: &app::AssetEntry) -> bool {
+    if entry.asset_type() == AssetType::Directory {
+        return false;
     }
+    match entry.mime_type().unwrap_or_default() {
+        mime if mime.starts_with("image/") => true,
+        mime if mime.starts_with("audio/") => true,
+        mime if mime.starts_with("video/") => true,
+        mime if mime.starts_with("text/") => true,
+        "application/json" | "application/xml" | "text/javascript" => true,
+        _ => false,
+    }
+}
+
+fn import_feedback(_imported: usize, failed: usize) -> Option<&'static str> {
+    (failed > 0).then_some("assets.import.skipped")
+}
+
+fn media_layer_open(window: &mut Window, cx: &mut App) -> bool {
+    let viewer_open = window
+        .root::<Root>()
+        .flatten()
+        .and_then(|root| root.read(cx).plugin::<MediaViewer>())
+        .is_some_and(|viewer| viewer.read(cx).has_open_layers(cx));
+    viewer_open || window.has_active_dialog(cx) || window.has_active_sheet(cx)
+}
+
+#[derive(Clone, Copy, Default)]
+struct MeasuredGeometry {
+    root: Option<Bounds<Pixels>>,
+    body: Option<Bounds<Pixels>>,
+}
+
+fn schedule_geometry(
+    view: WeakEntity<AssetLibraryView>,
+    pending: Rc<Cell<bool>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if pending.replace(true) {
+        return;
+    }
+    window.defer(cx, move |window, cx| {
+        pending.set(false);
+        let result = view.update(cx, |view, cx| view.settle_geometry(window, cx));
+        if let Err(error) = result {
+            logging::debug!(reason = ?error, "asset geometry update dropped");
+        }
+    });
 }
 
 pub struct AssetLibraryView {
     app_state: Entity<AppState>,
-
-    thumbnails: Entity<ThumbnailCache>,
-    observed_thumbnails: Option<EntityId>,
-    cache_subscription: Option<Subscription>,
-    assets_root: PathBuf,
     sidebar: bool,
     query: Entity<InputState>,
-    query_task: Option<Task<()>>,
+    _query_task: Option<Task<()>>,
+    grid_cache: Entity<ThumbnailCache>,
+    details_cache: Entity<ThumbnailCache>,
+    grid_state: Entity<MediaGridState>,
+    split_state: Entity<ResizableState>,
     entries: Vec<app::AssetEntry>,
-    visible: Vec<usize>,
-    rows: Rc<Vec<Size<Pixels>>>,
+    child_entries: Vec<app::AssetEntry>,
+    page: PageState<app::AssetCursor>,
+    loading: bool,
+    appending: bool,
+    load_error: Option<AppError>,
+    append_error: Option<AppError>,
+    folder_error: Option<AppError>,
+    import_error: Option<SharedString>,
+    viewer_error: bool,
+    viewer_reveal: Option<AssetPath>,
+    current: AssetPath,
+    filter: Option<AssetType>,
+    sort_column: MediaSortColumn,
+    sort_descending: bool,
+    view: MediaView,
+    density: Density,
+    selected: Vec<ElementId>,
+    selection_mode: bool,
+    delete_in_flight: bool,
+    view_model: Arc<[MediaItem]>,
     counts: AssetTypeCounts,
-    cursor: Option<app::AssetCursor>,
-    current: app::AssetPath,
-    filter: Option<app::AssetType>,
-    sort: app::AssetSort,
-    selected: Option<app::AssetPath>,
+    preferences: AssetPreferences,
+    preference_queue: PreferenceQueue,
+    preference_loading: bool,
+    preference_error: bool,
     content_width: Pixels,
-    columns: usize,
-    generation: u64,
+    body_width: Pixels,
+    content_height: Pixels,
+    split: bool,
+    detail_open: bool,
+    detail_width: Pixels,
+    detail_frame: Option<Size<Pixels>>,
+    measured: Rc<RefCell<MeasuredGeometry>>,
+    geometry_pending: Rc<Cell<bool>>,
+    collection_focus: FocusHandle,
+    folder_focus: FocusHandle,
+    detail_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -265,13 +727,7 @@ impl AssetLibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let assets_root = app_state
-            .read(cx)
-            .handle()
-            .storage_paths()
-            .data()
-            .join("assets");
-        let thumbnails = cx.new(|_| ThumbnailCache::new(128 * 1024 * 1024));
+        let handle = app_state.read(cx).handle().clone();
         let query = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("assets.search.placeholder").into_owned())
         });
@@ -280,209 +736,305 @@ impl AssetLibraryView {
                 this.schedule_query(window, cx);
             }
         });
-        let bounds_subscription =
-            cx.observe_window_bounds(window, |this, window, cx| this.update_layout(window, cx));
+        let grid_cache = cx.new(|_| ThumbnailCache::new(handle.clone(), GRID_CACHE_BYTES));
+        let details_cache = cx.new(|_| ThumbnailCache::new(handle, DETAIL_CACHE_BYTES));
+        let grid_state = cx.new(|cx| MediaGridState::new(grid_cache.clone(), cx));
+        let grid_subscription = cx.observe(&grid_cache, |_, _, cx| cx.notify());
+        let details_subscription = cx.observe(&details_cache, |_, _, cx| cx.notify());
+        let split_state = cx.new(|_| ResizableState::default());
+        let detail_width = cx.global::<AppTheme>().style.layout.activity_width;
         let mut view = Self {
             app_state: app_state.clone(),
-            thumbnails,
-            observed_thumbnails: None,
-            cache_subscription: None,
-            assets_root,
             sidebar,
             query,
-            query_task: None,
+            _query_task: None,
+            grid_cache,
+            details_cache,
+            grid_state,
+            split_state,
             entries: Vec::new(),
-            visible: Vec::new(),
-            rows: Rc::new(Vec::new()),
-            counts: AssetTypeCounts::default(),
-            cursor: None,
-            current: app::AssetPath::root(),
+            child_entries: Vec::new(),
+            page: PageState::default(),
+            loading: false,
+            appending: false,
+            load_error: None,
+            append_error: None,
+            folder_error: None,
+            import_error: None,
+            viewer_error: false,
+            viewer_reveal: None,
+            current: AssetPath::root(),
             filter: None,
-            sort: app::AssetSort::default(),
-            selected: None,
+            sort_column: MediaSortColumn::Name,
+            sort_descending: false,
+            view: MediaView::Grid,
+            density: if sidebar {
+                Density::Compact
+            } else {
+                Density::default()
+            },
+            selected: Vec::new(),
+            selection_mode: false,
+            delete_in_flight: false,
+            view_model: Arc::from(Vec::<MediaItem>::new()),
+            counts: AssetTypeCounts::default(),
+            preferences: AssetPreferences::default(),
+            preference_queue: PreferenceQueue::default(),
+            preference_loading: false,
+            preference_error: false,
             content_width: px(0.),
-            columns: if sidebar { 2 } else { 4 },
-            generation: 0,
-            _subscriptions: vec![query_subscription, bounds_subscription],
+            body_width: px(0.),
+            content_height: px(0.),
+            split: false,
+            detail_open: false,
+            detail_width,
+            detail_frame: None,
+            measured: Rc::new(RefCell::new(MeasuredGeometry::default())),
+            geometry_pending: Rc::new(Cell::new(false)),
+            collection_focus: cx.focus_handle(),
+            folder_focus: cx.focus_handle(),
+            detail_focus: cx.focus_handle(),
+            _subscriptions: vec![query_subscription, grid_subscription, details_subscription],
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(event, AppStateEvent::ProjectChanged) {
+            if matches!(
+                event,
+                AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
+            ) {
                 this.reload(cx);
+            } else if matches!(event, AppStateEvent::SettingsChanged) {
+                this.on_settings_changed(cx);
             }
         });
         view._subscriptions.push(state_subscription);
-        view.update_layout(window, cx);
+        if !sidebar {
+            view.load_preferences(cx);
+        }
         view.reload(cx);
         view
     }
 
-    pub fn with_thumbnails(mut self, thumbnails: Entity<ThumbnailCache>) -> Self {
-        self.thumbnails = thumbnails;
-        self.observed_thumbnails = None;
-        self.cache_subscription = None;
-        self
+    #[expect(
+        dead_code,
+        reason = "The Assets route calls this on re-entry once the shell integration lands."
+    )]
+    pub(crate) fn refresh_on_open(&mut self, cx: &mut Context<Self>) {
+        if !self.sidebar {
+            self.load_preferences(cx);
+        }
+        if !self.loading {
+            self.reload(cx);
+        }
     }
 
-    fn ensure_cache_subscription(&mut self, cx: &mut Context<Self>) {
-        if self.observed_thumbnails == Some(self.thumbnails.entity_id()) {
-            return;
-        }
-        self.observed_thumbnails = Some(self.thumbnails.entity_id());
-        let thumbnails = self.thumbnails.clone();
-        self.cache_subscription = Some(cx.observe(&thumbnails, |_, _, cx| cx.notify()));
+    fn trimmed_query(&self, cx: &App) -> String {
+        self.query.read(cx).value().trim().to_owned()
+    }
+
+    fn schedule_query(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        let generation = self.page.begin();
+        self._query_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(QUERY_DEBOUNCE).await;
+            if let Some(this) = this.upgrade() {
+                let result = this.update(cx, |view, cx| {
+                    if view.page.generation == generation {
+                        view.reload(cx);
+                    }
+                });
+                if let Err(error) = result {
+                    logging::debug!(reason = ?error, "asset query debounce dropped");
+                }
+            }
+        }));
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.ensure_cache_subscription(cx);
+        let generation = self.page.begin();
         let handle = self.app_state.read(cx).handle().clone();
         let directory = self.current.clone();
-        let query = self.query.read(cx).value().to_string();
-        let sort = self.sort;
-        self.generation = self.generation.saturating_add(1);
-        let generation = self.generation;
+        let query_text = self.trimmed_query(cx);
+        let sort = app_sort(self.sort_column);
+        let needs_folder_snapshot = !query_text.is_empty();
+        self.loading = true;
+        self.appending = false;
+        self.load_error = None;
+        self.append_error = None;
+        self.folder_error = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let mut request = app::AssetQuery::default();
-            if !query.trim().is_empty() {
-                request.text = Some(query);
+            let mut request = AssetQuery::default();
+            if !query_text.is_empty() {
+                request.text = Some(query_text.clone());
             }
             request.sort = sort;
-            let result = handle.list_assets(&directory, request).await;
+            let page = handle.list_assets(&directory, request).await;
+            let folders = if needs_folder_snapshot {
+                Some(handle.list_assets(&directory, AssetQuery::default()).await)
+            } else {
+                None
+            };
             if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    if view.generation != generation {
+                let result = this.update(cx, |view, cx| {
+                    if view.page.generation != generation {
                         return;
                     }
-                    match result {
+                    view.loading = false;
+                    match page {
                         Ok(page) => {
+                            let next = page.next().cloned();
+                            view.page.accept_first(generation, next, page.truncated());
                             view.entries = page.entries().to_vec();
-                            view.cursor = page.next().cloned();
-                            view.counts = AssetTypeCounts::from_entries(&view.entries);
-                            view.refresh_visible();
+                            match folders {
+                                Some(Ok(folders)) => {
+                                    view.child_entries = folders.entries().to_vec();
+                                }
+                                Some(Err(error)) => {
+                                    view.child_entries.clear();
+                                    view.folder_error = Some(error);
+                                }
+                                None => {
+                                    view.child_entries = view.entries.clone();
+                                }
+                            }
+                            view.sort_and_refresh(cx);
                         }
                         Err(error) => {
-                            ErrorCenter::report("assets.list", error, cx);
+                            view.entries.clear();
+                            view.child_entries.clear();
+                            view.load_error = Some(error);
+                            view.sort_and_refresh(cx);
                         }
                     }
                     cx.notify();
                 });
+                if let Err(error) = result {
+                    logging::debug!(reason = ?error, "asset listing update dropped");
+                }
             }
         })
         .detach();
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
-        let Some(cursor) = self.cursor.clone() else {
+        if self.loading || self.appending {
+            return;
+        }
+        let Some(cursor) = self.page.append_request() else {
             return;
         };
+        let generation = self.page.generation;
         let handle = self.app_state.read(cx).handle().clone();
         let directory = self.current.clone();
-        let query_text = self.query.read(cx).value().to_string();
-        let sort = self.sort;
-        let generation = self.generation;
+        let query_text = self.trimmed_query(cx);
+        let sort = app_sort(self.sort_column);
+        self.appending = true;
+        self.append_error = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let mut request = app::AssetQuery::default();
-            if !query_text.trim().is_empty() {
+            let mut request = AssetQuery::default();
+            if !query_text.is_empty() {
                 request.text = Some(query_text);
             }
-            request.cursor = Some(cursor);
+            request.cursor = Some(cursor.clone());
             request.sort = sort;
-            let result = handle.list_assets(&directory, request).await;
+            let page = handle.list_assets(&directory, request).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    if view.generation != generation {
+                let result = this.update(cx, |view, cx| {
+                    view.appending = false;
+                    if view.page.generation != generation {
                         return;
                     }
-                    match result {
+                    match page {
                         Ok(page) => {
-                            view.entries.extend(page.entries().iter().cloned());
-                            view.cursor = page.next().cloned();
-                            view.counts = AssetTypeCounts::from_entries(&view.entries);
-                            view.refresh_visible();
+                            let next = page.next().cloned();
+                            if view
+                                .page
+                                .accept_append(generation, &cursor, next, page.truncated())
+                            {
+                                view.entries.extend(page.entries().iter().cloned());
+                                let has_query = !view.trimmed_query(cx).is_empty();
+                                if !has_query {
+                                    view.child_entries = view.entries.clone();
+                                }
+                                view.sort_and_refresh(cx);
+                            }
                         }
                         Err(error) => {
-                            ErrorCenter::report("assets.list", error, cx);
+                            view.append_error = Some(error);
                         }
                     }
                     cx.notify();
                 });
+                if let Err(error) = result {
+                    logging::debug!(reason = ?error, "asset append update dropped");
+                }
             }
         })
         .detach();
     }
 
-    fn schedule_query(&mut self, _window: &Window, cx: &mut Context<Self>) {
-        self.generation = self.generation.saturating_add(1);
-        let generation = self.generation;
-        self.query_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(QUERY_DEBOUNCE).await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    if view.generation == generation {
-                        view.reload(cx);
-                    }
-                });
-            }
-        }));
-    }
-
-    fn update_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let viewport_width = window.viewport_size().width;
-        let content_width = if self.sidebar {
-            viewport_width
-        } else {
-            (viewport_width - px(PAGE_SIDE_INSET)).max(px(0.))
+    fn settle_geometry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let measured = *self.measured.borrow();
+        let (Some(root), Some(body)) = (measured.root, measured.body) else {
+            return;
         };
-        if self.content_width != content_width {
+        let theme = cx.global::<AppTheme>().clone();
+        let layout = &theme.style.layout;
+        let padding_x = match WindowClass::from_width(window.viewport_size().width) {
+            WindowClass::Compact => layout.page_padding_x_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        };
+        let content_width = (root.size.width - padding_x - padding_x).max(px(0.));
+        let available =
+            (root.origin.y + root.size.height - body.origin.y - layout.page_padding_bottom)
+                .max(px(0.));
+        let split = !self.sidebar && content_width >= px(DETAIL_SPLIT_MIN_CONTENT);
+        let mut changed = false;
+        if (f32::from(content_width) - f32::from(self.content_width)).abs() > 0.5 {
             self.content_width = content_width;
-            self.refresh_visible();
+            changed = true;
+        }
+        if (f32::from(body.size.width) - f32::from(self.body_width)).abs() > 0.5 {
+            self.body_width = body.size.width;
+            changed = true;
+        }
+        if split != self.split {
+            self.split = split;
+            if split {
+                self.detail_open = false;
+            }
+            changed = true;
+        }
+        if (f32::from(available) - f32::from(self.content_height)).abs() > 0.5 {
+            self.content_height = available;
+            changed = true;
+        }
+        if changed {
             cx.notify();
         }
     }
 
-    fn show_folder_panel(&self) -> bool {
-        !self.sidebar && self.content_width >= px(900.)
+    fn sort_and_refresh(&mut self, cx: &mut Context<Self>) {
+        let column = self.sort_column;
+        let descending = self.sort_descending;
+        self.entries.sort_by(|left, right| {
+            compare_sort_rows(&sort_row(left), &sort_row(right), column, descending)
+        });
+        self.child_entries.sort_by(|left, right| {
+            compare_sort_rows(
+                &sort_row(left),
+                &sort_row(right),
+                MediaSortColumn::Name,
+                false,
+            )
+        });
+        self.counts = AssetTypeCounts::from_entries(&self.entries);
+        self.refresh_model(cx);
     }
 
-    fn show_detail_panel(&self) -> bool {
-        !self.sidebar && self.selected.is_some() && self.content_width >= px(560.)
-    }
-
-    fn sync_columns(&mut self) {
-        self.columns = if self.sidebar {
-            2
-        } else {
-            let mut width = self.content_width;
-            if self.show_folder_panel() {
-                width -= px(FOLDER_PANEL_WIDTH + PANEL_GAP);
-            }
-            if self.show_detail_panel() {
-                width -= px(DETAIL_PANEL_WIDTH + PANEL_GAP);
-            }
-            available_columns(width)
-        };
-    }
-
-    fn refresh_visible(&mut self) {
-        self.visible = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| self.matches_filter(entry))
-            .map(|(index, _)| index)
-            .collect();
-        if let Some(selected) = &self.selected
-            && !self.entries.iter().any(|entry| entry.path() == selected)
-        {
-            self.selected = None;
-        }
-        self.sync_columns();
-        let row_count = self.row_count();
-        self.rows = Rc::new(vec![Size::new(px(0.0), px(GRID_ROW_HEIGHT)); row_count]);
-    }
-
-    fn matches_filter(&self, entry: &app::AssetEntry) -> bool {
-        if matches!(entry.asset_type(), app::AssetType::Directory) {
-            return true;
+    fn matches_filter(&self, entry: &app::AssetEntry, searched: bool) -> bool {
+        if entry.asset_type() == AssetType::Directory {
+            return !searched && self.filter.is_none();
         }
         match self.filter {
             None => true,
@@ -490,212 +1042,267 @@ impl AssetLibraryView {
         }
     }
 
-    fn columns(&self) -> usize {
-        self.columns
+    fn refresh_model(&mut self, cx: &mut Context<Self>) {
+        let searched = !self.trimmed_query(cx).is_empty();
+        let visible_entries: Vec<&app::AssetEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| self.matches_filter(entry, searched))
+            .collect();
+        let visible_ids: Vec<ElementId> = visible_entries
+            .iter()
+            .map(|entry| entry_id(entry.path()))
+            .collect();
+        retain_visible(&mut self.selected, &visible_ids);
+        if self.selected.is_empty() {
+            self.selection_mode = false;
+        }
+        let items: Vec<MediaItem> = visible_entries.iter().copied().map(media_item).collect();
+        let items: Arc<[MediaItem]> = Arc::from(items);
+        self.grid_state
+            .update(cx, |state, cx| state.prepare(&items, cx));
+        self.view_model = items;
     }
 
-    fn row_count(&self) -> usize {
-        self.visible.len().div_ceil(self.columns())
-    }
-
-    fn set_filter(&mut self, filter: Option<app::AssetType>, cx: &mut Context<Self>) {
+    fn set_filter(&mut self, filter: Option<AssetType>, cx: &mut Context<Self>) {
         if self.filter == filter {
             return;
         }
         self.filter = filter;
-        self.refresh_visible();
+        self.refresh_model(cx);
         cx.notify();
     }
 
-    fn set_sort(&mut self, sort: app::AssetSort, cx: &mut Context<Self>) {
-        if self.sort == sort {
-            return;
+    fn set_sort_column(&mut self, column: MediaSortColumn, cx: &mut Context<Self>) {
+        if self.sort_column == column {
+            self.sort_descending = !self.sort_descending;
+        } else {
+            self.sort_column = column;
+            self.sort_descending = default_sort_descending(column);
         }
-        self.sort = sort;
         self.reload(cx);
     }
 
-    fn enter_directory(&mut self, directory: app::AssetPath, cx: &mut Context<Self>) {
+    fn set_view(&mut self, view: MediaView, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        self.view = view;
+        self.queue_preferences(cx);
+        cx.notify();
+    }
+
+    fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
+        if self.density == density {
+            return;
+        }
+        self.density = density;
+        self.queue_preferences(cx);
+        cx.notify();
+    }
+
+    fn enter_directory(&mut self, directory: AssetPath, cx: &mut Context<Self>) {
+        if self.current == directory {
+            return;
+        }
         self.current = directory;
-        self.selected = None;
-        self.cursor = None;
+        self.selected.clear();
+        self.selection_mode = false;
         self.entries.clear();
-        self.refresh_visible();
+        self.child_entries.clear();
+        self.detail_open = false;
+        self.viewer_error = false;
         self.reload(cx);
         cx.notify();
     }
 
-    fn activate(
+    fn change_selection(
         &mut self,
-        entry: app::AssetEntry,
-        open: bool,
+        ids: Vec<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let changed = self.selected.as_ref() != Some(entry.path());
-        self.selected = Some(entry.path().clone());
-        if changed {
-            self.refresh_visible();
-        }
-        if open {
-            if matches!(entry.asset_type(), app::AssetType::Directory) {
-                self.enter_directory(entry.path().clone(), cx);
-                return;
-            }
-            self.open_entry(entry, window, cx);
-        }
+        self.selection_mode = selection_mode_after(self.selection_mode, &ids);
+        self.selected = ids;
+        self.update_detail_interest(window, cx);
         cx.notify();
     }
 
-    fn thumbnail(
-        &self,
-        entry: &app::AssetEntry,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<RenderImage>> {
-        let key = thumbnail_key(entry);
-        let source = self.assets_root.join(entry.path().as_str());
-        self.thumbnails.update(cx, |cache, cx| {
-            cache.mark_visible(key.clone());
-            cache.request(key, source, cx)
-        })
+    fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected.clear();
+        self.selection_mode = false;
+        self.update_detail_interest(window, cx);
+        cx.notify();
     }
 
-    fn import(&mut self, cx: &mut Context<Self>) {
-        let handle = self.app_state.read(cx).handle().clone();
-        let directory = self.current.clone();
-        cx.spawn(async move |this, cx| {
-            let Some(files) = rfd::AsyncFileDialog::new().pick_files().await else {
-                return;
-            };
-            let sources = files
-                .into_iter()
-                .map(|file| file.path().to_path_buf())
-                .collect();
-            let result = match handle.import_assets(sources, directory) {
-                Ok(task) => task.result().await.map(|_| ()),
-                Err(error) => Err(error),
-            };
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    if let Err(error) = result {
-                        ErrorCenter::report("assets.import", error, cx);
-                    }
-                    view.reload(cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+    fn open_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.detail_open = true;
+        let focus = self.detail_focus.clone();
+        window.defer(cx, move |window, cx| {
+            focus.focus(window, cx);
+        });
+        cx.notify();
     }
 
-    fn create_folder(&mut self, cx: &mut Context<Self>) {
-        let handle = self.app_state.read(cx).handle().clone();
-        let directory = self.current.clone();
-        let existing = self
-            .entries
+    fn close_detail_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detail_open && !self.split {
+            self.detail_open = false;
+            self.collection_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn entry_by_id(&self, id: &ElementId) -> Option<&app::AssetEntry> {
+        let text = id.to_string();
+        self.entries
             .iter()
-            .map(|entry| entry.name().to_owned())
-            .collect::<Vec<_>>();
-        let existing = existing.iter().map(String::as_str).collect::<Vec<_>>();
-        let name = unique_folder_name(&existing, &t!("assets.folder.new_name"));
-        cx.spawn(async move |this, cx| {
-            let path = format!("{}/{}", directory.as_str(), name);
-            let path = app::AssetPath::parse(path.trim_start_matches('/'));
-            let result = match path {
-                Ok(path) => handle.create_asset_directory(&path).await,
-                Err(error) => Err(error),
-            };
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    if let Err(error) = result {
-                        ErrorCenter::report("assets.create_folder", error, cx);
-                    }
-                    view.reload(cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+            .find(|entry| entry.path().as_str() == text)
     }
 
-    fn add_to_canvas(
+    fn selected_entries(&self) -> Vec<&app::AssetEntry> {
+        self.selected
+            .iter()
+            .filter_map(|id| self.entry_by_id(id))
+            .collect()
+    }
+
+    fn open_by_id(&mut self, id: &ElementId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.entry_by_id(id).cloned() else {
+            return;
+        };
+        if !self.selected.contains(id) {
+            self.selected = vec![id.clone()];
+            self.selection_mode = false;
+            self.update_detail_interest(window, cx);
+        }
+        if entry.asset_type() == AssetType::Directory {
+            self.enter_directory(entry.path().clone(), cx);
+            return;
+        }
+        self.preview(&entry, window, cx);
+    }
+
+    fn preview(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
+        match entry.asset_type() {
+            AssetType::Image => self.open_image(entry, window, cx),
+            AssetType::Video => self.open_video(entry, window, cx),
+            AssetType::Directory => self.enter_directory(entry.path().clone(), cx),
+            AssetType::Audio | AssetType::Document | AssetType::Model3d | AssetType::Other | _ => {}
+        }
+    }
+
+    fn focus_viewer_source(&mut self, id: &ElementId, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.grid_state.read(cx).visible_frame(id).is_some();
+        if visible {
+            self.grid_state
+                .update(cx, |state, cx| state.focus_item(id, window, cx));
+        } else {
+            self.collection_focus.focus(window, cx);
+        }
+    }
+
+    fn open_image(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
+        let id = entry_id(entry.path());
+        let Some((items, index)) = viewer_sequence(&self.view_model, &id) else {
+            return;
+        };
+        self.apply_viewer_result(items, index, entry.path().clone(), window, cx);
+    }
+
+    fn apply_viewer_result(
         &mut self,
-        entry: app::AssetEntry,
+        items: Vec<MediaItem>,
+        index: usize,
+        reveal: AssetPath,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(canvas) = self
-            .app_state
-            .read(cx)
-            .snapshot()
-            .canvases()
-            .first()
-            .map(|state| *state.canvas())
-        else {
-            ErrorCenter::report(
-                "assets.add_to_canvas",
-                app::AppError::new(app::ErrorCode::from_static("app.no_project")),
-                cx,
-            );
-            return;
-        };
+        if let Some(item) = items.get(index) {
+            let id = item.id().clone();
+            self.focus_viewer_source(&id, window, cx);
+        } else {
+            self.collection_focus.focus(window, cx);
+        }
         let handle = self.app_state.read(cx).handle().clone();
-        let path = entry.path().clone();
-        let Ok(position) = app::Point::new(0.0, 0.0) else {
+        let result =
+            crate::home::asset_viewer::open_image_viewer(handle, items, index, None, window, cx);
+        match result {
+            ViewerOpenResult::Opened => {
+                self.viewer_error = false;
+                self.viewer_reveal = None;
+                cx.notify();
+            }
+            ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
+            ViewerOpenResult::HostUnavailable => {
+                self.viewer_error = true;
+                self.viewer_reveal = Some(reveal);
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_video(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
+        if media_layer_open(window, cx) {
             return;
-        };
-        cx.spawn_in(window, async move |_this, cx| {
-            let result = handle
-                .add_asset_to_canvas(&canvas, vec![path], position)
-                .await;
-            match result {
-                Ok(_) => {
-                    let toast = Toast::success(t!("assets.notice.added")).action(
-                        t!("assets.action.undo"),
-                        move |_, cx| {
-                            let handle = handle.clone();
-                            cx.spawn(async move |_cx| {
-                                if let Err(error) = handle.undo(&canvas).await {
-                                    logging::warn!(
-                                        reason = ?error,
-                                        "canvas undo after adding an asset failed"
-                                    );
-                                }
-                            })
-                            .detach();
-                        },
-                    );
-                    if let Err(error) = cx.update(|window, cx| toast.push(window, cx)) {
-                        logging::warn!(
-                            reason = ?error,
-                            "asset notification window unavailable"
-                        );
-                    }
-                }
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let viewer_handle = handle.clone();
+        let path = entry.path().clone();
+        let directory = self.current.clone();
+        let generation = self.page.generation;
+        cx.spawn_in(window, async move |this, cx| {
+            let source = match handle.asset_file_source(&path).await {
+                Ok(source) => source,
                 Err(error) => {
-                    logging::warn!(
-                        error.code = %error.code(),
-                        "adding an asset to the canvas failed"
-                    );
-                    if let Err(error) = cx.update(|_window, cx| {
-                        ErrorCenter::report("assets.add_to_canvas", error, cx);
-                    }) {
+                    let result = cx.update(|_window, cx| {
+                        ErrorCenter::report("assets.preview", error, cx);
+                    });
+                    if let Err(error) = result {
                         logging::warn!(reason = ?error, "asset error window unavailable");
                     }
+                    return;
                 }
+            };
+            let still_current = cx
+                .update(|_, cx| {
+                    this.read_with(cx, |view, _| {
+                        view.page.generation == generation
+                            && view.current == directory
+                            && view.entries.iter().any(|entry| entry.path() == &path)
+                    })
+                    .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+            let result = cx.update(|window, cx| {
+                if media_layer_open(window, cx) {
+                    return;
+                }
+                crate::home::asset_viewer::open_video_viewer(source, viewer_handle, window, cx);
+            });
+            if let Err(error) = result {
+                logging::warn!(reason = ?error, "video viewer window closed");
             }
         })
         .detach();
     }
 
-    fn reveal(&mut self, entry: app::AssetEntry, cx: &mut Context<Self>) {
+    fn reveal(&mut self, entry: &app::AssetEntry, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         let path = entry.path().clone();
-        let directory_path = self.assets_root.join(entry.path().as_str());
-        let directory = matches!(entry.asset_type(), app::AssetType::Directory);
+        let directory = entry.asset_type() == AssetType::Directory;
+        let assets_root = self
+            .app_state
+            .read(cx)
+            .handle()
+            .storage_paths()
+            .data()
+            .join("assets");
         cx.spawn(async move |_this, cx| {
             let target = if directory {
-                directory_path
+                assets_root.join(path.as_str())
             } else {
                 match handle.asset_file_source(&path).await {
                     Ok(source) => source.absolute_path().to_path_buf(),
@@ -717,922 +1324,2183 @@ impl AssetLibraryView {
         .detach();
     }
 
-    fn open_entry(&mut self, entry: app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_folder(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
-        match entry.asset_type() {
-            app::AssetType::Image => {
-                let paths = self
-                    .entries
-                    .iter()
-                    .filter(|candidate| matches!(candidate.asset_type(), app::AssetType::Image))
-                    .map(|candidate| candidate.path().clone())
-                    .collect::<Vec<_>>();
-                let index = paths
-                    .iter()
-                    .position(|path| path == entry.path())
-                    .unwrap_or(0);
-                crate::home::asset_viewer::open_image_viewer(handle, paths, index, window, cx);
-            }
-            app::AssetType::Video => {
-                let path = entry.path().clone();
-                cx.spawn_in(window, async move |_this, cx| {
-                    let source = match handle.asset_file_source(&path).await {
-                        Ok(source) => source,
-                        Err(error) => {
-                            if let Err(error) = cx.update(|_window, cx| {
-                                ErrorCenter::report("assets.preview", error, cx);
-                            }) {
-                                logging::warn!(
-                                    reason = ?error,
-                                    "asset error window unavailable"
-                                );
-                            }
-                            return;
-                        }
-                    };
-                    let viewer_handle = handle.clone();
-                    if let Err(error) = cx.update(move |window, cx| {
-                        crate::home::asset_viewer::open_video_viewer(
-                            source,
-                            viewer_handle,
-                            window,
-                            cx,
-                        );
-                    }) {
-                        logging::warn!(reason = ?error, "video viewer window closed");
+        let directory = self.current.clone();
+        let existing = self
+            .child_entries
+            .iter()
+            .map(|entry| entry.name().to_owned())
+            .collect::<Vec<_>>();
+        let existing = existing.iter().map(String::as_str).collect::<Vec<_>>();
+        let name = unique_folder_name(&existing, &t!("assets.folder.new_name"));
+        cx.spawn(async move |this, cx| {
+            let joined = if directory.as_str().is_empty() {
+                name
+            } else {
+                format!("{}/{name}", directory.as_str())
+            };
+            let result = match AssetPath::parse(&joined) {
+                Ok(path) => handle.create_asset_directory(&path).await,
+                Err(error) => Err(error),
+            };
+            if let Some(this) = this.upgrade() {
+                let result = this.update(cx, |view, cx| {
+                    if let Err(error) = result {
+                        ErrorCenter::report("assets.create_folder", error, cx);
                     }
-                })
-                .detach();
+                    view.reload(cx);
+                    cx.notify();
+                });
+                if let Err(error) = result {
+                    logging::debug!(reason = ?error, "asset folder update dropped");
+                }
             }
-            app::AssetType::Directory
-            | app::AssetType::Audio
-            | app::AssetType::Document
-            | app::AssetType::Model3d
-            | app::AssetType::Other => {}
-            _ => {}
-        }
+        })
+        .detach();
     }
 
-    fn delete(&mut self, entry: app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = self.app_state.read(cx).handle().clone();
-        let path = entry.path().clone();
-        let recursive = matches!(entry.asset_type(), app::AssetType::Directory);
-        let name = entry.name().to_owned();
+    fn show_import_error(&mut self, message: SharedString, cx: &mut Context<Self>) {
+        self.import_error = Some(message);
+        cx.notify();
+    }
+
+    fn import(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from(t!("assets.action.import").into_owned())),
+        });
         let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, window, cx| {
-            let width = dialog_width(px(440.), window);
-            let ok_handle = handle.clone();
-            let ok_path = path.clone();
-            let ok_view = view.clone();
-            let delete_handle = handle.clone();
-            let delete_path = path.clone();
-            let delete_view = view.clone();
-            alert_dialog_style(alert, width, cx)
-                .title(t!("assets.delete.title", name = name).into_owned())
-                .description(if recursive {
+        cx.spawn(async move |_this, cx| {
+            let result = receiver.await;
+            let paths = match result {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) => return,
+                Ok(Err(_)) => {
+                    logging::warn!("asset file picker failed");
+                    if let Some(view) = view.upgrade() {
+                        let applied = view.update(cx, |view, cx| {
+                            view.show_import_error(
+                                SharedString::from(t!("assets.import.picker_failed").into_owned()),
+                                cx,
+                            );
+                        });
+                        if let Err(error) = applied {
+                            logging::debug!(reason = ?error, "asset picker update dropped");
+                        }
+                    }
+                    return;
+                }
+                Err(_) => {
+                    logging::warn!("asset file picker dropped");
+                    if let Some(view) = view.upgrade() {
+                        let applied = view.update(cx, |view, cx| {
+                            view.show_import_error(
+                                SharedString::from(t!("assets.import.picker_failed").into_owned()),
+                                cx,
+                            );
+                        });
+                        if let Err(error) = applied {
+                            logging::debug!(reason = ?error, "asset picker update dropped");
+                        }
+                    }
+                    return;
+                }
+            };
+            if let Some(view) = view.upgrade() {
+                let applied = view.update(cx, |view, cx| view.import_paths(paths, cx));
+                if let Err(error) = applied {
+                    logging::debug!(reason = ?error, "asset picker update dropped");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn import_paths(&mut self, sources: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if sources.is_empty() {
+            return;
+        }
+        self.import_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        let directory = self.current.clone();
+        let view = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            let result = match handle.import_assets(sources, directory) {
+                Ok(task) => task.result().await,
+                Err(error) => Err(error),
+            };
+            if let Some(view) = view.upgrade() {
+                let applied = view.update(cx, |view, cx| {
+                    match result {
+                        Ok(report) => {
+                            if let Some(key) =
+                                import_feedback(report.imported().len(), report.failed().len())
+                            {
+                                view.import_error = Some(SharedString::from(t!(key).into_owned()));
+                            }
+                            view.reload(cx);
+                        }
+                        Err(error) => {
+                            ErrorCenter::report("assets.import", error, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+                if let Err(error) = applied {
+                    logging::debug!(reason = ?error, "asset import update dropped");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn can_add_single(&self, entry: &app::AssetEntry, cx: &App) -> (bool, SharedString) {
+        if entry.asset_type() == AssetType::Directory {
+            return (false, t!("assets.detail.file_required").into_owned().into());
+        }
+        if self
+            .app_state
+            .read(cx)
+            .snapshot()
+            .canvases()
+            .first()
+            .is_none()
+        {
+            return (false, t!("assets.detail.no_canvas").into_owned().into());
+        }
+        (true, SharedString::default())
+    }
+
+    fn add_to_canvas(
+        &mut self,
+        paths: Vec<AssetPath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let Some(canvas) = self
+            .app_state
+            .read(cx)
+            .snapshot()
+            .canvases()
+            .first()
+            .map(|state| *state.canvas())
+        else {
+            return;
+        };
+        let Ok(position) = app::Point::new(0.0, 0.0) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |_this, cx| {
+            let result = handle.add_asset_to_canvas(&canvas, paths, position).await;
+            let applied = cx.update(|window, cx| match result {
+                Ok(report) => {
+                    let failed = report.failed().len();
+                    let failed_count = format::integer(failed as i64);
+                    let message = if failed > 0 {
+                        t!("assets.notice.added_partial", failed = failed_count)
+                    } else {
+                        t!("assets.notice.added")
+                    };
+                    if report.change().is_some() {
+                        let undo_handle = handle.clone();
+                        let toast = Toast::success(message).action(
+                            t!("assets.action.undo"),
+                            move |_, cx| {
+                                let handle = undo_handle.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) = handle.undo(&canvas).await {
+                                        logging::warn!(
+                                            reason = ?error,
+                                            "canvas undo after adding an asset failed"
+                                        );
+                                    }
+                                })
+                                .detach();
+                            },
+                        );
+                        toast.push(window, cx);
+                    } else if failed > 0 {
+                        Toast::error(message).push(window, cx);
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "adding an asset to the canvas failed"
+                    );
+                    ErrorCenter::report("assets.add_to_canvas", error, cx);
+                }
+            });
+            if let Err(error) = applied {
+                logging::warn!(reason = ?error, "asset error window unavailable");
+            }
+        })
+        .detach();
+    }
+
+    fn open_single_delete(
+        &mut self,
+        entry: &app::AssetEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = AssetRef::from_entry(entry);
+        if target.is_root() {
+            return;
+        }
+        self.close_detail_overlay(window, cx);
+        let view = cx.weak_entity();
+        let directory = self.current.clone();
+        let generation = self.page.generation;
+        let name = target.name.clone();
+        let recursive = target.directory;
+        window.open_app_dialog(cx, move |_window, _cx| {
+            let confirm_view = view.clone();
+            let confirm_target = target.clone();
+            let confirm_directory = directory.clone();
+            AppDialog::new("asset-delete")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!("assets.delete.title", name = name.clone()))
+                .subtitle(if recursive {
                     t!("assets.delete.folder_body").into_owned()
                 } else {
                     t!("assets.delete.body").into_owned()
                 })
-                .confirm()
-                .on_ok(move |_, _, cx| {
-                    delete_asset_async(
-                        ok_handle.clone(),
-                        ok_path.clone(),
-                        recursive,
-                        ok_view.clone(),
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("assets.action.delete")),
+                )
+                .on_confirm(move |_, window, cx| {
+                    let Some(confirm_view) = confirm_view.upgrade() else {
+                        return false;
+                    };
+                    let result = confirm_view.update(cx, |view, cx| {
+                        view.confirm_delete(
+                            std::slice::from_ref(&confirm_target),
+                            &confirm_directory,
+                            generation,
+                            window,
+                            cx,
+                        )
+                    });
+                    match result {
+                        Ok(confirmed) => confirmed,
+                        Err(error) => {
+                            logging::warn!(reason = ?error, "asset view dropped before delete");
+                            false
+                        }
+                    }
+                })
+        });
+    }
+
+    fn open_bulk_delete(
+        &mut self,
+        targets: Vec<AssetRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty()
+            || targets
+                .iter()
+                .any(|target| target.directory || target.is_root())
+        {
+            return;
+        }
+        self.close_detail_overlay(window, cx);
+        let count = targets.len();
+        let names: Vec<String> = targets.iter().map(|target| target.name.clone()).collect();
+        let view = cx.weak_entity();
+        let directory = self.current.clone();
+        let generation = self.page.generation;
+        window.open_app_dialog(cx, move |_window, cx| {
+            let confirm_view = view.clone();
+            let confirm_targets = targets.clone();
+            let confirm_directory = directory.clone();
+            let hold = HoldToConfirmButton::new(
+                "assets-bulk-delete-hold",
+                t!("assets.delete.hold", count = format::integer(count as i64)),
+            )
+            .on_confirm(move |window, cx| {
+                window.close_dialog(cx);
+                let Some(confirm_view) = confirm_view.upgrade() else {
+                    return;
+                };
+                let result = confirm_view.update(cx, |view, cx| {
+                    view.confirm_delete(
+                        &confirm_targets,
+                        &confirm_directory,
+                        generation,
+                        window,
                         cx,
                     );
-                    true
+                });
+                if let Err(error) = result {
+                    logging::warn!(reason = ?error, "asset view dropped before bulk delete");
+                }
+            });
+            let name_rows: Vec<AnyElement> = names
+                .iter()
+                .map(|name| {
+                    crate::design::typography(
+                        div().min_w_0().truncate(),
+                        TypographyRole::Caption,
+                        cx.global::<AppTheme>().style.default_size,
+                        cx,
+                    )
+                    .child(SharedString::from(name.clone()))
+                    .into_any_element()
                 })
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            action_button("assets-delete-cancel", true, cx)
-                                .outline()
-                                .label(t!("shell.action.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            action_button("assets-delete-confirm", true, cx)
-                                .danger()
-                                .label(t!("assets.action.delete"))
-                                .on_click(move |_, window, cx| {
-                                    delete_asset_async(
-                                        delete_handle.clone(),
-                                        delete_path.clone(),
-                                        recursive,
-                                        delete_view.clone(),
-                                        cx,
-                                    );
-                                    window.close_dialog(cx);
-                                }),
-                        ),
+                .collect();
+            AppDialog::new("asset-bulk-delete")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Medium)
+                .title(t!(
+                    "assets.delete.bulk_title",
+                    count = format::integer(count as i64)
+                ))
+                .subtitle(t!("assets.delete.bulk_body"))
+                .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_h(px(200.))
+                        .overflow_y_scroll()
+                        .gap(theme_control_gap(cx))
+                        .children(name_rows),
                 )
+                .child(hold)
         });
+    }
+
+    fn confirm_delete(
+        &mut self,
+        targets: &[AssetRef],
+        directory: &AssetPath,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.delete_in_flight || directory != &self.current || generation != self.page.generation
+        {
+            return false;
+        }
+        let selected = self.selected.clone();
+        let current = self.current.clone();
+        let entries = self.entries.clone();
+        let lookup = |id: &ElementId| {
+            entries
+                .iter()
+                .find(|entry| entry_id(entry.path()) == *id)
+                .map(AssetRef::from_entry)
+        };
+        if !scope_matches(targets, &current, &selected, lookup) {
+            return false;
+        }
+        self.delete_in_flight = true;
+        let handle = self.app_state.read(cx).handle().clone();
+        let view = cx.weak_entity();
+        cx.spawn_in(window, async move |_this, cx| {
+            let mut failures: Vec<(String, AppError)> = Vec::new();
+            let mut deleted = 0usize;
+            for target in targets {
+                let recursive = target.directory;
+                match handle.delete_asset(&target.path, recursive).await {
+                    Ok(()) => deleted += 1,
+                    Err(error) => {
+                        logging::warn!(error.code = %error.code(), "asset deletion failed");
+                        failures.push((target.name.clone(), error));
+                    }
+                }
+            }
+            let frozen: Vec<(String, String)> = failures
+                .iter()
+                .map(|(name, error)| (name.clone(), localize_error(error).message))
+                .collect();
+            let applied = cx.update(|window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                let result = view.update(cx, |view, cx| {
+                    view.delete_in_flight = false;
+                    view.selected.clear();
+                    view.selection_mode = false;
+                    view.reload(cx);
+                    cx.notify();
+                });
+                if let Err(error) = result {
+                    logging::warn!(reason = ?error, "asset delete update dropped");
+                    return;
+                }
+                let deleted = format::integer(deleted as i64);
+                if frozen.is_empty() {
+                    Toast::success(t!("assets.delete.success", count = deleted)).push(window, cx);
+                } else {
+                    let failure_count = format::integer(frozen.len() as i64);
+                    let toast = Toast::error(t!(
+                        "assets.delete.partial",
+                        deleted = deleted,
+                        failed = failure_count
+                    ))
+                    .action(
+                        t!("assets.action.view_failures"),
+                        move |window, cx| {
+                            open_failure_dialog(frozen.clone(), window, cx);
+                        },
+                    );
+                    toast.push(window, cx);
+                }
+            });
+            if let Err(error) = applied {
+                logging::warn!(reason = ?error, "asset delete window unavailable");
+            }
+        })
+        .detach();
+        true
+    }
+
+    fn load_preferences(&mut self, cx: &mut Context<Self>) {
+        if self.preference_loading {
+            return;
+        }
+        self.preference_loading = true;
+        let handle = self.app_state.read(cx).handle().clone();
+        let serial = self.preference_queue.serial;
+        let view = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            let result = handle.settings().await;
+            if let Some(view) = view.upgrade() {
+                let applied = view.update(cx, |view, cx| {
+                    view.preference_loading = false;
+                    if view.preference_queue.serial != serial
+                        || view.preference_queue.pending.is_some()
+                        || view.preference_queue.saving
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(settings) => {
+                            let preferences = decode_preferences(settings.values());
+                            if preferences != view.preferences {
+                                view.preferences = preferences;
+                                view.view = preferences.view;
+                                view.density = preferences.density;
+                                cx.notify();
+                            }
+                        }
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "asset preferences unavailable"
+                            );
+                        }
+                    }
+                });
+                if let Err(error) = applied {
+                    logging::debug!(reason = ?error, "asset preference update dropped");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn queue_preferences(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar {
+            return;
+        }
+        self.preferences = AssetPreferences {
+            view: self.view,
+            density: self.density,
+        };
+        self.preference_error = false;
+        self.preference_queue.record(self.preferences);
+        self.flush_preferences(cx);
+    }
+
+    fn flush_preferences(&mut self, cx: &mut Context<Self>) {
+        let Some(pair) = self.preference_queue.begin_save() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let view = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            let result = persist_preferences(handle, pair).await;
+            if let Some(view) = view.upgrade() {
+                let applied = view.update(cx, |view, cx| {
+                    match result {
+                        Ok(()) => {
+                            view.preference_error = false;
+                        }
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "asset preferences save failed"
+                            );
+                            view.preference_error = true;
+                        }
+                    }
+                    let next = view.preference_queue.finish(pair, result.is_ok());
+                    if next {
+                        view.flush_preferences(cx);
+                    }
+                    cx.notify();
+                });
+                if let Err(error) = applied {
+                    logging::debug!(reason = ?error, "asset preference save dropped");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn on_settings_changed(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar || self.preference_queue.saving || self.preference_queue.pending.is_some() {
+            return;
+        }
+        self.load_preferences(cx);
+    }
+
+    fn update_detail_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let request = self.current_detail_request(window);
+        self.details_cache.update(cx, |cache, cx| {
+            cache.replace_interest(request.into_iter().collect(), Vec::new(), window, cx);
+        });
+    }
+
+    fn detail_request_size(&self) -> Size<Pixels> {
+        self.detail_frame.unwrap_or_else(|| Size {
+            width: self.detail_width,
+            height: px(f32::from(self.detail_width) / DETAIL_FRAME_ASPECT),
+        })
+    }
+
+    fn current_detail_request(&self, window: &Window) -> Option<ThumbnailRequest> {
+        let selected = self.selected_entries();
+        let entry = match selected.as_slice() {
+            [entry] => *entry,
+            _ => return None,
+        };
+        if entry.asset_type() != AssetType::Image {
+            return None;
+        }
+        Some(ThumbnailRequest::new(
+            media_item(entry),
+            self.detail_request_size(),
+            window.scale_factor(),
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        ))
+    }
+
+    fn observe_detail_frame(
+        &mut self,
+        size: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.detail_frame.is_none_or(|current| {
+            (f32::from(current.width) - f32::from(size.width)).abs() > 0.5
+                || (f32::from(current.height) - f32::from(size.height)).abs() > 0.5
+        });
+        if !changed {
+            return;
+        }
+        self.detail_frame = Some(size);
+        self.update_detail_interest(window, cx);
+        cx.notify();
+    }
+
+    fn detail_item(&self, entry: &app::AssetEntry, cx: &App) -> MediaItem {
+        let item = media_item(entry);
+        if entry.asset_type() != AssetType::Image {
+            return item;
+        }
+        let Some(presentation) = self.grid_cache.read(cx).best_contained(&item) else {
+            return item;
+        };
+        let Some(metadata) = presentation.image_metadata() else {
+            return item;
+        };
+        let (width, height) = metadata.dimensions();
+        let enriched = metadata_for(entry)
+            .image(metadata.clone())
+            .dimensions(width, height)
+            .format(metadata.format());
+        item.metadata(enriched)
+    }
+
+    fn show_folders(&self) -> bool {
+        !self.sidebar && self.content_width >= px(FOLDER_PANEL_MIN_CONTENT)
+    }
+
+    fn folder_rows(&self) -> Vec<&app::AssetEntry> {
+        self.child_entries
+            .iter()
+            .filter(|entry| entry.asset_type() == AssetType::Directory)
+            .collect()
+    }
+
+    fn has_query_or_filter(&self, cx: &App) -> bool {
+        !self.trimmed_query(cx).is_empty() || self.filter.is_some()
+    }
+
+    fn incomplete_results(&self) -> bool {
+        self.page.cursor.is_some() || self.page.truncated
+    }
+
+    fn render_header_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .gap(theme_control_gap(cx))
+            .child(
+                action_button("assets-new-folder", true, cx)
+                    .outline()
+                    .icon(Icon::new(IconName::FolderPlus))
+                    .label(t!("assets.action.new_folder"))
+                    .on_click(cx.listener(|view, _, _, cx| view.create_folder(cx))),
+            )
+            .child(
+                action_button("assets-import", true, cx)
+                    .primary()
+                    .icon(Icon::new(IconName::FilePlus))
+                    .label(t!("assets.action.import"))
+                    .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_type_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let counts = self.counts;
+        let selected = self.filter;
+        let items = FILTERS.iter().copied().map(|filter| {
+            let view = cx.weak_entity();
+            let category = match filter {
+                None => None,
+                Some(asset_type) => asset_type_icon(asset_type).1,
+            };
+            let dot = category
+                .map(|category| theme.category(category))
+                .unwrap_or(theme.colors.text.muted);
+            action_button(
+                ElementId::from(SharedString::from(format!(
+                    "assets-type-{}",
+                    filter.map_or("all", |asset_type| match asset_type {
+                        AssetType::Image => "image",
+                        AssetType::Video => "video",
+                        AssetType::Audio => "audio",
+                        AssetType::Document => "document",
+                        AssetType::Model3d => "model3d",
+                        AssetType::Other => "other",
+                        AssetType::Directory => "directory",
+                        _ => "other",
+                    })
+                ))),
+                true,
+                cx,
+            )
+            .ghost()
+            .xsmall()
+            .selected(selected == filter)
+            .icon(Icon::new(IconName::Circle).size(px(6.)).text_color(dot))
+            .label(SharedString::from(format!(
+                "{} {}",
+                filter_label(filter),
+                format::integer(counts.count(filter) as i64)
+            )))
+            .on_click(move |_, _, cx| {
+                if let Some(view) = view.upgrade() {
+                    apply_to_view(&view, cx, |view, cx| view.set_filter(filter, cx));
+                }
+            })
+        });
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .gap(theme_control_gap(cx))
+            .children(items)
+            .when(self.incomplete_results(), |row| {
+                row.child(
+                    crate::design::typography(
+                        div().min_w_0().truncate(),
+                        TypographyRole::Metadata,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(SharedString::from(t!("assets.count.loaded").into_owned())),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn type_menu(&self, cx: &mut Context<Self>) -> DropdownBuilder {
+        let view = cx.weak_entity();
+        let counts = self.counts;
+        let selected = self.filter;
+        Box::new(move |menu, window, cx| {
+            let entries = FILTERS
+                .iter()
+                .copied()
+                .fold(AppMenu::new(), |app_menu, filter| {
+                    let view = view.clone();
+                    let label = SharedString::from(format!(
+                        "{} ({})",
+                        filter_label(filter),
+                        format::integer(counts.count(filter) as i64)
+                    ));
+                    app_menu.item(
+                        AppMenuItem::new(label)
+                            .checked(selected == filter)
+                            .on_select(move |_, _, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    apply_to_view(&view, cx, |view, cx| {
+                                        view.set_filter(filter, cx)
+                                    });
+                                }
+                            }),
+                    )
+                });
+            entries.build_in(menu, window, cx)
+        })
+    }
+
+    fn sort_menu(&self, cx: &mut Context<Self>) -> DropdownBuilder {
+        let view = cx.weak_entity();
+        let selected = self.sort_column;
+        Box::new(move |menu, window, cx| {
+            let entries = [
+                MediaSortColumn::Name,
+                MediaSortColumn::Modified,
+                MediaSortColumn::Size,
+                MediaSortColumn::Type,
+                MediaSortColumn::Extent,
+            ]
+            .into_iter()
+            .fold(AppMenu::new(), |app_menu, column| {
+                let view = view.clone();
+                app_menu.item(
+                    AppMenuItem::new(sort_label(column))
+                        .checked(selected == column)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = view.upgrade() {
+                                apply_to_view(&view, cx, |view, cx| {
+                                    view.set_sort_column(column, cx)
+                                });
+                            }
+                        }),
+                )
+            });
+            entries.build_in(menu, window, cx)
+        })
+    }
+
+    fn density_menu(&self, cx: &mut Context<Self>) -> DropdownBuilder {
+        let view = cx.weak_entity();
+        let selected = self.density;
+        Box::new(move |menu, window, cx| {
+            let entries = [
+                (Density::Compact, "assets.density.compact"),
+                (Density::Standard, "assets.density.standard"),
+                (Density::Comfortable, "assets.density.comfortable"),
+            ]
+            .into_iter()
+            .fold(AppMenu::new(), |app_menu, (density, key)| {
+                let view = view.clone();
+                app_menu.item(
+                    AppMenuItem::new(SharedString::from(t!(key).into_owned()))
+                        .checked(selected == density)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = view.upgrade() {
+                                apply_to_view(&view, cx, |view, cx| view.set_density(density, cx));
+                            }
+                        }),
+                )
+            });
+            entries.build_in(menu, window, cx)
+        })
+    }
+
+    fn render_filter_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let reading = theme.style.layout.reading_width;
+        let narrow = self.body_width < reading;
+        let type_trigger = action_button("assets-type-filter", true, cx)
+            .outline()
+            .label(filter_label(self.filter))
+            .dropdown_caret(true)
+            .dropdown_menu(self.type_menu(cx));
+        let sort_trigger = action_button("assets-sort", true, cx)
+            .outline()
+            .label(sort_label(self.sort_column))
+            .dropdown_caret(true)
+            .dropdown_menu(self.sort_menu(cx));
+        let view = SegmentedControl::new("assets-view", self.view)
+            .item(SegmentedItem::icon(
+                MediaView::Grid,
+                Icon::new(IconName::LayoutGrid),
+                t!("assets.view.grid"),
+            ))
+            .item(SegmentedItem::icon(
+                MediaView::Rows,
+                Icon::new(IconName::GalleryVerticalEnd),
+                t!("assets.view.rows"),
+            ))
+            .item(SegmentedItem::icon(
+                MediaView::List,
+                Icon::new(IconName::List),
+                t!("assets.view.list"),
+            ))
+            .on_change(cx.listener(|view, value: &MediaView, _, cx| {
+                view.set_view(*value, cx);
+            }));
+        let density = action_button("assets-density", true, cx)
+            .ghost()
+            .icon(Icon::new(IconName::ChevronsUpDown))
+            .label(density_label(self.density))
+            .dropdown_menu(self.density_menu(cx));
+        let search = SearchField::new(&self.query).clearable(true);
+        let filters = h_flex()
+            .gap(theme.style.space.control_gap)
+            .child(type_trigger)
+            .child(sort_trigger);
+        let select = action_button("assets-select", true, cx)
+            .ghost()
+            .label(t!("assets.action.select"))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.selection_mode = true;
+                cx.notify();
+            }));
+        if narrow {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    FilterBar::new("assets-filter-bar")
+                        .search(search)
+                        .filters(filters),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap(theme.style.space.control_gap)
+                        .child(select)
+                        .child(view)
+                        .child(density)
+                        .child(self.render_details_action(size, cx)),
+                )
+                .into_any_element()
+        } else {
+            FilterBar::new("assets-filter-bar")
+                .search(search)
+                .filters(filters)
+                .view(
+                    h_flex()
+                        .gap(theme.style.space.control_gap)
+                        .child(select)
+                        .child(view)
+                        .child(density)
+                        .child(self.render_details_action(size, cx)),
+                )
+                .into_any_element()
+        }
+    }
+
+    fn render_details_action(&self, _size: ControlSize, cx: &mut Context<Self>) -> AnyElement {
+        if self.split {
+            return div().into_any_element();
+        }
+        action_button("assets-details", true, cx)
+            .ghost()
+            .icon(Icon::new(concept(Concept::AssetLibrary)))
+            .label(t!("assets.action.show_details"))
+            .on_click(cx.listener(|view, _, window, cx| view.open_details(window, cx)))
+            .into_any_element()
+    }
+
+    fn render_selection_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let selected = self.selected_entries();
+        let images: Vec<&app::AssetEntry> = selected
+            .iter()
+            .copied()
+            .filter(|entry| entry.asset_type() == AssetType::Image)
+            .collect();
+        let all_files = !selected.is_empty()
+            && selected
+                .iter()
+                .all(|entry| entry.asset_type() != AssetType::Directory);
+        let bulk_add = all_files
+            && selected.iter().all(|entry| supports_bulk_canvas(entry))
+            && self
+                .app_state
+                .read(cx)
+                .snapshot()
+                .canvases()
+                .first()
+                .is_some();
+        let compare =
+            selected.len() == 2 && images.len() == 2 && images[0].path() != images[1].path();
+        let delete = all_files.then(|| {
+            action_button("assets-bulk-delete", true, cx)
+                .danger()
+                .label(t!("assets.action.delete"))
+                .on_click(cx.listener(|view, _, window, cx| {
+                    let targets = view.frozen_selected(true);
+                    view.open_bulk_delete(targets, window, cx);
+                }))
+                .into_any_element()
+        });
+        let actions = h_flex()
+            .gap(theme.style.space.control_gap)
+            .when(compare, |row| {
+                row.child(
+                    action_button("assets-compare", true, cx)
+                        .outline()
+                        .label(t!("assets.action.compare"))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.compare_selected(window, cx);
+                        })),
+                )
+            })
+            .when(bulk_add, |row| {
+                row.child(
+                    action_button("assets-bulk-add", true, cx)
+                        .outline()
+                        .label(t!("assets.action.add_to_canvas"))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            let paths = view
+                                .selected_entries()
+                                .into_iter()
+                                .filter(|entry| supports_bulk_canvas(entry))
+                                .map(|entry| entry.path().clone())
+                                .collect::<Vec<_>>();
+                            view.add_to_canvas(paths, window, cx);
+                        })),
+                )
+            })
+            .child(self.render_details_action(size, cx));
+        SelectionBar::new("assets-selection", self.selected.len())
+            .on_clear(cx.listener(|view, _, window, cx| view.clear_selection(window, cx)))
+            .actions(actions)
+            .when_some(delete, |bar, danger| bar.danger(danger))
+            .into_any_element()
+    }
+
+    fn frozen_selected(&self, bulk: bool) -> Vec<AssetRef> {
+        let entries = self.entries.clone();
+        frozen_targets(
+            &self.selected,
+            |id| {
+                entries
+                    .iter()
+                    .find(|entry| entry_id(entry.path()) == *id)
+                    .map(AssetRef::from_entry)
+            },
+            bulk,
+        )
+    }
+
+    fn compare_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pair = {
+            let selected = self.selected_entries();
+            let images: Vec<&app::AssetEntry> = selected
+                .into_iter()
+                .filter(|entry| entry.asset_type() == AssetType::Image)
+                .collect();
+            let (Some(before), Some(after)) = (images.first().copied(), images.get(1).copied())
+            else {
+                return;
+            };
+            if before.path() == after.path() {
+                return;
+            }
+            (
+                self.detail_item(before, cx),
+                self.detail_item(after, cx),
+                before.path().clone(),
+            )
+        };
+        let (before_item, after_item, reveal) = pair;
+        self.close_detail_overlay(window, cx);
+        let handle = self.app_state.read(cx).handle().clone();
+        let result = MediaViewer::open_compare(handle, before_item, after_item, None, window, cx);
+        match result {
+            ViewerOpenResult::Opened => {
+                self.viewer_error = false;
+                self.viewer_reveal = None;
+                cx.notify();
+            }
+            ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
+            ViewerOpenResult::HostUnavailable => {
+                self.viewer_error = true;
+                self.viewer_reveal = Some(reveal);
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_breadcrumb_band(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let selected_count = self.view_model.len();
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(theme.style.space.panel_gap)
+            .child(self.render_breadcrumb(cx))
+            .when(!self.show_folders() || self.sidebar, |row| {
+                row.child(self.render_folders_menu(cx))
+            })
+            .child(div().flex_1())
+            .child(
+                crate::design::typography(
+                    div().min_w_0().truncate(),
+                    TypographyRole::Caption,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.text.secondary)
+                .child(SharedString::from(if selected_count == 1 {
+                    t!(
+                        "assets.count.items_one",
+                        count = format::integer(selected_count as i64)
+                    )
+                    .into_owned()
+                } else {
+                    t!(
+                        "assets.count.items",
+                        count = format::integer(selected_count as i64)
+                    )
+                    .into_owned()
+                })),
+            )
+            .when(!self.sidebar && self.page.truncated, |row| {
+                row.child(
+                    crate::design::typography(
+                        div().min_w_0().truncate(),
+                        TypographyRole::Metadata,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(SharedString::from(
+                        t!("assets.count.truncated").into_owned(),
+                    )),
+                )
+            })
+            .into_any_element()
     }
 
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut breadcrumb = Breadcrumb::new().child(
-            BreadcrumbItem::new(SharedString::from(t!("assets.title").into_owned())).on_click(
-                cx.listener(|view, _, _, cx| view.enter_directory(app::AssetPath::root(), cx)),
-            ),
+            BreadcrumbItem::new(t!("assets.title")).on_click(cx.listener(|view, _, _, cx| {
+                view.enter_directory(AssetPath::root(), cx);
+            })),
         );
         let mut prefix = String::new();
-        for segment in self
+        let segments: Vec<&str> = self
             .current
             .as_str()
             .split('/')
             .filter(|part| !part.is_empty())
-        {
+            .collect();
+        for (index, segment) in segments.iter().enumerate() {
             if !prefix.is_empty() {
                 prefix.push('/');
             }
             prefix.push_str(segment);
-            let Ok(path) = app::AssetPath::parse(&prefix) else {
+            let Ok(path) = AssetPath::parse(&prefix) else {
                 continue;
             };
-            let label = SharedString::from(segment.to_owned());
-            breadcrumb = breadcrumb.child(BreadcrumbItem::new(label).on_click(
-                cx.listener(move |view, _, _, cx| view.enter_directory(path.clone(), cx)),
-            ));
+            let label = SharedString::from((*segment).to_owned());
+            if index + 1 == segments.len() {
+                breadcrumb = breadcrumb.child(BreadcrumbItem::new(label));
+            } else {
+                breadcrumb = breadcrumb.child(BreadcrumbItem::new(label).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.enter_directory(path.clone(), cx);
+                    },
+                )));
+            }
         }
         breadcrumb.into_any_element()
     }
 
-    fn render_folder_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let style = &theme.style;
-        let size = style.default_size;
-        let root_selected = self.current.as_str().is_empty();
-        let root = clickable(
-            h_flex()
-                .id("assets-folder-root")
-                .w_full()
-                .h(px(28.))
-                .gap_2()
-                .items_center()
-                .px_2()
-                .rounded(style.radius.sm)
-                .text_color(if root_selected {
-                    colors.accent.text
-                } else {
-                    colors.text.primary
-                })
-                .when(root_selected, |row| row.bg(colors.state.selected)),
-            true,
-        )
-        .hover(move |row| row.bg(colors.state.hover))
-        .active(move |row| row.bg(colors.state.pressed))
-        .child(Icon::new(IconName::Folder).small())
-        .child(
-            typography(
-                Label::new(t!("assets.title")),
-                TypographyRole::Control,
-                size,
-                cx,
-            )
-            .truncate(),
-        )
-        .on_click(cx.listener(|view, _, _, cx| {
-            view.enter_directory(app::AssetPath::root(), cx);
-        }));
-        let mut rows = v_flex().w_full().gap_0p5().child(root);
-        for (index, entry) in self
-            .entries
-            .iter()
-            .filter(|entry| matches!(entry.asset_type(), app::AssetType::Directory))
-            .enumerate()
-        {
-            let selected = self.current == *entry.path();
-            let target = entry.path().clone();
-            rows = rows.child(
-                clickable(
-                    h_flex()
-                        .id(("assets-folder", index))
-                        .w_full()
-                        .h(px(28.))
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .rounded(style.radius.sm)
-                        .text_color(if selected {
-                            colors.accent.text
-                        } else {
-                            colors.text.primary
-                        })
-                        .when(selected, |row| row.bg(colors.state.selected)),
-                    true,
-                )
-                .hover(move |row| row.bg(colors.state.hover))
-                .active(move |row| row.bg(colors.state.pressed))
-                .child(Icon::new(IconName::Folder).small())
-                .child(
-                    typography(
-                        Label::new(entry.name().to_owned()),
-                        TypographyRole::Control,
-                        size,
-                        cx,
-                    )
-                    .truncate(),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.enter_directory(target.clone(), cx);
-                })),
-            );
-        }
-        v_flex()
-            .id("asset-folders")
-            .w(px(216.0))
-            .flex_shrink_0()
-            .h_full()
-            .min_h_0()
-            .gap_2()
-            .p_3()
-            .bg(colors.surface.panel)
-            .border(style.border.width)
-            .border_color(colors.border.default)
-            .rounded(style.radius.md)
-            .overflow_y_scroll()
-            .child(typography(
-                Label::new(t!("assets.filter.folder")),
-                TypographyRole::FieldLabel,
-                size,
-                cx,
-            ))
-            .child(rows)
-            .into_any_element()
-    }
-
-    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
-        let focused = self.query.read(cx).focus_handle(cx).is_focused(window);
+    fn render_folders_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
-        let counts = self.counts;
-        let current_filter = self.filter;
-        let filter_menu = {
-            let view = view.clone();
-            move |menu: gpui_kit::component::menu::PopupMenu,
-                  _: &mut Window,
-                  cx: &mut Context<gpui_kit::component::menu::PopupMenu>| {
-                FILTERS.iter().copied().fold(menu, |menu, filter| {
-                    let view = view.clone();
-                    let label = SharedString::from(
-                        t!(
-                            "assets.filter.with_count",
-                            label = filter_label(filter),
-                            count = counts.count(filter)
-                        )
-                        .into_owned(),
-                    );
-                    menu.item(
-                        check_menu_item(label, current_filter == filter, None, cx).on_click(
-                            move |_, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    view.update(cx, |view, cx| view.set_filter(filter, cx));
-                                }
-                            },
-                        ),
-                    )
-                })
-            }
-        };
-        let sort_menu = {
-            let view = view.clone();
-            let selected = self.sort;
-            move |menu: gpui_kit::component::menu::PopupMenu,
-                  _: &mut Window,
-                  cx: &mut Context<gpui_kit::component::menu::PopupMenu>| {
-                [
-                    app::AssetSort::Name,
-                    app::AssetSort::ModifiedNewest,
-                    app::AssetSort::Size,
-                ]
-                .into_iter()
-                .fold(menu, |menu, sort| {
-                    let view = view.clone();
-                    let label = SharedString::from(sort_label(sort));
-                    menu.item(check_menu_item(label, selected == sort, None, cx).on_click(
-                        move |_, _, cx| {
-                            if let Some(view) = view.upgrade() {
-                                view.update(cx, |view, cx| view.set_sort(sort, cx));
-                            }
-                        },
-                    ))
-                })
-            }
-        };
-        h_flex()
-            .w_full()
-            .gap_2()
-            .items_center()
-            .child(
-                input_style(Input::new(&self.query), size, true, focused, false, cx).w(px(240.0)),
-            )
-            .child(
-                action_button("assets-filter", true, cx)
-                    .outline()
-                    .label(filter_label(current_filter))
-                    .dropdown_caret(true)
-                    .dropdown_menu(filter_menu),
-            )
-            .child(div().flex_1())
-            .child(
-                action_button("assets-sort", true, cx)
-                    .outline()
-                    .label(sort_label(self.sort))
-                    .dropdown_caret(true)
-                    .dropdown_menu(sort_menu),
-            )
-            .into_any_element()
-    }
-
-    fn render_grid_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let row_count = self.row_count();
-        let columns = self.columns();
-        for row in thumbnail_rows(range.clone(), row_count) {
-            let start = row * columns;
-            for slot in start..start + columns {
-                let Some(index) = self.visible.get(slot).copied() else {
-                    continue;
-                };
-                let Some(entry) = self.entries.get(index) else {
-                    continue;
-                };
-                if matches!(entry.asset_type(), app::AssetType::Image) {
-                    self.thumbnail(entry, cx);
-                }
-            }
-        }
-        let rows = range
-            .filter_map(|row| self.render_grid_row(row, cx))
+        let root_current = self.current == AssetPath::root();
+        let folder_failed = self.folder_error.is_some();
+        let rows: Vec<(AssetPath, String, bool)> = self
+            .folder_rows()
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.path().clone(),
+                    entry.name().to_owned(),
+                    self.current == *entry.path(),
+                )
+            })
             .collect();
-        self.thumbnails
-            .update(cx, |cache, _| cache.flush_visibility());
-        rows
-    }
-
-    fn render_grid_row(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let columns = self.columns();
-        let start = row * columns;
-        let end = (start + columns).min(self.visible.len());
-        if start >= end {
-            return None;
-        }
-        let mut cells = Vec::with_capacity(columns);
-        for slot in start..start + columns {
-            if slot < end {
-                cells.push(self.render_cell(slot, cx));
-            } else {
-                cells.push(filler_cell());
+        let menu = move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+            let root_view = view.clone();
+            let mut app_menu = AppMenu::new().item(
+                AppMenuItem::new(t!("assets.title"))
+                    .checked(root_current)
+                    .on_select(move |_, _, cx| {
+                        if let Some(view) = root_view.upgrade() {
+                            apply_to_view(&view, cx, |view, cx| {
+                                view.enter_directory(AssetPath::root(), cx);
+                            });
+                        }
+                    }),
+            );
+            if folder_failed {
+                app_menu =
+                    app_menu.item(AppMenuItem::new(t!("assets.folders.failed")).disabled(true));
             }
-        }
-        Some(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .items_stretch()
-                .children(cells)
-                .into_any_element(),
-        )
-    }
-
-    fn render_cell(&self, slot: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(entry) = self
-            .visible
-            .get(slot)
-            .and_then(|index| self.entries.get(*index))
-        else {
-            return filler_cell();
-        };
-        let path = entry.path().clone();
-        let name = SharedString::from(entry.name().to_owned());
-        let asset_type = entry.asset_type();
-        let selected = self.selected.as_ref() == Some(entry.path());
-        let directory = matches!(asset_type, app::AssetType::Directory);
-        let thumbnail = if matches!(asset_type, app::AssetType::Image) {
-            self.thumbnail(entry, cx)
-        } else {
-            None
-        };
-        let has_thumbnail = thumbnail.is_some();
-        let meta = if directory {
-            t!("assets.filter.folder").into_owned()
-        } else {
-            let type_name = type_label(asset_type);
-            match entry.size() {
-                Some(size) => format!("{type_name} · {}", format_size(size)),
-                None => type_name,
-            }
-        };
-        let open_entry = entry.clone();
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let style = &theme.style;
-        let size = style.default_size;
-        clickable(
-            v_flex()
-                .id(SharedString::from(format!("asset-cell-{}", path.as_str())))
-                .flex_1()
-                .min_w_0()
-                .gap_1p5()
-                .p_2()
-                .h(px(GRID_ROW_HEIGHT))
-                .bg(colors.surface.panel)
-                .rounded(style.radius.md)
-                .border(style.border.width)
-                .border_color(if selected {
-                    colors.border.focus
-                } else {
-                    colors.border.default
-                }),
-            true,
-        )
-        .hover(move |cell| cell.bg(colors.surface.panel.blend(colors.state.hover)))
-        .active(move |cell| cell.bg(colors.surface.panel.blend(colors.state.pressed)))
-        .on_click(cx.listener(move |view, event, window, cx| {
-            view.activate(open_entry.clone(), double_clicked(event), window, cx);
-        }))
-        .child(
-            div()
-                .w_full()
-                .h(px(110.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(style.radius.sm)
-                .bg(colors.surface.sunken)
-                .text_color(colors.text.muted)
-                .overflow_hidden()
-                .when_some(thumbnail, |frame, image| {
-                    frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
-                })
-                .when(!has_thumbnail, |frame| {
-                    frame.child(Icon::new(asset_type_icon(asset_type)).small())
-                }),
-        )
-        .child(
-            typography(Label::new(name), TypographyRole::Caption, size, cx)
-                .font_weight(FontWeight::MEDIUM)
-                .truncate(),
-        )
-        .child(
-            typography(Label::new(meta), TypographyRole::Caption, size, cx)
-                .text_color(colors.text.muted)
-                .truncate(),
-        )
-        .into_any_element()
-    }
-
-    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self
-            .selected
-            .as_ref()
-            .and_then(|path| self.entries.iter().find(|entry| entry.path() == path))
-            .cloned();
-        let has_selection = selected.is_some();
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let style = &theme.style;
-        let size = style.default_size;
-        let panel = colors.surface.panel;
-        let border = colors.border.default;
-        let muted = colors.text.muted;
-        let radius = style.radius.md;
-        let border_width = style.border.width;
-        let padding = style.space.panel_padding;
-        v_flex()
-            .id("asset-detail")
-            .w(px(260.0))
-            .flex_shrink_0()
-            .h_full()
-            .min_h_0()
-            .gap(px(12.))
-            .p(padding)
-            .bg(panel)
-            .border(border_width)
-            .border_color(border)
-            .rounded(radius)
-            .overflow_y_scroll()
-            .when_some(selected, |panel, entry| {
-                panel.child(self.render_detail_body(&entry, cx))
-            })
-            .when(!has_selection, |panel| {
-                panel.child(
-                    typography(
-                        Label::new(t!("assets.detail.empty")),
-                        TypographyRole::Caption,
-                        size,
-                        cx,
-                    )
-                    .text_color(muted),
-                )
-            })
-            .into_any_element()
-    }
-
-    fn render_detail_body(&self, entry: &app::AssetEntry, cx: &mut Context<Self>) -> AnyElement {
-        let asset_type = entry.asset_type();
-        let thumbnail = if matches!(asset_type, app::AssetType::Image) {
-            self.thumbnail(entry, cx)
-        } else {
-            None
-        };
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let style = &theme.style;
-        let size = style.default_size;
-        let has_thumbnail = thumbnail.is_some();
-        let previewable = matches!(asset_type, app::AssetType::Image | app::AssetType::Video);
-        let directory = matches!(asset_type, app::AssetType::Directory);
-        let open_entry = entry.clone();
-        let add_entry = entry.clone();
-        let enter_entry = entry.clone();
-        let reveal_entry = entry.clone();
-        let delete_entry = entry.clone();
-        let view = cx.weak_entity();
-        let menu = icon_button(
-            "assets-detail-menu",
-            Icon::new(IconName::Ellipsis),
-            t!("projects.card.more"),
-            true,
-            cx,
-        )
-        .xsmall()
-        .dropdown_menu({
-            let view = view.clone();
-            let reveal_entry = reveal_entry.clone();
-            let delete_entry = delete_entry.clone();
-            move |menu, _, cx| {
-                let reveal_view = view.clone();
-                let reveal_target = reveal_entry.clone();
-                let delete_view = view.clone();
-                let delete_target = delete_entry.clone();
-                menu.item(menu_item(t!("assets.action.reveal"), true, cx).on_click(
+            for (path, name, selected) in &rows {
+                let view = view.clone();
+                let path = path.clone();
+                let selected = *selected;
+                let name = name.clone();
+                app_menu = app_menu.item(AppMenuItem::new(name).checked(selected).on_select(
                     move |_, _, cx| {
-                        if let Some(view) = reveal_view.upgrade() {
-                            view.update(cx, |view, cx| {
-                                view.reveal(reveal_target.clone(), cx);
+                        if let Some(view) = view.upgrade() {
+                            let path = path.clone();
+                            apply_to_view(&view, cx, |view, cx| {
+                                view.enter_directory(path.clone(), cx);
                             });
                         }
                     },
-                ))
-                .item(
-                    danger_menu_item(t!("assets.action.delete"), true, cx).on_click(
-                        move |_, window, cx| {
-                            if let Some(view) = delete_view.upgrade() {
-                                view.update(cx, |view, cx| {
-                                    view.delete(delete_target.clone(), window, cx);
+                ));
+            }
+            app_menu.build_in(menu, window, cx)
+        };
+        action_button("assets-folders", true, cx)
+            .ghost()
+            .icon(Icon::new(concept(Concept::Folder)))
+            .label(t!("assets.folders.title"))
+            .dropdown_caret(true)
+            .dropdown_menu(menu)
+            .into_any_element()
+    }
+
+    fn render_folder_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let region_focused = self.folder_focus.is_focused(window);
+        let root_selected = self.current == AssetPath::root();
+        let root_view = cx.weak_entity();
+        let root_row = Row::new("assets-folder-root")
+            .leading(Icon::new(concept(Concept::Folder)))
+            .label(t!("assets.title"))
+            .selected(root_selected)
+            .region_focused(region_focused)
+            .focus_handle(&self.folder_focus)
+            .on_click(move |_, _, cx| {
+                if let Some(view) = root_view.upgrade() {
+                    apply_to_view(&view, cx, |view, cx| {
+                        view.enter_directory(AssetPath::root(), cx);
+                    });
+                }
+            });
+        let rows = self.folder_rows().into_iter().fold(
+            v_flex().w_full().gap_0p5().child(root_row),
+            |rows, entry| {
+                let view = cx.weak_entity();
+                let path = entry.path().clone();
+                let selected = self.current == path;
+                let id = ElementId::from(SharedString::from(format!(
+                    "assets-folder-{}",
+                    entry.path().as_str()
+                )));
+                rows.child(
+                    Row::new(id)
+                        .leading(Icon::new(concept(Concept::Folder)))
+                        .label(entry.name().to_owned())
+                        .selected(selected)
+                        .region_focused(region_focused)
+                        .focus_handle(&self.folder_focus)
+                        .on_click(move |_, _, cx| {
+                            if let Some(view) = view.upgrade() {
+                                let path = path.clone();
+                                apply_to_view(&view, cx, |view, cx| {
+                                    view.enter_directory(path.clone(), cx);
                                 });
                             }
-                        },
-                    ),
+                        }),
                 )
-            }
-        });
+            },
+        );
         v_flex()
-            .gap_2()
+            .id("assets-folder-panel")
+            .w(px(FOLDER_PANEL_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
+            .gap(theme.style.space.control_gap)
+            .p(theme.style.space.panel_padding)
+            .bg(theme.colors.surface.panel)
+            .border(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .rounded(theme.style.radius.md)
+            .track_focus(&self.folder_focus)
+            .focusable()
             .child(
-                h_flex()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        typography(
-                            Label::new(entry.name().to_owned()),
-                            TypographyRole::Control,
-                            size,
-                            cx,
-                        )
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate(),
-                    )
-                    .child(menu),
+                crate::design::typography(
+                    div().min_w_0().truncate(),
+                    TypographyRole::Eyebrow,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.text.secondary)
+                .child(t!("assets.folders.title")),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ScrollRegion::new("assets-folders-scroll").child(rows)),
+            )
+            .when_some(self.folder_error.as_ref(), |panel, error| {
+                panel.child(
+                    InlineAlert::new(
+                        "assets-folders-error",
+                        SharedString::from(localize_error(error).message),
+                    )
+                    .title(t!("assets.folders.failed"))
+                    .tone(StatusTone::Danger)
+                    .action(
+                        action_button("assets-folders-retry", true, cx)
+                            .outline()
+                            .label(t!("assets.action.retry"))
+                            .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_viewer_error(&self, cx: &mut Context<Self>) -> AnyElement {
+        let reveal = self.viewer_reveal.clone();
+        let alert = InlineAlert::new("assets-viewer-unavailable", t!("assets.viewer.unavailable"))
+            .tone(StatusTone::Danger)
+            .dismissible(true)
+            .on_close(cx.listener(|view, _, _, cx| {
+                view.viewer_error = false;
+                cx.notify();
+            }))
+            .action(
+                action_button("assets-viewer-reveal", reveal.is_some(), cx)
+                    .ghost()
+                    .label(t!("assets.action.reveal"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(path) = reveal.clone()
+                            && let Some(entry) = view
+                                .entries
+                                .iter()
+                                .find(|entry| entry.path() == &path)
+                                .cloned()
+                        {
+                            view.reveal(&entry, cx);
+                        }
+                    })),
+            );
+        alert.into_any_element()
+    }
+
+    fn render_import_error(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.import_error.clone() {
+            Some(message) => InlineAlert::new("assets-import-error", message)
+                .tone(StatusTone::Warning)
+                .dismissible(true)
+                .on_close(cx.listener(|view, _, _, cx| {
+                    view.import_error = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    fn render_preference_error(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.preference_error {
+            return div().into_any_element();
+        }
+        InlineAlert::new("assets-preferences-error", t!("assets.preferences.failed"))
+            .tone(StatusTone::Warning)
+            .action(
+                action_button("assets-preferences-retry", true, cx)
+                    .outline()
+                    .label(t!("assets.action.retry"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.preference_queue.record(view.preferences);
+                        view.flush_preferences(cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let filtered = self.has_query_or_filter(cx);
+        let empty = if filtered {
+            EmptyState::new(
+                "assets-empty-filtered",
+                Icon::new(concept(Concept::Search)),
+                t!("assets.empty.filtered"),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .action(
+                action_button("assets-clear-filters", true, cx)
+                    .ghost()
+                    .label(t!("assets.action.clear_filters"))
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.filter = None;
+                        view.query.update(cx, |input, cx| input.clean(window, cx));
+                        view.reload(cx);
+                        cx.notify();
+                    })),
+            )
+        } else {
+            EmptyState::new(
+                "assets-empty",
+                Icon::new(concept(Concept::AssetLibrary)),
+                t!("assets.empty"),
+            )
+            .variant(EmptyStateVariant::Page)
+            .description(t!("assets.empty.drop"))
+            .action(
+                action_button("assets-empty-import", true, cx)
+                    .outline()
+                    .label(t!("assets.action.import"))
+                    .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
+            )
+        };
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .bg(theme.colors.surface.panel)
+            .child(empty)
+            .into_any_element()
+    }
+
+    fn render_grid(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.loading && self.entries.is_empty() {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(
+                    crate::design::typography(
+                        div(),
+                        TypographyRole::Caption,
+                        cx.global::<AppTheme>().style.default_size,
+                        cx,
+                    )
+                    .text_color(cx.global::<AppTheme>().colors.text.secondary)
+                    .child(t!("assets.loading")),
+                )
+                .into_any_element();
+        }
+        if let Some(error) = self.load_error.as_ref() {
+            let message = localize_error(error).message;
+            return v_flex()
+                .size_full()
+                .min_h_0()
+                .items_start()
+                .justify_start()
+                .child(
+                    InlineAlert::new("assets-list-error", SharedString::from(message))
+                        .title(t!("assets.list.failed"))
+                        .tone(StatusTone::Danger)
+                        .action(
+                            action_button("assets-list-retry", true, cx)
+                                .outline()
+                                .label(t!("assets.action.retry"))
+                                .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
+                        ),
+                )
+                .into_any_element();
+        }
+        if self.view_model.is_empty() {
+            return self.render_empty(cx);
+        }
+        let view = cx.weak_entity();
+        MediaGrid::new("assets-media-grid", self.grid_state.clone())
+            .view(self.view)
+            .density(self.density)
+            .items(self.view_model.clone())
+            .selected_ids(Arc::from(self.selected.clone()))
+            .selection_mode(self.selection_mode)
+            .sort(self.sort_column, self.sort_descending)
+            .on_open({
+                let view = view.clone();
+                move |id, window, cx| {
+                    if let Some(view) = view.upgrade() {
+                        let id = id.clone();
+                        apply_to_view(&view, cx, |view, cx| view.open_by_id(&id, window, cx));
+                    }
+                }
+            })
+            .on_change({
+                let view = view.clone();
+                move |ids, window, cx| {
+                    if let Some(view) = view.upgrade() {
+                        let ids = ids.clone();
+                        apply_to_view(&view, cx, |view, cx| view.change_selection(ids, window, cx));
+                    }
+                }
+            })
+            .on_sort({
+                let view = view.clone();
+                move |column, _, cx| {
+                    if let Some(view) = view.upgrade() {
+                        let column = *column;
+                        apply_to_view(&view, cx, |view, cx| view.set_sort_column(column, cx));
+                    }
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_collection_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .when_some(self.append_error.as_ref(), |column, error| {
+                column.child(
+                    InlineAlert::new(
+                        "assets-append-error",
+                        SharedString::from(localize_error(error).message),
+                    )
+                    .tone(StatusTone::Danger)
+                    .action(
+                        action_button("assets-append-retry", true, cx)
+                            .outline()
+                            .label(t!("assets.action.retry"))
+                            .on_click(cx.listener(|view, _, _, cx| view.load_more(cx))),
+                    ),
+                )
+            })
+            .when(
+                self.page.cursor.is_some() && self.append_error.is_none(),
+                |column| {
+                    column.child(
+                        action_button("assets-load-more", true, cx)
+                            .ghost()
+                            .label(t!("assets.action.load_more"))
+                            .on_click(cx.listener(|view, _, _, cx| view.load_more(cx))),
+                    )
+                },
+            )
+            .when(self.page.truncated, |column| {
+                column.child(
+                    crate::design::typography(
+                        div().min_w_0().truncate(),
+                        TypographyRole::Metadata,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(SharedString::from(
+                        t!("assets.count.truncated").into_owned(),
+                    )),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_collection(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let inner_height = (self.content_height
+            - theme.style.space.panel_padding
+            - theme.style.space.panel_padding
+            - theme.style.focus_ring_width()
+            - theme.style.focus_ring_width())
+        .max(px(0.));
+        let view = cx.weak_entity();
+        let skipped_view = cx.weak_entity();
+        let collection = v_flex()
+            .w_full()
+            .h(inner_height)
+            .min_h_0()
+            .gap(theme.style.space.control_gap)
+            .when(self.viewer_error, |column| {
+                column.child(self.render_viewer_error(cx))
+            })
+            .when(self.preference_error, |column| {
+                column.child(self.render_preference_error(cx))
+            })
+            .when(self.import_error.is_some(), |column| {
+                column.child(self.render_import_error(cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .h(px(150.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(style.radius.sm)
-                    .bg(colors.surface.sunken)
-                    .text_color(colors.text.muted)
-                    .overflow_hidden()
-                    .when_some(thumbnail, |frame, image| {
-                        frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .child(self.render_grid(cx)),
+            )
+            .when(
+                self.page.cursor.is_some() || self.append_error.is_some() || self.page.truncated,
+                |column| column.child(self.render_collection_footer(cx)),
+            );
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                DropZone::new("assets-drop")
+                    .accepts(vec![
+                        AssetType::Image,
+                        AssetType::Video,
+                        AssetType::Audio,
+                        AssetType::Document,
+                        AssetType::Model3d,
+                        AssetType::Other,
+                    ])
+                    .on_drop_paths(move |paths, _, cx| {
+                        if let Some(view) = view.upgrade() {
+                            let paths = paths.to_vec();
+                            apply_to_view(&view, cx, |view, cx| view.import_paths(paths, cx));
+                        }
                     })
-                    .when(!has_thumbnail, |frame| {
-                        frame.child(Icon::new(asset_type_icon(asset_type)).small())
+                    .on_skipped_paths(move |_, _, cx| {
+                        if let Some(view) = skipped_view.upgrade() {
+                            apply_to_view(&view, cx, |view, cx| {
+                                view.show_import_error(
+                                    SharedString::from(t!("assets.import.skipped").into_owned()),
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    .child(collection),
+            )
+            .into_any_element()
+    }
+
+    fn render_split(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let folder_width = if self.show_folders() {
+            px(FOLDER_PANEL_WIDTH) + theme.style.space.panel_gap
+        } else {
+            px(0.)
+        };
+        let available = (self.body_width - folder_width).max(px(0.));
+        let main_min = px(COMPACT_SLOT_WIDTH) + theme.style.layout.grid_gutter_compact;
+        let view = cx.weak_entity();
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                AppSplit::horizontal("assets-detail-split", &self.split_state)
+                    .available(available)
+                    .main(main_min, self.render_collection(cx))
+                    .panel(
+                        SplitPanel::new("asset-details")
+                            .side(Side::Right)
+                            .default(self.detail_width)
+                            .range(px(DETAIL_MIN_WIDTH)..px(DETAIL_MAX_WIDTH))
+                            .child(self.render_detail(window, cx)),
+                    )
+                    .on_persist(move |widths, cx| {
+                        let Some(width) = widths.last().copied() else {
+                            return;
+                        };
+                        if let Some(view) = view.upgrade() {
+                            let result = view.update(cx, |view, cx| {
+                                view.detail_width = width;
+                                cx.notify();
+                            });
+                            if let Err(error) = result {
+                                logging::debug!(reason = ?error, "asset detail width dropped");
+                            }
+                        }
                     }),
             )
-            .child(detail_row(
-                t!("assets.detail.type").into_owned(),
-                type_label(asset_type),
-                cx,
-            ))
-            .when_some(entry.size(), |body, size| {
-                body.child(detail_row(
-                    t!("assets.detail.size").into_owned(),
-                    format_size(size),
-                    cx,
-                ))
-            })
-            .when_some(format_modified(entry.modified_ms()), |body, text| {
-                body.child(detail_row(
-                    t!("assets.detail.modified").into_owned(),
-                    text,
-                    cx,
-                ))
-            })
-            .child(detail_row(
-                t!("assets.detail.location").into_owned(),
-                entry.path().as_str().to_owned(),
-                cx,
-            ))
+            .into_any_element()
+    }
+
+    fn render_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(self.render_collection(cx))
+            .child(
+                OverlayPanel::new("assets-detail-overlay", Side::Right)
+                    .width(self.detail_width)
+                    .present(self.detail_open)
+                    .focus_handle(self.detail_focus.clone())
+                    .restore_focus(self.collection_focus.clone())
+                    .on_dismiss({
+                        let view = cx.weak_entity();
+                        move |_, cx| {
+                            apply_to_view(&view, cx, |view, cx| {
+                                view.detail_open = false;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .child(self.render_detail(window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let view = cx.weak_entity();
+        let pending = self.geometry_pending.clone();
+        let measured = self.measured.clone();
+        v_flex()
+            .id("assets-body")
+            .w_full()
+            .h(self.content_height)
+            .min_w_0()
+            .min_h_0()
+            .gap(theme.style.space.panel_gap)
             .child(
                 h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .items_stretch()
+                    .gap(theme.style.space.panel_gap)
+                    .when(self.show_folders(), |row| {
+                        row.child(self.render_folder_panel(window, cx))
+                    })
+                    .child(if self.split {
+                        self.render_split(window, cx)
+                    } else {
+                        self.render_overlay(window, cx)
+                    }),
+            )
+            .on_prepaint(move |bounds, window, cx| {
+                let changed = {
+                    let mut current = measured.borrow_mut();
+                    if current.body == Some(bounds) {
+                        false
+                    } else {
+                        current.body = Some(bounds);
+                        true
+                    }
+                };
+                if changed {
+                    schedule_geometry(view.clone(), pending.clone(), window, cx);
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let details = action_button("assets-details", true, cx)
+            .ghost()
+            .icon(Icon::new(concept(Concept::AssetLibrary)))
+            .label(t!("assets.action.show_details"))
+            .on_click(cx.listener(|view, _, window, cx| view.open_details(window, cx)));
+        div()
+            .id("assets-sidebar-view")
+            .relative()
+            .size_full()
+            .min_h_0()
+            .track_focus(&self.collection_focus)
+            .focusable()
+            .child(
+                v_flex()
+                    .id("assets-sidebar-column")
+                    .size_full()
+                    .min_h_0()
+                    .gap(theme.style.space.control_gap)
+                    .p(theme.style.space.panel_padding)
+                    .child(SearchField::new(&self.query).clearable(true))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                action_button("assets-sidebar-import", true, cx)
+                                    .ghost()
+                                    .icon(Icon::new(IconName::FilePlus))
+                                    .label(t!("assets.action.import"))
+                                    .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
+                            )
+                            .child(
+                                action_button("assets-sidebar-select", true, cx)
+                                    .ghost()
+                                    .label(t!("assets.action.select"))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.selection_mode = true;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(self.render_folders_menu(cx))
+                            .when(!self.selected.is_empty(), |row| row.child(details)),
+                    )
+                    .when(self.viewer_error, |column| {
+                        column.child(self.render_viewer_error(cx))
+                    })
+                    .when(self.import_error.is_some(), |column| {
+                        column.child(self.render_import_error(cx))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(self.render_grid(cx)),
+                    ),
+            )
+            .child(
+                OverlayPanel::new("assets-sidebar-detail", Side::Right)
+                    .width(self.detail_width)
+                    .present(self.detail_open)
+                    .focus_handle(self.detail_focus.clone())
+                    .restore_focus(self.collection_focus.clone())
+                    .on_dismiss({
+                        let view = cx.weak_entity();
+                        move |_, cx| {
+                            apply_to_view(&view, cx, |view, cx| {
+                                view.detail_open = false;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .child(self.render_detail(window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_detail(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let selected = self.selected_entries();
+        let body: AnyElement = match selected.as_slice() {
+            [] => crate::design::typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(t!("assets.detail.empty"))
+                .into_any_element(),
+            [entry] => self.render_detail_single(entry, window, cx),
+            entries => {
+                crate::design::typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                    .child(SharedString::from(t!(
+                        "design.selection.count",
+                        count = format::integer(entries.len() as i64)
+                    )))
+                    .into_any_element()
+            }
+        };
+        Surface::new()
+            .variant(SurfaceVariant::Card)
+            .size_full()
+            .min_h_0()
+            .child(
+                ScrollRegion::new("asset-details-scroll").child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.section_gap)
+                        .child(body),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_detail_single(
+        &self,
+        entry: &app::AssetEntry,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let item = self.detail_item(entry, cx);
+        let request = ThumbnailRequest::new(
+            item.clone(),
+            self.detail_request_size(),
+            window.scale_factor(),
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        );
+        let presentation = self.details_cache.read(cx).presentation(&request);
+        let image = entry.asset_type() == AssetType::Image;
+        let (add_enabled, add_reason) = self.can_add_single(entry, cx);
+        let reveal_entry = entry.clone();
+        let preview_entry = entry.clone();
+        let add_entry = entry.clone();
+        let delete_entry = entry.clone();
+        let frame_measurer = cx.weak_entity();
+        let frame = div()
+            .w_full()
+            .min_w_0()
+            .on_prepaint(move |bounds, window, cx| {
+                let Some(view) = frame_measurer.upgrade() else {
+                    return;
+                };
+                let size = bounds.size;
+                window.defer(cx, move |window, cx| {
+                    let result = view.update(cx, |view, cx| {
+                        view.observe_detail_frame(size, window, cx);
+                    });
+                    if let Err(error) = result {
+                        logging::debug!(reason = ?error, "asset detail frame dropped");
+                    }
+                });
+            })
+            .child(
+                MediaFrame::new(
+                    "asset-detail-frame",
+                    MediaSource::Asset(entry.path().clone()),
+                )
+                .asset_type(entry.asset_type())
+                .fit(MediaFit::Contain)
+                .aspect(Some(DETAIL_FRAME_ASPECT))
+                .presentation(presentation),
+            );
+        let placeholder = {
+            let (icon, category) = asset_type_icon(entry.asset_type());
+            let color = category
+                .map(|category| theme.category(category))
+                .unwrap_or(theme.colors.text.muted);
+            div()
+                .w_full()
+                .h(px(120.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.style.radius.sm)
+                .bg(theme.colors.surface.sunken)
+                .child(Icon::new(icon).size(px(32.)).text_color(color))
+        };
+        let previewable = matches!(entry.asset_type(), AssetType::Image | AssetType::Video);
+        let add_tooltip = add_reason.clone();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                crate::design::typography(
+                    div().min_w_0().truncate(),
+                    TypographyRole::SectionTitle,
+                    size,
+                    cx,
+                )
+                .child(SharedString::from(entry.name().to_owned())),
+            )
+            .when(image, |column| column.child(frame))
+            .when(!image, |column| column.child(placeholder))
+            .child(
+                MediaInfo::new(item)
+                    .now_ms(crate::snapshot::snapshot_now_millis())
+                    .provenance(None),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
                     .flex_wrap()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .when(previewable, |row| {
                         row.child(
                             action_button("assets-detail-preview", true, cx)
-                                .outline()
+                                .ghost()
                                 .label(t!("assets.action.preview"))
                                 .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.open_entry(open_entry.clone(), window, cx);
-                                })),
-                        )
-                    })
-                    .when(directory, |row| {
-                        row.child(
-                            action_button("assets-detail-open", true, cx)
-                                .outline()
-                                .label(t!("assets.action.open"))
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.activate(enter_entry.clone(), true, window, cx);
+                                    view.preview_from_detail(preview_entry.clone(), window, cx);
                                 })),
                         )
                     })
                     .child(
-                        action_button("assets-detail-add", true, cx)
+                        action_button("assets-detail-add", add_enabled, cx)
                             .ghost()
                             .label(t!("assets.action.add_to_canvas"))
+                            .when(!add_enabled, |button| button.tooltip(add_tooltip.clone()))
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                view.add_to_canvas(add_entry.clone(), window, cx);
+                                view.add_to_canvas(vec![add_entry.path().clone()], window, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("assets-detail-reveal", true, cx)
+                            .ghost()
+                            .label(t!("assets.action.reveal"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.reveal(&reveal_entry, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("assets-detail-delete", true, cx)
+                            .ghost()
+                            .text_color(theme.colors.status.danger)
+                            .label(t!("assets.action.delete"))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.open_single_delete(&delete_entry, window, cx);
                             })),
                     ),
             )
             .into_any_element()
     }
-}
 
-fn delete_asset_async(
-    handle: app::AppHandle,
-    path: app::AssetPath,
-    recursive: bool,
-    view: WeakEntity<AssetLibraryView>,
-    cx: &mut App,
-) {
-    cx.spawn(
-        async move |cx| match handle.delete_asset(&path, recursive).await {
-            Ok(()) => {
-                if let Some(view) = view.upgrade() {
-                    cx.update(|cx| {
-                        view.update(cx, |view, cx| {
-                            view.selected = None;
-                            view.reload(cx);
-                            cx.notify();
-                        });
-                    });
+    fn preview_from_detail(
+        &mut self,
+        entry: app::AssetEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.detail_open && !self.split {
+            self.close_detail_overlay(window, cx);
+            let path = entry.path().clone();
+            let directory = self.current.clone();
+            let generation = self.page.generation;
+            let view = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                let result = view.update(cx, |view, cx| {
+                    if view.page.generation != generation || view.current != directory {
+                        return;
+                    }
+                    let Some(entry) = view
+                        .entries
+                        .iter()
+                        .find(|entry| entry.path() == &path)
+                        .cloned()
+                    else {
+                        return;
+                    };
+                    view.preview(&entry, window, cx);
+                });
+                if let Err(error) = result {
+                    logging::debug!(reason = ?error, "asset preview dropped");
                 }
-            }
-            Err(error) => {
-                logging::warn!(error.code = %error.code(), "asset deletion failed");
-                cx.update(|cx| ErrorCenter::report("assets.delete", error, cx));
-            }
-        },
-    )
-    .detach();
+            });
+            return;
+        }
+        self.preview(&entry, window, cx);
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(cx.global::<AppTheme>().style.space.control_gap)
+            .child(self.render_type_strip(cx))
+            .child(if self.selection_mode {
+                self.render_selection_bar(cx)
+            } else {
+                self.render_filter_bar(cx)
+            })
+            .child(self.render_breadcrumb_band(cx))
+            .into_any_element()
+    }
 }
 
-fn filler_cell() -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .p_2()
-        .border(px(1.))
-        .border_color(gpui_kit::transparent_white())
-        .into_any_element()
+fn density_label(density: Density) -> SharedString {
+    let key = match density {
+        Density::Compact => "assets.density.compact",
+        Density::Standard => "assets.density.standard",
+        Density::Comfortable => "assets.density.comfortable",
+    };
+    t!(key).into_owned().into()
 }
 
-fn detail_row(label: String, value: String, cx: &App) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    let size = theme.style.default_size;
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_4()
-        .justify_between()
-        .child(
-            typography(Label::new(label), TypographyRole::Eyebrow, size, cx)
-                .text_color(theme.colors.text.muted)
-                .flex_shrink_0(),
-        )
-        .child(
-            typography(Label::new(value), TypographyRole::Caption, size, cx)
-                .min_w_0()
-                .truncate(),
-        )
-        .into_any_element()
+fn apply_to_view(
+    view: &WeakEntity<AssetLibraryView>,
+    cx: &mut App,
+    update: impl FnOnce(&mut AssetLibraryView, &mut Context<AssetLibraryView>),
+) {
+    if let Err(error) = view.update(cx, update) {
+        logging::debug!(reason = ?error, "asset view update dropped");
+    }
+}
+
+fn theme_control_gap(cx: &App) -> Pixels {
+    cx.global::<AppTheme>().style.space.control_gap
+}
+
+fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx: &mut App) {
+    let failures = Rc::new(failures);
+    window.open_app_dialog(cx, move |_window, cx| {
+        let theme = cx.global::<AppTheme>().clone();
+        let rows: Vec<AnyElement> = failures
+            .iter()
+            .map(|(name, reason)| {
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
+                    .justify_between()
+                    .child(
+                        crate::design::typography(
+                            div().min_w_0().truncate(),
+                            TypographyRole::Caption,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .child(SharedString::from(name.clone())),
+                    )
+                    .child(
+                        crate::design::typography(
+                            div().min_w_0().truncate(),
+                            TypographyRole::Metadata,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(reason.clone())),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        AppDialog::new("asset-delete-failures")
+            .variant(DialogVariant::Confirm)
+            .size(DialogSize::Medium)
+            .title(t!("assets.delete.failures"))
+            .actions(DialogActions::new().cancel(t!("shell.action.close")))
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .gap(theme.style.space.control_gap)
+                    .children(rows),
+            )
+    });
 }
 
 impl gpui_kit::EventEmitter<Navigate> for AssetLibraryView {}
 
 impl Render for AssetLibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
-        let panel = theme.colors.surface.panel;
-        let border = theme.colors.border.default;
-        let border_width = theme.style.border.width;
-        let radius = theme.style.radius.lg;
-        let muted = theme.colors.text.muted;
-        let empty = Empty::new()
-            .border_0()
-            .header(
-                EmptyHeader::new()
-                    .media(
-                        EmptyMedia::new()
-                            .with_variant(EmptyMediaVariant::Icon)
-                            .child(Icon::new(IconName::Images).small()),
-                    )
-                    .description(
-                        EmptyDescription::new().child(
-                            typography(
-                                Label::new(t!("assets.empty")),
-                                TypographyRole::Caption,
-                                size,
-                                cx,
-                            )
-                            .text_color(muted),
-                        ),
-                    ),
-            )
-            .child(
-                action_button("assets-empty-import", true, cx)
-                    .primary()
-                    .icon(Icon::new(IconName::FilePlus))
-                    .label(t!("assets.action.import"))
-                    .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
-            );
-        let content = if self.visible.is_empty() {
-            v_flex()
-                .w_full()
-                .h(px(402.))
-                .items_center()
-                .justify_center()
-                .bg(panel)
-                .border(border_width)
-                .border_color(border)
-                .rounded(radius)
-                .child(empty)
-                .into_any_element()
-        } else {
-            v_virtual_list(
-                cx.entity(),
-                "assets-grid",
-                self.rows.clone(),
-                |view, range, _window, cx| view.render_grid_rows(range, cx),
-            )
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .gap_2()
-            .into_any_element()
-        };
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .child(typography(
-                Label::new(t!("assets.title")),
-                TypographyRole::PageTitle,
-                size,
-                cx,
-            ))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        action_button("assets-new-folder", true, cx)
-                            .outline()
-                            .icon(Icon::new(IconName::FolderPlus))
-                            .label(t!("assets.action.new_folder"))
-                            .on_click(cx.listener(|this, _, _, cx| this.create_folder(cx))),
-                    )
-                    .child(
-                        action_button("assets-import", true, cx)
-                            .primary()
-                            .icon(Icon::new(IconName::FilePlus))
-                            .label(t!("assets.action.import"))
-                            .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
-                    ),
-            );
-        let content_column = v_flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .gap_3()
-            .child(self.render_toolbar(window, cx))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .items_center()
-                    .child(self.render_breadcrumb(cx))
-                    .child(
-                        typography(
-                            Label::new(localize_count("assets.count.items", self.visible.len())),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(muted),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .items_stretch()
-                    .gap(px(16.))
-                    .child(content)
-                    .when(self.show_detail_panel(), |row| {
-                        row.child(self.render_detail(cx))
-                    }),
-            )
-            .when(self.cursor.is_some(), |column| {
-                column.child(
-                    action_button("assets-load-more", true, cx)
-                        .ghost()
-                        .label(t!("assets.action.load_more"))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
-                )
-            })
-            .when(!self.sidebar, |column| {
-                column.child(
-                    typography(
-                        Label::new(t!("assets.detail.drag_hint")),
-                        TypographyRole::Caption,
-                        size,
-                        cx,
-                    )
-                    .text_color(muted),
-                )
-            });
         if self.sidebar {
-            v_flex()
-                .id("assets-page")
-                .size_full()
-                .min_h_0()
-                .p_2()
-                .child(content_column)
-        } else {
-            v_flex()
-                .id("assets-page")
-                .size_full()
-                .min_h_0()
-                .pt(px(48.))
-                .px(px(48.))
-                .pb(px(40.))
-                .gap(px(20.))
-                .child(header)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_1()
-                        .min_h_0()
-                        .items_stretch()
-                        .gap(px(16.))
-                        .when(self.show_folder_panel(), |row| {
-                            row.child(self.render_folder_panel(cx))
-                        })
-                        .child(content_column),
-                )
+            return self.render_sidebar(window, cx);
         }
+        let view = cx.weak_entity();
+        let pending = self.geometry_pending.clone();
+        let measured = self.measured.clone();
+        let page = PageScaffold::new("assets-page")
+            .width(PageWidth::Browse)
+            .title(t!("assets.title"))
+            .actions(self.render_header_actions(cx))
+            .toolbar(self.render_toolbar(cx))
+            .child(self.render_body(window, cx));
+        div()
+            .id("assets-route")
+            .size_full()
+            .min_h_0()
+            .on_prepaint(move |bounds, window, cx| {
+                let changed = {
+                    let mut current = measured.borrow_mut();
+                    if current.root == Some(bounds) {
+                        false
+                    } else {
+                        current.root = Some(bounds);
+                        true
+                    }
+                };
+                if changed {
+                    schedule_geometry(view.clone(), pending.clone(), window, cx);
+                }
+            })
+            .child(page)
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{thumbnail_rows, unique_folder_name};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        AppContext as _, Context, FocusHandle, IntoElement, MouseButton, ParentElement as _,
+        Render, TestAppContext, Window, div, px, size,
+    };
+    use serde_json::{Map, Value};
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::*;
+
+    fn id(value: &str) -> ElementId {
+        ElementId::from(SharedString::from(value.to_owned()))
+    }
+
+    fn path(value: &str) -> AssetPath {
+        AssetPath::parse(value).expect("asset path")
+    }
+
+    fn sort_row_for(
+        name: &'static str,
+        path: &'static str,
+        asset_type: AssetType,
+        size: Option<u64>,
+        modified_ms: Option<u64>,
+    ) -> SortRow<'static> {
+        SortRow {
+            name,
+            path,
+            asset_type,
+            size,
+            modified_ms,
+            dimensions: None,
+        }
+    }
+
+    fn asset_ref(path_value: &str, name: &str, directory: bool) -> AssetRef {
+        AssetRef {
+            id: entry_id(&path(path_value)),
+            path: path(path_value),
+            name: name.to_owned(),
+            directory,
+        }
+    }
+
+    fn preference_values(pair: AssetPreferences) -> Map<String, Value> {
+        let mut map = Map::new();
+        for (path, value) in preference_patch(pair).paths() {
+            let (last, parents) = path.split_last().expect("path segment");
+            let mut cursor = &mut map;
+            for segment in parents {
+                let entry = cursor
+                    .entry(segment.clone())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                cursor = entry.as_object_mut().expect("object");
+            }
+            cursor.insert(last.clone(), value.clone());
+        }
+        map
+    }
 
     #[test]
     fn folder_names_are_unique() {
@@ -1647,11 +3515,551 @@ mod tests {
     }
 
     #[test]
-    fn thumbnail_rows_cover_visible_rows_and_one_screen_more() {
-        assert_eq!(thumbnail_rows(0..3, 10), 0..6);
-        assert_eq!(thumbnail_rows(4..7, 10), 1..10);
-        assert_eq!(thumbnail_rows(0..2, 3), 0..3);
-        assert_eq!(thumbnail_rows(8..10, 10), 6..10);
-        assert_eq!(thumbnail_rows(0..0, 10), 0..0);
+    fn asset_preferences_default_and_round_trip_all_values() {
+        assert_eq!(
+            decode_preferences(&Map::new()),
+            AssetPreferences {
+                view: MediaView::Grid,
+                density: Density::Standard,
+            }
+        );
+        let pairs = [
+            (MediaView::Grid, Density::Compact),
+            (MediaView::Grid, Density::Standard),
+            (MediaView::Grid, Density::Comfortable),
+            (MediaView::Rows, Density::Compact),
+            (MediaView::Rows, Density::Standard),
+            (MediaView::Rows, Density::Comfortable),
+            (MediaView::List, Density::Compact),
+            (MediaView::List, Density::Standard),
+            (MediaView::List, Density::Comfortable),
+        ];
+        for (view, density) in pairs {
+            let pair = AssetPreferences { view, density };
+            let patch = preference_patch(pair);
+            assert_eq!(patch.paths().len(), 2);
+            assert_eq!(
+                patch.paths()[0].0,
+                vec![
+                    "settings".to_owned(),
+                    "ui".to_owned(),
+                    "assets".to_owned(),
+                    "view".to_owned(),
+                ]
+            );
+            assert_eq!(
+                patch.paths()[1].0,
+                vec![
+                    "settings".to_owned(),
+                    "ui".to_owned(),
+                    "assets".to_owned(),
+                    "density".to_owned(),
+                ]
+            );
+            assert_eq!(decode_preferences(&preference_values(pair)), pair);
+        }
+        let mut ui = preference_values(AssetPreferences {
+            view: MediaView::List,
+            density: Density::Compact,
+        });
+        let assets = ui
+            .get_mut("settings")
+            .and_then(Value::as_object_mut)
+            .and_then(|settings| settings.get_mut("ui"))
+            .and_then(Value::as_object_mut)
+            .and_then(|ui| ui.get_mut("assets"))
+            .and_then(Value::as_object_mut)
+            .expect("assets settings");
+        assets.insert("unrelated".to_owned(), Value::String("keep".to_owned()));
+        let decoded = decode_preferences(&ui);
+        assert_eq!(decoded.view, MediaView::List);
+        assert_eq!(decoded.density, Density::Compact);
+        assert_eq!(
+            ui.get("settings")
+                .and_then(|settings| settings.get("ui"))
+                .and_then(|ui| ui.get("assets"))
+                .and_then(|assets| assets.get("unrelated"))
+                .and_then(Value::as_str),
+            Some("keep")
+        );
+
+        let mut invalid_assets = Map::new();
+        invalid_assets.insert("view".to_owned(), Value::String("tiles".to_owned()));
+        invalid_assets.insert("density".to_owned(), Value::String("roomy".to_owned()));
+        invalid_assets.insert("unrelated".to_owned(), Value::Bool(true));
+        let mut invalid_ui = Map::new();
+        invalid_ui.insert("assets".to_owned(), Value::Object(invalid_assets));
+        let mut invalid_settings = Map::new();
+        invalid_settings.insert("ui".to_owned(), Value::Object(invalid_ui));
+        let mut invalid = Map::new();
+        invalid.insert("settings".to_owned(), Value::Object(invalid_settings));
+        let decoded = decode_preferences(&invalid);
+        assert_eq!(decoded.view, MediaView::Grid);
+        assert_eq!(decoded.density, Density::Standard);
+    }
+
+    #[test]
+    fn asset_listing_rejects_stale_responses_and_duplicate_cursor() {
+        let mut page = PageState::<String>::default();
+        let first = page.begin();
+        assert!(page.accept_first(first, Some("cursor-a".to_owned()), false));
+        assert_eq!(page.append_request(), Some("cursor-a".to_owned()));
+
+        let second = page.begin();
+        assert!(page.accept_first(second, Some("cursor-b".to_owned()), false));
+        assert!(!page.accept_append(
+            first,
+            &"cursor-a".to_owned(),
+            Some("cursor-c".to_owned()),
+            false
+        ));
+        assert_eq!(page.append_request(), Some("cursor-b".to_owned()));
+        assert!(page.accept_append(
+            second,
+            &"cursor-b".to_owned(),
+            Some("cursor-b".to_owned()),
+            false
+        ));
+        assert_eq!(page.append_request(), None);
+
+        let mut selected = vec![id("a"), id("b"), id("c")];
+        retain_visible(&mut selected, &[id("b"), id("c")]);
+        assert_eq!(selected, vec![id("b"), id("c")]);
+    }
+
+    #[test]
+    fn asset_sort_preserves_directories_and_puts_missing_last() {
+        let directory = sort_row_for("Zulu", "zulu", AssetType::Directory, None, None);
+        let missing = sort_row_for("Bravo", "bravo.png", AssetType::Image, None, None);
+        let small = sort_row_for("Alpha", "alpha.png", AssetType::Image, Some(1), Some(1));
+        let mut rows = vec![missing, small, directory];
+
+        rows.sort_by(|left, right| compare_sort_rows(left, right, MediaSortColumn::Size, true));
+        assert_eq!(rows[0].asset_type, AssetType::Directory);
+        assert_eq!(rows[1].name, "Alpha");
+        assert_eq!(rows[2].name, "Bravo");
+
+        rows.sort_by(|left, right| compare_sort_rows(left, right, MediaSortColumn::Size, false));
+        assert_eq!(rows[0].asset_type, AssetType::Directory);
+        assert_eq!(rows[1].name, "Alpha");
+        assert_eq!(rows[2].name, "Bravo");
+
+        let tied_b = sort_row_for("Same", "b.png", AssetType::Image, Some(2), Some(2));
+        let tied_a = sort_row_for("same", "a.png", AssetType::Image, Some(2), Some(2));
+        let mut ties = vec![tied_b, tied_a];
+        ties.sort_by(|left, right| compare_sort_rows(left, right, MediaSortColumn::Name, false));
+        assert_eq!(ties[0].path, "a.png");
+    }
+
+    #[test]
+    fn type_counts_ignore_folders_and_active_type_filter() {
+        let counts = AssetTypeCounts::from_types([
+            AssetType::Image,
+            AssetType::Image,
+            AssetType::Directory,
+            AssetType::Video,
+            AssetType::Other,
+        ]);
+        assert_eq!(counts.count(None), 4);
+        assert_eq!(counts.count(Some(AssetType::Image)), 2);
+        assert_eq!(counts.count(Some(AssetType::Video)), 1);
+        assert_eq!(counts.count(Some(AssetType::Other)), 1);
+        assert_eq!(counts.count(Some(AssetType::Directory)), 0);
+
+        let appended = AssetTypeCounts::from_types([
+            AssetType::Image,
+            AssetType::Image,
+            AssetType::Directory,
+            AssetType::Video,
+            AssetType::Other,
+            AssetType::Audio,
+        ]);
+        assert_eq!(appended.count(None), 5);
+        assert_eq!(appended.count(Some(AssetType::Audio)), 1);
+    }
+
+    #[test]
+    fn viewer_sequence_uses_visible_sorted_images_only() {
+        let items = vec![
+            MediaItem::new(
+                id("a.png"),
+                "a.png",
+                AssetType::Image,
+                MediaSource::Placeholder(MediaState::Ready),
+            ),
+            MediaItem::new(
+                id("clip.mp4"),
+                "clip.mp4",
+                AssetType::Video,
+                MediaSource::Placeholder(MediaState::Ready),
+            ),
+            MediaItem::new(
+                id("folder"),
+                "folder",
+                AssetType::Directory,
+                MediaSource::Placeholder(MediaState::Ready),
+            ),
+            MediaItem::new(
+                id("b.png"),
+                "b.png",
+                AssetType::Image,
+                MediaSource::Placeholder(MediaState::Ready),
+            ),
+        ];
+        let (images, index) = viewer_sequence(&items, &id("b.png")).expect("image sequence");
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].id(), &id("a.png"));
+        assert_eq!(images[1].id(), &id("b.png"));
+        assert_eq!(index, 1);
+        assert!(viewer_sequence(&items, &id("clip.mp4")).is_none());
+        assert!(viewer_sequence(&items, &id("missing.png")).is_none());
+    }
+
+    #[test]
+    fn bulk_target_keeps_order_and_rejects_stale_scope() {
+        let first = asset_ref("a.png", "a.png", false);
+        let second = asset_ref("b.png", "b.png", false);
+        let folder = asset_ref("folder", "folder", true);
+        let entries = vec![first.clone(), second.clone(), folder.clone()];
+        let lookup = |wanted: &ElementId| entries.iter().find(|entry| entry.id == *wanted).cloned();
+
+        let single = frozen_targets(
+            &[second.id.clone(), folder.id.clone(), first.id.clone()],
+            lookup,
+            false,
+        );
+        assert_eq!(
+            single
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect::<Vec<_>>(),
+            vec![second.path.clone(), folder.path.clone(), first.path.clone()]
+        );
+        let bulk = frozen_targets(
+            &[second.id.clone(), folder.id.clone(), first.id.clone()],
+            lookup,
+            true,
+        );
+        assert_eq!(bulk.len(), 2);
+        assert!(bulk.iter().all(|entry| !entry.directory));
+
+        let root = AssetRef {
+            id: entry_id(&AssetPath::root()),
+            path: AssetPath::root(),
+            name: String::new(),
+            directory: true,
+        };
+        let root_scope = frozen_targets(&[root.id.clone()], |_| Some(root.clone()), false);
+        assert!(root_scope.is_empty());
+
+        assert!(scope_matches(
+            &[first.clone(), second.clone()],
+            &AssetPath::root(),
+            &[second.id.clone(), first.id.clone()],
+            lookup,
+        ));
+        assert!(!scope_matches(
+            &[first.clone(), second.clone()],
+            &path("nested"),
+            &[second.id.clone(), first.id.clone()],
+            lookup,
+        ));
+        assert!(!scope_matches(
+            &[first.clone(), second.clone()],
+            &AssetPath::root(),
+            &[second.id.clone()],
+            lookup,
+        ));
+    }
+
+    #[test]
+    fn assets_import_results_and_preference_retry() {
+        assert_eq!(import_feedback(0, 0), None);
+        assert_eq!(import_feedback(2, 0), None);
+        assert_eq!(import_feedback(1, 1), Some("assets.import.skipped"));
+
+        let mut queue = PreferenceQueue::default();
+        let first = AssetPreferences {
+            view: MediaView::Rows,
+            density: Density::Comfortable,
+        };
+        let latest = AssetPreferences {
+            view: MediaView::List,
+            density: Density::Compact,
+        };
+        queue.record(first);
+        let inflight = queue.begin_save().expect("first save");
+        assert_eq!(inflight, first);
+        queue.record(latest);
+        assert!(queue.begin_save().is_none());
+        assert!(queue.finish(inflight, true));
+        let sent = queue.begin_save().expect("latest save");
+        assert_eq!(sent, latest);
+        assert!(!queue.finish(sent, false));
+        let retry = queue.begin_save().expect("retry save");
+        assert_eq!(retry, latest);
+        assert!(!queue.finish(retry, false));
+    }
+
+    struct ViewerHost {
+        trigger: FocusHandle,
+    }
+
+    impl Render for ViewerHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("viewer-host")
+                .size_full()
+                .track_focus(&self.trigger)
+                .focusable()
+                .child(div().id("viewer-region"))
+        }
+    }
+
+    fn viewer_image(name: &str) -> MediaItem {
+        MediaItem::new(
+            id(&format!("{name}.png")),
+            format!("{name}.png"),
+            AssetType::Image,
+            MediaSource::Placeholder(MediaState::Broken),
+        )
+    }
+
+    fn seed_asset(harness: &TestAppHarness, name: &str, contents: &[u8]) {
+        let directory = harness.data_directory().join("assets");
+        std::fs::create_dir_all(&directory).expect("assets directory");
+        std::fs::write(directory.join(name), contents).expect("asset fixture");
+    }
+
+    #[gpui_kit::test]
+    fn assets_select_filter_details_and_cancel_delete(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        seed_asset(&harness, "one.txt", b"one");
+        seed_asset(&harness, "two.txt", b"two");
+        seed_asset(&harness, "three.txt", b"three");
+        let assets_directory = harness.data_directory().join("assets");
+        let hold = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+            cx.global::<AppTheme>().style.motion.hold
+        });
+        let handle = harness.handle();
+        let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
+        let captured_view = asset_view.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let preferences = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
+            *captured_view.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = asset_view
+            .borrow()
+            .clone()
+            .expect("asset library view attached");
+        for _ in 0..40 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.update(|window, cx| {
+                window.resize(size(px(960.), px(700.)));
+                window.bounds_changed(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if window.update(|_, cx| view.read(cx).entries.len()) >= 3 {
+                break;
+            }
+        }
+        assert!(
+            window.update(|_, cx| view.read(cx).entries.len()) >= 3,
+            "assets loaded"
+        );
+
+        window.update(|window, cx| window.click("one.txt", cx));
+        assert_eq!(
+            window.update(|_, cx| view.read(cx).selected.clone()),
+            vec![id("one.txt")]
+        );
+
+        window.update(|window, cx| window.click("assets-details", cx));
+        assert!(window.update(|_, cx| view.read(cx).detail_open));
+        window.update(|window, cx| window.press("escape", cx));
+        assert!(!window.update(|_, cx| view.read(cx).detail_open));
+        window.update(|window, cx| {
+            assert!(view.read(cx).collection_focus.is_focused(window));
+            let state = view.read(cx).grid_state.clone();
+            state.update(cx, |state, cx| {
+                state.focus_item(&id("one.txt"), &mut *window, cx);
+            });
+            window.press("escape", cx);
+        });
+        assert!(window.update(|_, cx| view.read(cx).selected.is_empty()));
+
+        window.update(|window, cx| window.click("assets-select", cx));
+        assert!(window.update(|_, cx| view.read(cx).selection_mode));
+        window.update(|window, cx| window.click("one.txt", cx));
+        window.update(|window, cx| window.click("two.txt", cx));
+        assert_eq!(window.update(|_, cx| view.read(cx).selected.len()), 2);
+
+        window.update(|window, cx| window.click("assets-bulk-delete", cx));
+        assert!(window.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(assets_directory.join("one.txt").exists());
+        window.update(|window, cx| window.click("asset-bulk-delete-cancel", cx));
+        assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(assets_directory.join("one.txt").exists());
+        assert!(assets_directory.join("two.txt").exists());
+
+        window.update(|window, cx| window.click("assets-bulk-delete", cx));
+        window.update(|window, cx| window.click("assets-bulk-delete-hold", cx));
+        assert!(assets_directory.join("one.txt").exists());
+        assert!(assets_directory.join("two.txt").exists());
+        window.update(|window, cx| window.click("asset-bulk-delete-cancel", cx));
+
+        window.update(|window, cx| {
+            let state = view.read(cx).grid_state.clone();
+            state.update(cx, |state, cx| {
+                state.focus_item(&id("one.txt"), &mut *window, cx);
+            });
+            window.press("escape", cx);
+        });
+        assert!(window.update(|_, cx| view.read(cx).selected.is_empty()));
+        window.update(|window, cx| window.click("one.txt", cx));
+        window.update(|window, cx| window.click("assets-details", cx));
+        window.update(|window, cx| window.click("assets-detail-delete", cx));
+        assert!(window.update(|window, cx| window.has_active_dialog(cx)));
+        window.update(|window, cx| window.click("asset-delete-cancel", cx));
+        assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+        assert!(assets_directory.join("one.txt").exists());
+
+        for media_view in [MediaView::Rows, MediaView::List, MediaView::Grid] {
+            window.update(|_, cx| {
+                view.update(cx, |view, cx| {
+                    view.view = media_view;
+                    cx.notify();
+                });
+            });
+            window.update(|window, cx| window.render_frame(cx));
+        }
+
+        window.update(|window, cx| window.click("assets-select", cx));
+        window.update(|window, cx| window.click("two.txt", cx));
+        assert_eq!(
+            window.update(|_, cx| view.read(cx).selected.len()),
+            2,
+            "both files selected for the bulk hold"
+        );
+        window.update(|window, cx| window.click("assets-bulk-delete", cx));
+        window.run_until_parked();
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(300));
+        window.run_until_parked();
+        let center = window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.find("assets-bulk-delete-hold").bounds().center()
+        });
+        window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
+        window
+            .background_executor
+            .advance_clock(hold + Duration::from_millis(80));
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
+        for _ in 0..40 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if !assets_directory.join("one.txt").exists()
+                && !assets_directory.join("two.txt").exists()
+            {
+                break;
+            }
+        }
+        assert!(
+            !assets_directory.join("one.txt").exists(),
+            "a completed hold deletes the first frozen target"
+        );
+        assert!(
+            !assets_directory.join("two.txt").exists(),
+            "a completed hold deletes the second frozen target"
+        );
+        for _ in 0..10 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+        }
+
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn assets_viewer_opens_and_restores_source(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
+        });
+        let trigger = cx.update(|cx| cx.focus_handle());
+        let host = {
+            let trigger = trigger.clone();
+            cx.update(|cx| cx.new(|_| ViewerHost { trigger }))
+        };
+        let (_, window) = cx.add_window_view(move |window, cx| Root::new(host, window, cx));
+        window.update(|window, cx| {
+            trigger.focus(window, cx);
+            assert!(trigger.is_focused(window));
+        });
+        window.update(|window, cx| {
+            let result = crate::home::asset_viewer::open_image_viewer(
+                harness.handle(),
+                vec![viewer_image("first"), viewer_image("second")],
+                1,
+                None,
+                window,
+                cx,
+            );
+            assert_eq!(result, ViewerOpenResult::Opened);
+        });
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.advance_clock(Duration::from_millis(600));
+            window.run_until_parked();
+        }
+        window.update(|window, cx| window.press("escape", cx));
+        window.run_until_parked();
+        for _ in 0..6 {
+            window.update(|window, cx| window.render_frame(cx));
+            window.advance_clock(Duration::from_millis(600));
+            window.run_until_parked();
+        }
+        window.update(|window, _| assert!(trigger.is_focused(window)));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

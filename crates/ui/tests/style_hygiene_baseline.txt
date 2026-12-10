@@ -35,6 +35,8 @@ src/design.rs icon_concept 2
 src/design.rs shadow 1
 src/design.rs theme_read 4
 src/document/panel.rs duration 1
+src/document/panel.rs theme_read 3
+src/document/panel.rs type_size 5
 src/home/asset_viewer.rs icon_concept 1
 src/home/asset_viewer.rs image 3
 src/home/assets.rs clickable 3
@@ -52,6 +54,13 @@ src/home/home.rs state_style 2
 src/home/new_project.rs file_picker 2
 src/home/new_project.rs icon_concept 1
 src/home/plugins.rs icon_concept 1
+src/home/projects.rs clickable 1
+src/home/projects.rs file_picker 1
+src/home/projects.rs icon_concept 6
+src/home/projects.rs radius 1
+src/home/projects.rs shadow 1
+src/home/projects.rs state_style 4
+src/home/welcome.rs icon_concept 3
 src/settings.rs clickable 1
 src/settings.rs state_style 2
 src/settings/connectors.rs duration 2
