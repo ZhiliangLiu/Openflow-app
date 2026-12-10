@@ -536,27 +536,39 @@ async fn load_trash_page(
     })
 }
 
+struct ReferenceTexts {
+    texts: Vec<String>,
+    head_paths: Arc<BTreeSet<String>>,
+}
+
 async fn current_reference_texts(
     workspace: &Workspace,
     semantic: &Arc<crate::semantic::SemanticProject>,
     cancel: &CancellationToken,
-) -> Result<Vec<String>, AppError> {
-    let mut texts = managed_texts(workspace, cancel).await?;
+) -> Result<ReferenceTexts, AppError> {
+    let texts = managed_texts(workspace, cancel).await?;
     let head = workspace
         .repository_head(cancel)
         .await
         .map_err(crate::project_history::repository_error)?;
-    let head_texts = semantic
+    let head_paths = semantic
         .history
-        .head_texts(workspace, head.as_ref(), cancel)
+        .head_paths(workspace, head.as_ref(), cancel)
         .await?;
-    texts.extend(head_texts.iter().cloned());
-    Ok(texts)
+    Ok(ReferenceTexts { texts, head_paths })
 }
 
-fn is_referenced(path: &WorkspacePath, texts: &[String], active_inputs: &BTreeSet<String>) -> bool {
+fn is_referenced(
+    path: &WorkspacePath,
+    references: &ReferenceTexts,
+    active_inputs: &BTreeSet<String>,
+) -> bool {
     active_inputs.contains(path.as_str())
-        || texts.iter().any(|text| mentions_path(text, path.as_str()))
+        || references.head_paths.contains(path.as_str())
+        || references
+            .texts
+            .iter()
+            .any(|text| mentions_path(text, path.as_str()))
 }
 
 async fn journal_pending(workspace: &Workspace) -> Result<bool, AppError> {
@@ -592,7 +604,7 @@ impl AppHandle {
         if journal_pending(&workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
-        let texts = current_reference_texts(&workspace, &semantic, &cancel).await?;
+        let references = current_reference_texts(&workspace, &semantic, &cancel).await?;
         let active_inputs = request
             .active_inputs()
             .iter()
@@ -606,7 +618,7 @@ impl AppHandle {
             if !path.as_str().starts_with("media/") {
                 return Err(app_error("app.invalid_trash_entry"));
             }
-            if is_referenced(path, &texts, &active_inputs) {
+            if is_referenced(path, &references, &active_inputs) {
                 retained.push(path.clone());
                 continue;
             }
@@ -649,6 +661,7 @@ impl AppHandle {
         let transaction = ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
         self.commit_locked(transaction, CancellationToken::new())
             .await?;
+        logging::info!(count = entries.len() as u64, "media moved to project trash");
         self.emit_trash_changed(&semantic);
         Ok(TrashMoveReport { entries, retained })
     }
@@ -738,7 +751,7 @@ impl AppHandle {
         if journal_pending(workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
-        let texts = current_reference_texts(workspace, semantic, cancel).await?;
+        let references = current_reference_texts(workspace, semantic, cancel).await?;
         let active_inputs = BTreeSet::new();
         let stored = stored_trash_entries(workspace, cancel).await?;
         let mut purged = Vec::new();
@@ -748,7 +761,7 @@ impl AppHandle {
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == id) else {
                 continue;
             };
-            if is_referenced(stored.entry.original_path(), &texts, &active_inputs) {
+            if is_referenced(stored.entry.original_path(), &references, &active_inputs) {
                 retained.push(id.clone());
                 continue;
             }
@@ -792,7 +805,7 @@ impl AppHandle {
                 bytes: 0,
             });
         }
-        let texts = current_reference_texts(workspace, semantic, &cancel).await?;
+        let references = current_reference_texts(workspace, semantic, &cancel).await?;
         let active_inputs = BTreeSet::new();
         let stored = stored_trash_entries(workspace, &cancel).await?;
         let mut purged = Vec::new();
@@ -802,7 +815,7 @@ impl AppHandle {
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == &id) else {
                 continue;
             };
-            if is_referenced(stored.entry.original_path(), &texts, &active_inputs) {
+            if is_referenced(stored.entry.original_path(), &references, &active_inputs) {
                 retained.push(id);
                 continue;
             }

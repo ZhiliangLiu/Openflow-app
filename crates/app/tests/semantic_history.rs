@@ -495,6 +495,33 @@ async fn restoring_a_version_returns_media_from_the_trash() {
 }
 
 #[tokio::test]
+async fn machine_edits_publish_without_entering_the_undo_stack() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "machine-edit").await;
+    write_new(&handle, "docs/user.md", b"user".to_vec()).await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    path("docs/machine.md"),
+                    b"machine".to_vec(),
+                    None,
+                ))
+                .without_undo(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("machine edit");
+    assert!(directory.join("docs/machine.md").is_file());
+    handle.undo_project().await.expect("undo").expect("step");
+    assert!(!directory.join("docs/user.md").exists());
+    assert!(directory.join("docs/machine.md").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn restore_scope_limits_changes_to_the_selected_paths() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

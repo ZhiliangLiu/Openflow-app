@@ -335,7 +335,7 @@ impl Default for IdleState {
 
 struct HeadReferences {
     head: CommitId,
-    texts: Arc<Vec<String>>,
+    paths: Arc<BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -370,6 +370,11 @@ impl ProjectHistory {
         }
         idle.cascade_checked = true;
         true
+    }
+
+    pub(crate) fn reset_cascade(&self) {
+        let mut idle = self.idle.lock().unwrap_or_else(|error| error.into_inner());
+        idle.cascade_checked = false;
     }
 
     pub(crate) fn invalidate_head(&self) {
@@ -430,14 +435,14 @@ impl ProjectHistory {
         *monitor = Some(task.abort_handle());
     }
 
-    pub(crate) async fn head_texts(
+    pub(crate) async fn head_paths(
         &self,
         workspace: &Workspace,
         head: Option<&CommitId>,
         cancel: &CancellationToken,
-    ) -> Result<Arc<Vec<String>>, AppError> {
+    ) -> Result<Arc<BTreeSet<String>>, AppError> {
         let Some(head) = head else {
-            return Ok(Arc::new(Vec::new()));
+            return Ok(Arc::new(BTreeSet::new()));
         };
         {
             let references = self
@@ -447,19 +452,19 @@ impl ProjectHistory {
             if let Some(references) = references.as_ref()
                 && &references.head == head
             {
-                return Ok(Arc::clone(&references.texts));
+                return Ok(Arc::clone(&references.paths));
             }
         }
-        let texts = Arc::new(head_texts_uncached(workspace, head, cancel).await?);
+        let paths = Arc::new(head_paths_uncached(workspace, head, cancel).await?);
         let mut references = self
             .head_references
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         *references = Some(HeadReferences {
             head: head.clone(),
-            texts: Arc::clone(&texts),
+            paths: Arc::clone(&paths),
         });
-        Ok(texts)
+        Ok(paths)
     }
 }
 
@@ -524,17 +529,17 @@ pub(crate) async fn managed_texts(
     Ok(texts)
 }
 
-async fn head_texts_uncached(
+async fn head_paths_uncached(
     workspace: &Workspace,
     head: &CommitId,
     cancel: &CancellationToken,
-) -> Result<Vec<String>, AppError> {
+) -> Result<BTreeSet<String>, AppError> {
     let entries = match workspace.repository_tree(head, cancel).await {
         Ok(entries) => entries,
-        Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+        Err(WorkspaceError::NotFound) => return Ok(BTreeSet::new()),
         Err(error) => return Err(repository_error(error)),
     };
-    let mut texts = Vec::new();
+    let mut paths = BTreeSet::new();
     for entry in entries {
         let Some(blob) = workspace
             .repository_blob(head, entry.path(), cancel)
@@ -543,11 +548,11 @@ async fn head_texts_uncached(
         else {
             continue;
         };
-        if let Ok(text) = String::from_utf8(blob.into_bytes()) {
-            texts.push(text);
-        }
+        let text = String::from_utf8(blob.into_bytes())
+            .map_err(|_| app_error("app.media_reference_pending"))?;
+        collect_media_paths(&text, &mut paths);
     }
-    Ok(texts)
+    Ok(paths)
 }
 
 pub(crate) fn mentions_path(text: &str, path: &str) -> bool {
@@ -724,16 +729,22 @@ impl AppHandle {
         }
         let _lane = semantic.lane.lock().await;
         if cancel.is_cancelled() {
+            semantic.history.reset_cascade();
             return Err(app_error("app.cancelled"));
         }
-        self.checkpoint_locked(
-            &workspace,
-            &semantic,
-            CheckpointTrigger::Cascade.message(),
-            RepositoryAuthor::application(),
-            &cancel,
-        )
-        .await
+        let result = self
+            .checkpoint_locked(
+                &workspace,
+                &semantic,
+                CheckpointTrigger::Cascade.message(),
+                RepositoryAuthor::application(),
+                &cancel,
+            )
+            .await;
+        if result.is_err() {
+            semantic.history.reset_cascade();
+        }
+        result
     }
 
     pub async fn checkpoint_project_if_idle(
@@ -792,15 +803,8 @@ impl AppHandle {
             .checkpoint_repository(workspace, semantic, message, author, cancel)
             .await;
         match &result {
-            Ok(summary) => {
-                let head = match summary {
-                    Some(summary) => Some(summary.commit().clone()),
-                    None => workspace
-                        .repository_head(cancel)
-                        .await
-                        .map_err(repository_error)?,
-                };
-                self.emit_repository_event(semantic, head, RepositoryStatus::Clean);
+            Ok((_, head)) => {
+                self.emit_repository_event(semantic, head.clone(), RepositoryStatus::Clean);
             }
             Err(error) => {
                 let status = match error.code().as_str() {
@@ -811,7 +815,7 @@ impl AppHandle {
                 self.emit_repository_event(semantic, None, status);
             }
         }
-        result
+        result.map(|(summary, _)| summary)
     }
 
     async fn checkpoint_repository(
@@ -821,7 +825,7 @@ impl AppHandle {
         message: &str,
         author: RepositoryAuthor,
         cancel: &CancellationToken,
-    ) -> Result<Option<CommitSummary>, AppError> {
+    ) -> Result<(Option<CommitSummary>, Option<CommitId>), AppError> {
         let head = workspace
             .repository_head(cancel)
             .await
@@ -840,12 +844,16 @@ impl AppHandle {
         paths.dedup_by(|left, right| left.as_str() == right.as_str());
         let request = CheckpointRequest::new(message)
             .with_entries(paths)
-            .with_expected_head(head)
+            .with_expected_head(head.clone())
             .with_author(author);
         let summary = workspace
             .checkpoint_tree(request, cancel)
             .await
             .map_err(repository_error)?;
+        let head = match &summary {
+            Some(summary) => Some(summary.commit().clone()),
+            None => head,
+        };
         if let Some(summary) = summary.as_ref() {
             semantic.history.invalidate_head();
             logging::info!(
@@ -853,7 +861,7 @@ impl AppHandle {
                 "project checkpoint created"
             );
         }
-        Ok(summary)
+        Ok((summary, head))
     }
 
     fn emit_repository_event(
@@ -1271,7 +1279,7 @@ fn validate_checkpoint_epoch(
     Ok(())
 }
 
-fn collect_media_paths(text: &str, destination: &mut BTreeSet<String>) {
+pub(crate) fn collect_media_paths(text: &str, destination: &mut BTreeSet<String>) {
     let mut offset = 0;
     while offset < text.len() {
         let Some(relative) = text[offset..].find("media/") else {
