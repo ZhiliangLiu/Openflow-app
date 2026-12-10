@@ -12,6 +12,7 @@ UI work (anything that changes what the app looks like or how it is operated) re
 
 * Do all code changes in a git worktree, never in the primary checkout.
 * After a worktree's branch is merged into its target branch, remove the worktree. Remove with `--force` only when the user confirms discarding uncommitted or untracked files.
+* Build output fills the disk fast: one worktree's `target/` reaches 50–70 GB. Delete `target/debug` as soon as that worktree's builds, tests and screenshots have been checked, remove merged worktrees right away instead of at the end of a run, and check free disk space before starting a build.
 * Split independent work across subagents instead of doing it sequentially; keep work that touches the same files in one agent.
 * After every code change, run the `code-review-skill` skill on the diff and address its findings before reporting back.
 
