@@ -28,10 +28,10 @@ agent.subagent.back:
   zh-CN: '返回父 Agent'
 agent.thinking.active:
   en: 'Thinking · %{seconds} s'
-  zh-CN: '思考中 · %{seconds} 秒'
+  zh-CN: '正在思考 · %{seconds} 秒'
 agent.thinking.done:
   en: 'Thought for %{seconds} s'
-  zh-CN: '已思考 %{seconds} 秒'
+  zh-CN: '思考了 %{seconds} 秒'
 agent.empty.description:
   en: 'Ask about the current scene, rewrite a shot, or check the story for gaps.'
   zh-CN: '问问当前场景、改写一个镜头，或检查故事里的漏洞。'
@@ -49,7 +49,7 @@ agent.retry.button:
   zh-CN: '重试'
 agent.retry.countdown:
   en: 'Retry in %{seconds} s'
-  zh-CN: '%{seconds} 秒后重试'
+  zh-CN: '%{seconds} 秒后可重试'
 agent.approval.patch_title:
   en: 'Approval needed · Modify %{count} files'
   zh-CN: '需要批准 · 修改 %{count} 个文件'

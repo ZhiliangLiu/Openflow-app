@@ -389,14 +389,14 @@ impl TranscriptModel {
         self.unread
     }
 
-    pub fn tool_expanded(&self, entry_id: &str) -> bool {
-        self.expanded_tools.contains(entry_id)
+    pub fn tool_expanded(&self, tool_id: &str) -> bool {
+        self.expanded_tools.contains(tool_id)
     }
 
-    pub fn toggle_tool(&mut self, entry_id: &str, cx: &mut Context<Self>) {
-        let entry_id = SharedString::from(entry_id);
-        if !self.expanded_tools.remove(&entry_id) {
-            self.expanded_tools.insert(entry_id);
+    pub fn toggle_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
+        let tool_id = SharedString::from(tool_id);
+        if !self.expanded_tools.remove(&tool_id) {
+            self.expanded_tools.insert(tool_id);
         }
         cx.notify();
     }
@@ -853,6 +853,17 @@ mod tests {
             .advance_clock(super::STREAM_FLUSH_INTERVAL * 2);
         cx.run_until_parked();
         assert_eq!(counters.snapshot().transcript_flushes, 1);
+    }
+
+    #[gpui_kit::test]
+    fn tool_cards_expand_independently(cx: &mut TestAppContext) {
+        let counters = Arc::new(WorkloadCounters::new());
+        let model = cx.update(|cx| cx.new(|cx| TranscriptModel::new(counters, cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| model.toggle_tool("tool-1", cx));
+            assert!(model.read(cx).tool_expanded("tool-1"));
+            assert!(!model.read(cx).tool_expanded("tool-2"));
+        });
     }
 
     #[test]

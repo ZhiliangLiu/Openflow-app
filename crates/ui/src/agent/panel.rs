@@ -27,6 +27,7 @@ use crate::design::{
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
 use crate::shell::root::control_size;
+use crate::state::errors::ErrorClass;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MESSAGE_IMAGE_CACHE_BYTES: usize = 16_777_216;
@@ -54,7 +55,7 @@ pub struct AgentPanel {
     run: Option<app::TaskHandle<app::AgentOutput>>,
     generation: u64,
     error: Option<ChatError>,
-    retry_generation: u64,
+    retry_task: Option<Task<()>>,
     last_message: Option<LastMessage>,
     _subscriptions: Vec<Subscription>,
 }
@@ -83,7 +84,7 @@ impl AgentPanel {
             run: None,
             generation: 0,
             error: None,
-            retry_generation: 0,
+            retry_task: None,
             last_message: None,
             _subscriptions: Vec::new(),
         };
@@ -327,51 +328,23 @@ impl AgentPanel {
     }
 
     fn report_error(&mut self, error: app::AppError, cx: &mut Context<Self>) {
+        self.retry_task = None;
         let retry_remaining = retry_seconds(&error);
         self.error = Some(ChatError {
             error,
             retry_remaining,
         });
-        self.retry_generation = self.retry_generation.wrapping_add(1);
-        cx.notify();
         if retry_remaining.is_some() {
-            self.schedule_retry_tick(cx);
+            self.retry_task = Some(retry_countdown(cx));
         }
-    }
-
-    fn schedule_retry_tick(&mut self, cx: &mut Context<Self>) {
-        let generation = self.retry_generation;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(RETRY_TICK).await;
-            if let Some(this) = this.upgrade()
-                && let Err(error) = this.update(cx, |panel, cx| {
-                    if panel.retry_generation != generation {
-                        return;
-                    }
-                    let Some(remaining) = panel
-                        .error
-                        .as_mut()
-                        .and_then(|error| error.retry_remaining.as_mut())
-                    else {
-                        return;
-                    };
-                    *remaining = remaining.saturating_sub(1);
-                    cx.notify();
-                    if *remaining > 0 {
-                        panel.schedule_retry_tick(cx);
-                    }
-                })
-            {
-                logging::warn!(reason = ?error, "agent panel released before retry tick");
-            }
-        })
-        .detach();
+        cx.notify();
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
         let Some(last) = self.last_message.clone() else {
             return;
         };
+        self.retry_task = None;
         self.error = None;
         self.send(last.text, last.selection, cx);
     }
@@ -391,6 +364,7 @@ impl AgentPanel {
         };
         let handle = self.app_state.read(cx).handle().clone();
         let selection = selection.or_else(|| self.default_selection.clone());
+        self.retry_task = None;
         self.error = None;
         self.last_message = Some(LastMessage {
             text: text.clone(),
@@ -476,20 +450,18 @@ impl AgentPanel {
                 .dropdown_menu(move |menu, window, cx| {
                     let panel = panel.clone();
                     AppMenu::new()
-                        .item(
-                            AppMenuItem::new(new_chat_label.clone())
-                                .icon(concept(Concept::Add))
-                                .on_select(move |_, _, cx| {
-                                    if let Err(error) = panel.update(cx, |panel, cx| {
-                                        panel.open_new_session(cx);
-                                    }) {
-                                        logging::warn!(
-                                            reason = ?error,
-                                            "agent panel released before new session"
-                                        );
-                                    }
-                                }),
-                        )
+                        .item(AppMenuItem::new(new_chat_label.clone()).on_select(
+                            move |_, _, cx| {
+                                if let Err(error) = panel.update(cx, |panel, cx| {
+                                    panel.open_new_session(cx);
+                                }) {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "agent panel released before new session"
+                                    );
+                                }
+                            },
+                        ))
                         .build_in(menu, window, cx)
                 }),
             )
@@ -519,12 +491,7 @@ impl AgentPanel {
         let retry_wait = chat_error
             .retry_remaining
             .filter(|remaining| *remaining > 0);
-        let tone = match chat_error.error.code() {
-            "providers.rate_limited" | "providers.network" | "providers.server_error" => {
-                StatusTone::Warning
-            }
-            _ => StatusTone::Danger,
-        };
+        let tone = error_tone(&chat_error.error);
         let retry_label = retry_wait.map_or_else(
             || SharedString::from(t!("agent.retry.button").into_owned()),
             |seconds| {
@@ -554,6 +521,56 @@ fn retry_seconds(error: &app::AppError) -> Option<u64> {
             Some(u64::try_from(*seconds).unwrap_or(u64::MAX))
         }
         _ => None,
+    }
+}
+
+fn retry_countdown(cx: &mut Context<AgentPanel>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(RETRY_TICK).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            let keep_going = match this.update(cx, |panel, cx| {
+                let Some(remaining) = panel
+                    .error
+                    .as_mut()
+                    .and_then(|error| error.retry_remaining.as_mut())
+                else {
+                    return false;
+                };
+                let keep_going = tick_retry_remaining(remaining);
+                cx.notify();
+                keep_going
+            }) {
+                Ok(keep_going) => keep_going,
+                Err(error) => {
+                    logging::warn!(reason = ?error, "agent panel released before retry tick");
+                    return;
+                }
+            };
+            if !keep_going {
+                return;
+            }
+        }
+    })
+}
+
+fn tick_retry_remaining(remaining: &mut u64) -> bool {
+    *remaining = remaining.saturating_sub(1);
+    *remaining > 0
+}
+
+fn error_tone(error: &app::AppError) -> StatusTone {
+    match ErrorClass::classify("agent.panel", error) {
+        ErrorClass::Offline | ErrorClass::RateLimit => StatusTone::Warning,
+        ErrorClass::ProviderAuth
+        | ErrorClass::Server
+        | ErrorClass::FilePermission
+        | ErrorClass::MissingFile
+        | ErrorClass::DiskSpace
+        | ErrorClass::ExternalModification
+        | ErrorClass::Program => StatusTone::Danger,
     }
 }
 
@@ -674,7 +691,7 @@ fn thinking_pulse(entry_id: &SharedString, cx: &App, window: &Window) -> AnyElem
             let offset = index as f32 / 3.;
             dot.with_animation(
                 ElementId::Name(format!("agent-thinking-dot-{entry_id}-{index}").into()),
-                Animation::new(duration),
+                Animation::new(duration).repeat(),
                 move |dot, progress| {
                     let phase = (progress + offset).fract();
                     let lift = (phase * std::f32::consts::PI).sin();
@@ -803,10 +820,10 @@ fn render_row(
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
-    let secondary = secondary;
-    let muted = muted;
-    let warning = warning;
-    let danger = danger;
+    let secondary = theme.colors.text.secondary;
+    let muted = theme.colors.text.muted;
+    let warning = theme.colors.status.warning;
+    let danger = theme.colors.status.danger;
     let stream_fade = theme.style.motion.normal;
     let stream_stagger = theme.style.motion.stagger_step;
     match row {
@@ -888,10 +905,10 @@ fn render_row(
             window,
             cx,
         ),
-        TranscriptRow::ToolCall { entry_id, tool } => {
-            let expanded = transcript.read(cx).tool_expanded(entry_id.as_ref());
+        TranscriptRow::ToolCall { tool, .. } => {
+            let expanded = transcript.read(cx).tool_expanded(&tool.id);
             let weak = transcript.downgrade();
-            cards::render_tool_call(entry_id, tool, expanded, &weak, cx)
+            cards::render_tool_call(tool, expanded, &weak, cx)
         }
         TranscriptRow::BrowserTurn { calls, .. } => h_flex()
             .gap_2()
@@ -1106,7 +1123,8 @@ fn skill_command_text(skill_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::retry_seconds;
+    use super::{error_tone, retry_seconds, tick_retry_remaining};
+    use crate::design::StatusTone;
     use app::AppError;
 
     #[test]
@@ -1126,5 +1144,28 @@ mod tests {
                 .retryable(true)
                 .build();
         assert_eq!(retry_seconds(&without_delay), None);
+    }
+
+    #[test]
+    fn retry_countdown_stops_at_zero() {
+        let mut remaining = 2;
+        assert!(tick_retry_remaining(&mut remaining));
+        assert_eq!(remaining, 1);
+        assert!(!tick_retry_remaining(&mut remaining));
+        assert_eq!(remaining, 0);
+        assert!(!tick_retry_remaining(&mut remaining));
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn offline_and_rate_limit_errors_use_the_warning_tone() {
+        for code in ["providers.network", "providers.rate_limited"] {
+            let error = AppError::builder(app::ErrorCode::from_static(code)).build();
+            assert_eq!(error_tone(&error), StatusTone::Warning, "{code}");
+        }
+        for code in ["providers.unauthorized", "providers.server_error"] {
+            let error = AppError::builder(app::ErrorCode::from_static(code)).build();
+            assert_eq!(error_tone(&error), StatusTone::Danger, "{code}");
+        }
     }
 }

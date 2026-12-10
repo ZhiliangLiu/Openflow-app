@@ -21,6 +21,10 @@ pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 8;
 const CONTEXT_WARNING_PERCENT: f64 = 80.;
 
+fn context_warning(percent: f64) -> bool {
+    percent >= CONTEXT_WARNING_PERCENT
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnterAction {
     Send,
@@ -365,7 +369,7 @@ impl Composer {
         let size = theme.style.default_size;
         let percent_value = usage.percent.clamp(0., 100.);
         let percent = format::percentage(percent_value.round() as u32);
-        let warning = usage.percent >= CONTEXT_WARNING_PERCENT;
+        let warning = context_warning(usage.percent);
         let accessibility_label = t!(
             "agent.context.label",
             percent = percent,
@@ -541,7 +545,14 @@ mod tests {
 
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{Composer, ComposerEvent, EnterAction, enter_action};
+    use super::{Composer, ComposerEvent, EnterAction, context_warning, enter_action};
+
+    #[test]
+    fn context_usage_warns_from_eighty_percent() {
+        assert!(!context_warning(79.9));
+        assert!(context_warning(80.));
+        assert!(context_warning(100.));
+    }
 
     #[test]
     fn enter_sends_and_shift_enter_inserts_a_newline() {

@@ -9,7 +9,7 @@ use gpui_kit::component::{Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::agent::transcript::TranscriptModel;
 use crate::design::icons::{Concept, concept, status};
@@ -27,7 +27,7 @@ use crate::i18n::localize_count;
 
 pub const TOOL_JSON_LIMIT_BYTES: usize = 4 * 1024;
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
-pub const MESSAGE_IMAGE_MAX_WIDTH: f32 = 288.;
+pub const MESSAGE_IMAGE_MAX_WIDTH: f32 = 320.;
 pub const MESSAGE_IMAGE_MAX_HEIGHT: f32 = 240.;
 const MESSAGE_IMAGE_FALLBACK_ASPECT: f32 = 4. / 3.;
 
@@ -262,7 +262,10 @@ fn attachment_frame(
     images: Rc<Vec<MediaItem>>,
     index: usize,
     app: &AppHandle,
+    cx: &App,
 ) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
     let (width, height) = presentation
         .as_ref()
         .and_then(|presentation| presentation.image_metadata())
@@ -284,6 +287,7 @@ fn attachment_frame(
     if let Some(presentation) = presentation {
         frame = frame.presentation(presentation);
     }
+    let label = item.label().clone();
     let app = app.clone();
     div()
         .id(ElementId::NamedChild(
@@ -293,6 +297,10 @@ fn attachment_frame(
         .max_w(px(MESSAGE_IMAGE_MAX_WIDTH))
         .max_h(px(MESSAGE_IMAGE_MAX_HEIGHT))
         .overflow_hidden()
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(label)
+        .focus_visible(move |style| style.shadow(focus_ring))
         .cursor_default()
         .on_click(move |_, window, cx| {
             let outcome = MediaViewer::open(
@@ -341,7 +349,7 @@ fn render_attachments(
                 let item = attachment_item(id.clone(), attachment);
                 let request = message_image_request(&item, scale);
                 let presentation = thumbnails.read(cx).presentation(&request);
-                attachment_frame(id, item, presentation, images.clone(), index, app)
+                attachment_frame(id, item, presentation, images.clone(), index, app, cx)
             } else {
                 let id = ElementId::Name(format!("agent-attachment-{}-{position}", view.id).into());
                 AttachmentChip::new(id.clone(), attachment_item(id, attachment))
@@ -452,7 +460,6 @@ fn tool_tone(status: app::ToolStatus) -> (StatusTone, SharedString) {
 }
 
 pub fn render_tool_call(
-    entry_id: &SharedString,
     tool: &app::ToolCallView,
     expanded: bool,
     transcript: &WeakEntity<TranscriptModel>,
@@ -462,7 +469,7 @@ pub fn render_tool_call(
     let size = theme.style.default_size;
     let (tone, status_label) = tool_tone(tool.status);
     let (json, truncated) = pretty_json(&tool.arguments, TOOL_JSON_LIMIT_BYTES);
-    let toggle_id = entry_id.clone();
+    let toggle_id = SharedString::from(tool.id.clone());
     let toggle_transcript = transcript.clone();
     let summary = h_flex()
         .w_full()
@@ -505,7 +512,7 @@ pub fn render_tool_call(
     surface_inset(cx)
         .gap_1()
         .child(
-            Disclosure::new(ElementId::Name(format!("agent-tool-{entry_id}").into()))
+            Disclosure::new(ElementId::Name(format!("agent-tool-{}", tool.id).into()))
                 .with_size(Size::Small)
                 .expanded(expanded)
                 .on_change(move |_, _, cx| {
@@ -768,13 +775,14 @@ mod tests {
 
     use super::{
         COMMAND_OUTPUT_MAX_LINES, JsonToken, MESSAGE_IMAGE_MAX_HEIGHT, MESSAGE_IMAGE_MAX_WIDTH,
-        TOOL_JSON_LIMIT_BYTES, fitted_frame, json_highlights, pretty_json, visible_tail,
+        TOOL_JSON_LIMIT_BYTES, attachment_asset_type, fitted_frame, json_highlights, pretty_json,
+        visible_tail,
     };
 
     #[test]
     fn message_images_keep_their_ratio_within_the_frame_bounds() {
         for ((width, height), expected) in [
-            ((1920u32, 1080u32), (288., 162.)),
+            ((1920u32, 1080u32), (320., 180.)),
             ((400, 800), (120., 240.)),
             ((64, 64), (64., 64.)),
         ] {
@@ -792,6 +800,20 @@ mod tests {
             let (fitted_width, fitted_height) = fitted_frame(width, height);
             assert!(fitted_width <= MESSAGE_IMAGE_MAX_WIDTH);
             assert!(fitted_height <= MESSAGE_IMAGE_MAX_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn attachment_types_follow_the_mime_prefix() {
+        for (mime, expected) in [
+            ("image/png", app::AssetType::Image),
+            ("video/mp4", app::AssetType::Video),
+            ("audio/wav", app::AssetType::Audio),
+            ("text/markdown", app::AssetType::Document),
+            ("application/json", app::AssetType::Document),
+            ("application/pdf", app::AssetType::Other),
+        ] {
+            assert_eq!(attachment_asset_type(mime), expected, "{mime}");
         }
     }
 
