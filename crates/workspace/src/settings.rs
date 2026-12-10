@@ -297,6 +297,7 @@ pub struct ProjectEntry {
     directory: PathBuf,
     name: String,
     last_opened_at: u64,
+    project_id: Option<String>,
     raw: Map<String, Value>,
 }
 
@@ -311,6 +312,10 @@ impl ProjectEntry {
 
     pub fn last_opened_at(&self) -> u64 {
         self.last_opened_at
+    }
+
+    pub fn project_id(&self) -> Option<&str> {
+        self.project_id.as_deref()
     }
 
     fn from_raw(raw: Map<String, Value>) -> Result<Self, WorkspaceError> {
@@ -329,10 +334,18 @@ impl ProjectEntry {
             .get("lastOpenedAt")
             .and_then(Value::as_u64)
             .ok_or(WorkspaceError::InvalidSettingsValue)?;
+        let project_id = match raw.get("projectId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(project_id)) if !project_id.trim().is_empty() => {
+                Some(project_id.clone())
+            }
+            Some(_) => return Err(WorkspaceError::InvalidSettingsValue),
+        };
         Ok(Self {
             directory,
             name,
             last_opened_at,
+            project_id,
             raw,
         })
     }
@@ -428,6 +441,56 @@ impl ProjectRegistry {
         name: Option<&str>,
         previous_directory: Option<&Path>,
     ) -> Result<ProjectEntry, WorkspaceError> {
+        self.register_entry(root, None, name, previous_directory)
+            .await
+    }
+
+    pub async fn register_with_id(
+        &self,
+        root: &WorkspaceRoot,
+        project_id: &str,
+        name: Option<&str>,
+        previous_directory: Option<&Path>,
+    ) -> Result<ProjectEntry, WorkspaceError> {
+        if project_id.trim().is_empty() {
+            return Err(WorkspaceError::InvalidSettingsValue);
+        }
+        self.register_entry(root, Some(project_id), name, previous_directory)
+            .await
+    }
+
+    pub fn projects_with_id(&self, project_id: &str) -> Result<Vec<ProjectEntry>, WorkspaceError> {
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let mut matches = Vec::new();
+        if let Some(current) = registry
+            .project
+            .as_ref()
+            .filter(|entry| entry.project_id() == Some(project_id))
+        {
+            matches.push(current.clone());
+        }
+        for entry in &registry.project_list {
+            if entry.project_id() != Some(project_id) {
+                continue;
+            }
+            if matches
+                .iter()
+                .any(|existing| existing.directory == entry.directory)
+            {
+                continue;
+            }
+            matches.push(entry.clone());
+        }
+        Ok(matches)
+    }
+
+    async fn register_entry(
+        &self,
+        root: &WorkspaceRoot,
+        project_id: Option<&str>,
+        name: Option<&str>,
+        previous_directory: Option<&Path>,
+    ) -> Result<ProjectEntry, WorkspaceError> {
         let _guard = self.settings.state.write_lock.lock().await;
         let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
         let directory = root
@@ -486,6 +549,9 @@ impl ProjectRegistry {
             "lastOpenedAt".to_owned(),
             Value::Number(serde_json::Number::from(now_millis())),
         );
+        if let Some(project_id) = project_id {
+            raw.insert("projectId".to_owned(), Value::String(project_id.to_owned()));
+        }
         let entry = ProjectEntry::from_raw(raw.clone())?;
         let project_list = std::iter::once(raw)
             .chain(
