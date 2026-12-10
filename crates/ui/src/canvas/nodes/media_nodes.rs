@@ -152,7 +152,17 @@ fn video_body(
     let move_bounds = bounds.clone();
     let hover_handler = interaction.on_scrub.clone();
     let exit_handler = interaction.on_scrub;
-    let mut wrapper = div()
+    let scrub_indicator = interaction.hover_fraction.map(|fraction| {
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .h(px(2.))
+            .w(relative(fraction.clamp(0., 1.)))
+            .bg(theme.colors.accent.default)
+            .into_any_element()
+    });
+    div()
         .id(ElementId::Name(
             format!("node-media-hover-{}", view.id.as_str()).into(),
         ))
@@ -174,24 +184,16 @@ fn video_body(
             if let Some(handler) = &hover_handler {
                 handler(Some(fraction), window, cx);
             }
-        });
-    wrapper = wrapper.on_hover(move |hovered, window, cx| {
-        if !*hovered && let Some(handler) = &exit_handler {
-            handler(None, window, cx);
-        }
-    });
-    if let Some(fraction) = interaction.hover_fraction {
-        wrapper = wrapper.child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .h(px(2.))
-                .w(relative(fraction.clamp(0., 1.)))
-                .bg(theme.colors.accent.default),
-        );
-    }
-    wrapper.into_any_element()
+        })
+        .on_hover(move |hovered, window, cx| {
+            if !*hovered && let Some(handler) = &exit_handler {
+                handler(None, window, cx);
+            }
+        })
+        .when_some(scrub_indicator, |wrapper, indicator| {
+            wrapper.child(indicator)
+        })
+        .into_any_element()
 }
 
 fn unavailable(cx: &App) -> AnyElement {

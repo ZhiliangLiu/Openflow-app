@@ -707,25 +707,44 @@ fn frame_bounds(
     )
 }
 
-fn contained_frame_bounds(native: Option<NativeExtent>, center: Bounds<Pixels>) -> Bounds<Pixels> {
+fn centered_frame_bounds(native: Option<NativeExtent>, center: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = center.size;
     let Some(native) = native else {
-        return center;
+        return Bounds::new(
+            Point {
+                x: px(0.),
+                y: px(0.),
+            },
+            size,
+        );
     };
     if native.size.width <= 0. || native.size.height <= 0. {
-        return center;
+        return Bounds::new(
+            Point {
+                x: px(0.),
+                y: px(0.),
+            },
+            size,
+        );
     }
-    let width = center.size.width.as_f32();
-    let height = center.size.height.as_f32();
+    let width = size.width.as_f32();
+    let height = size.height.as_f32();
     let fit = (width / native.size.width).min(height / native.size.height);
     if !fit.is_finite() || fit <= 0. {
-        return center;
+        return Bounds::new(
+            Point {
+                x: px(0.),
+                y: px(0.),
+            },
+            size,
+        );
     }
     let displayed_width = native.size.width * fit;
     let displayed_height = native.size.height * fit;
     Bounds::new(
         Point {
-            x: px(center.origin.x.as_f32() + (width - displayed_width) / 2.),
-            y: px(center.origin.y.as_f32() + (height - displayed_height) / 2.),
+            x: px((width - displayed_width) / 2.),
+            y: px((height - displayed_height) / 2.),
         },
         GeometrySize {
             width: px(displayed_width),
@@ -3217,7 +3236,7 @@ impl Render for MediaViewer {
         let player_element = self.player_element();
         let player_frame = player_element
             .as_ref()
-            .map(|_| contained_frame_bounds(native, layout.center));
+            .map(|_| centered_frame_bounds(native, layout.center));
         let player_viewer = cx.weak_entity();
 
         let center_surface = div()

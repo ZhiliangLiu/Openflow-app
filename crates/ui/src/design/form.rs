@@ -5,9 +5,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, ViewElement, Window,
-    div, px,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, ViewElement, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -443,8 +442,6 @@ impl RenderOnce for FormActions {
     }
 }
 
-const FORM_ACTIONS_BAND_HEIGHT: Pixels = px(56.);
-
 #[derive(IntoElement)]
 pub struct FormActionsBand {
     child: AnyElement,
@@ -461,9 +458,14 @@ impl FormActionsBand {
 impl RenderOnce for FormActionsBand {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
+        let height = theme
+            .style
+            .size_metrics(theme.style.default_size)
+            .button_height
+            + theme.style.space.panel_padding * 2.;
         div()
             .w_full()
-            .h(FORM_ACTIONS_BAND_HEIGHT)
+            .h(height)
             .flex_shrink_0()
             .bg(theme.colors.surface.canvas)
             .border_t(theme.style.border.width)

@@ -52,14 +52,18 @@ actions!(
     ]
 );
 
-pub fn workspace_key_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
+pub fn workspace_key_bindings() -> Vec<(&'static str, Option<&'static str>, Box<dyn Action>)> {
     vec![
-        ("secondary-b", Box::new(ToggleLeftPanel)),
-        ("secondary-j", Box::new(ToggleRightPanel)),
-        ("secondary-w", Box::new(CloseWorkspaceTab)),
-        ("shift-secondary-t", Box::new(ReopenWorkspaceTab)),
-        ("f2", Box::new(RenameEntry)),
-        ("secondary-backspace", Box::new(DeleteEntry)),
+        (
+            "secondary-b",
+            Some("Workspace && !RichTextEditor"),
+            Box::new(ToggleLeftPanel),
+        ),
+        ("secondary-j", None, Box::new(ToggleRightPanel)),
+        ("secondary-w", None, Box::new(CloseWorkspaceTab)),
+        ("shift-secondary-t", None, Box::new(ReopenWorkspaceTab)),
+        ("f2", None, Box::new(RenameEntry)),
+        ("secondary-backspace", None, Box::new(DeleteEntry)),
     ]
 }
 
@@ -434,6 +438,7 @@ impl WorkspaceShell {
             if self.compact_left_overlay {
                 self.compact_left_overlay = false;
             } else if self.compact_right_open {
+                self.compact_left_visible = true;
                 self.compact_left_overlay = true;
             } else {
                 self.compact_left_visible = !self.compact_left_visible;
@@ -1807,6 +1812,7 @@ impl Render for WorkspaceShell {
         v_flex()
             .size_full()
             .min_h_0()
+            .key_context("Workspace")
             .bg(theme.colors.surface.canvas)
             .on_action(cx.listener(|this, _: &ToggleLeftPanel, window, cx| {
                 if rich_text_editor_focused(&window.context_stack()) {
@@ -1875,14 +1881,43 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, px, size};
+    use gpui_kit::{
+        AppContext as _, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
+        ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px, size,
+    };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{WorkspaceRegion, WorkspaceShell};
+    use super::{ToggleLeftPanel, WorkspaceRegion, WorkspaceShell};
     use crate::canvas::save_status::CanvasSaveBadgeState;
     use crate::design::StatusTone;
     use crate::state::{AppState, UiPreferences};
+    use rich_text::RichTextEditor;
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
+
+    struct ShortcutProbe {
+        editor: gpui_kit::Entity<RichTextEditor>,
+        host_focus: gpui_kit::FocusHandle,
+        toggles: Rc<Cell<u32>>,
+    }
+
+    impl Render for ShortcutProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let toggles = self.toggles.clone();
+            div()
+                .size_full()
+                .key_context("Workspace")
+                .track_focus(&self.host_focus)
+                .on_action(move |_: &ToggleLeftPanel, window, _| {
+                    if super::rich_text_editor_focused(&window.context_stack()) {
+                        return;
+                    }
+                    toggles.set(toggles.get() + 1);
+                })
+                .child(self.editor.clone())
+        }
+    }
 
     #[test]
     fn mention_sources_resolve_to_their_navigation_targets() {
@@ -2122,9 +2157,103 @@ mod tests {
                 window.find("workspace-center").bounds().size.width,
                 px(640.)
             );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(960.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("workspace-left-overlay").is_some());
         });
 
         runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn editor_bold_shortcut_does_not_toggle_the_left_panel(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            let (keystrokes, context, action) = super::workspace_key_bindings()
+                .into_iter()
+                .find(|(keystrokes, _, _)| *keystrokes == "secondary-b")
+                .expect("left panel binding");
+            let context = context.map(|source| {
+                Rc::new(
+                    gpui_kit::KeyBindingContextPredicate::parse(source).expect("panel key context"),
+                )
+            });
+            let binding = KeyBinding::load(keystrokes, action, context, false, None, cx)
+                .expect("panel binding");
+            cx.bind_keys([binding]);
+        });
+        let toggles = Rc::new(Cell::new(0_u32));
+        let (probe, window) = cx.add_window_view(|window, cx| {
+            let editor = RichTextEditor::open("Hello\n", window, cx).expect("editor opens");
+            ShortcutProbe {
+                editor,
+                host_focus: cx.focus_handle(),
+                toggles: toggles.clone(),
+            }
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(600.), px(400.)));
+            window.bounds_changed(cx);
+        });
+        window.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let editor_bounds = window.update(|window, _| window.find("rich-text-editor").bounds());
+        let editor_focus = window.update(|_, cx| probe.read(cx).editor.read(cx).focus_handle(cx));
+        window.simulate_click(editor_bounds.center(), gpui_kit::Modifiers::default());
+        window.run_until_parked();
+        assert!(window.update(|window, cx| window.focused(cx) == Some(editor_focus.clone())));
+        let secondary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let bold = format!("{secondary}-b");
+        window.simulate_keystrokes(&format!("{secondary}-a"));
+        window.run_until_parked();
+        window.simulate_keystrokes(&bold);
+        window.run_until_parked();
+        assert_eq!(toggles.get(), 0);
+        let source = window.update(|_, cx| {
+            probe
+                .read(cx)
+                .editor
+                .read(cx)
+                .edited_source()
+                .map(str::to_string)
+        });
+        assert_eq!(source, Some("**Hello**\n".to_string()));
+        window.update(|window, cx| {
+            let host_focus = probe.read(cx).host_focus.clone();
+            window.focus(&host_focus, cx);
+        });
+        window.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(window.update(|window, cx| {
+            window.focused(cx) == Some(probe.read(cx).host_focus.clone())
+        }));
+        window.simulate_keystrokes(&bold);
+        window.run_until_parked();
+        assert_eq!(toggles.get(), 1);
     }
 
     #[test]
