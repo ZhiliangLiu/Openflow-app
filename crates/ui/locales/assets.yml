@@ -38,9 +38,6 @@ assets.action.select:
 assets.action.compare:
   en: 'Compare images'
   zh-CN: '对比图像'
-assets.compare.requires_two:
-  en: 'Select exactly two images to compare'
-  zh-CN: '请选择两张图像进行对比'
 assets.action.retry:
   en: 'Retry'
   zh-CN: '重试'
@@ -194,9 +191,6 @@ assets.delete.partial:
 assets.delete.failures:
   en: 'Assets that couldn’t be deleted'
   zh-CN: '无法删除的素材'
-assets.delete.files_only:
-  en: 'Folders can’t be deleted in a bulk action'
-  zh-CN: '批量操作无法删除文件夹'
 assets.search.placeholder:
   en: 'Search assets'
   zh-CN: '搜索素材'

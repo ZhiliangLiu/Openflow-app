@@ -739,6 +739,7 @@ impl AssetLibraryView {
         let grid_cache = cx.new(|_| ThumbnailCache::new(handle.clone(), GRID_CACHE_BYTES));
         let details_cache = cx.new(|_| ThumbnailCache::new(handle, DETAIL_CACHE_BYTES));
         let grid_state = cx.new(|cx| MediaGridState::new(grid_cache.clone(), cx));
+        let grid_subscription = cx.observe(&grid_cache, |_, _, cx| cx.notify());
         let details_subscription = cx.observe(&details_cache, |_, _, cx| cx.notify());
         let split_state = cx.new(|_| ResizableState::default());
         let detail_width = cx.global::<AppTheme>().style.layout.activity_width;
@@ -793,7 +794,7 @@ impl AssetLibraryView {
             collection_focus: cx.focus_handle(),
             folder_focus: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
-            _subscriptions: vec![query_subscription, details_subscription],
+            _subscriptions: vec![query_subscription, grid_subscription, details_subscription],
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(
@@ -859,6 +860,7 @@ impl AssetLibraryView {
         self.load_error = None;
         self.append_error = None;
         self.folder_error = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let mut request = AssetQuery::default();
             if !query_text.is_empty() {
@@ -927,6 +929,7 @@ impl AssetLibraryView {
         let sort = app_sort(self.sort_column);
         self.appending = true;
         self.append_error = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let mut request = AssetQuery::default();
             if !query_text.is_empty() {
@@ -1188,14 +1191,13 @@ impl AssetLibraryView {
         }
     }
 
-    fn focus_viewer_source(&self, id: &ElementId, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = {
-            let state = self.grid_state.read(cx);
-            state.visible_frame(id).and_then(|_| state.source_focus(id))
-        };
-        match handle {
-            Some(handle) => handle.focus(window, cx),
-            None => self.collection_focus.focus(window, cx),
+    fn focus_viewer_source(&mut self, id: &ElementId, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.grid_state.read(cx).visible_frame(id).is_some();
+        if visible {
+            self.grid_state
+                .update(cx, |state, cx| state.focus_item(id, window, cx));
+        } else {
+            self.collection_focus.focus(window, cx);
         }
     }
 
@@ -1228,6 +1230,7 @@ impl AssetLibraryView {
             ViewerOpenResult::Opened => {
                 self.viewer_error = false;
                 self.viewer_reveal = None;
+                cx.notify();
             }
             ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
             ViewerOpenResult::HostUnavailable => {
@@ -1882,7 +1885,10 @@ impl AssetLibraryView {
 
     fn current_detail_request(&self, window: &Window) -> Option<ThumbnailRequest> {
         let selected = self.selected_entries();
-        let entry = selected.first()?;
+        let entry = match selected.as_slice() {
+            [entry] => *entry,
+            _ => return None,
+        };
         if entry.asset_type() != AssetType::Image {
             return None;
         }
@@ -2246,51 +2252,51 @@ impl AssetLibraryView {
                 .canvases()
                 .first()
                 .is_some();
-        let compare = images.len() == 2 && images[0].path() != images[1].path();
-        let compare_tooltip = t!("assets.compare.requires_two").into_owned();
-        let compare_button = action_button("assets-compare", compare, cx)
-            .outline()
-            .label(t!("assets.action.compare"))
-            .when(!compare, |button| {
-                button.tooltip(SharedString::from(compare_tooltip.clone()))
-            })
-            .on_click(cx.listener(|view, _, window, cx| view.compare_selected(window, cx)));
-        let add_tooltip = t!("assets.detail.file_required").into_owned();
-        let add_button = action_button("assets-bulk-add", bulk_add, cx)
-            .outline()
-            .label(t!("assets.action.add_to_canvas"))
-            .when(!bulk_add, |button| {
-                button.tooltip(SharedString::from(add_tooltip.clone()))
-            })
-            .on_click(cx.listener(|view, _, window, cx| {
-                let paths = view
-                    .selected_entries()
-                    .into_iter()
-                    .filter(|entry| supports_bulk_canvas(entry))
-                    .map(|entry| entry.path().clone())
-                    .collect::<Vec<_>>();
-                view.add_to_canvas(paths, window, cx);
-            }));
-        let delete_tooltip = t!("assets.delete.files_only").into_owned();
-        let delete = action_button("assets-bulk-delete", all_files, cx)
-            .danger()
-            .label(t!("assets.action.delete"))
-            .when(!all_files, |button| {
-                button.tooltip(SharedString::from(delete_tooltip.clone()))
-            })
-            .on_click(cx.listener(|view, _, window, cx| {
-                let targets = view.frozen_selected(true);
-                view.open_bulk_delete(targets, window, cx);
-            }));
+        let compare =
+            selected.len() == 2 && images.len() == 2 && images[0].path() != images[1].path();
+        let delete = all_files.then(|| {
+            action_button("assets-bulk-delete", true, cx)
+                .danger()
+                .label(t!("assets.action.delete"))
+                .on_click(cx.listener(|view, _, window, cx| {
+                    let targets = view.frozen_selected(true);
+                    view.open_bulk_delete(targets, window, cx);
+                }))
+                .into_any_element()
+        });
         let actions = h_flex()
             .gap(theme.style.space.control_gap)
-            .child(compare_button)
-            .child(add_button)
+            .when(compare, |row| {
+                row.child(
+                    action_button("assets-compare", true, cx)
+                        .outline()
+                        .label(t!("assets.action.compare"))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.compare_selected(window, cx);
+                        })),
+                )
+            })
+            .when(bulk_add, |row| {
+                row.child(
+                    action_button("assets-bulk-add", true, cx)
+                        .outline()
+                        .label(t!("assets.action.add_to_canvas"))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            let paths = view
+                                .selected_entries()
+                                .into_iter()
+                                .filter(|entry| supports_bulk_canvas(entry))
+                                .map(|entry| entry.path().clone())
+                                .collect::<Vec<_>>();
+                            view.add_to_canvas(paths, window, cx);
+                        })),
+                )
+            })
             .child(self.render_details_action(size, cx));
         SelectionBar::new("assets-selection", self.selected.len())
             .on_clear(cx.listener(|view, _, window, cx| view.clear_selection(window, cx)))
             .actions(actions)
-            .danger(delete)
+            .when_some(delete, |bar, danger| bar.danger(danger))
             .into_any_element()
     }
 
@@ -2336,6 +2342,7 @@ impl AssetLibraryView {
             ViewerOpenResult::Opened => {
                 self.viewer_error = false;
                 self.viewer_reveal = None;
+                cx.notify();
             }
             ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
             ViewerOpenResult::HostUnavailable => {
@@ -2840,6 +2847,15 @@ impl AssetLibraryView {
             .h(inner_height)
             .min_h_0()
             .gap(theme.style.space.control_gap)
+            .when(self.viewer_error, |column| {
+                column.child(self.render_viewer_error(cx))
+            })
+            .when(self.preference_error, |column| {
+                column.child(self.render_preference_error(cx))
+            })
+            .when(self.import_error.is_some(), |column| {
+                column.child(self.render_import_error(cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -2856,9 +2872,6 @@ impl AssetLibraryView {
             .min_w_0()
             .min_h_0()
             .gap(theme.style.space.control_gap)
-            .when(self.import_error.is_some(), |column| {
-                column.child(self.render_import_error(cx))
-            })
             .child(
                 DropZone::new("assets-drop")
                     .accepts(vec![
@@ -2973,12 +2986,6 @@ impl AssetLibraryView {
             .min_w_0()
             .min_h_0()
             .gap(theme.style.space.panel_gap)
-            .when(self.viewer_error, |body| {
-                body.child(self.render_viewer_error(cx))
-            })
-            .when(self.preference_error, |body| {
-                body.child(self.render_preference_error(cx))
-            })
             .child(
                 h_flex()
                     .flex_1()
@@ -3429,14 +3436,16 @@ impl Render for AssetLibraryView {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Duration;
 
     use app::test_support::TestAppHarness;
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Context, FocusHandle, IntoElement, ParentElement as _, Render,
-        TestAppContext, Window, div, px, size,
+        AppContext as _, Context, FocusHandle, IntoElement, MouseButton, ParentElement as _,
+        Render, TestAppContext, Window, div, px, size,
     };
     use serde_json::{Map, Value};
     use theme::{ThemePreference, ThemeRegistry};
@@ -3833,20 +3842,29 @@ mod tests {
         seed_asset(&harness, "two.txt", b"two");
         seed_asset(&harness, "three.txt", b"three");
         let assets_directory = harness.data_directory().join("assets");
-        cx.update(|cx| {
+        let hold = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install(
                 ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
                 cx,
             );
             cx.set_reduce_motion(true);
+            cx.global::<AppTheme>().style.motion.hold
         });
         let handle = harness.handle();
-        let (view, window) = cx.add_window_view(|window, cx| {
+        let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
+        let captured_view = asset_view.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let preferences = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
-            AssetLibraryView::new_page(state, preferences, window, cx)
+            let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
+            *captured_view.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
         });
+        let view = asset_view
+            .borrow()
+            .clone()
+            .expect("asset library view attached");
         for _ in 0..40 {
             runtime.block_on(async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3931,6 +3949,59 @@ mod tests {
                 });
             });
             window.update(|window, cx| window.render_frame(cx));
+        }
+
+        window.update(|window, cx| window.click("assets-select", cx));
+        window.update(|window, cx| window.click("two.txt", cx));
+        assert_eq!(
+            window.update(|_, cx| view.read(cx).selected.len()),
+            2,
+            "both files selected for the bulk hold"
+        );
+        window.update(|window, cx| window.click("assets-bulk-delete", cx));
+        window.run_until_parked();
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(300));
+        window.run_until_parked();
+        let center = window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.find("assets-bulk-delete-hold").bounds().center()
+        });
+        window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
+        window
+            .background_executor
+            .advance_clock(hold + Duration::from_millis(80));
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
+        for _ in 0..40 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if !assets_directory.join("one.txt").exists()
+                && !assets_directory.join("two.txt").exists()
+            {
+                break;
+            }
+        }
+        assert!(
+            !assets_directory.join("one.txt").exists(),
+            "a completed hold deletes the first frozen target"
+        );
+        assert!(
+            !assets_directory.join("two.txt").exists(),
+            "a completed hold deletes the second frozen target"
+        );
+        for _ in 0..10 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
         }
 
         runtime.block_on(harness.shutdown()).expect("shutdown");
