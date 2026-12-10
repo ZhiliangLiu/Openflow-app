@@ -927,6 +927,7 @@ impl MediaSelection {
 pub struct ImageRequest {
     pub selection: MediaSelection,
     pub prompt: String,
+    pub negative_prompt: Option<String>,
     pub images: Vec<MediaInput>,
     pub mask: Option<MediaInput>,
     pub n: Option<u32>,
@@ -941,6 +942,7 @@ impl ImageRequest {
         Self {
             selection,
             prompt: prompt.into(),
+            negative_prompt: None,
             images: Vec::new(),
             mask: None,
             n: None,
@@ -989,6 +991,7 @@ pub enum ReferenceSlot {
 pub struct VideoRequest {
     pub selection: MediaSelection,
     pub prompt: String,
+    pub negative_prompt: Option<String>,
     pub mode: Option<VideoMode>,
     pub reference_order: Vec<ReferenceSlot>,
     pub images: Vec<MediaInput>,
@@ -1008,6 +1011,7 @@ impl VideoRequest {
         Self {
             selection,
             prompt: prompt.into(),
+            negative_prompt: None,
             mode: None,
             reference_order: Vec::new(),
             images: Vec::new(),
@@ -1081,6 +1085,1085 @@ impl AudioRequest {
 pub struct AudioReference {
     pub input: MediaInput,
     pub text: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum ReferenceRole {
+    FirstFrame,
+    LastFrame,
+    ReferenceImage,
+    StyleReference,
+    InpaintMask,
+    ControlDepth,
+    ControlPose,
+    ReferenceVideo,
+    VoiceReference,
+    AudioReference,
+    BackgroundAudio,
+    LipSyncAudio,
+    SystemContext,
+    Attachment,
+}
+
+impl ReferenceRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstFrame => "first-frame",
+            Self::LastFrame => "last-frame",
+            Self::ReferenceImage => "reference-image",
+            Self::StyleReference => "style-reference",
+            Self::InpaintMask => "inpaint-mask",
+            Self::ControlDepth => "control-depth",
+            Self::ControlPose => "control-pose",
+            Self::ReferenceVideo => "reference-video",
+            Self::VoiceReference => "voice-reference",
+            Self::AudioReference => "audio-reference",
+            Self::BackgroundAudio => "background-audio",
+            Self::LipSyncAudio => "lip-sync-audio",
+            Self::SystemContext => "system-context",
+            Self::Attachment => "attachment",
+        }
+    }
+
+    pub fn expected_media_type(self) -> Option<MediaType> {
+        match self {
+            Self::FirstFrame
+            | Self::LastFrame
+            | Self::ReferenceImage
+            | Self::StyleReference
+            | Self::InpaintMask
+            | Self::ControlDepth
+            | Self::ControlPose => Some(MediaType::Image),
+            Self::ReferenceVideo => Some(MediaType::Video),
+            Self::VoiceReference
+            | Self::AudioReference
+            | Self::BackgroundAudio
+            | Self::LipSyncAudio => Some(MediaType::Audio),
+            Self::SystemContext | Self::Attachment => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CreativeField {
+    AspectRatio,
+    Resolution,
+    FramesPerSecond,
+    Language,
+}
+
+impl CreativeField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AspectRatio => "aspect-ratio",
+            Self::Resolution => "resolution",
+            Self::FramesPerSecond => "fps",
+            Self::Language => "language",
+        }
+    }
+
+    pub fn manifest_key(self) -> &'static str {
+        match self {
+            Self::AspectRatio => "aspect_ratio",
+            Self::Resolution => "resolution",
+            Self::FramesPerSecond => "fps",
+            Self::Language => "language",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ParameterValueType {
+    Integer {
+        minimum: Option<i64>,
+        maximum: Option<i64>,
+    },
+    Number {
+        minimum: Option<f64>,
+        maximum: Option<f64>,
+    },
+    Boolean,
+    Text {
+        maximum_characters: Option<usize>,
+    },
+    Enumeration {
+        values: Vec<Value>,
+    },
+}
+
+impl ParameterValueType {
+    pub fn normalize(&self, value: &Value) -> Option<Value> {
+        match self {
+            Self::Integer { minimum, maximum } => {
+                let parsed = match value {
+                    Value::Number(number) => number.as_i64(),
+                    Value::String(text) => text.trim().parse::<i64>().ok(),
+                    Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => None,
+                }?;
+                if minimum.is_some_and(|limit| parsed < limit)
+                    || maximum.is_some_and(|limit| parsed > limit)
+                {
+                    return None;
+                }
+                Some(Value::from(parsed))
+            }
+            Self::Number { minimum, maximum } => {
+                let parsed = match value {
+                    Value::Number(number) => number.as_f64(),
+                    Value::String(text) => text.trim().parse::<f64>().ok(),
+                    Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => None,
+                }?;
+                if !parsed.is_finite()
+                    || minimum.is_some_and(|limit| parsed < limit)
+                    || maximum.is_some_and(|limit| parsed > limit)
+                {
+                    return None;
+                }
+                if let Value::Number(number) = value
+                    && number.as_f64() == Some(parsed)
+                {
+                    return Some(Value::Number(number.clone()));
+                }
+                serde_json::Number::from_f64(parsed).map(Value::Number)
+            }
+            Self::Boolean => match value {
+                Value::Bool(value) => Some(Value::Bool(*value)),
+                Value::String(text) => match text.trim() {
+                    "true" => Some(Value::Bool(true)),
+                    "false" => Some(Value::Bool(false)),
+                    _ => None,
+                },
+                Value::Number(_) | Value::Null | Value::Array(_) | Value::Object(_) => None,
+            },
+            Self::Text { maximum_characters } => {
+                let Value::String(text) = value else {
+                    return None;
+                };
+                if maximum_characters.is_some_and(|limit| text.chars().count() > limit) {
+                    return None;
+                }
+                Some(Value::String(text.clone()))
+            }
+            Self::Enumeration { values } => values
+                .iter()
+                .find(|candidate| enumeration_matches(candidate, value))
+                .cloned(),
+        }
+    }
+}
+
+fn enumeration_matches(candidate: &Value, value: &Value) -> bool {
+    if candidate == value {
+        return true;
+    }
+    let Some(candidate_text) = scalar_text(candidate) else {
+        return false;
+    };
+    let Some(value_text) = scalar_text(value) else {
+        return false;
+    };
+    candidate_text == value_text
+}
+
+fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(value) => Some(value.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ParameterSpec {
+    pub key: String,
+    pub value_type: ParameterValueType,
+    pub default: Option<Value>,
+    pub required: bool,
+    pub creative: Option<CreativeField>,
+    pub value_map: BTreeMap<String, String>,
+}
+
+impl ParameterSpec {
+    pub fn new(key: impl Into<String>, value_type: ParameterValueType) -> Self {
+        Self {
+            key: key.into(),
+            value_type,
+            default: None,
+            required: false,
+            creative: None,
+            value_map: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_default(mut self, value: Value) -> Self {
+        self.default = Some(value);
+        self
+    }
+
+    pub fn with_required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+
+    pub fn with_creative(mut self, field: CreativeField) -> Self {
+        self.creative = Some(field);
+        self
+    }
+
+    pub fn with_value_map(mut self, value_map: BTreeMap<String, String>) -> Self {
+        self.value_map = value_map;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InputRoleSpec {
+    pub role: ReferenceRole,
+    pub media_type: Option<MediaType>,
+    pub minimum: u16,
+    pub maximum: u16,
+}
+
+impl InputRoleSpec {
+    pub fn new(role: ReferenceRole, maximum: u16) -> Self {
+        Self {
+            role,
+            media_type: role.expected_media_type(),
+            minimum: 0,
+            maximum,
+        }
+    }
+
+    pub fn single(role: ReferenceRole) -> Self {
+        Self::new(role, 1)
+    }
+
+    pub fn with_media_type(mut self, media_type: Option<MediaType>) -> Self {
+        self.media_type = media_type;
+        self
+    }
+
+    pub fn with_minimum(mut self, minimum: u16) -> Self {
+        self.minimum = minimum;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ModelParameterSchema {
+    pub provider_id: String,
+    pub model: String,
+    pub family: String,
+    pub media_type: MediaType,
+    pub parameters: Vec<ParameterSpec>,
+    pub input_roles: Vec<InputRoleSpec>,
+    pub supports_negative_prompt: bool,
+    pub requires_prompt: bool,
+    pub allow_unknown_parameters: bool,
+}
+
+impl Default for ModelParameterSchema {
+    fn default() -> Self {
+        Self {
+            provider_id: String::new(),
+            model: String::new(),
+            family: String::new(),
+            media_type: MediaType::Image,
+            parameters: Vec::new(),
+            input_roles: Vec::new(),
+            supports_negative_prompt: false,
+            requires_prompt: true,
+            allow_unknown_parameters: false,
+        }
+    }
+}
+
+impl ModelParameterSchema {
+    pub fn new(
+        provider_id: impl Into<String>,
+        model: impl Into<String>,
+        family: impl Into<String>,
+        media_type: MediaType,
+    ) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            model: model.into(),
+            family: family.into(),
+            media_type,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_parameter(mut self, parameter: ParameterSpec) -> Self {
+        self.parameters.push(parameter);
+        self
+    }
+
+    pub fn with_input_role(mut self, role: InputRoleSpec) -> Self {
+        self.input_roles.push(role);
+        self
+    }
+
+    pub fn with_negative_prompt(mut self) -> Self {
+        self.supports_negative_prompt = true;
+        self
+    }
+
+    pub fn allow_unknown_parameters(mut self, allow: bool) -> Self {
+        self.allow_unknown_parameters = allow;
+        self
+    }
+
+    pub fn parameter(&self, key: &str) -> Option<&ParameterSpec> {
+        self.parameters
+            .iter()
+            .find(|parameter| parameter.key == key)
+    }
+
+    pub fn input_role(&self, role: ReferenceRole) -> Option<&InputRoleSpec> {
+        self.input_roles.iter().find(|input| input.role == role)
+    }
+
+    pub fn resolve(
+        &self,
+        creative: &CreativeValues,
+        overrides: &Map<String, Value>,
+    ) -> ResolvedParameters {
+        let mut resolved = ResolvedParameters::default();
+        for parameter in &self.parameters {
+            let Some(default) = &parameter.default else {
+                continue;
+            };
+            match parameter.value_type.normalize(default) {
+                Some(value) => {
+                    resolved.values.insert(parameter.key.clone(), value);
+                }
+                None => resolved.diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::InvalidDefault,
+                    parameter.key.clone(),
+                    format!("schema.default.{}", parameter.key),
+                )),
+            }
+        }
+        for parameter in &self.parameters {
+            let Some(field) = parameter.creative else {
+                continue;
+            };
+            if overrides.contains_key(&parameter.key) {
+                continue;
+            }
+            let Some(value) = creative.value(field) else {
+                continue;
+            };
+            let converted = if parameter.value_map.is_empty() {
+                parameter.value_type.normalize(&value)
+            } else {
+                let mapped = match &value {
+                    Value::String(text) => parameter.value_map.get(text),
+                    Value::Number(_)
+                    | Value::Bool(_)
+                    | Value::Null
+                    | Value::Array(_)
+                    | Value::Object(_) => None,
+                };
+                mapped.and_then(|mapped| {
+                    parameter
+                        .value_type
+                        .normalize(&Value::String(mapped.clone()))
+                })
+            };
+            match converted {
+                Some(value) => {
+                    resolved.values.insert(parameter.key.clone(), value);
+                }
+                None => {
+                    resolved.values.remove(&parameter.key);
+                    resolved.diagnostics.push(SchemaDiagnostic::new(
+                        SchemaDiagnosticCode::InvalidValue,
+                        parameter.key.clone(),
+                        format!("creative_defaults.{}", field.manifest_key()),
+                    ));
+                }
+            }
+        }
+        for (key, value) in overrides {
+            match self.parameter(key) {
+                Some(parameter) => match parameter.value_type.normalize(value) {
+                    Some(value) => {
+                        resolved.values.insert(key.clone(), value);
+                    }
+                    None => {
+                        resolved.values.remove(key);
+                        resolved.diagnostics.push(SchemaDiagnostic::new(
+                            SchemaDiagnosticCode::InvalidValue,
+                            key.clone(),
+                            format!("params.{key}"),
+                        ));
+                    }
+                },
+                None if self.allow_unknown_parameters => {
+                    resolved.values.insert(key.clone(), value.clone());
+                }
+                None => resolved.diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::UnknownParameter,
+                    key.clone(),
+                    format!("params.{key}"),
+                )),
+            }
+        }
+        for parameter in &self.parameters {
+            if parameter.required && !resolved.values.contains_key(&parameter.key) {
+                resolved.diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::MissingParameter,
+                    parameter.key.clone(),
+                    format!("params.{}", parameter.key),
+                ));
+            }
+        }
+        resolved
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct CreativeValues {
+    pub aspect_ratio: Option<String>,
+    pub resolution: Option<String>,
+    pub frames_per_second: Option<u32>,
+    pub language: Option<String>,
+}
+
+impl CreativeValues {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_aspect_ratio(mut self, aspect_ratio: impl Into<String>) -> Self {
+        self.aspect_ratio = Some(aspect_ratio.into());
+        self
+    }
+
+    pub fn with_resolution(mut self, resolution: impl Into<String>) -> Self {
+        self.resolution = Some(resolution.into());
+        self
+    }
+
+    pub fn with_frames_per_second(mut self, frames_per_second: u32) -> Self {
+        self.frames_per_second = Some(frames_per_second);
+        self
+    }
+
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+
+    fn value(&self, field: CreativeField) -> Option<Value> {
+        match field {
+            CreativeField::AspectRatio => self
+                .aspect_ratio
+                .as_ref()
+                .map(|value| Value::String(value.clone())),
+            CreativeField::Resolution => self
+                .resolution
+                .as_ref()
+                .map(|value| Value::String(value.clone())),
+            CreativeField::FramesPerSecond => self.frames_per_second.map(Value::from),
+            CreativeField::Language => self
+                .language
+                .as_ref()
+                .map(|value| Value::String(value.clone())),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SchemaDiagnosticCode {
+    UnknownParameter,
+    InvalidValue,
+    MissingParameter,
+    InvalidCombination,
+    InvalidDefault,
+    SchemaUnavailable,
+    SlotUnavailable,
+    SlotCount,
+    MediaTypeMismatch,
+    NegativePromptUnsupported,
+}
+
+impl SchemaDiagnosticCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownParameter => "providers.parameter_unknown",
+            Self::InvalidValue => "providers.parameter_invalid",
+            Self::MissingParameter => "providers.parameter_missing",
+            Self::InvalidCombination => "providers.parameter_combination",
+            Self::InvalidDefault => "providers.parameter_invalid_default",
+            Self::SchemaUnavailable => "providers.schema_unavailable",
+            Self::SlotUnavailable => "providers.slot_unavailable",
+            Self::SlotCount => "providers.slot_count",
+            Self::MediaTypeMismatch => "providers.slot_media_type",
+            Self::NegativePromptUnsupported => "providers.negative_prompt_unsupported",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SchemaDiagnostic {
+    pub code: SchemaDiagnosticCode,
+    pub parameter: String,
+    pub location: String,
+}
+
+impl SchemaDiagnostic {
+    pub fn new(
+        code: SchemaDiagnosticCode,
+        parameter: impl Into<String>,
+        location: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            parameter: parameter.into(),
+            location: location.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ResolvedParameters {
+    pub values: Map<String, Value>,
+    pub diagnostics: Vec<SchemaDiagnostic>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PromptPart {
+    Text(String),
+    Media {
+        role: ReferenceRole,
+        input: MediaInput,
+    },
+}
+
+impl PromptPart {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    pub fn media(role: ReferenceRole, input: MediaInput) -> Self {
+        Self::Media { role, input }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct NeutralRequest {
+    pub parts: Vec<PromptPart>,
+    pub negative_prompt: Option<String>,
+    pub creative: CreativeValues,
+    pub overrides: Map<String, Value>,
+}
+
+impl NeutralRequest {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_part(mut self, part: PromptPart) -> Self {
+        self.parts.push(part);
+        self
+    }
+
+    pub fn with_negative_prompt(mut self, negative_prompt: impl Into<String>) -> Self {
+        self.negative_prompt = Some(negative_prompt.into());
+        self
+    }
+
+    pub fn with_creative(mut self, creative: CreativeValues) -> Self {
+        self.creative = creative;
+        self
+    }
+
+    pub fn with_override(mut self, key: impl Into<String>, value: Value) -> Self {
+        self.overrides.insert(key.into(), value);
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RenderedGeneration {
+    pub request: MediaRequest,
+    pub parameters: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RenderFailure {
+    pub diagnostics: Vec<SchemaDiagnostic>,
+}
+
+impl RenderFailure {
+    pub fn new(diagnostics: Vec<SchemaDiagnostic>) -> Self {
+        Self { diagnostics }
+    }
+
+    pub fn diagnostics(&self) -> &[SchemaDiagnostic] {
+        &self.diagnostics
+    }
+}
+
+pub fn render_generation(
+    schema: &ModelParameterSchema,
+    selection: MediaSelection,
+    neutral: NeutralRequest,
+) -> Result<RenderedGeneration, RenderFailure> {
+    let resolved = schema.resolve(&neutral.creative, &neutral.overrides);
+    let mut diagnostics = resolved.diagnostics;
+    let mut prompt = String::new();
+    let mut media = Vec::new();
+    for part in &neutral.parts {
+        match part {
+            PromptPart::Text(text) => prompt.push_str(text),
+            PromptPart::Media { role, input } => media.push((*role, input.clone())),
+        }
+    }
+    if schema.media_type != MediaType::Audio && schema.requires_prompt && prompt.trim().is_empty() {
+        diagnostics.push(SchemaDiagnostic::new(
+            SchemaDiagnosticCode::MissingParameter,
+            "prompt",
+            "prompt",
+        ));
+    }
+    let negative_prompt = neutral
+        .negative_prompt
+        .filter(|text| !text.trim().is_empty());
+    if negative_prompt.is_some() && !schema.supports_negative_prompt {
+        diagnostics.push(SchemaDiagnostic::new(
+            SchemaDiagnosticCode::NegativePromptUnsupported,
+            "negative-prompt",
+            "prompt.negative",
+        ));
+    }
+    let mut role_counts: BTreeMap<ReferenceRole, u16> = BTreeMap::new();
+    for (role, input) in &media {
+        let Some(specification) = schema.input_role(*role) else {
+            diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SlotUnavailable,
+                role.as_str(),
+                "prompt.slots",
+            ));
+            continue;
+        };
+        if let Some(expected) = specification.media_type
+            && input.kind() != Some(expected)
+        {
+            diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::MediaTypeMismatch,
+                role.as_str(),
+                "prompt.slots",
+            ));
+        }
+        let count = role_counts.entry(*role).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    for (role, count) in &role_counts {
+        if let Some(specification) = schema.input_role(*role)
+            && (*count < specification.minimum || *count > specification.maximum)
+        {
+            diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SlotCount,
+                role.as_str(),
+                "prompt.slots",
+            ));
+        }
+    }
+    if !diagnostics.is_empty() {
+        return Err(RenderFailure::new(diagnostics));
+    }
+    let mut values = resolved.values;
+    let parameters = values.clone();
+    let request = match schema.media_type {
+        MediaType::Image => MediaRequest::Image(render_image_request(
+            selection,
+            prompt,
+            negative_prompt,
+            &media,
+            &mut values,
+            &mut diagnostics,
+        )),
+        MediaType::Video => MediaRequest::Video(render_video_request(
+            selection,
+            prompt,
+            negative_prompt,
+            &media,
+            &mut values,
+            &mut diagnostics,
+        )),
+        MediaType::Audio => MediaRequest::Audio(render_audio_request(
+            selection,
+            prompt,
+            &media,
+            &mut values,
+            &mut diagnostics,
+        )),
+    };
+    if !diagnostics.is_empty() {
+        return Err(RenderFailure::new(diagnostics));
+    }
+    Ok(RenderedGeneration {
+        request,
+        parameters,
+    })
+}
+
+fn render_image_request(
+    selection: MediaSelection,
+    prompt: String,
+    negative_prompt: Option<String>,
+    media: &[(ReferenceRole, MediaInput)],
+    values: &mut Map<String, Value>,
+    diagnostics: &mut Vec<SchemaDiagnostic>,
+) -> ImageRequest {
+    let mut images = Vec::new();
+    let mut mask = None;
+    for (role, input) in media {
+        match role {
+            ReferenceRole::ReferenceImage
+            | ReferenceRole::StyleReference
+            | ReferenceRole::ControlDepth
+            | ReferenceRole::ControlPose => images.push(input.clone()),
+            ReferenceRole::Attachment => match input.kind() {
+                Some(MediaType::Image) => images.push(input.clone()),
+                Some(MediaType::Video) | Some(MediaType::Audio) | None => {
+                    diagnostics.push(SchemaDiagnostic::new(
+                        SchemaDiagnosticCode::MediaTypeMismatch,
+                        role.as_str(),
+                        "prompt.slots",
+                    ));
+                }
+            },
+            ReferenceRole::InpaintMask => mask = Some(input.clone()),
+            ReferenceRole::FirstFrame
+            | ReferenceRole::LastFrame
+            | ReferenceRole::ReferenceVideo
+            | ReferenceRole::VoiceReference
+            | ReferenceRole::AudioReference
+            | ReferenceRole::BackgroundAudio
+            | ReferenceRole::LipSyncAudio
+            | ReferenceRole::SystemContext => diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SlotUnavailable,
+                role.as_str(),
+                "prompt.slots",
+            )),
+        }
+    }
+    let mut request = ImageRequest::new(selection, prompt);
+    request.images = images;
+    request.mask = mask;
+    request.negative_prompt = negative_prompt;
+    request.ratio = take_string(values, "aspect-ratio");
+    request.size = take_string(values, "resolution");
+    request.quality = take_string(values, "quality");
+    request.output_format = take_string(values, "output-format");
+    request.n = take_u32(values, "image-count");
+    copy_named_parameter(values, "seed", &mut request.selection.other);
+    copy_named_parameter(values, "watermark", &mut request.selection.other);
+    if let Some(value) = values.remove("response-format") {
+        request
+            .selection
+            .other
+            .insert("response_format".to_owned(), value);
+    }
+    request.selection.other.extend(std::mem::take(values));
+    request
+}
+
+fn render_video_request(
+    selection: MediaSelection,
+    prompt: String,
+    negative_prompt: Option<String>,
+    media: &[(ReferenceRole, MediaInput)],
+    values: &mut Map<String, Value>,
+    diagnostics: &mut Vec<SchemaDiagnostic>,
+) -> VideoRequest {
+    let mut images = Vec::new();
+    let mut videos = Vec::new();
+    let mut audios = Vec::new();
+    let mut first_frame = None;
+    let mut last_frame = None;
+    let mut reference_order = Vec::new();
+    for (role, input) in media {
+        match role {
+            ReferenceRole::ReferenceImage | ReferenceRole::StyleReference => {
+                reference_order.push(ReferenceSlot::Media {
+                    media_type: MediaType::Image,
+                    index: images.len(),
+                });
+                images.push(input.clone());
+            }
+            ReferenceRole::Attachment => match input.kind() {
+                Some(MediaType::Image) => {
+                    reference_order.push(ReferenceSlot::Media {
+                        media_type: MediaType::Image,
+                        index: images.len(),
+                    });
+                    images.push(input.clone());
+                }
+                Some(MediaType::Video) => {
+                    reference_order.push(ReferenceSlot::Media {
+                        media_type: MediaType::Video,
+                        index: videos.len(),
+                    });
+                    videos.push(input.clone());
+                }
+                Some(MediaType::Audio) => {
+                    reference_order.push(ReferenceSlot::Media {
+                        media_type: MediaType::Audio,
+                        index: audios.len(),
+                    });
+                    audios.push(input.clone());
+                }
+                None => diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::MediaTypeMismatch,
+                    role.as_str(),
+                    "prompt.slots",
+                )),
+            },
+            ReferenceRole::ReferenceVideo => {
+                reference_order.push(ReferenceSlot::Media {
+                    media_type: MediaType::Video,
+                    index: videos.len(),
+                });
+                videos.push(input.clone());
+            }
+            ReferenceRole::AudioReference
+            | ReferenceRole::VoiceReference
+            | ReferenceRole::BackgroundAudio
+            | ReferenceRole::LipSyncAudio => {
+                reference_order.push(ReferenceSlot::Media {
+                    media_type: MediaType::Audio,
+                    index: audios.len(),
+                });
+                audios.push(input.clone());
+            }
+            ReferenceRole::FirstFrame => {
+                reference_order.push(ReferenceSlot::FirstFrame);
+                first_frame = Some(input.clone());
+            }
+            ReferenceRole::LastFrame => {
+                reference_order.push(ReferenceSlot::LastFrame);
+                last_frame = Some(input.clone());
+            }
+            ReferenceRole::InpaintMask
+            | ReferenceRole::ControlDepth
+            | ReferenceRole::ControlPose
+            | ReferenceRole::SystemContext => diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SlotUnavailable,
+                role.as_str(),
+                "prompt.slots",
+            )),
+        }
+    }
+    let has_frames = first_frame.is_some() || last_frame.is_some();
+    let has_references = !images.is_empty() || !videos.is_empty() || !audios.is_empty();
+    if has_frames && has_references {
+        diagnostics.push(SchemaDiagnostic::new(
+            SchemaDiagnosticCode::InvalidCombination,
+            "mode",
+            "prompt.slots",
+        ));
+    }
+    let mode = if has_references {
+        let mut references = Vec::new();
+        if !images.is_empty() {
+            references.push(ReferenceMode::new(MediaType::Image, images.len() as u16));
+        }
+        if !videos.is_empty() {
+            references.push(ReferenceMode::new(MediaType::Video, videos.len() as u16));
+        }
+        if !audios.is_empty() {
+            references.push(ReferenceMode::new(MediaType::Audio, audios.len() as u16));
+        }
+        Some(VideoMode::References(references))
+    } else {
+        None
+    };
+    let mut request = VideoRequest::new(selection, prompt);
+    request.mode = mode;
+    request.reference_order = reference_order;
+    request.images = images;
+    request.videos = videos;
+    request.audios = audios;
+    request.first_frame = first_frame;
+    request.last_frame = last_frame;
+    request.negative_prompt = negative_prompt;
+    request.duration = take_f64(values, "duration");
+    request.ratio = take_string(values, "aspect-ratio");
+    request.resolution = take_string(values, "resolution");
+    request.generate_audio = take_bool(values, "generate-audio");
+    request.watermark = take_bool(values, "watermark");
+    copy_named_parameter(values, "seed", &mut request.selection.other);
+    request.selection.other.extend(std::mem::take(values));
+    request
+}
+
+fn render_audio_request(
+    selection: MediaSelection,
+    prompt: String,
+    media: &[(ReferenceRole, MediaInput)],
+    values: &mut Map<String, Value>,
+    diagnostics: &mut Vec<SchemaDiagnostic>,
+) -> AudioRequest {
+    let mut audios = Vec::new();
+    let mut images = Vec::new();
+    for (role, input) in media {
+        match role {
+            ReferenceRole::VoiceReference
+            | ReferenceRole::AudioReference
+            | ReferenceRole::BackgroundAudio
+            | ReferenceRole::LipSyncAudio => audios.push(AudioReference {
+                input: input.clone(),
+                text: None,
+            }),
+            ReferenceRole::Attachment => match input.kind() {
+                Some(MediaType::Audio) => audios.push(AudioReference {
+                    input: input.clone(),
+                    text: None,
+                }),
+                Some(MediaType::Image) => images.push(input.clone()),
+                Some(MediaType::Video) => diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::MediaTypeMismatch,
+                    role.as_str(),
+                    "prompt.slots",
+                )),
+                None => diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::MediaTypeMismatch,
+                    role.as_str(),
+                    "prompt.slots",
+                )),
+            },
+            ReferenceRole::FirstFrame
+            | ReferenceRole::LastFrame
+            | ReferenceRole::ReferenceImage
+            | ReferenceRole::StyleReference
+            | ReferenceRole::InpaintMask
+            | ReferenceRole::ControlDepth
+            | ReferenceRole::ControlPose
+            | ReferenceRole::ReferenceVideo
+            | ReferenceRole::SystemContext => diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SlotUnavailable,
+                role.as_str(),
+                "prompt.slots",
+            )),
+        }
+    }
+    let mode = take_string(values, "mode");
+    let is_speech = mode.as_deref() == Some("tts");
+    let mut request = AudioRequest {
+        selection,
+        text: is_speech.then_some(prompt.clone()),
+        prompt: (!is_speech).then_some(prompt),
+        audios,
+        images,
+        voice: take_string(values, "voice"),
+        speed: take_f64(values, "speed"),
+        volume: take_f64(values, "volume"),
+        pitch: take_f64(values, "pitch"),
+        emotion: take_string(values, "emotion"),
+        language: take_string(values, "language"),
+        normalize_text: take_bool(values, "normalize-text"),
+        format: take_string(values, "format"),
+        sample_rate: take_u32(values, "sample-rate"),
+        bitrate_kbps: take_u32(values, "bitrate-kbps"),
+    };
+    if request.text.as_deref().is_none_or(str::is_empty)
+        && request.prompt.as_deref().is_none_or(str::is_empty)
+    {
+        diagnostics.push(SchemaDiagnostic::new(
+            SchemaDiagnosticCode::MissingParameter,
+            "prompt",
+            "prompt",
+        ));
+    }
+    if let Some(mode) = mode {
+        request
+            .selection
+            .other
+            .insert("mode".to_owned(), Value::String(mode));
+    }
+    request.selection.other.extend(std::mem::take(values));
+    request
+}
+
+fn take_string(values: &mut Map<String, Value>, key: &str) -> Option<String> {
+    match values.remove(key) {
+        Some(Value::String(value)) => Some(value),
+        Some(Value::Number(value)) => Some(value.to_string()),
+        Some(Value::Bool(value)) => Some(value.to_string()),
+        Some(Value::Null) | Some(Value::Array(_)) | Some(Value::Object(_)) | None => None,
+    }
+}
+
+fn take_f64(values: &mut Map<String, Value>, key: &str) -> Option<f64> {
+    match values.remove(key) {
+        Some(Value::Number(value)) => value.as_f64(),
+        Some(Value::String(value)) => value.trim().parse::<f64>().ok(),
+        Some(Value::Bool(_))
+        | Some(Value::Null)
+        | Some(Value::Array(_))
+        | Some(Value::Object(_))
+        | None => None,
+    }
+}
+
+fn take_bool(values: &mut Map<String, Value>, key: &str) -> Option<bool> {
+    match values.remove(key) {
+        Some(Value::Bool(value)) => Some(value),
+        Some(Value::String(value)) => match value.trim() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        Some(Value::Number(_))
+        | Some(Value::Null)
+        | Some(Value::Array(_))
+        | Some(Value::Object(_))
+        | None => None,
+    }
+}
+
+fn take_u32(values: &mut Map<String, Value>, key: &str) -> Option<u32> {
+    match values.remove(key) {
+        Some(Value::Number(value)) => value.as_u64().and_then(|value| u32::try_from(value).ok()),
+        Some(Value::String(value)) => value.trim().parse::<u32>().ok(),
+        Some(Value::Bool(_))
+        | Some(Value::Null)
+        | Some(Value::Array(_))
+        | Some(Value::Object(_))
+        | None => None,
+    }
+}
+
+fn copy_named_parameter(
+    values: &mut Map<String, Value>,
+    key: &str,
+    target: &mut Map<String, Value>,
+) {
+    if let Some(value) = values.remove(key) {
+        target.insert(key.to_owned(), value);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1626,6 +2709,10 @@ impl PriceRequest {
 pub trait MediaProviderPlugin: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;
 
+    fn parameter_schema(&self, _model_id: &str) -> Option<ModelParameterSchema> {
+        None
+    }
+
     fn adapter_identity(&self) -> &str;
 
     fn generate(
@@ -1831,6 +2918,22 @@ impl MediaClient {
         crate::media::generate(self.clone(), task_id, request, cancel)
     }
 
+    pub fn model_schema(
+        &self,
+        provider_id: &str,
+        model: &str,
+    ) -> Result<ModelParameterSchema, SchemaDiagnostic> {
+        self.registry.model_schema(provider_id, model)
+    }
+
+    pub fn render_generation(
+        &self,
+        selection: MediaSelection,
+        neutral: NeutralRequest,
+    ) -> Result<RenderedGeneration, RenderFailure> {
+        self.registry.render_generation(selection, neutral)
+    }
+
     pub fn resume(
         &self,
         task_id: TaskId,
@@ -1981,9 +3084,89 @@ impl ProviderRegistry {
             .collect()
     }
 
+    pub fn model_schema(
+        &self,
+        provider_id: &str,
+        model: &str,
+    ) -> Result<ModelParameterSchema, SchemaDiagnostic> {
+        let Some(provider) = self.providers.get(provider_id) else {
+            return Err(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SchemaUnavailable,
+                model,
+                "model_defaults.provider",
+            ));
+        };
+        let descriptor = provider.adapter.descriptor();
+        let Some(entry) = descriptor.models.iter().find(|entry| entry.id == model) else {
+            return Err(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SchemaUnavailable,
+                model,
+                "model_defaults.model",
+            ));
+        };
+        if let Some(schema) = provider.adapter.parameter_schema(model) {
+            return Ok(schema);
+        }
+        generic_model_schema(&descriptor.id, model, entry.model_type).ok_or_else(|| {
+            SchemaDiagnostic::new(
+                SchemaDiagnosticCode::SchemaUnavailable,
+                model,
+                "model_defaults.model",
+            )
+        })
+    }
+
+    pub fn render_generation(
+        &self,
+        selection: MediaSelection,
+        neutral: NeutralRequest,
+    ) -> Result<RenderedGeneration, RenderFailure> {
+        let schema = self
+            .model_schema(&selection.provider_id, &selection.model)
+            .map_err(|diagnostic| RenderFailure::new(vec![diagnostic]))?;
+        render_generation(&schema, selection, neutral)
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<&RegisteredProvider> {
         self.providers.get(id)
     }
+}
+
+pub(crate) fn generic_model_schema(
+    provider_id: &str,
+    model: &str,
+    model_type: ProviderModelType,
+) -> Option<ModelParameterSchema> {
+    let media_type = match model_type {
+        ProviderModelType::Text => return None,
+        ProviderModelType::Image => MediaType::Image,
+        ProviderModelType::Video => MediaType::Video,
+        ProviderModelType::Audio => MediaType::Audio,
+    };
+    let mut schema = ModelParameterSchema::new(provider_id, model, "declared", media_type)
+        .allow_unknown_parameters(true);
+    schema.supports_negative_prompt = media_type != MediaType::Audio;
+    schema = match media_type {
+        MediaType::Image => schema
+            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 64))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::StyleReference, 8))
+            .with_input_role(InputRoleSpec::single(ReferenceRole::InpaintMask))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 64)),
+        MediaType::Video => schema
+            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 64))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 16))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 16))
+            .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
+            .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 16)),
+        MediaType::Audio => schema
+            .with_input_role(InputRoleSpec::new(ReferenceRole::VoiceReference, 4))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 16))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::BackgroundAudio, 4))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::LipSyncAudio, 2))
+            .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 16)),
+    };
+    Some(schema)
 }
 
 impl fmt::Debug for ProviderRegistry {

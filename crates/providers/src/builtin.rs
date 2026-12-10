@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +19,11 @@ const DEFAULT_IMAGE_MODEL: &str = "doubao-seedream-5-5-261028";
 const MAX_IMAGE_BYTES: u64 = 30 * 1024 * 1024;
 const ASSET_TTL_MILLIS: i64 = 24 * 60 * 60 * 1000;
 const DECLARES_REFERENCE_ORDER: bool = true;
+const VIDEO_RATIOS: [&str; 7] = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"];
+const VIDEO_RESOLUTIONS: [&str; 4] = ["480p", "720p", "1080p", "4k"];
+const VIDEO_DURATIONS: [u64; 9] = [4, 5, 6, 8, 10, 12, 15, 20, 30];
+const IMAGE_RATIOS: [&str; 8] = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"];
+const IMAGE_SIZES: [&str; 3] = ["1K", "1.5K", "2K"];
 
 pub(crate) fn create_builtin(
     config: &MediaProviderConfig,
@@ -142,6 +147,15 @@ impl VolcengineAdapter {
                 "selected image model is not available",
             ));
         }
+        if request
+            .negative_prompt
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err(ProviderError::unsupported(
+                "this image model does not accept a negative prompt",
+            ));
+        }
         if request.prompt.trim().is_empty() {
             return Err(ProviderError::invalid_config("image prompt is empty"));
         }
@@ -181,6 +195,13 @@ impl VolcengineAdapter {
                     .unwrap_or_else(|| "2K".to_owned()),
             ),
         );
+        if let Some(ratio) = request
+            .ratio
+            .clone()
+            .or_else(|| string_other(&request.selection.other, "ratio"))
+        {
+            body.insert("ratio".to_owned(), Value::String(ratio));
+        }
         body.insert(
             "output_format".to_owned(),
             Value::String(output_format.clone()),
@@ -307,6 +328,15 @@ impl VolcengineAdapter {
                 "selected video model is not available",
             ));
         }
+        if request
+            .negative_prompt
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            return Err(ProviderError::unsupported(
+                "this video model does not accept a negative prompt",
+            ));
+        }
         if request.prompt.trim().is_empty() {
             return Err(ProviderError::invalid_config("video prompt is empty"));
         }
@@ -379,6 +409,16 @@ impl VolcengineAdapter {
 impl MediaProviderPlugin for VolcengineAdapter {
     fn descriptor(&self) -> ProviderDescriptor {
         self.descriptor.clone()
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        if model_id == self.video_model {
+            Some(seedance_schema(&self.descriptor.id, model_id))
+        } else if model_id == self.image_model {
+            Some(seedream_schema(&self.descriptor.id, model_id))
+        } else {
+            None
+        }
     }
 
     fn adapter_identity(&self) -> &str {
@@ -711,6 +751,115 @@ fn push_frame(
         "role": role,
     }));
     Ok(())
+}
+
+fn seedance_schema(provider_id: &str, model: &str) -> ModelParameterSchema {
+    ModelParameterSchema::new(provider_id, model, "seedance", MediaType::Video)
+        .with_parameter(ParameterSpec::new(
+            "duration",
+            number_enumeration(&VIDEO_DURATIONS),
+        ))
+        .with_parameter(
+            ParameterSpec::new("aspect-ratio", string_enumeration(&VIDEO_RATIOS))
+                .with_default(Value::String("adaptive".to_owned()))
+                .with_creative(CreativeField::AspectRatio),
+        )
+        .with_parameter(
+            ParameterSpec::new("resolution", string_enumeration(&VIDEO_RESOLUTIONS))
+                .with_default(Value::String("720p".to_owned()))
+                .with_creative(CreativeField::Resolution),
+        )
+        .with_parameter(
+            ParameterSpec::new("generate-audio", ParameterValueType::Boolean)
+                .with_default(Value::Bool(true)),
+        )
+        .with_parameter(
+            ParameterSpec::new("watermark", ParameterValueType::Boolean)
+                .with_default(Value::Bool(false)),
+        )
+        .with_parameter(ParameterSpec::new(
+            "seed",
+            ParameterValueType::Integer {
+                minimum: Some(0),
+                maximum: Some(4_294_967_295),
+            },
+        ))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 10))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 3))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 3))
+        .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
+        .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame))
+}
+
+fn seedream_schema(provider_id: &str, model: &str) -> ModelParameterSchema {
+    ModelParameterSchema::new(provider_id, model, "seedream", MediaType::Image)
+        .with_parameter(
+            ParameterSpec::new("aspect-ratio", string_enumeration(&IMAGE_RATIOS))
+                .with_creative(CreativeField::AspectRatio),
+        )
+        .with_parameter(
+            ParameterSpec::new("resolution", string_enumeration(&IMAGE_SIZES))
+                .with_default(Value::String("2K".to_owned()))
+                .with_creative(CreativeField::Resolution)
+                .with_value_map(enumeration_value_map(&[
+                    ("480p", "1K"),
+                    ("720p", "1K"),
+                    ("1080p", "1.5K"),
+                    ("1440p", "2K"),
+                ])),
+        )
+        .with_parameter(
+            ParameterSpec::new("output-format", string_enumeration(&["png", "jpeg"]))
+                .with_default(Value::String("png".to_owned())),
+        )
+        .with_parameter(
+            ParameterSpec::new(
+                "image-count",
+                ParameterValueType::Integer {
+                    minimum: Some(1),
+                    maximum: Some(1),
+                },
+            )
+            .with_default(Value::from(1u64)),
+        )
+        .with_parameter(
+            ParameterSpec::new("response-format", string_enumeration(&["url", "b64_json"]))
+                .with_default(Value::String("url".to_owned())),
+        )
+        .with_parameter(
+            ParameterSpec::new("watermark", ParameterValueType::Boolean)
+                .with_default(Value::Bool(false)),
+        )
+        .with_parameter(ParameterSpec::new(
+            "seed",
+            ParameterValueType::Integer {
+                minimum: Some(0),
+                maximum: Some(4_294_967_295),
+            },
+        ))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 10))
+}
+
+fn string_enumeration(values: &[&str]) -> ParameterValueType {
+    ParameterValueType::Enumeration {
+        values: values
+            .iter()
+            .map(|value| Value::String((*value).to_owned()))
+            .collect(),
+    }
+}
+
+fn number_enumeration(values: &[u64]) -> ParameterValueType {
+    ParameterValueType::Enumeration {
+        values: values.iter().map(|value| Value::from(*value)).collect(),
+    }
+}
+
+fn enumeration_value_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(source, target)| ((*source).to_owned(), (*target).to_owned()))
+        .collect()
 }
 
 fn descriptor(video_model: &str, image_model: &str) -> ProviderDescriptor {

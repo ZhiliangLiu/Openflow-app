@@ -1264,6 +1264,12 @@ fn template_request_value(request: &MediaRequest) -> Result<Value, ProviderError
             );
             map.insert("prompt".to_owned(), Value::String(request.prompt.clone()));
             map.insert("images".to_owned(), media_inputs(&request.images)?);
+            if let Some(negative_prompt) = &request.negative_prompt {
+                map.insert(
+                    "negativePrompt".to_owned(),
+                    Value::String(negative_prompt.clone()),
+                );
+            }
             if let Some(mask) = &request.mask {
                 map.insert("mask".to_owned(), media_input(mask)?);
             }
@@ -1287,6 +1293,12 @@ fn template_request_value(request: &MediaRequest) -> Result<Value, ProviderError
                 Value::String(request.selection.model.clone()),
             );
             map.insert("prompt".to_owned(), Value::String(request.prompt.clone()));
+            if let Some(negative_prompt) = &request.negative_prompt {
+                map.insert(
+                    "negativePrompt".to_owned(),
+                    Value::String(negative_prompt.clone()),
+                );
+            }
             insert_option(
                 &mut map,
                 "mode",
