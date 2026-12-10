@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Side, h_flex, v_flex};
@@ -14,18 +16,21 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::AppTheme;
 
-use crate::agent::panel::AgentPanel;
+use crate::agent::panel::{AgentPanel, LocateMention};
 use crate::canvas::panel::CanvasPanel;
 use crate::canvas::save_status::{
     CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
+use crate::design::media::frame::{MediaItem, MediaSource};
+use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, OverlayPanel, SplitPanel, StatusDot, StatusTone,
     TaskCenterPopover, action_button, icon_button, tab_style,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
+use crate::home::asset_viewer::open_image_viewer;
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route, control_size};
@@ -106,6 +111,7 @@ struct SaveBadge {
     state: CanvasSaveBadgeState,
     label: SharedString,
     tooltip: SharedString,
+    highlight: bool,
 }
 
 pub struct WorkspaceShell {
@@ -118,6 +124,7 @@ pub struct WorkspaceShell {
     viewport_width: Pixels,
     canvas: Option<Entity<CanvasPanel>>,
     canvas_path: Option<app::WorkspacePath>,
+    pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
     document: Option<Entity<DocumentPanel>>,
     agent: Entity<AgentPanel>,
     left: Entity<LeftSidebarPanel>,
@@ -133,6 +140,7 @@ pub struct WorkspaceShell {
     show_search: bool,
     run_task: Option<app::TaskHandle<app::CanvasRunOutput>>,
     error: Option<app::AppError>,
+    save_badge_settle: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +176,7 @@ impl WorkspaceShell {
             viewport_width: window.viewport_size().width,
             canvas: None,
             canvas_path: None,
+            pending_canvas_focus: None,
             document: None,
             agent,
             left,
@@ -183,6 +192,7 @@ impl WorkspaceShell {
             show_search: false,
             run_task: None,
             error: None,
+            save_badge_settle: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
@@ -193,6 +203,14 @@ impl WorkspaceShell {
                     | AppStateEvent::CanvasSaveStateChanged { .. }
             ) {
                 this.refresh_project(cx);
+            }
+            if matches!(
+                event,
+                AppStateEvent::SnapshotReplaced
+                    | AppStateEvent::CanvasSaveStateChanged { .. }
+                    | AppStateEvent::DocumentChanged
+            ) {
+                this.arm_save_badge_settle(cx);
             }
         });
         shell._subscriptions.push(state_subscription);
@@ -230,6 +248,14 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(search_subscription);
+        let agent_subscription = cx.subscribe_in(
+            &shell.agent,
+            window,
+            |this, _, event: &LocateMention, window, cx| {
+                this.locate_mention(event.mention().clone(), window, cx);
+            },
+        );
+        shell._subscriptions.push(agent_subscription);
         shell
             ._subscriptions
             .push(cx.observe_window_bounds(window, |this, window, cx| {
@@ -252,6 +278,7 @@ impl WorkspaceShell {
         if self.app_state.read(cx).project().is_none() {
             self.canvas = None;
             self.canvas_path = None;
+            self.pending_canvas_focus = None;
             self.document = None;
             self.tabs = TabStripModel::new();
             self.sync_file_tree_tab(cx);
@@ -474,7 +501,7 @@ impl WorkspaceShell {
         match &target {
             WorkspaceTabTarget::Canvas(path) => {
                 self.mode = CenterMode::Canvas;
-                self.open_canvas(path.clone(), cx);
+                self.open_canvas(path.clone(), window, cx);
             }
             WorkspaceTabTarget::Document(path) => {
                 self.mode = CenterMode::Document;
@@ -482,6 +509,7 @@ impl WorkspaceShell {
             }
         }
         cx.notify();
+        self.arm_save_badge_settle(cx);
     }
 
     pub(crate) fn snapshot_open_file_dialog(
@@ -527,31 +555,144 @@ impl WorkspaceShell {
         }
     }
 
-    fn open_canvas(&mut self, path: app::WorkspacePath, cx: &mut Context<Self>) {
+    fn locate_mention(
+        &mut self,
+        mention: app::AgentMention,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mention_target(&mention.source) {
+            Some(MentionTarget::Canvas(path, node)) => {
+                self.locate_canvas_node(path, node, window, cx)
+            }
+            Some(MentionTarget::Asset(path)) => self.locate_asset(path, window, cx),
+            None => {}
+        }
+    }
+
+    fn locate_canvas_node(
+        &mut self,
+        path: app::WorkspacePath,
+        node: app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.canvas_path.as_ref() == Some(&path) && self.mode == CenterMode::Canvas;
+        if current {
+            if let Some(canvas) = &self.canvas {
+                canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+            }
+            return;
+        }
+        self.pending_canvas_focus = Some((path.clone(), node));
+        self.open_target(WorkspaceTabTarget::Canvas(path), false, window, cx);
+    }
+
+    fn locate_asset(&mut self, path: app::AssetPath, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |_this, cx| {
+            let source = match handle.asset_file_source(&path).await {
+                Ok(source) => source,
+                Err(error) => {
+                    if let Err(report) = cx.update(|_, cx| {
+                        ErrorCenter::report("assets.locate", error, cx);
+                    }) {
+                        logging::warn!(reason = ?report, "asset locate error window unavailable");
+                    }
+                    return;
+                }
+            };
+            if source.mime_type().starts_with("image/") {
+                let label = path
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(path.as_str())
+                    .to_owned();
+                let item = MediaItem::new(
+                    ElementId::Name(format!("agent-asset-{}", path.as_str()).into()),
+                    label,
+                    app::AssetType::Image,
+                    MediaSource::Asset(path.clone()),
+                );
+                let result = cx.update(|window, cx| {
+                    open_image_viewer(handle.clone(), vec![item], 0, None, window, cx)
+                });
+                match result {
+                    Ok(ViewerOpenResult::Opened) => {}
+                    Ok(ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive) => {}
+                    Ok(ViewerOpenResult::HostUnavailable) => {
+                        logging::warn!("asset mention viewer host unavailable");
+                    }
+                    Err(error) => {
+                        logging::warn!(reason = ?error, "asset mention viewer update failed");
+                    }
+                }
+                return;
+            }
+            if let Err(error) = handle
+                .reveal_storage_path(source.absolute_path().to_path_buf())
+                .await
+            {
+                if let Err(report) = cx.update(|_, cx| {
+                    ErrorCenter::report("assets.locate", error, cx);
+                }) {
+                    logging::warn!(reason = ?report, "asset locate error window unavailable");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_canvas(
+        &mut self,
+        path: app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(canvas) = &self.canvas {
             let id = canvas.read(cx).canvas_id();
             if let Ok(view) = self.app_state.read(cx).handle().canvas_view(&id)
                 && view.path() == &path
             {
+                if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
+                    if pending_path == path {
+                        canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+                    } else {
+                        self.pending_canvas_focus = Some((pending_path, node));
+                    }
+                }
                 return;
             }
         }
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(view) = handle.open_canvas(&path).await else {
                 return;
             };
             let id = *view.id();
             let counters = crate::perf::counters();
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |workspace, cx| {
-                    workspace.canvas =
-                        Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
-                    workspace.canvas_path = Some(path.clone());
-                    cx.notify();
-                });
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if let Err(error) = this.update_in(cx, |workspace, window, cx| {
+                workspace.canvas =
+                    Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
+                workspace.canvas_path = Some(path.clone());
+                if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
+                    if pending_path == path {
+                        if let Some(canvas) = &workspace.canvas {
+                            canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+                        }
+                    } else {
+                        workspace.pending_canvas_focus = Some((pending_path, node));
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "workspace canvas update failed");
             }
         })
         .detach();
@@ -573,7 +714,8 @@ impl WorkspaceShell {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let document = cx.new(|cx| DocumentPanel::open(path, app_state, prefs, window, cx));
-        let subscription = cx.subscribe(&document, |_, _, _: &DocumentDirtyChanged, cx| {
+        let subscription = cx.subscribe(&document, |this, _, _: &DocumentDirtyChanged, cx| {
+            this.arm_save_badge_settle(cx);
             cx.notify();
         });
         self._subscriptions.push(subscription);
@@ -596,7 +738,7 @@ impl WorkspaceShell {
         match &target {
             WorkspaceTabTarget::Canvas(path) => {
                 self.mode = CenterMode::Canvas;
-                self.open_canvas(path.clone(), cx);
+                self.open_canvas(path.clone(), window, cx);
             }
             WorkspaceTabTarget::Document(path) => {
                 self.mode = CenterMode::Document;
@@ -604,6 +746,7 @@ impl WorkspaceShell {
             }
         }
         cx.notify();
+        self.arm_save_badge_settle(cx);
     }
 
     fn close_tab(
@@ -711,6 +854,8 @@ impl WorkspaceShell {
             if !document.is_loaded() {
                 return None;
             }
+            let highlight = !document.is_dirty()
+                && saved_status_active(self.document_saved_at(cx), cx.background_executor().now());
             let (state, label) = if document.is_dirty() {
                 (
                     CanvasSaveBadgeState::Unsaved,
@@ -724,11 +869,14 @@ impl WorkspaceShell {
                 state,
                 label: SharedString::from(label.clone()),
                 tooltip: SharedString::from(label),
+                highlight,
             });
         }
         let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
         let state = self.app_state.read(cx).canvas_save_state(&canvas)?;
         let badge = canvas_save_badge_state(state);
+        let highlight = badge == CanvasSaveBadgeState::Saved
+            && saved_status_active(state.saved_at(), cx.background_executor().now());
         let label = match badge {
             CanvasSaveBadgeState::Saved => t!("workspace.status.saved"),
             CanvasSaveBadgeState::Unsaved => t!("workspace.status.unsaved"),
@@ -751,12 +899,54 @@ impl WorkspaceShell {
             state: badge,
             label: SharedString::from(label),
             tooltip: SharedString::from(tooltip),
+            highlight,
         })
+    }
+
+    fn document_saved_at(&self, cx: &App) -> Option<Instant> {
+        let document = self.document.as_ref()?.read(cx);
+        let id = document.document_id()?;
+        self.app_state
+            .read(cx)
+            .document_save_state(&id)
+            .and_then(|state| state.saved_at())
+    }
+
+    fn active_saved_at(&self, cx: &App) -> Option<Instant> {
+        match self.tabs.active_target()? {
+            WorkspaceTabTarget::Canvas(_) => {
+                let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
+                self.app_state
+                    .read(cx)
+                    .canvas_save_state(&canvas)
+                    .and_then(|state| state.saved_at())
+            }
+            WorkspaceTabTarget::Document(_) => self.document_saved_at(cx),
+        }
+    }
+
+    fn arm_save_badge_settle(&mut self, cx: &mut Context<Self>) {
+        let modified = self
+            .tabs
+            .active_target()
+            .is_some_and(|target| self.target_modified(target, cx));
+        let now = cx.background_executor().now();
+        let Some(delay) = save_badge_settle_delay(modified, self.active_saved_at(cx), now) else {
+            self.save_badge_settle = None;
+            return;
+        };
+        self.save_badge_settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |_, cx| cx.notify());
+            }
+        }));
+        cx.notify();
     }
 
     fn render_save_badge(&self, badge: &SaveBadge, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
-        let tone = save_status_tone(badge.state);
+        let tone = save_status_tone(badge.state, badge.highlight);
         let dot_color = tone.color(theme);
         let interactive_variant = match badge.state {
             CanvasSaveBadgeState::Conflict => Some(ButtonVariant::Warning),
@@ -1280,13 +1470,53 @@ fn rich_text_editor_focused(contexts: &[KeyContext]) -> bool {
     })
 }
 
-fn save_status_tone(state: CanvasSaveBadgeState) -> StatusTone {
+enum MentionTarget {
+    Canvas(app::WorkspacePath, app::NodeId),
+    Asset(app::AssetPath),
+}
+
+fn mention_target(source: &app::MentionSource) -> Option<MentionTarget> {
+    match source {
+        app::MentionSource::Canvas {
+            canvas_id, node_id, ..
+        } => {
+            let path = app::WorkspacePath::parse(canvas_id).ok()?;
+            let node = app::NodeId::parse(node_id).ok()?;
+            Some(MentionTarget::Canvas(path, node))
+        }
+        app::MentionSource::Asset { path } => {
+            let path = app::AssetPath::parse(path).ok()?;
+            Some(MentionTarget::Asset(path))
+        }
+    }
+}
+
+fn save_status_tone(state: CanvasSaveBadgeState, highlight: bool) -> StatusTone {
     match state {
+        CanvasSaveBadgeState::Saved if highlight => StatusTone::Success,
         CanvasSaveBadgeState::Saved => StatusTone::Neutral,
         CanvasSaveBadgeState::Unsaved | CanvasSaveBadgeState::Conflict => StatusTone::Warning,
         CanvasSaveBadgeState::Saving => StatusTone::Info,
         CanvasSaveBadgeState::Failed => StatusTone::Danger,
     }
+}
+
+fn save_badge_settle_delay(
+    modified: bool,
+    saved_at: Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    if modified {
+        return None;
+    }
+    let elapsed = now.saturating_duration_since(saved_at?);
+    crate::motion::SAVED_INDICATOR_HOLD.checked_sub(elapsed)
+}
+
+fn saved_status_active(saved_at: Option<Instant>, now: Instant) -> bool {
+    saved_at.is_some_and(|saved_at| {
+        now.saturating_duration_since(saved_at) < crate::motion::SAVED_INDICATOR_HOLD
+    })
 }
 
 fn document_type_key(path: &str) -> &'static str {
@@ -1558,7 +1788,113 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{WorkspaceRegion, WorkspaceShell};
+    use crate::canvas::save_status::CanvasSaveBadgeState;
+    use crate::design::StatusTone;
     use crate::state::{AppState, UiPreferences};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn mention_sources_resolve_to_their_navigation_targets() {
+        let canvas = super::mention_target(&app::MentionSource::Canvas {
+            canvas_id: "scenes/Main.json".to_owned(),
+            canvas_name: "Main".to_owned(),
+            node_id: "node-1".to_owned(),
+            node_name: "Text".to_owned(),
+            output_id: None,
+            output_name: None,
+        });
+        match canvas {
+            Some(super::MentionTarget::Canvas(path, node)) => {
+                assert_eq!(path.as_str(), "scenes/Main.json");
+                assert_eq!(node.as_str(), "node-1");
+            }
+            Some(super::MentionTarget::Asset(_)) | None => {
+                panic!("canvas mention must target a node")
+            }
+        }
+        let asset = super::mention_target(&app::MentionSource::Asset {
+            path: "images/cover.png".to_owned(),
+        });
+        match asset {
+            Some(super::MentionTarget::Asset(path)) => {
+                assert_eq!(path.as_str(), "images/cover.png");
+            }
+            Some(super::MentionTarget::Canvas(_, _)) | None => {
+                panic!("asset mention must target a path")
+            }
+        }
+        assert!(
+            super::mention_target(&app::MentionSource::Asset {
+                path: String::new(),
+            })
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn saved_status_flashes_only_within_the_hold_window() {
+        let saved_at = Instant::now();
+        assert!(super::saved_status_active(Some(saved_at), saved_at));
+        assert!(super::saved_status_active(
+            Some(saved_at),
+            saved_at + Duration::from_millis(1999)
+        ));
+        assert!(!super::saved_status_active(
+            Some(saved_at),
+            saved_at + Duration::from_secs(2)
+        ));
+        assert!(!super::saved_status_active(
+            Some(saved_at),
+            saved_at + Duration::from_secs(10)
+        ));
+        assert!(!super::saved_status_active(None, saved_at));
+    }
+
+    #[test]
+    fn save_badge_settle_ignores_edits_and_expired_saves() {
+        let saved_at = Instant::now();
+        assert_eq!(
+            super::save_badge_settle_delay(false, Some(saved_at), saved_at),
+            Some(crate::motion::SAVED_INDICATOR_HOLD)
+        );
+        assert_eq!(
+            super::save_badge_settle_delay(true, Some(saved_at), saved_at),
+            None
+        );
+        assert_eq!(super::save_badge_settle_delay(false, None, saved_at), None);
+        assert_eq!(
+            super::save_badge_settle_delay(
+                false,
+                Some(saved_at),
+                saved_at + crate::motion::SAVED_INDICATOR_HOLD
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn saved_status_highlights_only_a_saved_badge() {
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Saved, true),
+            StatusTone::Success
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Saved, false),
+            StatusTone::Neutral
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Unsaved, true),
+            StatusTone::Warning
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Saving, true),
+            StatusTone::Info
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Failed, true),
+            StatusTone::Danger
+        );
+    }
 
     #[test]
     fn region_cycling_visits_every_visible_workspace_region() {

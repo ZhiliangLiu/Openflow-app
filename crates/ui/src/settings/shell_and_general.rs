@@ -2653,6 +2653,48 @@ mod tests {
         state
     }
 
+    #[gpui_kit::test]
+    fn leaving_connectors_keeps_an_unsaved_browser_edit(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Connectors);
+        window.update(|window, cx| window.render_frame(cx));
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            let input = shell
+                .read(cx)
+                .connectors
+                .read(cx)
+                .browser_path_input()
+                .clone();
+            input.update(cx, |input, cx| {
+                input.set_value("/unsaved/browser".to_owned(), window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.select_section(SettingsSection::General, cx);
+                shell.select_section(SettingsSection::Connectors, cx);
+            });
+        });
+        pump(&runtime, window, 3);
+        let value = window.update(|_, cx| {
+            shell
+                .read(cx)
+                .connectors
+                .read(cx)
+                .browser_path_input()
+                .read(cx)
+                .value()
+                .to_string()
+        });
+        assert_eq!(value, "/unsaved/browser");
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
     #[test]
     fn accent_hex_requires_a_leading_hash_and_six_digits() {
         assert_eq!(normalize_accent_hex(&hex("6366F1")), Some(hex("6366f1")));

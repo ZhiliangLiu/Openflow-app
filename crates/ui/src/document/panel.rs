@@ -482,6 +482,10 @@ impl DocumentPanel {
         self.dirty
     }
 
+    pub fn document_id(&self) -> Option<app::DocumentId> {
+        self.document.as_ref().map(|document| *document.id())
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.document.is_some()
     }

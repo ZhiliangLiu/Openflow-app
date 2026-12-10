@@ -616,6 +616,11 @@ impl ConnectorsPage {
         .detach();
     }
 
+    #[cfg(test)]
+    pub(crate) fn browser_path_input(&self) -> &Entity<InputState> {
+        &self.browser_path
+    }
+
     pub(crate) fn open_add_connector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let form = cx.new(|cx| AddConnectorDialog::new(page, window, cx));

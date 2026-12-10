@@ -140,20 +140,43 @@ pub(crate) fn export(
     should_cancel: &dyn Fn() -> bool,
     id: &str,
 ) -> Result<DiagnosticsReport, LogError> {
+    export_with_progress(reader, log_directory, range, should_cancel, id, &|_| {})
+}
+
+pub(crate) fn export_with_progress(
+    reader: &Database,
+    log_directory: &Path,
+    range: &ExportRange,
+    should_cancel: &dyn Fn() -> bool,
+    id: &str,
+    on_progress: &dyn Fn(f32),
+) -> Result<DiagnosticsReport, LogError> {
     if range.from().is_none() && range.to().is_none() && range.run().is_none() {
         return Err(LogError::Export);
     }
+    on_progress(0.);
     let mut output = Export::new(log_directory, id)?;
-    let result = write_bundle(&mut output, reader, log_directory, range, should_cancel).and_then(
-        |(record_count, truncated)| output.verify_files().map(|()| (record_count, truncated)),
-    );
+    let result = write_bundle(
+        &mut output,
+        reader,
+        log_directory,
+        range,
+        should_cancel,
+        on_progress,
+    )
+    .and_then(|(record_count, truncated)| {
+        output.verify_files().map(|()| (record_count, truncated))
+    });
     match result {
-        Ok((record_count, truncated)) => Ok(DiagnosticsReport {
-            directory: output.directory,
-            record_count,
-            truncated,
-            files: output.paths.into_iter().map(|(path, _)| path).collect(),
-        }),
+        Ok((record_count, truncated)) => {
+            on_progress(1.);
+            Ok(DiagnosticsReport {
+                directory: output.directory,
+                record_count,
+                truncated,
+                files: output.paths.into_iter().map(|(path, _)| path).collect(),
+            })
+        }
         Err(LogError::ExportCancelled) => match output.cleanup() {
             Ok(()) | Err(_) => Err(LogError::ExportCancelled),
         },
@@ -172,12 +195,21 @@ fn check_cancel(should_cancel: &dyn Fn() -> bool) -> Result<(), LogError> {
     }
 }
 
+fn log_progress(written: u64, target: u64) -> f32 {
+    if target == 0 {
+        return 0.85;
+    }
+    let ratio = (written.min(target) as f32) / (target as f32);
+    0.05 + 0.8 * ratio
+}
+
 fn write_bundle(
     output: &mut Export,
     reader: &Database,
     log_directory: &Path,
     range: &ExportRange,
     should_cancel: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(f32),
 ) -> Result<(u64, bool), LogError> {
     let export_started = now_micros();
     let highest_id = reader.max_record_id().map_err(|_| LogError::Export)?;
@@ -195,7 +227,7 @@ fn write_bundle(
     }
     query.to_id = highest_id;
     let mut truncated = false;
-    if highest_id.is_some() {
+    let target_records = if highest_id.is_some() {
         let total = reader.count(&query).map_err(|_| LogError::Export)?;
         if total > range.max_records() {
             let offset = range.max_records().saturating_sub(1);
@@ -207,7 +239,11 @@ fn write_bundle(
                 truncated = true;
             }
         }
-    }
+        total.min(range.max_records())
+    } else {
+        0
+    };
+    on_progress(0.05);
     check_cancel(should_cancel)?;
     let mut logs = output.create("logs.jsonl")?;
     let mut record_count = 0u64;
@@ -220,6 +256,7 @@ fn write_bundle(
                 write_bytes(&mut logs, b"\n")?;
                 record_count = record_count.saturating_add(1);
             }
+            on_progress(log_progress(record_count, target_records));
             match page.next_cursor() {
                 Some(cursor) => query = query.with_cursor(cursor),
                 None => break,
@@ -227,6 +264,7 @@ fn write_bundle(
         }
     }
     logs.flush().map_err(|_| LogError::Export)?;
+    on_progress(0.85);
     check_cancel(should_cancel)?;
     let mut runs = output.create("runs.json")?;
     write_bytes(&mut runs, b"[")?;
@@ -259,6 +297,7 @@ fn write_bundle(
     }
     write_bytes(&mut runs, b"]\n")?;
     runs.flush().map_err(|_| LogError::Export)?;
+    on_progress(0.95);
     check_cancel(should_cancel)?;
     let mut system = output.create("system.json")?;
     write_json(
@@ -425,6 +464,46 @@ mod tests {
         fs::remove_dir_all(report.directory())?;
         fs::remove_dir(directory.join("exports"))?;
         fs::remove_dir_all(directory)
+    }
+
+    #[test]
+    fn log_progress_stays_inside_the_logs_band() {
+        assert_eq!(log_progress(0, 0), 0.85);
+        assert!((log_progress(2, 2) - 0.85).abs() < 1e-6);
+        assert!((log_progress(1, 2) - 0.45).abs() < 1e-6);
+        assert!((log_progress(4, 2) - 0.85).abs() < 1e-6);
+        assert!(log_progress(1, 4) > 0.05);
+    }
+
+    #[test]
+    fn export_reports_progress_from_start_to_finish() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("progress");
+        let database = seed(&directory, 5)?;
+        let progress = std::sync::Mutex::new(Vec::new());
+        let report = export_with_progress(
+            &database,
+            &directory,
+            &ExportRange::new().with_run(RUN_ID),
+            &|| false,
+            RUN_ID,
+            &|value| {
+                progress
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(value)
+            },
+        )?;
+        assert_eq!(report.record_count(), 5);
+        let progress = progress
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner());
+        assert_eq!(progress.first(), Some(&0.));
+        assert_eq!(progress.last(), Some(&1.));
+        assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
+        fs::remove_dir_all(report.directory())?;
+        fs::remove_dir(directory.join("exports"))?;
+        fs::remove_dir_all(directory)?;
+        Ok(())
     }
 
     #[test]

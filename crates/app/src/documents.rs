@@ -21,6 +21,7 @@ pub(crate) struct DocumentState {
     pub(crate) text: Arc<str>,
     pub(crate) save_error: Option<AppError>,
     pub(crate) external_change: Option<ExternalFileChange>,
+    pub(crate) saved_at: Option<std::time::Instant>,
 }
 
 impl DocumentSlot {
@@ -50,6 +51,7 @@ impl DocumentSlot {
             path: self.path(),
             save_error: state.save_error.clone(),
             external_change: state.external_change.clone(),
+            saved_at: state.saved_at,
         }
     }
 
@@ -71,6 +73,14 @@ impl AppHandle {
         let path = path.clone();
         self.on_runtime(async move { handle.open_document_inner(path).await })
             .await
+    }
+
+    pub fn document_save_state(&self, id: &DocumentId) -> Result<DocumentSaveState, AppError> {
+        let slot = {
+            let state = self.state();
+            Arc::clone(state.document(id)?)
+        };
+        Ok(slot.save_state())
     }
 
     async fn open_document_inner(&self, path: WorkspacePath) -> Result<DocumentView, AppError> {
@@ -112,6 +122,7 @@ impl AppHandle {
                 text: Arc::from(text),
                 save_error: None,
                 external_change: None,
+                saved_at: None,
             }),
         });
         let view = slot.view();
@@ -197,6 +208,7 @@ impl AppHandle {
                         text: Arc::from(text),
                         save_error: None,
                         external_change: None,
+                        saved_at: None,
                     }),
                 });
                 let view = new_slot.view();
@@ -280,6 +292,7 @@ impl AppHandle {
                     state.text = Arc::from(text);
                     state.save_error = None;
                     state.external_change = None;
+                    state.saved_at = Some(std::time::Instant::now());
                 }
                 let mut state = self.state();
                 if state

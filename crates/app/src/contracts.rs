@@ -4,6 +4,7 @@ use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -556,6 +557,7 @@ pub struct CanvasSaveState {
     pub(crate) modified: bool,
     pub(crate) save_error: Option<AppError>,
     pub(crate) external_change: Option<ExternalFileChange>,
+    pub(crate) saved_at: Option<Instant>,
 }
 
 impl CanvasSaveState {
@@ -573,6 +575,10 @@ impl CanvasSaveState {
 
     pub fn external_change(&self) -> Option<&ExternalFileChange> {
         self.external_change.as_ref()
+    }
+
+    pub fn saved_at(&self) -> Option<Instant> {
+        self.saved_at
     }
 }
 
@@ -1667,6 +1673,18 @@ impl LogsHandle {
     pub fn handle(&self) -> Option<&LogHandle> {
         self.handle.as_ref()
     }
+
+    pub fn export_diagnostics(
+        &self,
+        range: logging::ExportRange,
+        should_cancel: &dyn Fn() -> bool,
+        on_progress: &dyn Fn(f32),
+    ) -> Result<logging::DiagnosticsReport, logging::LogError> {
+        self.handle
+            .as_ref()
+            .ok_or(logging::LogError::Directory)?
+            .export_diagnostics_with_progress(range, should_cancel, on_progress)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1960,6 +1978,7 @@ pub struct DocumentSaveState {
     pub(crate) path: WorkspacePath,
     pub(crate) save_error: Option<AppError>,
     pub(crate) external_change: Option<ExternalFileChange>,
+    pub(crate) saved_at: Option<Instant>,
 }
 
 impl DocumentSaveState {
@@ -1977,6 +1996,10 @@ impl DocumentSaveState {
 
     pub fn external_change(&self) -> Option<&ExternalFileChange> {
         self.external_change.as_ref()
+    }
+
+    pub fn saved_at(&self) -> Option<Instant> {
+        self.saved_at
     }
 }
 

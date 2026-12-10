@@ -328,11 +328,22 @@ impl CanvasPanel {
         &mut self,
         node_id: &app::NodeId,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        let nodes = [node_graph::NodeId::new(node_id.as_str())];
-        self.controller
-            .fit_with_max_zoom(Some(&nodes), 0.4, 1.4, window);
+        let node = node_graph::NodeId::new(node_id.as_str());
+        let panel = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let result = panel.update(cx, |panel, cx| {
+                let nodes = vec![node.clone()];
+                panel.controller.select_nodes(nodes.clone(), window, cx);
+                panel
+                    .controller
+                    .fit_with_max_zoom(Some(&nodes), 0.4, 1.4, window);
+            });
+            if let Err(error) = result {
+                logging::warn!(reason = ?error, "canvas node focus target closed");
+            }
+        });
     }
 
     pub fn canvas_id(&self) -> app::CanvasId {
@@ -2098,7 +2109,7 @@ fn context_menu(
             .item({
                 let panel = panel.clone();
                 AppMenuItem::new(t!("canvas.menu.add_node"))
-                    .icon(concept(Concept::Add))
+                    .concept(Concept::Add)
                     .action(Box::new(CanvasAddNode))
                     .shortcut_from(focus.clone())
                     .on_select(move |_, window, cx| {
@@ -2115,7 +2126,7 @@ fn context_menu(
             .item({
                 let panel = panel.clone();
                 AppMenuItem::new(t!("canvas.menu.undo"))
-                    .icon(concept(Concept::Undo))
+                    .concept(Concept::Undo)
                     .action(Box::new(CanvasUndo))
                     .shortcut_from(focus.clone())
                     .on_select(move |_, _, cx| {
@@ -2126,7 +2137,7 @@ fn context_menu(
             })
             .item(
                 AppMenuItem::new(t!("canvas.menu.redo"))
-                    .icon(concept(Concept::Redo))
+                    .concept(Concept::Redo)
                     .action(Box::new(CanvasRedo))
                     .shortcut_from(focus.clone())
                     .on_select(move |_, _, cx| {
@@ -2147,7 +2158,7 @@ fn context_menu(
             AppMenu::new()
                 .item(
                     AppMenuItem::new(duplicate)
-                        .icon(concept(Concept::Copy))
+                        .concept(Concept::Copy)
                         .action(Box::new(CanvasDuplicate))
                         .shortcut_from(focus.clone())
                         .on_select({
@@ -2166,7 +2177,7 @@ fn context_menu(
                 .separator()
                 .item(
                     AppMenuItem::new(delete)
-                        .icon(concept(Concept::Delete))
+                        .concept(Concept::Delete)
                         .danger()
                         .action(Box::new(CanvasDelete))
                         .shortcut_from(focus.clone())
@@ -2182,7 +2193,7 @@ fn context_menu(
         }
         CanvasMenuTarget::Edge(edge) => AppMenu::new().item(
             AppMenuItem::new(t!("canvas.edge.disconnect"))
-                .icon(concept(Concept::Disconnect))
+                .concept(Concept::Disconnect)
                 .danger()
                 .on_select(move |_, _, cx| {
                     if let Some(panel) = panel.upgrade() {

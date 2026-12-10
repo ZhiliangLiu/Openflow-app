@@ -949,7 +949,7 @@ fn file_row_menu(
         let panel = panel.clone();
         let path = path.clone();
         AppMenuItem::new(t!("file_tree.action.delete"))
-            .icon(concept(Concept::Delete))
+            .concept(Concept::Delete)
             .danger()
             .action(Box::new(DeleteEntry))
             .on_select(move |_, window, cx| {
@@ -961,7 +961,7 @@ fn file_row_menu(
     let reveal = {
         let panel = panel.clone();
         AppMenuItem::new(t!("file_tree.action.reveal"))
-            .icon(concept(Concept::Reveal))
+            .concept(Concept::Reveal)
             .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.reveal_entry(&path, cx));
             })
@@ -969,7 +969,7 @@ fn file_row_menu(
     let refresh = {
         let panel = panel.clone();
         AppMenuItem::new(t!("file_tree.action.refresh"))
-            .icon(concept(Concept::Retry))
+            .concept(Concept::Retry)
             .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.refresh(false, cx));
             })
