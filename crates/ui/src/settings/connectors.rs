@@ -1108,7 +1108,12 @@ impl Render for ConnectorsPage {
             return v_flex()
                 .w_full()
                 .gap_5()
-                .child(page_header(t!("settings.section.connectors"), None, cx))
+                .child(page_header(
+                    t!("settings.section.connectors"),
+                    None,
+                    None,
+                    cx,
+                ))
                 .child(caption(t!("connectors.loading"), cx))
                 .into_any_element();
         };
@@ -1397,6 +1402,7 @@ impl Render for ConnectorsPage {
             .gap_5()
             .child(page_header(
                 t!("settings.section.connectors"),
+                None,
                 Some(add_button.into_any_element()),
                 cx,
             ))

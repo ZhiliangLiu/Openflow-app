@@ -1546,6 +1546,7 @@ impl TextModelsPage {
             .child(page_header(
                 t!("settings.section.text_models"),
                 Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
+                None,
                 cx,
             ))
             .child(
@@ -2494,6 +2495,7 @@ impl MediaModelsPage {
             .child(page_header(
                 t!("settings.section.media_models"),
                 Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
+                None,
                 cx,
             ))
             .child(

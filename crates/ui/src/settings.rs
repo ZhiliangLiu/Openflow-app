@@ -15,7 +15,12 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::design::{action_button, input_style, settings_field, textarea_style, typography};
 
-pub fn page_header(title: impl Into<SharedString>, action: Option<AnyElement>, cx: &App) -> Div {
+pub fn page_header(
+    title: impl Into<SharedString>,
+    count: Option<AnyElement>,
+    action: Option<AnyElement>,
+    cx: &App,
+) -> Div {
     let theme = cx.global::<AppTheme>();
     let title: SharedString = title.into();
     h_flex()
@@ -26,13 +31,20 @@ pub fn page_header(title: impl Into<SharedString>, action: Option<AnyElement>, c
         .justify_between()
         .gap(theme.style.space.section_gap)
         .child(
-            typography(
-                div(),
-                TypographyRole::PageTitle,
-                theme.style.default_size,
-                cx,
-            )
-            .child(title),
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    typography(
+                        div(),
+                        TypographyRole::PageTitle,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .child(title),
+                )
+                .children(count),
         )
         .when_some(action, |header, action| {
             header.child(

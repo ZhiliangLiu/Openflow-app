@@ -999,6 +999,7 @@ impl Render for LogsDiagnosticsPage {
             .gap_5()
             .child(page_header(
                 t!("settings.section.logs"),
+                None,
                 Some(export_action.into_any_element()),
                 cx,
             ))
