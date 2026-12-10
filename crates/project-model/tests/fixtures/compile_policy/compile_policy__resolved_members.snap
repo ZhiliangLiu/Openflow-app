@@ -1,0 +1,14 @@
+---
+source: crates/project-model/tests/compile_policy.rs
+expression: resolved
+---
+address=linxiao category=entity name=林霄 path=林霄 summary=Some("主角，左眉尾有一道浅疤") description=Some("黑发微乱，穿青色布衣。") output=None media=Some(("media/imports/young.png", Image)) marker=None
+address=linxiao category=entity name=林霄 path=林霄 summary=Some("主角，左眉尾有一道浅疤") description=Some("黑发微乱，穿青色布衣。") output=None media=Some(("media/imports/young.png", Image)) marker=None
+address=linxiao/elder category=variant name=老年 path=林霄 · 老年 summary=None description=Some("须发花白。") output=None media=None marker=None
+address=linxiao/default/clip category=media name=雨夜片段 path=林霄 · 少年 · 雨夜片段 summary=None description=None output=None media=Some(("media/imports/young.mp4", Video)) marker=None
+address=linxiao/default/front category=media name=正面照 path=林霄 · 少年 · 正面照 summary=None description=None output=None media=Some(("media/imports/young.png", Image)) marker=None
+address=script category=document name=客栈 path=客栈 summary=Some("第一集") description=None output=None media=None marker=None
+address=script/s01 category=section name=客栈初遇 path=客栈 · 客栈初遇 summary=None description=None output=None media=None marker=None
+address=script/s02 category=section name=转身 path=客栈 · 转身 summary=None description=None output=None media=None marker=None
+address=shot01/turn-end category=time_marker name=转身定格 path=转身 · 转身定格 summary=None description=None output=None media=None marker=Some(Point(TimeMilliseconds(3800)))
+address=media:imports/young.mp4 category=media name=雨夜片段 path=雨夜片段 summary=None description=None output=None media=Some(("media/imports/young.mp4", Video)) marker=None

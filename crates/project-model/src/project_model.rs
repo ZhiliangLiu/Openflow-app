@@ -1,9 +1,26 @@
+pub mod compiler;
 pub mod contracts;
+pub mod graph;
+pub mod language;
 mod manifest;
 pub mod schema;
 pub mod syntax;
 
+pub use compiler::{
+    AudioMode, BoundSlot, CandidateSlot, CompilePlan, CompileResult, Consumer, EffectFragment,
+    InputRole, MediaFactCategory, MediaFactEntry, MediaFactError, MediaFactRequest,
+    MediaFactResult, MediaFacts, ModelSchema, ParameterEffect, ParameterRule, ParameterValueType,
+    PromptPart, ReferenceEffect, ResolvedMedia, ResolvedTarget, SelectorLabel, SlotSource,
+    SlotTransform, TextPromptPolicy, TypedParams, compile, parse_source, reference_effect, resolve,
+    update_snapshot,
+};
 pub use contracts::*;
+pub use graph::{DependencyGraph, Freshness, RunLayers, SkipReason, SkippedNode, plan_run};
+pub use language::{
+    CompletionItem, CompletionMatch, CompletionQuery, FileTextEdits, HoverData, RenamePlan,
+    RenameSubject, Repair, RepairAction, SearchForms, code_actions, complete, definition,
+    find_references, hover, plan_rename,
+};
 pub use manifest::{parse_manifest, update_manifest};
 pub use schema::{
     AliasViolation, DuplicateSearchName, ENTITY_FILE_EXTENSION, Entity, EntityKind,

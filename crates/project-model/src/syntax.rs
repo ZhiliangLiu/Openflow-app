@@ -93,6 +93,14 @@ impl TimeMilliseconds {
     pub const fn get(self) -> u64 {
         self.0
     }
+
+    pub const fn from_milliseconds(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub const fn as_milliseconds(self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]

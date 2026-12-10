@@ -13,10 +13,16 @@ name = "references"
 path = "benches/references.rs"
 harness = false
 
+[[bench]]
+name = "semantic_snapshot"
+path = "benches/semantic_snapshot.rs"
+harness = false
+
 [dependencies]
 blake3.workspace = true
 chrono.workspace = true
 deunicode.workspace = true
+nucleo-matcher.workspace = true
 pinyin.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
