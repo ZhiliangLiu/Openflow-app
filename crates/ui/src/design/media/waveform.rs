@@ -97,7 +97,7 @@ impl RenderOnce for Waveform {
                         return;
                     };
                     if let Some(handler) = &handler {
-                        handler(fraction, window, cx);
+                        handler(&fraction, window, cx);
                     }
                 })
             })
@@ -202,7 +202,7 @@ pub(crate) fn source_bin_range(bar: usize, bars: usize, bins: usize) -> Option<R
 }
 
 pub(crate) fn bar_amplitude(peaks: &[f32], range: Range<usize>) -> f32 {
-    let mut amplitude = 0.;
+    let mut amplitude: f32 = 0.;
     for bin in range {
         let low = peaks.get(bin * 2).copied().unwrap_or_default();
         let high = peaks.get(bin * 2 + 1).copied().unwrap_or_default();

@@ -459,8 +459,11 @@ impl VideoPlayer {
             return;
         };
         match note.outcome {
-            SeekOutcome::Seeked(_) => self.restore_scrub(scrub, cx),
-            SeekOutcome::Failed(_) => self.restore_cancelled_scrub(scrub, cx),
+            SeekOutcome::Seeked => self.restore_scrub(scrub, cx),
+            SeekOutcome::Failed(error) => {
+                logging::debug!(reason = ?error, "playback scrub seek failed");
+                self.restore_cancelled_scrub(scrub, cx);
+            }
         }
     }
 
@@ -611,6 +614,7 @@ impl VideoPlayer {
 
     fn reveal_controls(&mut self, cx: &mut Context<Self>) {
         self.controls_generation = self.controls_generation.saturating_add(1);
+        self.controls_task = None;
         let changed = !self.controls_visible;
         self.controls_visible = true;
         self.arm_controls_timer(cx);
@@ -620,15 +624,18 @@ impl VideoPlayer {
     }
 
     fn arm_controls_timer(&mut self, cx: &mut Context<Self>) {
-        self.controls_task = None;
-        if !self.active
-            || !self.controls_visible
-            || self.snapshot.status != PlaybackStatus::Playing
-            || self.has_focus
-            || self.hovered_controls
-            || self.scrub.is_some()
-            || self.current_alert().is_some()
-        {
+        let runs = self.active
+            && self.controls_visible
+            && self.snapshot.status == PlaybackStatus::Playing
+            && !self.has_focus
+            && !self.hovered_controls
+            && self.scrub.is_none()
+            && self.current_alert().is_none();
+        if !runs {
+            self.controls_task = None;
+            return;
+        }
+        if self.controls_task.is_some() {
             return;
         }
         let generation = self.controls_generation;
@@ -646,6 +653,7 @@ impl VideoPlayer {
         if generation != self.controls_generation {
             return;
         }
+        self.controls_task = None;
         let warning = self.current_alert().is_some();
         let hide = controls_should_hide(
             self.active,
@@ -660,7 +668,6 @@ impl VideoPlayer {
             return;
         }
         self.controls_visible = false;
-        self.controls_task = None;
         cx.notify();
     }
 
@@ -1572,6 +1579,29 @@ mod tests {
         assert!(!controls_should_hide(
             true, true, true, false, false, false, true
         ));
+    }
+
+    #[gpui_kit::test]
+    fn video_controls_hide_while_frames_keep_arriving(cx: &mut TestAppContext) {
+        let (_runtime, fake) = install(cx);
+        let (window, host) = open_window(cx);
+        let player = spawn_video(window, &host, source(PlaybackOrigin::Viewer));
+        ready_video(window, &player, &fake, Some(Duration::new(60, 0)));
+        window.update(|_, cx| {
+            player.update(cx, |player, cx| player.toggle_play(cx));
+        });
+        window.run_until_parked();
+        assert!(window.update(|_, cx| player.read(cx).controls_visible()));
+
+        for _ in 0..5 {
+            window
+                .cx
+                .background_executor
+                .advance_clock(Duration::new(1, 0));
+            fake.advance(Duration::from_millis(40));
+            window.run_until_parked();
+        }
+        assert!(!window.update(|_, cx| player.read(cx).controls_visible()));
     }
 
     #[gpui_kit::test]

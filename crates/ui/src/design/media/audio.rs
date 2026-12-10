@@ -541,18 +541,49 @@ impl Render for AudioPlayer {
 pub struct MiniPlayer {
     runtime: Entity<PlaybackRuntime>,
     focus: FocusHandle,
+    last: MiniPlayerKey,
     _observe: Subscription,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MiniPlayerKey {
+    session: Option<SessionId>,
+    status: Option<PlaybackStatus>,
+    second: u64,
+}
+
+fn mini_player_key(runtime: &PlaybackRuntime) -> MiniPlayerKey {
+    runtime
+        .current_kind(PlaybackKind::Audio)
+        .map(|session| MiniPlayerKey {
+            session: Some(session.id()),
+            status: Some(session.snapshot().status),
+            second: session.snapshot().position.as_secs(),
+        })
+        .unwrap_or(MiniPlayerKey {
+            session: None,
+            status: None,
+            second: 0,
+        })
 }
 
 impl MiniPlayer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let runtime = PlaybackState::ensure(cx);
         let observed = runtime.clone();
-        let observe = cx.observe(&observed, |_, _, cx| cx.notify());
+        let last = mini_player_key(runtime.read(cx));
+        let observe = cx.observe(&observed, |this, runtime, cx| {
+            let key = mini_player_key(runtime.read(cx));
+            if key != this.last {
+                this.last = key;
+                cx.notify();
+            }
+        });
         let focus = cx.focus_handle();
         Self {
             runtime,
             focus,
+            last,
             _observe: observe,
         }
     }
@@ -775,7 +806,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn paused_mini_player_resumes_and_closes(cx: &mut TestAppContext) {
-        let (runtime, fake) = cx.update(|cx| test_support::install(cx));
+        let (runtime, fake) = cx.update(test_support::install);
         let mut source = PlaybackSource::new("/media/voice.wav");
         source = source.origin(super::super::playback::PlaybackOrigin::Audio);
         let session = cx.update(|cx| {
@@ -793,7 +824,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| runtime.update(cx, |runtime, cx| runtime.pause(session, cx)));
         cx.run_until_parked();
-        let mini = cx.new(|cx| MiniPlayer::new(cx));
+        let mini = cx.new(MiniPlayer::new);
         assert!(cx.update(|cx| mini.read(cx).active(cx)));
         mini.update(cx, |mini, cx| mini.resume(cx));
         cx.run_until_parked();

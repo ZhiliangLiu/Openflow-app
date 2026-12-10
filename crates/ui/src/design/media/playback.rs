@@ -18,6 +18,7 @@ pub const AUTOPLAY_MAX: Duration = Duration::new(15, 0);
 pub const FRAME_SEEK: Duration = Duration::new(5, 0);
 pub const INACTIVITY: Duration = Duration::new(2, 0);
 pub const LOADING_DELAY: Duration = Duration::new(0, 200_000_000);
+pub const DEFAULT_DISPLAY_SIZE: PixelSize = PixelSize(1920, 1080);
 const PLAYBACK_CONTROL_LIMIT: usize = 256;
 
 #[derive(Default)]
@@ -36,25 +37,70 @@ fn lock_events(pending: &Mutex<PendingEvents>) -> std::sync::MutexGuard<'_, Pend
 fn enqueue(pending: &Mutex<PendingEvents>, event: PlaybackEvent) {
     let mut pending = lock_events(pending);
     match event {
-        PlaybackEvent::State(..) => pending.state = Some(event),
-        PlaybackEvent::Frame { .. } => pending.frame = Some(event),
-        PlaybackEvent::Closed(_)
-        | PlaybackEvent::Seeked { .. }
-        | PlaybackEvent::SeekFailed { .. }
-        | PlaybackEvent::CommandFailed(..)
-        | PlaybackEvent::Extracted(..) => {
-            if pending.control.len() >= PLAYBACK_CONTROL_LIMIT {
-                let index = pending
-                    .control
-                    .iter()
-                    .position(|queued| !matches!(queued, PlaybackEvent::Closed(_)));
-                if let Some(index) = index {
-                    pending.control.remove(index);
-                    logging::debug!("playback control queue saturated");
-                }
+        PlaybackEvent::State(session, _) => {
+            let keeps = pending.state.as_ref().is_none_or(|queued| match queued {
+                PlaybackEvent::State(queued_session, _) => queued_session.0 <= session.0,
+                _ => true,
+            });
+            if keeps {
+                pending.state = Some(event);
             }
+        }
+        PlaybackEvent::Frame { session, .. } => {
+            let keeps = pending.frame.as_ref().is_none_or(|queued| match queued {
+                PlaybackEvent::Frame {
+                    session: queued_session,
+                    ..
+                } => queued_session.0 <= session.0,
+                _ => true,
+            });
+            if keeps {
+                pending.frame = Some(event);
+            }
+        }
+        PlaybackEvent::Closed(_) | PlaybackEvent::Extracted(..) => {
+            evict_superseded_control(&mut pending.control);
             pending.control.push_back(event);
         }
+        PlaybackEvent::Seeked { session, .. } | PlaybackEvent::SeekFailed { session, .. } => {
+            pending.control.retain(|queued| {
+                !matches!(
+                    queued,
+                    PlaybackEvent::Seeked { session: queued_session, .. }
+                        | PlaybackEvent::SeekFailed { session: queued_session, .. }
+                        if *queued_session == session
+                )
+            });
+            evict_superseded_control(&mut pending.control);
+            pending.control.push_back(event);
+        }
+        PlaybackEvent::CommandFailed(session, _) => {
+            pending.control.retain(|queued| {
+                !matches!(
+                    queued,
+                    PlaybackEvent::CommandFailed(queued_session, _)
+                        if *queued_session == session
+                )
+            });
+            evict_superseded_control(&mut pending.control);
+            pending.control.push_back(event);
+        }
+    }
+}
+
+fn evict_superseded_control(control: &mut VecDeque<PlaybackEvent>) {
+    if control.len() < PLAYBACK_CONTROL_LIMIT {
+        return;
+    }
+    let index = control.iter().position(|queued| {
+        !matches!(
+            queued,
+            PlaybackEvent::Closed(_) | PlaybackEvent::Extracted(..)
+        )
+    });
+    if let Some(index) = index {
+        control.remove(index);
+        logging::debug!("playback control queue saturated");
     }
 }
 
@@ -98,7 +144,7 @@ impl PlaybackSource {
             path,
             label,
             origin: PlaybackOrigin::Viewer,
-            display_size: None,
+            display_size: Some(DEFAULT_DISPLAY_SIZE),
         }
     }
 
@@ -301,7 +347,7 @@ pub(crate) enum DisplayFrame {
 
 #[derive(Clone, Debug)]
 pub(crate) enum SeekOutcome {
-    Seeked(Duration),
+    Seeked,
     Failed(PlaybackError),
 }
 
@@ -311,12 +357,15 @@ pub(crate) struct SeekNote {
     pub outcome: SeekOutcome,
 }
 
+type Handler = dyn Fn(&mut Window, &mut App);
+
 pub struct PlaybackSession {
     id: SessionId,
     source: PlaybackSource,
     kind: PlaybackKind,
     snapshot: PlaybackSnapshot,
     revision: u64,
+    confirmed_rate: PlaybackRate,
     frame: Option<DisplayFrame>,
     frame_serial: u64,
     frame_revision: u64,
@@ -324,7 +373,7 @@ pub struct PlaybackSession {
     still_frame: bool,
     seek: Option<SeekNote>,
     command_error: Option<PlaybackError>,
-    return_action: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    return_action: Option<Rc<Handler>>,
 }
 
 impl PlaybackSession {
@@ -340,6 +389,7 @@ impl PlaybackSession {
             kind,
             snapshot,
             revision: 0,
+            confirmed_rate: PlaybackRate::Normal,
             frame: None,
             frame_serial: 0,
             frame_revision: 0,
@@ -534,12 +584,7 @@ impl PlaybackRuntime {
         id
     }
 
-    pub fn set_return(
-        &mut self,
-        session: SessionId,
-        action: Rc<dyn Fn(&mut Window, &mut App)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_return(&mut self, session: SessionId, action: Rc<Handler>, cx: &mut Context<Self>) {
         if let Some(entry) = self.sessions.get_mut(&session) {
             entry.return_action = Some(action);
         }
@@ -752,6 +797,7 @@ impl PlaybackRuntime {
                 if snapshot.revision < entry.snapshot.revision {
                     return;
                 }
+                entry.confirmed_rate = snapshot.rate;
                 entry.snapshot = snapshot;
                 if entry.snapshot.status == PlaybackStatus::Playing {
                     entry.still_frame = false;
@@ -807,11 +853,14 @@ impl PlaybackRuntime {
                 let Some(entry) = self.sessions.get_mut(&session) else {
                     return;
                 };
+                if revision < entry.revision {
+                    return;
+                }
                 entry.snapshot.position = position;
                 entry.snapshot.revision = revision;
                 entry.seek = Some(SeekNote {
                     revision,
-                    outcome: SeekOutcome::Seeked(position),
+                    outcome: SeekOutcome::Seeked,
                 });
                 entry.still_frame = true;
             }
@@ -826,6 +875,9 @@ impl PlaybackRuntime {
                 let Some(entry) = self.sessions.get_mut(&session) else {
                     return;
                 };
+                if revision < entry.revision {
+                    return;
+                }
                 entry.seek = Some(SeekNote {
                     revision,
                     outcome: SeekOutcome::Failed(error),
@@ -839,6 +891,9 @@ impl PlaybackRuntime {
                 let Some(entry) = self.sessions.get_mut(&session) else {
                     return;
                 };
+                if let PlaybackError::RateUnavailable = error {
+                    entry.snapshot.rate = entry.confirmed_rate;
+                }
                 entry.command_error = Some(error);
             }
             PlaybackEvent::Closed(session) => {
@@ -939,8 +994,8 @@ pub(crate) mod test_support {
     use std::sync::Arc;
 
     use app::playback::FakePlaybackBackend;
-    use gpui::{App, Entity};
 
+    use super::gpui::{App, Entity};
     use super::{PlaybackRuntime, PlaybackState};
 
     pub(crate) fn install(cx: &mut App) -> (Entity<PlaybackRuntime>, Arc<FakePlaybackBackend>) {
@@ -984,10 +1039,65 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn install_theme(cx: &mut App) {
-        gpui::init(cx);
+        super::gpui::init(cx);
         theme::install(
             theme::ThemeRegistry::with_builtins().resolve(&theme::ThemePreference::default(), None),
             cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_source_requests_a_default_frame_target() {
+        let source = PlaybackSource::new("/media/clip.webm");
+        assert_eq!(source.display_size_ref(), Some(DEFAULT_DISPLAY_SIZE));
+        let mut suspended = PlaybackSource::new("/media/clip.webm");
+        suspended.set_display_size(None);
+        assert_eq!(suspended.display_size_ref(), None);
+    }
+
+    #[test]
+    fn saturated_control_queue_still_keeps_close_completions() {
+        let pending = Mutex::new(PendingEvents::default());
+        for session in 0..(PLAYBACK_CONTROL_LIMIT as u64 + 64) {
+            enqueue(
+                &pending,
+                PlaybackEvent::Seeked {
+                    session: SessionId(session),
+                    revision: 0,
+                    position: Duration::ZERO,
+                },
+            );
+        }
+        enqueue(&pending, PlaybackEvent::Closed(SessionId(u64::MAX)));
+        let pending = lock_events(&pending);
+        assert!(pending.control.len() <= PLAYBACK_CONTROL_LIMIT);
+        assert!(
+            pending.control.iter().any(
+                |event| matches!(event, PlaybackEvent::Closed(SessionId(id)) if *id == u64::MAX)
+            )
+        );
+    }
+
+    #[test]
+    fn stale_session_state_does_not_replace_a_newer_state() {
+        let pending = Mutex::new(PendingEvents::default());
+        enqueue(
+            &pending,
+            PlaybackEvent::State(SessionId(2), PlaybackSnapshot::default()),
+        );
+        enqueue(
+            &pending,
+            PlaybackEvent::State(SessionId(1), PlaybackSnapshot::default()),
+        );
+        let pending = lock_events(&pending);
+        assert!(
+            matches!(&pending.state, Some(PlaybackEvent::State(SessionId(2), _))),
+            "newer session state survived"
         );
     }
 }

@@ -11,7 +11,12 @@ mod media_generation;
 mod operations;
 mod personalization;
 pub mod playback {
-    pub use media::playback::*;
+    pub use media::playback::{
+        AudioMetadata, FakePlaybackBackend, FrameStep, OpenRequest, PixelSize, PlaybackArbiter,
+        PlaybackBackend, PlaybackError, PlaybackEvent, PlaybackEventSink, PlaybackMetadata,
+        PlaybackRate, PlaybackSnapshot, PlaybackStatus, PlaybackWork, SeekMode, SessionId,
+        VideoMetadata, VideoPixels, native_backend,
+    };
 }
 
 mod platform_entry;
