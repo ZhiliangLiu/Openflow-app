@@ -1963,6 +1963,38 @@
       }
     },
     {
+      "name": "address_media_first",
+      "input": "media:imports/a.mp4#first",
+      "valid": true,
+      "span": [
+        0,
+        25
+      ],
+      "canonical": "media:imports/a.mp4#first",
+      "media": {
+        "root": "imports",
+        "raw_path": "imports/a.mp4",
+        "path_span": [
+          6,
+          19
+        ],
+        "decoded_path": "media/imports/a.mp4",
+        "raw_segments": [
+          "a.mp4"
+        ],
+        "decoded_segments": [
+          "a.mp4"
+        ]
+      },
+      "selector": {
+        "form": "first",
+        "keyword_span": [
+          20,
+          25
+        ]
+      }
+    },
+    {
       "name": "address_trailing",
       "input": "linxiao extra",
       "valid": false,

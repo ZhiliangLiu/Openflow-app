@@ -13,6 +13,7 @@ const MEDIA_PREFIX: &str = "media:";
 const HEX_DIGITS: [u8; 16] = *b"0123456789ABCDEF";
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum IdentifierRole {
     Root,
     Member,
@@ -121,6 +122,7 @@ impl RatioBasisPoints {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
 pub enum MediaRoot {
     Imports,
     Outputs,
@@ -535,7 +537,7 @@ pub fn parse_reference(source: &str) -> Option<Reference<'_>> {
     }
     let mut reference = scan_reference_at(source, 0, source.len());
     if reference.error.is_none() && reference.span.end < source.len() {
-        let span = char_span_at(source, reference.span.end);
+        let span = char_span_within(source, reference.span.end, source.len());
         reference.error = Some(SyntaxError {
             code: ReferenceDiagnosticCode::UnexpectedToken,
             span,
@@ -578,6 +580,25 @@ pub struct ReferenceScanner<'source, 'ranges> {
     produced: usize,
 }
 
+impl<'source, 'ranges> ReferenceScanner<'source, 'ranges> {
+    fn current_extent(&self) -> Option<(usize, usize)> {
+        let range = self.ranges.get(self.range_index)?;
+        let source_length = self.source.len();
+        let start = range.start.min(source_length);
+        let mut end = range.end.min(source_length);
+        let mut index = self.range_index.saturating_add(1);
+        while let Some(next) = self.ranges.get(index) {
+            let next_start = next.start.min(source_length);
+            if next_start >= end {
+                break;
+            }
+            end = end.max(next.end.min(source_length));
+            index = index.saturating_add(1);
+        }
+        Some((start, end))
+    }
+}
+
 impl<'source> Iterator for ReferenceScanner<'source, '_> {
     type Item = Reference<'source>;
 
@@ -586,9 +607,7 @@ impl<'source> Iterator for ReferenceScanner<'source, '_> {
             return None;
         }
         loop {
-            let range = self.ranges.get(self.range_index)?;
-            let range_start = range.start.min(self.source.len());
-            let range_end = range.end.min(self.source.len());
+            let (range_start, range_end) = self.current_extent()?;
             if range_start >= range_end {
                 self.range_index += 1;
                 continue;
@@ -633,6 +652,15 @@ enum Termination {
     Ampersand,
     RangeEnd,
     TooLong,
+}
+
+impl Termination {
+    fn is_incomplete(self) -> bool {
+        match self {
+            Self::Closed | Self::Ampersand => false,
+            Self::LineBreak | Self::NextOpen | Self::RangeEnd | Self::TooLong => true,
+        }
+    }
 }
 
 fn scan_reference_at(source: &str, start: usize, range_end: usize) -> Reference<'_> {
@@ -684,7 +712,7 @@ fn scan_reference_at(source: &str, start: usize, range_end: usize) -> Reference<
     }
     let body_end = align_char_boundary(source, body_end);
     let reference_end = align_char_boundary(source, reference_end).max(start);
-    let incomplete = !matches!(termination, Termination::Closed | Termination::Ampersand);
+    let incomplete = termination.is_incomplete();
     let parsed = parse_body(source, start.saturating_add(2), body_end, incomplete);
     let error = if termination == Termination::TooLong {
         Some(SyntaxError {
@@ -787,18 +815,6 @@ impl<'source> BodyParser<'source> {
         self.source.get(span.clone()).unwrap_or("")
     }
 
-    fn char_span_at(&self, offset: usize) -> Range<usize> {
-        if offset >= self.end {
-            return offset..offset;
-        }
-        let length = self
-            .source
-            .get(offset..)
-            .and_then(|text| text.chars().next())
-            .map_or(1, char::len_utf8);
-        offset..offset.saturating_add(length).min(self.end)
-    }
-
     fn fail(&mut self, code: ReferenceDiagnosticCode, span: Range<usize>, expected: ExpectedToken) {
         if self.error.is_none() {
             self.error = Some(SyntaxError {
@@ -810,7 +826,7 @@ impl<'source> BodyParser<'source> {
     }
 
     fn fail_here(&mut self, code: ReferenceDiagnosticCode, expected: ExpectedToken) {
-        let span = self.char_span_at(self.cursor);
+        let span = char_span_within(self.source, self.cursor, self.end);
         self.fail(code, span, expected);
     }
 
@@ -1497,15 +1513,16 @@ fn push_percent_escape(output: &mut String, byte: u8) {
     }
 }
 
-fn char_span_at(source: &str, offset: usize) -> Range<usize> {
-    if offset >= source.len() {
+fn char_span_within(source: &str, offset: usize, end: usize) -> Range<usize> {
+    let end = end.min(source.len());
+    if offset >= end {
         return offset..offset;
     }
     let length = source
         .get(offset..)
         .and_then(|text| text.chars().next())
         .map_or(1, char::len_utf8);
-    offset..offset.saturating_add(length).min(source.len())
+    offset..offset.saturating_add(length).min(end)
 }
 
 fn align_char_boundary(source: &str, offset: usize) -> usize {
