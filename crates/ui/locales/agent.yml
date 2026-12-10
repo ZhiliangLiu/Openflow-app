@@ -27,14 +27,29 @@ agent.subagent.back:
   en: 'Back to parent Agent'
   zh-CN: '返回父 Agent'
 agent.thinking.active:
-  en: 'Thinking · %{seconds}s'
+  en: 'Thinking · %{seconds} s'
   zh-CN: '思考中 · %{seconds} 秒'
 agent.thinking.done:
-  en: 'Thought for %{seconds}s'
+  en: 'Thought for %{seconds} s'
   zh-CN: '已思考 %{seconds} 秒'
-agent.thinking.expand:
-  en: 'Expand'
-  zh-CN: '展开'
+agent.empty.description:
+  en: 'Ask about the current scene, rewrite a shot, or check the story for gaps.'
+  zh-CN: '问问当前场景、改写一个镜头，或检查故事里的漏洞。'
+agent.empty.suggestion.script:
+  en: 'Write the opening shot for the current scene'
+  zh-CN: '写出当前场景的开场镜头'
+agent.empty.suggestion.scene:
+  en: 'Break this scene into a shot list'
+  zh-CN: '把这个场景拆成分镜'
+agent.empty.suggestion.review:
+  en: 'Check the story for plot holes'
+  zh-CN: '检查故事里有没有逻辑漏洞'
+agent.retry.button:
+  en: 'Retry'
+  zh-CN: '重试'
+agent.retry.countdown:
+  en: 'Retry in %{seconds} s'
+  zh-CN: '%{seconds} 秒后重试'
 agent.approval.patch_title:
   en: 'Approval needed · Modify %{count} files'
   zh-CN: '需要批准 · 修改 %{count} 个文件'
@@ -87,8 +102,8 @@ agent.composer.jump_latest:
   en: 'Jump to latest'
   zh-CN: '回到最新消息'
 agent.context.label:
-  en: 'Context %{percent}% · %{used}/%{limit}'
-  zh-CN: '上下文 %{percent}% · %{used}/%{limit}'
+  en: 'Context %{percent} of %{used}/%{limit} tokens'
+  zh-CN: '上下文 %{percent}，已用 %{used}/%{limit}'
 agent.mention.current_canvas:
   en: 'Current canvas'
   zh-CN: '当前画布'
@@ -182,9 +197,6 @@ agent.tool.truncated:
 agent.command.more:
   en: 'Showing the last %{shown} of %{total} lines'
   zh-CN: '显示最后 %{shown} 行，共 %{total} 行'
-agent.context.percent:
-  en: '%{percent}%'
-  zh-CN: '%{percent}%'
 agent.model.default:
   en: 'Default model'
   zh-CN: '默认模型'

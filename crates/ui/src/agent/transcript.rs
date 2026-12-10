@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,13 +12,10 @@ use gpui_kit::*;
 use crate::perf::WorkloadCounters;
 
 pub const MARKDOWN_CHUNK_BYTES: usize = 8 * 1024;
-pub const TAIL_FOLLOW_THRESHOLD_PX: f32 = 48.0;
-pub const IMAGE_SIZE_CACHE_CAPACITY: usize = 512;
 
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 const INITIAL_SCREEN_ROWS: usize = 24;
 const LIVE_ENTRY_ID: &str = "live";
-const THINKING_PREVIEW_LINES: usize = 3;
 
 #[derive(Clone)]
 pub enum TranscriptRow {
@@ -32,6 +30,7 @@ pub enum TranscriptRow {
         entry_id: SharedString,
         chunk_ix: usize,
         text_view: Entity<TextViewState>,
+        source: SharedString,
         sealed: bool,
     },
     ThinkingCard {
@@ -39,14 +38,12 @@ pub enum TranscriptRow {
         elapsed_seconds: u32,
         streaming: bool,
         expanded: bool,
-        tail_preview: SharedString,
         full_text: Arc<str>,
         detail: Option<Entity<TextViewState>>,
     },
     ToolCall {
         entry_id: SharedString,
         tool: app::ToolCallView,
-        expanded: bool,
     },
     BrowserTurn {
         turn_id: SharedString,
@@ -221,12 +218,6 @@ pub fn markdown_seal_offset(source: &str, max_bytes: usize) -> Option<usize> {
     None
 }
 
-fn last_lines(text: &str, count: usize) -> String {
-    let mut lines = text.lines().rev().take(count).collect::<Vec<_>>();
-    lines.reverse();
-    lines.join("\n")
-}
-
 fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
     let mut prepared = Vec::new();
     for message in messages {
@@ -307,6 +298,7 @@ fn build_prepared_row(row: PreparedRow, cx: &mut Context<TranscriptModel>) -> Tr
                 entry_id: row.entry_id,
                 chunk_ix: row.chunk_ix,
                 text_view,
+                source: SharedString::from(text),
                 sealed: true,
             }
         }
@@ -315,14 +307,12 @@ fn build_prepared_row(row: PreparedRow, cx: &mut Context<TranscriptModel>) -> Tr
             elapsed_seconds: 0,
             streaming: false,
             expanded: false,
-            tail_preview: SharedString::from(last_lines(&content, THINKING_PREVIEW_LINES)),
             full_text: Arc::from(content),
             detail: None,
         },
         PreparedContent::Tool(call) => TranscriptRow::ToolCall {
             entry_id: row.entry_id,
             tool: call,
-            expanded: false,
         },
     }
 }
@@ -330,6 +320,7 @@ fn build_prepared_row(row: PreparedRow, cx: &mut Context<TranscriptModel>) -> Tr
 pub struct TranscriptModel {
     counters: Arc<WorkloadCounters>,
     rows: Vec<TranscriptRow>,
+    expanded_tools: HashSet<SharedString>,
     scroller: Entity<MessageScrollerState>,
     session_name: Option<SharedString>,
     unread: usize,
@@ -361,6 +352,7 @@ impl TranscriptModel {
         Self {
             counters,
             rows: vec![TranscriptRow::Welcome],
+            expanded_tools: HashSet::new(),
             scroller,
             session_name: None,
             unread: 0,
@@ -397,10 +389,23 @@ impl TranscriptModel {
         self.unread
     }
 
+    pub fn tool_expanded(&self, entry_id: &str) -> bool {
+        self.expanded_tools.contains(entry_id)
+    }
+
+    pub fn toggle_tool(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        let entry_id = SharedString::from(entry_id);
+        if !self.expanded_tools.remove(&entry_id) {
+            self.expanded_tools.insert(entry_id);
+        }
+        cx.notify();
+    }
+
     pub fn load_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) -> Task<()> {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
         self.deferred_rows.clear();
+        self.expanded_tools.clear();
         self.reset_streaming_state();
         self.session_name = snapshot.name.map(SharedString::from);
         let messages = snapshot.messages;
@@ -649,6 +654,7 @@ impl TranscriptModel {
                 entry_id: SharedString::from(LIVE_ENTRY_ID),
                 chunk_ix,
                 text_view,
+                source: SharedString::default(),
                 sealed: false,
             });
             self.active_text_row = Some(self.rows.len().saturating_sub(1));
@@ -673,10 +679,16 @@ impl TranscriptModel {
         let Some(index) = self.active_text_row.take() else {
             return;
         };
-        if let Some(TranscriptRow::AssistantChunk { sealed, .. }) = self.rows.get_mut(index) {
+        let source = SharedString::from(std::mem::take(&mut self.active_text));
+        if let Some(TranscriptRow::AssistantChunk {
+            sealed,
+            source: row_source,
+            ..
+        }) = self.rows.get_mut(index)
+        {
             *sealed = true;
+            *row_source = source;
         }
-        self.active_text.clear();
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
         });
@@ -698,7 +710,6 @@ impl TranscriptModel {
                 elapsed_seconds: 0,
                 streaming: true,
                 expanded: false,
-                tail_preview: SharedString::default(),
                 full_text: Arc::from(""),
                 detail: None,
             });
@@ -715,18 +726,15 @@ impl TranscriptModel {
             .thinking_started
             .map(|started| started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
             .unwrap_or(0);
-        let preview = SharedString::from(last_lines(&self.thinking_text, THINKING_PREVIEW_LINES));
         if let Some(TranscriptRow::ThinkingCard {
             elapsed_seconds: row_elapsed,
             streaming,
-            tail_preview,
             detail,
             ..
         }) = self.rows.get_mut(index)
         {
             *row_elapsed = elapsed_seconds;
             *streaming = true;
-            *tail_preview = preview;
             if let Some(detail) = detail {
                 detail.update(cx, |state, cx| state.push_str(&text, cx));
             }
