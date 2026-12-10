@@ -38,6 +38,11 @@ pub use project_transaction::{
 };
 pub use runtime::AppHandle;
 pub use semantic::{ProjectLocalState, SemanticSnapshot};
+pub use semantic_run::{
+    PreparedSemanticGeneration, PreparedSemanticRequest, RenderInputs, SemanticMediaRange,
+    SemanticMediaSource, SemanticProviderIdentity, SemanticProviderRequest, SemanticReadToken,
+    SemanticRunScope,
+};
 pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;

@@ -22,30 +22,30 @@ pub(crate) fn generation_not_ready() -> AppError {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct SemanticReadToken {
+pub struct SemanticReadToken {
     snapshot_version: u64,
     watch_generation: u64,
 }
 
 impl SemanticReadToken {
-    pub(crate) fn new(snapshot_version: u64, watch_generation: u64) -> Self {
+    pub fn new(snapshot_version: u64, watch_generation: u64) -> Self {
         Self {
             snapshot_version,
             watch_generation,
         }
     }
 
-    pub(crate) fn snapshot_version(self) -> u64 {
+    pub fn snapshot_version(self) -> u64 {
         self.snapshot_version
     }
 
-    pub(crate) fn watch_generation(self) -> u64 {
+    pub fn watch_generation(self) -> u64 {
         self.watch_generation
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct SemanticRunScope {
+pub struct SemanticRunScope {
     epoch: ProjectEpoch,
     runtime_id: u64,
     workspace: Workspace,
@@ -54,7 +54,7 @@ pub(crate) struct SemanticRunScope {
 }
 
 impl SemanticRunScope {
-    pub(crate) fn new(
+    pub fn new(
         epoch: ProjectEpoch,
         runtime_id: u64,
         workspace: Workspace,
@@ -70,36 +70,36 @@ impl SemanticRunScope {
         }
     }
 
-    pub(crate) fn epoch(&self) -> &ProjectEpoch {
+    pub fn epoch(&self) -> &ProjectEpoch {
         &self.epoch
     }
 
-    pub(crate) fn runtime_id(&self) -> u64 {
+    pub fn runtime_id(&self) -> u64 {
         self.runtime_id
     }
 
-    pub(crate) fn workspace(&self) -> &Workspace {
+    pub fn workspace(&self) -> &Workspace {
         &self.workspace
     }
 
-    pub(crate) fn read_token(&self) -> SemanticReadToken {
+    pub fn read_token(&self) -> SemanticReadToken {
         self.read_token
     }
 
-    pub(crate) fn snapshot(&self) -> &Arc<SemanticSnapshot> {
+    pub fn snapshot(&self) -> &Arc<SemanticSnapshot> {
         &self.snapshot
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SemanticFileBaseline {
+pub struct SemanticFileBaseline {
     path: WorkspacePath,
     revision: Option<FileRevision>,
     digest: Option<String>,
 }
 
 impl SemanticFileBaseline {
-    pub(crate) fn new(
+    pub fn new(
         path: WorkspacePath,
         revision: Option<FileRevision>,
         digest: Option<String>,
@@ -111,7 +111,7 @@ impl SemanticFileBaseline {
         }
     }
 
-    pub(crate) fn absent(path: WorkspacePath) -> Self {
+    pub fn absent(path: WorkspacePath) -> Self {
         Self {
             path,
             revision: None,
@@ -119,27 +119,27 @@ impl SemanticFileBaseline {
         }
     }
 
-    pub(crate) fn path(&self) -> &WorkspacePath {
+    pub fn path(&self) -> &WorkspacePath {
         &self.path
     }
 
-    pub(crate) fn revision(&self) -> Option<&FileRevision> {
+    pub fn revision(&self) -> Option<&FileRevision> {
         self.revision.as_ref()
     }
 
-    pub(crate) fn digest(&self) -> Option<&str> {
+    pub fn digest(&self) -> Option<&str> {
         self.digest.as_deref()
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SemanticMediaRange {
+pub struct SemanticMediaRange {
     start_milliseconds: u64,
     end_milliseconds: u64,
 }
 
 impl SemanticMediaRange {
-    pub(crate) fn new(start_milliseconds: u64, end_milliseconds: u64) -> Option<Self> {
+    pub fn new(start_milliseconds: u64, end_milliseconds: u64) -> Option<Self> {
         if end_milliseconds <= start_milliseconds {
             return None;
         }
@@ -149,17 +149,17 @@ impl SemanticMediaRange {
         })
     }
 
-    pub(crate) fn start_milliseconds(self) -> u64 {
+    pub fn start_milliseconds(self) -> u64 {
         self.start_milliseconds
     }
 
-    pub(crate) fn end_milliseconds(self) -> u64 {
+    pub fn end_milliseconds(self) -> u64 {
         self.end_milliseconds
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SemanticMediaSource {
+pub struct SemanticMediaSource {
     path: WorkspacePath,
     revision: FileRevision,
     selector: Option<SelectorValue>,
@@ -170,7 +170,7 @@ pub(crate) struct SemanticMediaSource {
 }
 
 impl SemanticMediaSource {
-    pub(crate) fn new(
+    pub fn new(
         path: WorkspacePath,
         revision: FileRevision,
         selector: Option<SelectorValue>,
@@ -188,47 +188,47 @@ impl SemanticMediaSource {
         }
     }
 
-    pub(crate) fn with_digest(mut self, digest: impl Into<String>) -> Self {
+    pub fn with_digest(mut self, digest: impl Into<String>) -> Self {
         self.digest = Some(digest.into());
         self
     }
 
-    pub(crate) fn with_time_range(mut self, time_range: SemanticMediaRange) -> Self {
+    pub fn with_time_range(mut self, time_range: SemanticMediaRange) -> Self {
         self.time_range = Some(time_range);
         self
     }
 
-    pub(crate) fn path(&self) -> &WorkspacePath {
+    pub fn path(&self) -> &WorkspacePath {
         &self.path
     }
 
-    pub(crate) fn revision(&self) -> &FileRevision {
+    pub fn revision(&self) -> &FileRevision {
         &self.revision
     }
 
-    pub(crate) fn selector(&self) -> Option<SelectorValue> {
+    pub fn selector(&self) -> Option<SelectorValue> {
         self.selector
     }
 
-    pub(crate) fn transform(&self) -> SlotTransform {
+    pub fn transform(&self) -> SlotTransform {
         self.transform
     }
 
-    pub(crate) fn media_type(&self) -> MediaType {
+    pub fn media_type(&self) -> MediaType {
         self.media_type
     }
 
-    pub(crate) fn digest(&self) -> Option<&str> {
+    pub fn digest(&self) -> Option<&str> {
         self.digest.as_deref()
     }
 
-    pub(crate) fn time_range(&self) -> Option<SemanticMediaRange> {
+    pub fn time_range(&self) -> Option<SemanticMediaRange> {
         self.time_range
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RenderInputs {
+pub struct RenderInputs {
     prompt: Vec<PromptPart>,
     slots: Vec<BoundSlot>,
     parameters: TypedParams,
@@ -236,7 +236,7 @@ pub(crate) struct RenderInputs {
 }
 
 impl RenderInputs {
-    pub(crate) fn new(
+    pub fn new(
         prompt: Vec<PromptPart>,
         slots: Vec<BoundSlot>,
         parameters: TypedParams,
@@ -250,32 +250,32 @@ impl RenderInputs {
         }
     }
 
-    pub(crate) fn prompt(&self) -> &[PromptPart] {
+    pub fn prompt(&self) -> &[PromptPart] {
         &self.prompt
     }
 
-    pub(crate) fn slots(&self) -> &[BoundSlot] {
+    pub fn slots(&self) -> &[BoundSlot] {
         &self.slots
     }
 
-    pub(crate) fn parameters(&self) -> &TypedParams {
+    pub fn parameters(&self) -> &TypedParams {
         &self.parameters
     }
 
-    pub(crate) fn media_sources(&self) -> &[SemanticMediaSource] {
+    pub fn media_sources(&self) -> &[SemanticMediaSource] {
         &self.media_sources
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SemanticProviderIdentity {
+pub struct SemanticProviderIdentity {
     provider_id: String,
     adapter_identity: String,
     connection_revision: String,
 }
 
 impl SemanticProviderIdentity {
-    pub(crate) fn new(
+    pub fn new(
         provider_id: impl Into<String>,
         adapter_identity: impl Into<String>,
         connection_revision: impl Into<String>,
@@ -287,21 +287,21 @@ impl SemanticProviderIdentity {
         }
     }
 
-    pub(crate) fn provider_id(&self) -> &str {
+    pub fn provider_id(&self) -> &str {
         &self.provider_id
     }
 
-    pub(crate) fn adapter_identity(&self) -> &str {
+    pub fn adapter_identity(&self) -> &str {
         &self.adapter_identity
     }
 
-    pub(crate) fn connection_revision(&self) -> &str {
+    pub fn connection_revision(&self) -> &str {
         &self.connection_revision
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PreparedSemanticRequest {
+pub struct PreparedSemanticRequest {
     plan: CompilePlan,
     render_inputs: RenderInputs,
     fingerprint: String,
@@ -310,7 +310,7 @@ pub(crate) struct PreparedSemanticRequest {
 }
 
 impl PreparedSemanticRequest {
-    pub(crate) fn new(
+    pub fn new(
         plan: CompilePlan,
         render_inputs: RenderInputs,
         fingerprint: impl Into<String>,
@@ -326,23 +326,23 @@ impl PreparedSemanticRequest {
         }
     }
 
-    pub(crate) fn plan(&self) -> &CompilePlan {
+    pub fn plan(&self) -> &CompilePlan {
         &self.plan
     }
 
-    pub(crate) fn render_inputs(&self) -> &RenderInputs {
+    pub fn render_inputs(&self) -> &RenderInputs {
         &self.render_inputs
     }
 
-    pub(crate) fn fingerprint(&self) -> &str {
+    pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
 
-    pub(crate) fn provider(&self) -> &SemanticProviderIdentity {
+    pub fn provider(&self) -> &SemanticProviderIdentity {
         &self.provider
     }
 
-    pub(crate) fn price_request(&self) -> Option<PriceRequest> {
+    pub fn price_request(&self) -> Option<PriceRequest> {
         self.price_request.clone()
     }
 }
@@ -352,7 +352,7 @@ impl PreparedSemanticRequest {
     clippy::large_enum_variant,
     reason = "the prepared request carries the compiled plan it was produced from"
 )]
-pub(crate) enum PreparedSemanticGeneration {
+pub enum PreparedSemanticGeneration {
     Invalid(Vec<Diagnostic>),
     Ready(PreparedSemanticRequest),
 }
@@ -362,7 +362,7 @@ pub(crate) enum PreparedSemanticGeneration {
     clippy::large_enum_variant,
     reason = "provider requests carry the protocol request that will be submitted"
 )]
-pub(crate) enum SemanticProviderRequest {
+pub enum SemanticProviderRequest {
     Media {
         request: MediaRequest,
         identity: SemanticProviderIdentity,
@@ -374,28 +374,28 @@ pub(crate) enum SemanticProviderRequest {
 }
 
 impl SemanticProviderRequest {
-    pub(crate) fn media_request(&self) -> Option<&MediaRequest> {
+    pub fn media_request(&self) -> Option<&MediaRequest> {
         match self {
             Self::Media { request, .. } => Some(request),
             Self::Text { .. } => None,
         }
     }
 
-    pub(crate) fn text_request(&self) -> Option<&TextRequest> {
+    pub fn text_request(&self) -> Option<&TextRequest> {
         match self {
             Self::Text { request, .. } => Some(request),
             Self::Media { .. } => None,
         }
     }
 
-    pub(crate) fn provider_identity(&self) -> Option<&SemanticProviderIdentity> {
+    pub fn provider_identity(&self) -> Option<&SemanticProviderIdentity> {
         match self {
             Self::Media { identity, .. } => Some(identity),
             Self::Text { .. } => None,
         }
     }
 
-    pub(crate) fn model_selection(&self) -> Option<&ModelSelection> {
+    pub fn model_selection(&self) -> Option<&ModelSelection> {
         match self {
             Self::Text { selection, .. } => Some(selection),
             Self::Media { .. } => None,
@@ -404,7 +404,7 @@ impl SemanticProviderRequest {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SemanticPriceAuthorization {
+pub struct SemanticPriceAuthorization {
     per_node_maximums: BTreeMap<SymbolId, Option<f64>>,
     cumulative_cap: Option<f64>,
     authorized_at_milliseconds: u64,
@@ -577,24 +577,6 @@ impl SemanticAttempt {
 }
 
 impl AppHandle {
-    pub(crate) async fn prepare_semantic_generation(
-        &self,
-        _scope: &SemanticRunScope,
-        _node: &SymbolId,
-        _cancel: &CancellationToken,
-    ) -> Result<PreparedSemanticGeneration, AppError> {
-        Err(generation_not_ready())
-    }
-
-    pub(crate) async fn materialize_semantic_request(
-        &self,
-        _scope: &SemanticRunScope,
-        _ready: &PreparedSemanticRequest,
-        _cancel: &CancellationToken,
-    ) -> Result<SemanticProviderRequest, AppError> {
-        Err(generation_not_ready())
-    }
-
     pub(crate) async fn execute_semantic_generation(
         &self,
         _scope: &SemanticRunScope,
