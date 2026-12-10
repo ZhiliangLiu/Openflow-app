@@ -14,6 +14,7 @@ use app::{
     Point, Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType,
     Settings, SettingsPatch, TextProviderChange, Viewport, WorkspacePath,
 };
+use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -56,8 +57,10 @@ const CANVAS_EMPTY_POINT: (f32, f32) = (300.0, 560.0);
 const CANVAS_NODE_POINT: (f32, f32) = (350.0, 230.0);
 const CANVAS_ADD_NODE_POINT: (f32, f32) = (450.0, 600.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
+const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 190.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
 const SIDEBAR_WIDTH: f32 = 232.0;
+const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
@@ -1190,7 +1193,12 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         SnapshotOverlay::CanvasNodeContextMenu => PointerGesture::RightClick(CANVAS_NODE_POINT),
         SnapshotOverlay::CanvasAddNodeMenu => PointerGesture::DoubleClick(CANVAS_ADD_NODE_POINT),
         SnapshotOverlay::WorkspaceFileTreeContextMenu => {
-            PointerGesture::RightClick(FILE_TREE_ROW_POINT)
+            let point = if window_size.width < COMPACT_PANEL_MAX_WIDTH as u32 {
+                COMPACT_FILE_TREE_ROW_POINT
+            } else {
+                FILE_TREE_ROW_POINT
+            };
+            PointerGesture::RightClick(point)
         }
         SnapshotOverlay::WorkspaceTabContextMenu => PointerGesture::RightClick(TAB_STRIP_POINT),
         SnapshotOverlay::HoverPrimaryButton => {
@@ -1369,19 +1377,56 @@ fn capture_overlay(
         }
         return Ok(());
     }
-    if let Err(error) = open_overlay(window_handle, shell, overlay, options.window_size, cx) {
+    let compact_panel = overlay == SnapshotOverlay::WorkspaceFileTreeContextMenu
+        && options.window_size.width < COMPACT_PANEL_MAX_WIDTH as u32;
+    if compact_panel {
+        cx.update(|cx| {
+            if let Some(workspace) = shell.read(cx).workspace().cloned() {
+                workspace.update(cx, |workspace, cx| workspace.toggle_left_panel(cx));
+            }
+            cx.refresh_windows();
+        });
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+    }
+    let result = open_overlay(window_handle, shell, overlay, options.window_size, cx);
+    if let Err(error) = result {
         eprintln!("skipped overlay {slug}: {error}");
         remove_stale_capture(&output_path, slug);
-        return Ok(());
-    }
-    if overlay == SnapshotOverlay::HoverPrimaryButton {
-        let cursor = hovered_cursor_style(window_handle, cx);
-        match cursor.as_deref() {
-            Some(style) => println!("{slug} cursor_style={style}"),
-            None => println!("{slug} cursor_style=unset"),
+    } else {
+        if overlay == SnapshotOverlay::HoverPrimaryButton {
+            let cursor = hovered_cursor_style(window_handle, cx);
+            match cursor.as_deref() {
+                Some(style) => println!("{slug} cursor_style={style}"),
+                None => println!("{slug} cursor_style=unset"),
+            }
+        }
+        if let Err(error) = save_capture(window_handle, &output_path, slug, cx) {
+            remove_stale_capture(&output_path, slug);
+            close_compact_panel(window_handle, shell, compact_panel, cx)?;
+            return Err(error);
         }
     }
-    save_capture(window_handle, &output_path, slug, cx)
+    close_compact_panel(window_handle, shell, compact_panel, cx)
+}
+
+fn close_compact_panel(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    enabled: bool,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    if !enabled {
+        return Ok(());
+    }
+    reset_overlays(window_handle, cx)?;
+    cx.update(|cx| {
+        if let Some(workspace) = shell.read(cx).workspace().cloned() {
+            workspace.update(cx, |workspace, cx| workspace.toggle_left_panel(cx));
+        }
+        cx.refresh_windows();
+    });
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
 }
 
 fn save_capture(
@@ -1421,22 +1466,6 @@ fn capture_all_snapshots(
     settle(cx, INITIAL_SETTLE_DELAY);
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
 
-    let gallery = if options.galleries.is_empty() {
-        None
-    } else {
-        Some(open_gallery_window(
-            handle.clone(),
-            options.window_size,
-            cx,
-        )?)
-    };
-    if let Some((gallery_handle, _)) = &gallery {
-        pump_frames(*gallery_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
-        settle(cx, INITIAL_SETTLE_DELAY);
-        cx.update_window(window_handle, |_, window, _| window.activate_window())
-            .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
-    }
-
     let mut current_mode: Option<ResolvedMode> = None;
     for mode in &options.modes {
         if current_mode != Some(*mode) {
@@ -1473,18 +1502,33 @@ fn capture_all_snapshots(
                 cx,
             )?;
         }
-        if let Some((gallery_handle, gallery_view)) = &gallery {
+        if !options.galleries.is_empty() {
             cx.update(|cx| cx.set_reduce_motion(false));
             for spec in &options.galleries {
+                let (gallery_handle, gallery_view) = open_gallery_window(
+                    handle.clone(),
+                    options.window_size,
+                    spec.page,
+                    spec.style,
+                    cx,
+                )?;
+                pump_frames(gallery_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
+                settle(cx, INITIAL_SETTLE_DELAY);
                 capture_gallery(
-                    *gallery_handle,
-                    gallery_view,
+                    gallery_handle,
+                    &gallery_view,
                     &preferences,
                     &options,
                     *mode,
                     *spec,
                     cx,
                 )?;
+                cx.update_window(gallery_handle, |_, window, _| window.remove_window())
+                    .map_err(|error| {
+                        format!("failed to close gallery window {}: {error}", spec.slug)
+                    })?;
+                cx.update_window(window_handle, |_, window, _| window.activate_window())
+                    .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
             }
             cx.update(|cx| cx.set_reduce_motion(true));
             cx.update(|cx| {
@@ -1492,8 +1536,6 @@ fn capture_all_snapshots(
                     preferences.set_theme_style(StyleTheme::Precision, cx);
                 });
             });
-            cx.update_window(window_handle, |_, window, _| window.activate_window())
-                .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
         }
     }
     Ok(())
@@ -1581,6 +1623,8 @@ fn snapshot_window_options(title: &'static str, window_size: WindowSize) -> Wind
 fn open_gallery_window(
     handle: AppHandle,
     window_size: WindowSize,
+    page: GalleryPage,
+    style: StyleTheme,
     cx: &mut HeadlessAppContext,
 ) -> Result<(AnyWindowHandle, Entity<GalleryView>), String> {
     cx.update(|cx| {
@@ -1588,11 +1632,11 @@ fn open_gallery_window(
             "Openflow design gallery",
             WindowSize {
                 width: window_size.width,
-                height: GalleryPage::One.height(),
+                height: page.height(style),
             },
         );
         let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| GalleryView::new(handle, GalleryPage::One, window, cx))
+            cx.new(|cx| GalleryView::new(handle, page, window, cx))
         })
         .map_err(|error| format!("failed to open gallery window: {error}"))?;
         window_handle
@@ -1649,15 +1693,6 @@ fn capture_gallery(
         });
         cx.refresh_windows();
     });
-    cx.update_window(window_handle, |_, window, _| {
-        window.resize(size(
-            px(options.window_size.width as f32),
-            px(spec.page.height() as f32),
-        ));
-        window.refresh();
-        window.activate_window();
-    })
-    .map_err(|error| format!("failed to resize gallery window: {error}"))?;
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
@@ -1781,7 +1816,26 @@ fn capture_media_overlay(
             overlay.slug()
         )
     })?;
-    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    for _ in 0..40 {
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        let open = cx
+            .update_window(window_handle, |_, window, cx| {
+                window
+                    .root::<Root>()
+                    .flatten()
+                    .and_then(|root| root.read(cx).plugin::<MediaViewer>())
+                    .is_some_and(|viewer| viewer.read(cx).is_open())
+            })
+            .map_err(|error| {
+                format!(
+                    "window unavailable while closing {}: {error}",
+                    overlay.slug()
+                )
+            })?;
+        if !open {
+            break;
+        }
+    }
     capture
 }
 

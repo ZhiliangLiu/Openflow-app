@@ -536,6 +536,10 @@ impl AppShell {
         self.route
     }
 
+    pub fn workspace(&self) -> Option<&Entity<WorkspaceShell>> {
+        self.workspace.as_ref()
+    }
+
     pub fn sidebar_collapsed(&self) -> bool {
         self.sidebar_collapsed
     }

@@ -940,6 +940,7 @@ pub struct MediaViewer {
     player: Option<ViewerPlayer>,
     player_request: u64,
     backdrop: Option<MediaBackdrop>,
+    backdrop_chosen: bool,
     info_preference: bool,
     chrome_hovered: bool,
     chrome_task: Option<Task<()>>,
@@ -977,6 +978,7 @@ impl MediaViewer {
             player: None,
             player_request: 0,
             backdrop: None,
+            backdrop_chosen: false,
             info_preference: false,
             chrome_hovered: false,
             chrome_task: None,
@@ -1080,6 +1082,10 @@ impl MediaViewer {
         viewer.update(cx, |viewer, cx| viewer.request_close(window, cx));
     }
 
+    pub fn is_open(&self) -> bool {
+        self.session.is_some()
+    }
+
     fn start_session(
         &mut self,
         request: SessionRequest,
@@ -1111,7 +1117,7 @@ impl MediaViewer {
                 self._cache_observation = Some(observation);
             }
         }
-        if self.backdrop.is_none() {
+        if !self.backdrop_chosen {
             self.backdrop = Some(match cx.global::<AppTheme>().mode {
                 ResolvedMode::Light => MediaBackdrop::Light,
                 ResolvedMode::Dark => MediaBackdrop::Dark,
@@ -1518,6 +1524,7 @@ impl MediaViewer {
             return;
         };
         self.backdrop = Some(next_backdrop(backdrop));
+        self.backdrop_chosen = true;
         cx.notify();
     }
 

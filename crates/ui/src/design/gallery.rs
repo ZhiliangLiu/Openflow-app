@@ -38,10 +38,13 @@ pub enum GalleryPage {
 }
 
 impl GalleryPage {
-    pub fn height(self) -> u32 {
+    pub fn height(self, style: StyleTheme) -> u32 {
+        let tactile = matches!(style, StyleTheme::Tactile);
         match self {
-            GalleryPage::One => 2200,
-            GalleryPage::Two => 3600,
+            GalleryPage::One if tactile => 1460,
+            GalleryPage::One => 1200,
+            GalleryPage::Two if tactile => 3080,
+            GalleryPage::Two => 2780,
         }
     }
 }
