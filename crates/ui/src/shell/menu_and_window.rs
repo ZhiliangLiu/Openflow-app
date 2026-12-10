@@ -11,7 +11,7 @@ use rust_i18n::t;
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::{AppDialog, DialogActions, DialogVariant};
 use crate::state::{AppState, ErrorCenter, WindowGeometryState};
-use crate::workspace::workspace::{ToggleLeftPanel, ToggleRightPanel};
+use crate::workspace::workspace::{OpenInspector, OpenLibrary, ToggleLeftPanel, ToggleRightPanel};
 
 actions!(
     openflow_shell,
@@ -105,6 +105,15 @@ pub fn sync_keymap_and_menus(cx: &mut App) {
             MenuItem::action(t!("menu.toggle_sidebar").into_owned(), ToggleSidebar),
             MenuItem::action(t!("menu.toggle_left_panel").into_owned(), ToggleLeftPanel),
             MenuItem::action(t!("menu.toggle_right_panel").into_owned(), ToggleRightPanel),
+            MenuItem::separator(),
+            MenuItem::action(
+                t!("workspace.library.open_command").into_owned(),
+                OpenLibrary,
+            ),
+            MenuItem::action(
+                t!("workspace.inspector.open_command").into_owned(),
+                OpenInspector,
+            ),
             MenuItem::separator(),
             MenuItem::action(t!("menu.next_region").into_owned(), CycleRegionForward),
             MenuItem::action(t!("menu.previous_region").into_owned(), CycleRegionBackward),
