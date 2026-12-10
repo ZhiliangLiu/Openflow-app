@@ -1,6 +1,9 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-use crate::contracts::{AgentError, PatchFileView};
+use crate::contracts::{
+    AgentError, ExecutionHost, ExecutionRequest, PatchFileView, WorkspaceFileEdit,
+};
 use crate::execution::SandboxedFiles;
 
 #[derive(Clone, Debug, Default)]
@@ -38,6 +41,12 @@ pub(crate) enum HunkLine {
     Context(String),
     Remove(String),
     Add(String),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedPatch {
+    pub(crate) edits: Vec<WorkspaceFileEdit>,
+    pub(crate) views: Vec<PatchFileView>,
 }
 
 impl Patch {
@@ -84,6 +93,79 @@ impl Patch {
                 }
             })
             .collect()
+    }
+
+    pub(crate) async fn prepare(
+        &self,
+        host: &dyn ExecutionHost,
+        request: ExecutionRequest,
+        cancel: types::CancellationToken,
+    ) -> Result<Option<PreparedPatch>, AgentError> {
+        let mut paths = Vec::new();
+        for file in &self.files {
+            match file {
+                FilePatch::Add { .. } => {}
+                FilePatch::Update { path, .. } | FilePatch::Delete { path } => {
+                    paths.push(path.display().to_string());
+                }
+                FilePatch::Move { from, .. } => paths.push(from.display().to_string()),
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        let Some(snapshots) = host.read_managed(request, paths, cancel).await? else {
+            return Ok(None);
+        };
+        let mut snapshots = snapshots
+            .into_iter()
+            .map(|snapshot| (snapshot.path().to_owned(), snapshot))
+            .collect::<HashMap<_, _>>();
+        let mut edits = Vec::new();
+        for file in &self.files {
+            match file {
+                FilePatch::Add { path, lines } => {
+                    edits.push(WorkspaceFileEdit::Create {
+                        path: path.display().to_string(),
+                        bytes: added_bytes(lines),
+                    });
+                }
+                FilePatch::Update { path, hunks } => {
+                    let snapshot = take_snapshot(&mut snapshots, path)?;
+                    let text = decoded(snapshot.bytes())?;
+                    let updated = apply_hunks_preserving(&text, hunks)?;
+                    edits.push(WorkspaceFileEdit::Replace {
+                        path: path.display().to_string(),
+                        base: snapshot.bytes().to_vec(),
+                        observed_revision: snapshot.revision().to_owned(),
+                        bytes: updated.into_bytes(),
+                    });
+                }
+                FilePatch::Delete { path } => {
+                    let snapshot = take_snapshot(&mut snapshots, path)?;
+                    edits.push(WorkspaceFileEdit::Delete {
+                        path: path.display().to_string(),
+                        base: snapshot.bytes().to_vec(),
+                        observed_revision: snapshot.revision().to_owned(),
+                    });
+                }
+                FilePatch::Move { from, to, hunks } => {
+                    let snapshot = take_snapshot(&mut snapshots, from)?;
+                    let text = decoded(snapshot.bytes())?;
+                    let updated = apply_hunks_preserving(&text, hunks)?;
+                    edits.push(WorkspaceFileEdit::Move {
+                        from: from.display().to_string(),
+                        to: to.display().to_string(),
+                        base: snapshot.bytes().to_vec(),
+                        observed_revision: snapshot.revision().to_owned(),
+                        bytes: updated.into_bytes(),
+                    });
+                }
+            }
+        }
+        Ok(Some(PreparedPatch {
+            edits,
+            views: self.views(),
+        }))
     }
 
     pub(crate) async fn apply(&self, files: &SandboxedFiles) -> Result<(), AgentError> {
@@ -227,6 +309,194 @@ fn finish(patch: &mut Patch, current: &mut Option<FilePatch>) {
     if let Some(file) = current.take() {
         patch.files.push(file);
     }
+}
+
+fn take_snapshot(
+    snapshots: &mut HashMap<String, crate::contracts::ManagedFileSnapshot>,
+    path: &Path,
+) -> Result<crate::contracts::ManagedFileSnapshot, AgentError> {
+    snapshots
+        .remove(&path.display().to_string())
+        .ok_or_else(invalid)
+}
+
+fn added_bytes(lines: &[String]) -> Vec<u8> {
+    let mut content = lines.join("\n");
+    if !content.is_empty() {
+        content.push('\n');
+    }
+    content.into_bytes()
+}
+
+fn decoded(bytes: &[u8]) -> Result<String, AgentError> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| invalid())
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TextLine {
+    content: String,
+    ending: String,
+}
+
+fn split_text_lines(text: &str) -> Vec<TextLine> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\n' {
+            let content_end = if index > start && bytes[index - 1] == b'\r' {
+                index - 1
+            } else {
+                index
+            };
+            lines.push(TextLine {
+                content: text[start..content_end].to_owned(),
+                ending: text[content_end..=index].to_owned(),
+            });
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if start < bytes.len() {
+        lines.push(TextLine {
+            content: text[start..].to_owned(),
+            ending: String::new(),
+        });
+    }
+    lines
+}
+
+fn apply_hunks_preserving(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
+    let has_byte_order_mark = text.starts_with('\u{feff}');
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let ends_with_newline = body.ends_with('\n');
+    let mut lines = split_text_lines(body);
+    let mut cursor = 0usize;
+    for hunk in hunks {
+        let old = hunk
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                HunkLine::Context(value) | HunkLine::Remove(value) => Some(value.as_str()),
+                HunkLine::Add(_) => None,
+            })
+            .collect::<Vec<_>>();
+        let position = find_unique(&lines, &old, cursor)?;
+        let replacement = replacement_lines(&lines, position, old.len(), hunk);
+        lines.splice(position..position + old.len(), replacement);
+        cursor = position
+            + hunk
+                .lines
+                .iter()
+                .filter(|line| !matches!(line, HunkLine::Remove(_)))
+                .count();
+    }
+    let default = default_ending(&lines);
+    if let Some(last) = lines.last_mut() {
+        if ends_with_newline {
+            if last.ending.is_empty() {
+                last.ending = default;
+            }
+        } else {
+            last.ending.clear();
+        }
+    }
+    let mut output = String::new();
+    if has_byte_order_mark {
+        output.push('\u{feff}');
+    }
+    for line in &lines {
+        output.push_str(&line.content);
+        output.push_str(&line.ending);
+    }
+    Ok(output)
+}
+
+fn find_unique(lines: &[TextLine], expected: &[&str], from: usize) -> Result<usize, AgentError> {
+    if expected.is_empty() {
+        return Ok(from.min(lines.len()));
+    }
+    if lines.len() < expected.len() {
+        return Err(invalid());
+    }
+    let mut found = None;
+    for position in from..=lines.len() - expected.len() {
+        let matches = expected.iter().enumerate().all(|(offset, value)| {
+            lines
+                .get(position + offset)
+                .is_some_and(|line| line.content == *value)
+        });
+        if matches {
+            if found.is_some() {
+                return Err(invalid());
+            }
+            found = Some(position);
+        }
+    }
+    found.ok_or_else(invalid)
+}
+
+fn replacement_lines(
+    lines: &[TextLine],
+    position: usize,
+    old_length: usize,
+    hunk: &Hunk,
+) -> Vec<TextLine> {
+    let suffix_ending = lines
+        .iter()
+        .skip(position + old_length)
+        .find(|line| !line.ending.is_empty())
+        .map(|line| line.ending.clone());
+    let prefix_ending = lines
+        .iter()
+        .take(position)
+        .rev()
+        .find(|line| !line.ending.is_empty())
+        .map(|line| line.ending.clone());
+    let fallback = prefix_ending
+        .clone()
+        .or_else(|| suffix_ending.clone())
+        .unwrap_or_else(|| default_ending(lines));
+    let mut output = Vec::new();
+    let mut original = position;
+    for line in &hunk.lines {
+        match line {
+            HunkLine::Context(_) => {
+                if let Some(original_line) = lines.get(original) {
+                    output.push(original_line.clone());
+                }
+                original += 1;
+            }
+            HunkLine::Remove(_) => original += 1,
+            HunkLine::Add(content) => {
+                if let Some(previous) = output.last_mut()
+                    && previous.ending.is_empty()
+                {
+                    previous.ending = fallback.clone();
+                }
+                let ending = output
+                    .iter()
+                    .rev()
+                    .find(|line| !line.ending.is_empty())
+                    .map(|line| line.ending.clone())
+                    .or_else(|| suffix_ending.clone())
+                    .unwrap_or_else(|| fallback.clone());
+                output.push(TextLine {
+                    content: content.clone(),
+                    ending,
+                });
+            }
+        }
+    }
+    output
+}
+
+fn default_ending(lines: &[TextLine]) -> String {
+    lines
+        .iter()
+        .find(|line| !line.ending.is_empty())
+        .map(|line| line.ending.clone())
+        .unwrap_or_else(|| "\n".to_owned())
 }
 
 fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
@@ -455,5 +725,178 @@ mod tests {
         assert!(parse("not a patch").is_err());
         assert!(parse("*** Begin Patch\n*** End Patch").is_err());
         assert!(parse("*** Begin Patch\n*** Add File: a\n+x\n").is_err());
+    }
+
+    struct ManagedHost {
+        snapshots: HashMap<String, (Vec<u8>, String)>,
+    }
+
+    impl ExecutionHost for ManagedHost {
+        fn environment<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<ExecutionEnvironment, AgentError>> {
+            Box::pin(async { Err(AgentError::SandboxUnavailable) })
+        }
+
+        fn files<'a>(
+            &'a self,
+            _workspace: crate::contracts::WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>> {
+            Box::pin(async { Err(AgentError::SessionNotFound) })
+        }
+
+        fn read_managed<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            paths: Vec<String>,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Option<Vec<crate::contracts::ManagedFileSnapshot>>, AgentError>>
+        {
+            let snapshots = self.snapshots.clone();
+            Box::pin(async move {
+                Ok(Some(
+                    paths
+                        .into_iter()
+                        .filter_map(|path| {
+                            let (bytes, revision) = snapshots.get(&path)?;
+                            Some(crate::contracts::ManagedFileSnapshot::new(
+                                path,
+                                bytes.clone(),
+                                revision.clone(),
+                            ))
+                        })
+                        .collect(),
+                ))
+            })
+        }
+    }
+
+    fn managed_host(path: &str, bytes: &[u8]) -> ManagedHost {
+        let mut snapshots = HashMap::new();
+        snapshots.insert(path.to_owned(), (bytes.to_vec(), "rev-1".to_owned()));
+        ManagedHost { snapshots }
+    }
+
+    async fn prepared_bytes(host: &ManagedHost, patch: &Patch) -> Vec<u8> {
+        let prepared = patch
+            .prepare(
+                host,
+                ExecutionRequest::new(
+                    crate::contracts::WorkspaceId::new(),
+                    types::RunId::new(),
+                    crate::contracts::ToolScope::Main,
+                ),
+                types::CancellationToken::new(),
+            )
+            .await
+            .expect("prepare")
+            .expect("managed");
+        match prepared.edits.first() {
+            Some(crate::contracts::WorkspaceFileEdit::Replace { bytes, .. })
+            | Some(crate::contracts::WorkspaceFileEdit::Move { bytes, .. }) => bytes.clone(),
+            Some(crate::contracts::WorkspaceFileEdit::Create { bytes, .. }) => bytes.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn preparation_preserves_crlf_and_local_line_endings() {
+        let host = managed_host("a.txt", b"one\r\ntwo\r\n");
+        let patch =
+            parse("*** Begin Patch\n*** Update File: a.txt\n@@\n one\n-two\n+three\n*** End Patch")
+                .expect("parse");
+        assert_eq!(
+            prepared_bytes(&host, &patch).await,
+            b"one\r\nthree\r\n".to_vec()
+        );
+        let host = managed_host("a.txt", b"a\r\nb\n");
+        let patch = parse("*** Begin Patch\n*** Update File: a.txt\n@@\n a\n+b\n*** End Patch")
+            .expect("parse");
+        assert_eq!(
+            prepared_bytes(&host, &patch).await,
+            b"a\r\nb\r\nb\n".to_vec()
+        );
+    }
+
+    #[tokio::test]
+    async fn preparation_preserves_bom_and_unterminated_eof() {
+        let host = managed_host("a.txt", "\u{feff}one\ntwo\n".as_bytes());
+        let patch =
+            parse("*** Begin Patch\n*** Update File: a.txt\n@@\n one\n-two\n+three\n*** End Patch")
+                .expect("parse");
+        assert_eq!(
+            prepared_bytes(&host, &patch).await,
+            "\u{feff}one\nthree\n".as_bytes().to_vec()
+        );
+        let host = managed_host("a.txt", b"one\ntwo");
+        let patch =
+            parse("*** Begin Patch\n*** Update File: a.txt\n@@\n one\n-two\n+three\n*** End Patch")
+                .expect("parse");
+        assert_eq!(prepared_bytes(&host, &patch).await, b"one\nthree".to_vec());
+    }
+
+    #[tokio::test]
+    async fn preparation_rejects_ambiguous_context() {
+        let host = managed_host("a.txt", b"x\ny\nx\ny\n");
+        let patch = parse("*** Begin Patch\n*** Update File: a.txt\n@@\n x\n-y\n+z\n*** End Patch")
+            .expect("parse");
+        assert!(
+            patch
+                .prepare(
+                    &host,
+                    ExecutionRequest::new(
+                        crate::contracts::WorkspaceId::new(),
+                        types::RunId::new(),
+                        crate::contracts::ToolScope::Main,
+                    ),
+                    types::CancellationToken::new(),
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn preparation_reads_before_edits_and_carries_revisions() {
+        let host = managed_host("a.txt", b"old\n");
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** Delete File: b.txt\n*** End Patch",
+        )
+        .expect("parse");
+        assert!(
+            patch
+                .prepare(
+                    &host,
+                    ExecutionRequest::new(
+                        crate::contracts::WorkspaceId::new(),
+                        types::RunId::new(),
+                        crate::contracts::ToolScope::Main,
+                    ),
+                    types::CancellationToken::new(),
+                )
+                .await
+                .is_err()
+        );
+        let host = managed_host("a.txt", b"old\n");
+        let patch = parse("*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch")
+            .expect("parse");
+        let prepared = patch
+            .prepare(
+                &host,
+                ExecutionRequest::new(
+                    crate::contracts::WorkspaceId::new(),
+                    types::RunId::new(),
+                    crate::contracts::ToolScope::Main,
+                ),
+                types::CancellationToken::new(),
+            )
+            .await
+            .expect("prepare")
+            .expect("managed");
+        assert_eq!(prepared.edits.len(), 1);
+        assert_eq!(prepared.views.len(), 1);
     }
 }
