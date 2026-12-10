@@ -229,7 +229,7 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 
 ### Home and projects
 
-语义项目的 A4 新建表单复用现有对话框与字段组件，收集名称、可选描述、授权空目录、比例、分辨率、帧率和内容语言；创作预设为 16:9、1080p、24 fps 和当前界面语言。待发创作指令独立于项目描述。输入无效时在对应字段显示原因，创建失败保留输入。A1「继续创作」和 A2 项目卡显示清单名称、描述与封面；封面不可用时复用按项目 ID 生成的 `CoverArt`。A2 改名写清单的 `name`，打开检测到重复 ID 时显示「作为副本打开」和适用的「重新定位原项目」。打开的页签、工作区面板宽度和画布视口通过 `app` 读写本地项目状态。存储与错误处理见[项目目录和清单](project-model.md#项目目录和清单)。下文旧创建与改名路径仅作为切换前行为参考。
+语义项目的 A4 新建表单复用现有对话框与字段组件，收集名称、可选描述、授权空目录、比例、分辨率、帧率和内容语言；创作预设为 16:9、1080p、24 fps 和当前界面语言。待发创作指令独立于项目描述。输入无效时在对应字段显示原因，创建失败保留输入。A1「继续创作」和 A2 项目卡显示清单名称、描述与封面；封面不可用时复用按项目 ID 生成的 `CoverArt`。A2 改名写清单的 `name`，打开检测到重复 ID 时显示「作为副本打开」和适用的「重新定位原项目」。打开的页签、工作区面板宽度和画布视口通过 `app` 读写本地项目状态。存储与错误处理见[项目目录和清单](project-model.md#项目目录和清单)。打开旧项目时，对话框提供「用 AI 迁移到新项目」，选择空目录后打开新项目与迁移助手；旧目录在界面和工具中均为只读来源。下文旧创建与改名路径仅作为切换前行为参考。
 
 **A1 Home**:
 
@@ -270,7 +270,7 @@ The global asset library root is `<data directory>/assets`, with listing and ope
 
 ### Canvas
 
-语义项目使用 [实体库、Inspector 与画布交互](project-model.md#用户体验与交互流程) 和 [SCREENS](../../design/SCREENS.md#canvas-the-canvas-area-in-workspace)。生成、引用和资产节点切换到 `ref` 或 `media`，画布本地仅持久视图数据。旧节点形式及动作表仅为保留工具行为的参考。
+基础变体页签始终固定在实体 Inspector 第一位，可编辑内容，禁用删除和 ID 改名。视频引用 Chip 使用来源名加「首帧」或「尾帧」；补全将这两项放在其他帧选择器之前。语义项目使用 [实体库、Inspector 与画布交互](project-model.md#用户体验与交互流程) 和 [SCREENS](../../design/SCREENS.md#canvas-the-canvas-area-in-workspace)。生成、引用和资产节点切换到 `ref` 或 `media`，画布本地仅持久视图数据。旧节点形式及动作表仅为保留工具行为的参考。
 
 `CanvasPanel` is the controlled host of `node-graph`. Open canvases keep their task running state in the background; switching tabs does not interrupt in-flight generation.
 

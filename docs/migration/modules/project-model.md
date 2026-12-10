@@ -11,7 +11,7 @@
 | # | 决策 | 理由 |
 |---|---|---|
 | 1 | 项目根目录就是一个 Git 仓库，文本文件是唯一的真值。实体和生成节点用 XML，每个文件一个对象；剧本、分镜、设定用带 YAML front matter 的 Markdown；画布 JSON 只存视图。 | Agent 可以直接编辑这些文件，也能 diff 和恢复。画布只是视图，不再承载数据。 |
-| 2 | 不做任何向后兼容。旧项目、旧画布和全局 `mediaTasks/` 记录都不打开、不迁移，相关代码在切换时删除。 | 产品已定。 |
+| 2 | 负责人决定（Q5）：拒绝原地打开旧项目和旧画布；应用不运行旧格式转换器。用户可以通过随应用发布的 [AI 迁移指南](#旧项目的-ai-迁移) 把可迁内容带入新项目，来源只读。 | 模型负责解释旧文件，应用维护授权和写入边界。 |
 | 3 | 没有草稿。新建对象立即写入文件；文本字段在空闲约 300 ms 或失焦时落盘，界面先改内存。 | 单个小文件的原子写在后台完成，预算见[验收与测试](#验收与测试)。 |
 | 4 | 每个项目一个撤销栈。一次用户手势是一步，一个 Agent 回合内的全部文件写入合成一步。多文件提交经 `.openflow/journal/` 预写日志。外部编辑器、shell 和 Git 的改动不进栈。 | 画布、文档和 XML 撤销行为一致。外部改动无法可靠逆转，所以不进栈。 |
 | 5 | 引用是一门小型 DSL：`@{root/member#selector}`。`/` 只寻址文件中声明的成员，`#` 只用于内置选择器。语法是 LL(1)，单遍扫描，不回溯。AST 小而带区间。语言服务在进程内实现，不启动 LSP 进程。 | 准确性和解析速度优先。补全、hover、改名都需要知道每一段的区间。 |
@@ -28,14 +28,15 @@
 | 16 | 负责人决定（Q4）：跨项目粘贴支持纯文本和媒体文件。粘贴 `ref` 卡时提示引用只在来源项目内解析，并拒绝粘贴。 | 地址依赖来源项目的符号。 |
 | 17 | 负责人决定（Q6）：全景、布光、多角度预览是 image-gen Inspector 工具。采纳的取景图写到 `media/imports/`，并加进该节点的 `<inputs>`。 | 工具直接为图像配方提供输入。 |
 | 18 | 每个项目的根目录有唯一的 `openflow.toml`，保存稳定项目 ID、元数据和创作默认值；项目内的本地界面状态存入 `.openflow/state.json`。 | 移动项目保留身份，日常导航和视口调整不产生 Git 差异。 |
+| 19 | 负责人决定（Q3）：首批完整参数 schema 覆盖内置 adapter 的模型。缺少已声明 schema 的模型禁止生成，界面显示「参数规格不可用」。 | 按可验证的模型契约构建请求。 |
+| 20 | 负责人决定：每个实体恰有一个 `id="default"` 的基础变体。裸引用等价于显式引用基础变体。 | 引用身份固定，增删备选变体不改变已有依赖。 |
+| 21 | 负责人决定：视频产出、实体的视频媒体和原始视频路径统一支持 `#first`、`#last`，包括结构输入。 | 选择器跨来源使用同一显示帧语义。 |
 
 ### 待签字问题
 
 | # | 问题 | 建议 | 影响 |
 |---|---|---|---|
 | Q1 | 实体和生成节点用哪种格式 | 见[评测结果](../evals/project-model/results.md)。三种格式的完整样本齐备后提交签字；当前保留 XML 基线。 | 阻塞格式签字，不阻塞核心和界面开发。 |
-| Q3 | 首批提供完整参数 schema 的模型 | 先覆盖内置 adapter 的模型。没有 schema 的模型（包括未声明 schema 的插件模型）显示「参数规格不可用」，不能用于生成。 | 决定首发能用哪些模型。 |
-| Q5 | `crates/AGENTS.md` 的「Data compatibility」仍要求旧项目原地打开 | 由切换任务 5A 把它改成「旧项目拒绝打开，不迁移」，并删去旧项目往返测试的要求。 | 规则文件的改动需要负责人确认。 |
 
 ## 职责
 
@@ -51,7 +52,7 @@
 | `apps/server/src/utils/media/tasks.ts`，`start`、`status`、`cancel`、`wait` | 查询、取消和恢复已付费任务 | 改为项目内任务记录和显式采纳。 |
 | `apps/server/src/agent/mentionSources.ts`，`queryMentionNodes`、`createCanvasMention` | 搜索、预览和引用项目素材 | 改为项目符号和媒体引用。 |
 
-旧项目在登记和任何写入之前就被拒绝。旧样本只用于拒绝测试和行为对照。
+旧项目在登记和任何写入之前就被拒绝。脱敏旧样本用于拒绝测试、行为对照和 AI 迁移回放。
 
 ## 边界
 
@@ -78,7 +79,7 @@
 
 Openflow 与 Zed 使用同一套 GPUI 技术栈，要解决的问题也相同。下表把本设计的子系统对应到 Zed 的 crate、模块和主要类型，供实现时查阅。核对的版本是 `zed-industries/zed` 的 `f15d484002262ecfe82c9c801a99a37d0dd0abd4`（2026-12-10），以及该版本固定的 `zed-industries/gpui` `72729192efec27c9f1072f5fba3c272dc38ee2fa`。许可证按各 crate 在该版本的 `Cargo.toml` 和 `LICENSE-*` 判断。
 
-许可规则：Openflow 是 MIT。标为「仅参考设计 (GPL/AGPL)」的行，只能借鉴架构和算法后自行实现，不得复制或改编任何代码，包括类型定义和测试。标为「可复制/改编 (Apache-2.0)」的行，可以按 `crates/AGENTS.md`「Copied upstream code」的规则复制，文件头写明上游路径和版本，并标注 `verbatim` 或 `adapted`。Zed 使用的已发布 crate 能满足需要且许可允许时，直接作为依赖使用，不重写。
+Openflow 采用 Apache-2.0。GPL 和 AGPL 代码只供设计参考，类型定义和测试也须自行编写。复制或改编 Apache-2.0、MIT 代码时，按 `crates/AGENTS.md`「Copied upstream code」保留上游许可和版权声明、随附的 NOTICE，注明上游路径、版本和 `verbatim` 或 `adapted`。Zed 使用的已发布 crate 能满足需要且许可允许时，直接作为依赖使用，不重写。
 
 | # | 子系统 | Zed 对应（crate · 模块 · 主要类型） | 许可 | 采用或差异 |
 |---|---|---|---|---|
@@ -238,12 +239,32 @@ audio_model = "voice-preview"
 
 某个文件解析失败时，快照保留它上一次有效的解析结果，供显示、补全和引用解析使用，同时给该文件标上定位诊断。依赖这个文件的节点不能编译和运行，状态显示「上游源文件有错误」。这样，一次临时的语法错误不会让整个项目的引用断开或批量变旧。没有过有效版本的文件只产生诊断。
 
+### 旧项目的 AI 迁移
+
+应用遇到旧项目时拒绝登记和原地打开。错误对话框提供「用 AI 迁移到新项目」。用户选择有写入权限的空目标目录，应用创建独立的新项目，再启动载入迁移指南的 Agent 回合。会话只获旧项目根目录的只读授权以及新项目的既有编辑权限。任何旧项目租约、写入、删除、设置更新或初始化都不执行。若命令沙箱无法保证来源只读，则该回合只提供能按根校验权限的文件工具。取消后保留已写入的新项目，用户可继续该会话；来源内容保持原样。
+
+指南作为内置 Agent 技能随应用打包，源文件为 `resources/skills/project-migration/SKILL.md`。Openflow 启动迁移回合时直接加载它，用户也可以将这份 Markdown 交给只读访问旧目录、可写新项目的外部 Agent。应用负责权限、项目初始化和新格式的事务校验；旧文件的识别、字段映射和缺项报告由 Agent 依照指南完成。
+
+指南必须覆盖以下映射。
+
+| 旧项目来源 | 新项目交付 |
+|---|---|
+| `canvases/*.json`、旧版本根目录及子目录的画布、`remote-*GenerationNode` | 为可解释的配方创建新生成节点，保留可核实的提示词和模型参数，把有明确数据含义的连线改为结构输入或提示词引用。画布保留位置和分组，以 `ref` 挂载新语义对象，纯媒体仍用 `media`。 |
+| 人物、场景、道具等参考节点或文本 | 证据充分时建立实体，基础外观用 `id="default"`，其余外观使用显式变体 ID。不能确认归类的内容保留为文档素材，并在报告里注明。 |
+| `assets/<node-id>/content.md`、文字节点中的同义正文 | 以 Markdown 文档和 front matter 保留剧本、分镜、设定和笔记；生成配方拆成文本生成节点。无实际文件时只采信可核实的内联文本。 |
+| `assets/<node-id>/` 及画布引用的可读媒体 | 把已验证的源媒体复制到 `media/imports/`，重写绑定和原始媒体引用。新路径冲突时分配唯一安全路径，保留来源与目标映射。 |
+| 已落盘的已选产出、配置目录旁的全局 `mediaTasks/workspace<hash>/task<id>.json` | 已选文本或媒体能和目标配方唯一对应时，Agent 提供已导入的文件和节点映射。用户确认后，`app` 用受管采纳事务写 `results/`；媒体由导入副本另存到 `media/outputs/`，文本写成产出正文。把结果标为未验证，不恢复远端任务。全局任务文件不属于旧项目根的授权范围，用于说明遗失的任务历史，在报告中列明。 |
+
+凭据、端点、外部或越界路径、运行中或未确认的付费任务、平台会话、未知插件私有状态和无法还原数据语义的视觉连线均列入迁移报告。缺少文件、ID 冲突和无法推断的连接指出原位置及拟采取的处理；用户确认后可保留原始文本摘录或跳过。指南要求汇报成功、遗漏、需要用户处理的条目，避免编造资产、恢复付费任务或生成新付费产出。
+
+回合结束前，使用新项目的语义诊断核验所有受管文件，确认每条媒体引用解析到已授权且存在的文件。只有诊断清洁、媒体全部可解析且用户确认剩余遗漏时，调用现有项目检查点操作提交新项目。录制回放以脱敏旧项目为来源，对比来源全树的文件和字节，验证新项目的引用、采纳结果和检查点。指南及测试在 Q1 签字后交付。
+
 ### 实体 XML
 
 ```xml
-<entity id="linxiao" kind="character" name="林霄" default-variant="young">
+<entity id="linxiao" kind="character" name="林霄">
   <summary>主角，左眉尾有一道浅疤</summary>
-  <variant id="young" name="少年">
+  <variant id="default" name="少年">
     <desc>黑发微乱，穿青色布衣。</desc>
     <media id="front" src="media/imports/young.png" />
     <media id="voice" src="media/imports/young.wav" />
@@ -254,8 +275,8 @@ audio_model = "voice-preview"
 </entity>
 ```
 
-- 根的 `id`、`kind`、`name` 必填。`kind` 取 `character|location|prop|style|voice|other`。先是可选的纯文本 `summary`，然后至少一个 `variant`。
-- 变体有 `id`、`name`，恰好一个可以为空的 `desc`，以及任意个带 `id`、`src` 的 `media`。默认变体由可选的 `default-variant` 指定，省略时取第一个变体。第一个媒体是主媒体；需要音频时取所选变体的第一条音频。媒体类型先按扩展名预判，使用前再用媒体事实核实。`src` 限于 `media/imports/` 或 `media/outputs/`。
+- 根的 `id`、`kind`、`name` 必填。`kind` 取 `character|location|prop|style|voice|other`。先是可选的纯文本 `summary`，然后恰有一个 `id="default"` 的基础变体，可以追加备选变体。
+- 变体有 `id`、`name`，恰好一个可以为空的 `desc`，以及任意个带 `id`、`src` 的 `media`。创建实体时同步创建基础变体。应用规范输出将其排在首位，解析按 ID 确定身份。旧根属性 `default-variant` 按未知属性处理（`xml.unknown_attribute`）。缺少基础变体时报 `entity.default_variant_missing`，定位到根上的变体插入处；重复时报 `entity.default_variant_duplicate`，定位到后一处 `id`，附第一处位置。第一个媒体是主媒体；需要音频时取所选变体的第一条音频。媒体类型先按扩展名预判，使用前再用媒体事实核实。`src` 限于 `media/imports/` 或 `media/outputs/`。
 - ID 匹配 `[a-z][a-z0-9_-]{0,63}`。根 ID 在实体、生成节点和文档三类之间唯一；变体 ID 在实体内唯一，媒体 ID 在变体内唯一，章节和时间标记 ID 在各自的根内唯一。ID 冲突时双方都不可解析，并提供「给后来的文件分配新 ID」的快速修复。
 - 自动 ID 由 ASCII 小写词和汉字的无声调拼音组成：同一词组内的音节直接拼接，词组之间用连字符；结果为空或以数字开头时，前面补类别词。冲突后缀 `-2`、`-3` 由项目写队列独占分配。改显示名不改 ID。补全用同一个拼音函数生成全拼和首字母；多音字取确定的首个读音，原文和手动 ID 也参与搜索。
 
@@ -265,9 +286,9 @@ audio_model = "voice-preview"
 <video-gen id="shot02" name="转身">
   <params duration="5" model="video-preview" provider="studio" />
   <inputs>
-    <ref role="first-frame" target="shot01/look-back" />
+    <ref role="first-frame" target="shot01#first" />
   </inputs>
-  <prompt>延续 @{script/s02}，@{linxiao/young} 缓缓转身。</prompt>
+  <prompt>延续 @{script/s02}，@{linxiao/default} 缓缓转身。</prompt>
   <markers>
     <marker id="turn-end" t="3.8s" label="转身定格" />
   </markers>
@@ -300,7 +321,7 @@ summary: 第一集
 
 ## 转身 {#s02}
 
-@{linxiao/young} 循声回头。
+@{linxiao/default} 循声回头。
 ```
 
 - front matter 是以 `---` 分隔的 YAML 字符串映射，需要 `id`、`kind`、`name`，可选 `summary`。`kind` 取 `script|storyboard|lore|notes`。拒绝未知键、重复键、标签、别名、锚点和多文档。
@@ -434,12 +455,12 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 
 | 根类型 | 可用成员 | 可用选择器 |
 |---|---|---|
-| 实体 | `变体` 或 `变体/媒体`，最多两级 | 根和变体：`name`、`desc`、`image`，根另有 `summary`。根上的 `desc`、`image` 取默认变体。媒体成员：图像和视频支持 `image`，视频另支持 `first`、`last`、`t=`、`f=`、`at=`。 |
+| 实体 | `变体` 或 `变体/媒体`，最多两级 | 根和变体：`name`、`desc`、`image`，根另有 `summary`。裸根和裸 `/default` 取同一基础变体，根上的 `desc`、`image` 也取该变体。媒体成员：图像和视频支持 `image`，视频另支持 `first`、`last`、`t=`、`f=`、`at=`。 |
 | 文档 | 一级章节锚点 | `name`，根另有 `summary`。 |
 | 生成节点 | 一级时间标记 | `name`、`output`；图像和视频节点另有 `image`，视频节点另支持抽帧选择器。时间标记的裸引用取该点或区间，`#name` 取标签，无标签时取 ID。 |
 | 媒体路径 | 无 | 图像和视频支持 `image`，视频另支持抽帧选择器。 |
 
-`#image` 取所选主媒体的图像，视频取首个显示帧，缺失时诊断。帧号和时间按显示顺序定位，取覆盖该时刻的显示帧，时长的终点不包含在内。首尾帧取实际存在的首个和最后一个显示帧，支持 VFR。越界时报告源位置。在不知道媒体实际时长前，语义层返回媒体事实需求，而不是猜测。语法正确的 `script/s01#image` 是选择器与类别不匹配的语义错误。
+`#image` 取所选主媒体的图像，视频取首个显示帧，缺失时诊断。帧号和时间按显示顺序定位，取覆盖该时刻的显示帧，时长的终点不包含在内。越界时报告源位置。在不知道媒体实际时长前，语义层返回媒体事实需求，而不是猜测。语法正确的 `script/s01#image` 是选择器与类别不匹配的语义错误。
 
 所有诊断码都在 `project_model.` 命名空间下，DSL 专用码以 `ref.` 开头：
 
@@ -453,12 +474,18 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 | `ref.selector_forbidden`、`ref.media_missing`、`ref.selector_out_of_bounds` | 选择器或媒体地址，附被引用的文件和合法范围。 |
 | `ref.context_forbidden`、`ref.slot_unavailable` | 当前用途或槽位目标，附角色和能力原因。 |
 
+**首尾显示帧。** `#first` 与 `#last` 适用于视频生成节点的采纳产出（`@{shot01#first}`、`@{shot01#last}`）、实体变体选定的视频媒体（`@{linxiao/default/clip#last}`）和原始视频路径（`@{media:imports/a.mp4#first}`）。相同地址可直接写入 `<inputs>` 的 `target`，省略外层 `@{…}`。解析后的值是同一类帧选择请求。
+
+首、尾取可播放时间线中实际呈现的第一、最后一个视频帧。按呈现顺序及容器 edit list 映射后的时间线定位，覆盖 VFR 与非零起点。解码预滚、剪掉的样本和结束后缓冲不参与；尾部的黑帧、重复帧若实际显示则参与。用实际时间表定位，避免用标称帧率或时长减一个常数推算。没有可显示帧时报媒体诊断，无法精确执行时报能力诊断。
+
+视频帧选择器的补全首先列出 `#first`、`#last`，其次列出其他帧选择器。Chip 用来源标签加「首帧」或「尾帧」，例如「入门 · 首帧」；hover 保留完整地址，复制保留原始源码。
+
 #### AST、错误恢复和改名
 
 采用小型、带类型、无损的 AST，不使用 rowan 或 tree-sitter（Zed 的语言层依赖 tree-sitter，但本 DSL 是单行的 LL(1) 文法，不需要增量语法树）：补全要知道光标在哪一段，hover 按段工作，改名只能改写 ID 段的字节，这些需求一个小 AST 足够。AST 借用原始字节，记录整体区间，根、每个路径段、每个成员和选择器各自的区间，规范数值，以及最多一个首要语法错误。
 
 - **恢复。** 扫描遇到 `}` 时完成一个引用；遇到换行、下一个未转义的 `@{` 或 1,024 字节上限时结束当前引用，并从该边界继续扫描，所以扫描不会失控。上限位置对齐 UTF-8 边界。解析失败时保留已读出的段和期望的 token，供光标处补全、逐段 hover 和诊断使用。任何畸形输入都产生带精确区间的诊断，绝不 panic。
-- **打印。** 规范打印只输出语义值，满足 `parse(print(ast)).value == ast.value`；原文打印保留原始字节，区间和原始拼写只在原文打印下相等。
+- **打印。** 语法层规范打印保留语义值与成员；语义层已确认实体身份后，把无选择器的 `@{linxiao/default}` 规范输出为 `@{linxiao}`。带选择器或媒体子成员时保留 `/default`，避免混淆根与变体字段。语义往返比较解析后的引用；原文打印保留原始字节和拼写。
 - **改名。** 根据 AST 只替换根 ID 或成员 ID 的原始区间，并在写入前核对这些字节仍是预期值。因为合法引用在 XML 和 Markdown 中都是原样的 ASCII 字节，不需要转义映射。
 
 #### 性能与偏移
@@ -474,11 +501,15 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 
 #### 一致性测试
 
-合法和非法示例统一存在一个数据文件中，每条带规范 AST 或稳定诊断及字节区间。解析器测试加载它；本文的示例表和 Agent 速查表也由它生成，并检查是否漂移。另对 Unicode、转义、前缀、截断、超长和反复改写做 `proptest`，并提供 `cargo-fuzz` 入口，覆盖不可信文本和转义往返。
+[实体夹具](../fixtures/project-references/entity.xml)和[一致性用例](../fixtures/project-references/cases.toml)覆盖基础变体、裸引用别名、各类首尾帧来源、输入角色及显示顺序。合法和非法示例统一存在一个数据文件中，每条带规范 AST 或稳定诊断及字节区间。解析器测试加载它；本文的示例表和 Agent 速查表也由它生成，并检查是否漂移。另对 Unicode、转义、前缀、截断、超长和反复改写做 `proptest`，并提供 `cargo-fuzz` 入口，覆盖不可信文本和转义往返。
 
 | 输入 | 规范值或诊断 |
 |---|---|
-| `@{linxiao/young/voice}` | 根 `linxiao`，成员 `young`、`voice`。 |
+| `@{linxiao}` 与 `@{linxiao/default}` | 均解析到基础变体；语义规范输出用裸根。 |
+| `@{shot01#first}`、`@{shot01#last}` | 视频产出的首、尾显示帧。 |
+| `@{linxiao/default/clip#last}` | 实体视频媒体的尾显示帧。 |
+| `@{media:imports/a.mp4#first}` | 原始视频的首显示帧。 |
+| `<ref role="last-frame" target="media:imports/a.mp4#first" />` | 明确把首显示帧绑定到尾帧槽。 |
 | `@{shot01#t=1:02.5}` | `TimeMs(62500)`，规范打印为 `@{shot01#t=62500ms}`。 |
 | `@{shot01#at=0.125}` | `RatioBasisPoints(1250)`。 |
 | `@{media:imports/A%20B%7D.png}` | 路径 `media/imports/A B}.png`。 |
@@ -499,8 +530,8 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 
 | 目标及形式 | 生图 | 生视频 | 音频（TTS／配乐／音效） | 文本生成 | 结构输入 | 文档展开中的提及 | 实体描述 | 聊天回合 | 编辑器 Chip／悬浮／画布／补全 |
 |---|---|---|---|---|---|---|---|---|---|
-| 人物根或变体 | D/I/i | D/I/i | N/Aᵛ/i | D/Iᵛ/i | R | N/—/— | N/—/— | C/V/i | U |
-| 地点根或变体 | D/I/i | D/I/i | D/—/— | D/Iᵛ/i | R | N/—/— | N/—/— | C/V/i | U |
+| 人物根（基础变体）或显式变体 | D/I/i | D/I/i | N/Aᵛ/i | D/Iᵛ/i | R | N/—/— | N/—/— | C/V/i | U |
+| 地点根（基础变体）或显式变体 | D/I/i | D/I/i | D/—/— | D/Iᵛ/i | R | N/—/— | N/—/— | C/V/i | U |
 | 道具及其他根或变体 | D/I/i | D/I/i | N/—/— | D/Iᵛ/i | R | N/—/— | N/—/— | C/V/i | U |
 | 风格根或变体 | S/Iˢ/i | S/Iˢ/i | S/—/— | S/Iᵛ/i | R | N/—/— | N/—/— | C/V/i | U |
 | 音色根或变体 | D/—/— | D/Aᵃ/i | D/Aᵛ+P/i | D/—/— | R | N/—/— | N/—/— | C/—/— | U |
@@ -514,7 +545,7 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 
 文本：
 
-- **N** 显示名；引用成员时带面包屑，如「林霄·少年」。
+- **N** 显示名。裸实体或裸 `/default` 共用实体显示名；显式备选变体带面包屑，如「林霄·老年」。
 - **D** 「N（描述）」，描述为空时就是 N。地点在音频提示词中的描述用作环境氛围。
 - **S** 同 D；落到普通图像槽或纯文本时，描述前加 `style: `。
 - **F** 字段的精确内容。可选的摘要缺失时为空，并给出提示。
@@ -542,7 +573,7 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 
 | 角色 | 输入值 |
 |---|---|
-| `first-frame`、`last-frame`、`reference-image`、`style-reference` | 图像或视频帧。把裸视频放到首帧、尾帧角色时，分别取首、尾显示帧。 |
+| `first-frame`、`last-frame`、`reference-image`、`style-reference` | 图像或视频帧。显式 `#first` 或 `#last` 先解析帧，再绑定到所选槽。只有裸视频绑定到首帧、尾帧角色时，才按角色自动取首、尾显示帧。 |
 | `inpaint-mask`、`control-depth`、`control-pose` | 图像原件。 |
 | `reference-video` | 视频或视频区间。 |
 | `voice-reference`、`audio-reference`、`background-audio`、`lip-sync-audio` | 音频或音频区间；裸实体取所选变体的音频样本。 |
@@ -563,7 +594,7 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 2. **纯编译，事实外取。** 编译返回 `Pending`（附去重后的事实请求：类型、长度、尺寸、时长、源摘要，必要时还有 VFR 时间表），或 `Invalid`，或 `Ready`。`app` 在后台以有限并发异步收集事实，只回填给项目 epoch、目录版本和源修订都匹配的请求。诊断先显示静态结果。短暂的媒体错误可以重试；能力缺失在提交前报告。
 3. **媒体后端。** 现有 `media::PlaybackBackend::extract` 是排队请求，以 `PlaybackEvent::Extracted` 完成。在此基础上补充时间表、按显示帧选帧和音视频区间操作。macOS 用 AVFoundation，Linux 复用现有播放后端；Windows 当前的 `playback/windows.rs` 只返回 `BackendUnavailable`，先通过现有 FFmpeg 工具通道提供语义提取。无法满足精确语义时报告不可用。只有预览和实际运行才物化帧或片段，查询事实不解码帧。FFmpeg、AVFoundation 和哈希都在后台工作线程上执行，执行期间不持有语义锁或项目写锁。
 4. **输入指纹。** 用带版本的域分隔和长度前缀，把有效参数、模型和 adapter 的语义版本、最终文本片段、槽序和所选媒体的身份合成摘要。媒体身份是源文件的 BLAKE3 哈希、归一化的选择器和变换版本。指纹不包含抽出帧的哈希、临时路径、take ID、快照版本和格式空白。时间标记按解析后的点或区间参与，改标签不影响媒体值。
-5. **Merkle 组合。** 字段、变体、章节和产出各有叶子指纹和复合指纹；默认变体和主媒体的选择本身也是依赖。反向索引只让实际读取的投影失效，所以只改摘要或无关变体不会向下传播。节点的陈旧原因分两种：自身配方与上次运行的摘要不一致；上游待更新。上游锁定会阻断其配方陈旧的传播，但如果锁定节点的产出字节或时间标记被直接修改，下游仍然失效。单节点运行允许明确使用已保存但过时的上游产出；级联会先运行必要的上游。状态为 `MissingOutput`、`PendingFacts`、`Invalid`、`UnverifiedOutput`、`Fresh`、`Stale` 之一，另带锁定和任务状态。未核实的产出不能标为 `Fresh`。
+5. **Merkle 组合。** 字段、变体、章节和产出各有叶子指纹和复合指纹；基础变体的字段和主媒体选择也是依赖。反向索引只让实际读取的投影失效，所以只改摘要或无关变体不会向下传播。节点的陈旧原因分两种：自身配方与上次运行的摘要不一致；上游待更新。上游锁定会阻断其配方陈旧的传播，但如果锁定节点的产出字节或时间标记被直接修改，下游仍然失效。单节点运行允许明确使用已保存但过时的上游产出；级联会先运行必要的上游。状态为 `MissingOutput`、`PendingFacts`、`Invalid`、`UnverifiedOutput`、`Fresh`、`Stale` 之一，另带锁定和任务状态。未核实的产出不能标为 `Fresh`。
 6. **源哈希缓存。** `.openflow/cache/` 按规范路径、大小和纳秒 mtime 保存源文件摘要，并记录可用的文件身份。缓存未命中时才流式读取，读前读后各核对一次元数据。媒体 watcher 事件让对应条目失效，即使元数据相同；监视中断过或时间精度不可靠时，相关条目在下次使用前重新核对。应用管理的媒体路径不可变（替换总是产生新路径），因此常规路径下缓存足够可靠。付费提交前，对自上次监视中断以来未重新核对过的输入重新计算哈希；与计划不符时重新编译，不提交。帧和片段缓存的键包含源摘要、选择器、物化版本和尺寸，尺寸只影响展示缓存。正常的陈旧计算不抽帧，也不重读媒体。
 
 ### 面向 LLM 编辑的格式设计
@@ -597,33 +628,46 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 
 #### 写入、校验、修复的循环
 
-- Agent 的写入总会发布，除非修订冲突或写入受保护路径（`.git/`、`.agent/`、`.openflow/`、`results/`）。多文件改动在中途必然暂时不一致，所以不因诊断拒绝写入。整文件写入按 Agent 读取时的修订计算出文本区间补丁，在最新修订上重放；只有与之后的改动重叠时才算修订冲突。
-- 写入后，用刚发布的内容和最新快照同步完成语法、重复 ID、未知参数和断链诊断，结果放在同一次工具返回里：已写修订，以及 `file:line:column [code] message`，能给出时附上具体的替换建议，例如「是否想写 `@{linxiao/young}`？」。先列本次写入触及的错误，最多 20 条，附省略数量和继续查询的方式。依赖媒体事实的诊断可以先标 `pending`，之后查询。
+- Agent 的写入总会发布，除非修订冲突、写了受保护路径（`.git/`、`.agent/`、`.openflow/`、`results/`）或修改了清单的应用专用字段。多文件改动在中途必然暂时不一致，所以不因诊断拒绝写入。整文件写入按 Agent 读取时的修订计算出文本区间补丁，在最新修订上重放；只有与之后的改动重叠时才算修订冲突。
+- 写入后，用刚发布的内容和最新快照同步完成语法、重复 ID、未知参数和断链诊断，结果放在同一次工具返回里：已写修订，以及 `file:line:column [code] message`，能给出时附上具体的替换建议，例如「是否想写 `@{linxiao/default}`？」。先列本次写入触及的错误，最多 20 条，附省略数量和继续查询的方式。依赖媒体事实的诊断可以先标 `pending`，之后查询。
 - 修订冲突时返回当前修订、当前内容（超过工具限额时给出可读取的分片范围）以及冲突的字段，Agent 不会拿旧内容盲目重试。
 - Agent 手动改了根 ID 导致断链时，如果同一路径前后两个修订能唯一证明这是一次改名，提供「修复上次改名的引用」；否则提供 Relink 候选。改定义加改所有用法，统一走 `semantic_rename`。
 
 #### 不用猜
 
-- `semantic_query` 用简短字段返回合法符号、成员、可用选择器和可用的新 ID 建议（不预占），支持搜索和分页，默认 20 条。创建和改名时，唯一性仍由事务验证。
-- `semantic_rename` 是唯一的语义多文件改名工具。
+- `semantic_query` 用简短字段返回合法符号、成员、可用选择器和可用的新 ID 建议（不预占），支持搜索和分页，默认 20 条。实体成员把 `id: "default"` 放在第一项，标记 `is_default: true` 并给出裸根 `canonical_address`；备选变体给出显式地址，`default` 不进入 ID 建议。视频帧选择器按 `first`、`last` 开头的顺序返回。创建和改名时，唯一性仍由事务验证。
+- `semantic_rename` 是唯一的语义多文件改名工具。基础变体的保留 ID `default` 禁止作为改名源或目标。
 - 系统提示词中注入一份不超过 320 token 的速查表；当前回合的数据卡最多 20 张，总文本不超过 2,000 token；视觉附件按模型和聊天的既有预算。项目概览给出项目名称、限长的 `description`（若有）、各类别计数和用户明确选中的符号。描述作为项目数据引用，整文件只在 Agent 主动读取时提供。
+
+例如，查询实体返回的成员按以下形状排列。
+
+```json
+{
+  "id": "linxiao",
+  "members": [
+    { "id": "default", "is_default": true, "canonical_address": "linxiao" },
+    { "id": "elder", "is_default": false, "canonical_address": "linxiao/elder" }
+  ]
+}
+```
+
 
 速查表的内容如下，错误示例取自一致性夹具：
 
 | 文件／任务 | 最小示例 |
 |---|---|
 | `openflow.toml` | 可改 `name/description/cover`、`[creative_defaults]`（比例、分辨率、帧率、语言）和 `[defaults]` 中的成对模型。版本、身份与创建来源由应用写入。 |
-| 实体 | `<entity id="hero" kind="character" name="Hero"><variant id="base" name="Base"><desc /></variant></entity>` |
+| 实体 | `<entity id="hero" kind="character" name="Hero"><variant id="default" name="Base"><desc /></variant></entity>` |
 | 节点 | `<text-gen id="draft" name="Draft"><params provider="p" model="m" /><prompt>@{hero#desc}</prompt></text-gen>` |
 | Markdown | `---\nid: script\nkind: script\nname: Script\n---\n## Opening {#s1}\n@{hero}` |
 | 画布 | `{"openflowCanvas":true,"version":2,"nodes":[]}` |
 | 产出 | 由应用管理，不要直接写 `results/`。 |
-| 引用 | `@{hero/base}`、`@{script/s1}`、`@{shot02/turn-end}`、`@{shot02#t=2.4s}`、`@{media:imports/A%20B.png}`。成员用 `/`，内置选择器用 `#`。先查询再引用，改 ID 用 rename，XML 正文中的 `&`、`<` 要转义。 |
+| 引用 | `@{hero} = @{hero/default}`；`@{script/s1}`；`@{shot02#first}`、`@{media:imports/a.mp4#last}`。输入地址省略外层标记；改 ID 用 rename；XML 中转义 `&`、`<`。 |
 
 #### 便于编辑的结构
 
 - 每个文件一个对象，文件小，行不长，嵌套浅，顺序稳定。
-- 默认变体用根上的单值属性 `default-variant`，不用「第一个子元素即默认」。后者要求整块移动 `<variant>`，LLM 容易重复或丢失内容；属性只改一处，同样不会冲突。未知 ID 是错误；删除默认变体与修改该属性在同一个事务中完成。
+- 基础变体保留固定 ID `default`，所有备选外观以独立变体 ID 寻址。移除「设为默认」，保持基础引用稳定，也省去交换 ID 时重写全项目引用。用户可编辑基础描述和媒体。
 - 主媒体仍取变体内的第一条媒体：这与画廊的拖动排序手势一致，而单条媒体通常只有一行，移动的代价很小。
 - 提示词允许多行；参数可以每个属性一行；媒体记录保持扁平。画布 JSON 两空格缩进、键顺序固定、不内联大数据。
 
@@ -653,7 +697,7 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 
 **撤销栈。** 每个打开的项目会话有一个撤销栈，按发生顺序记录：
 
-- 用户的每个手势或命令：创建、删除、改默认变体、重排媒体、绑定角色、拖线、改名、采纳、版本恢复、画布操作。
+- 用户的每个手势或命令：创建、删除、编辑变体、重排媒体、绑定角色、拖线、改名、采纳、版本恢复、画布操作。
 - 每个 Agent 回合的全部文件写入，在回合结束时合成一步，菜单显示为「撤销 助手修改 N 个文件」。
 - 同一字段或同一文档的连续文本落盘合成一步，直到焦点离开或改动了其他文件。
 
@@ -734,7 +778,7 @@ AST 只验证词法、数值形状和路径段。语义按以下顺序解析：�
 | 浏览库 | 左栏「库」。顶部是类别筛选（实体各类别、文档、生成节点）和搜索框，支持中文、全拼和首字母；下面是虚拟化的缩略图卡片网格。 | 空库：「新建实体」和「导入图片」两个入口。无结果：「清除筛选」。刷新时保留当前选择；缩略图先显示占位。方向键在卡片间移动，Enter 打开 Inspector。 |
 | 库内快速新建 | 点「新建」或命令面板「新建实体」，在库顶部展开一行：名称、类别 Chip、图片投放区。Enter 写入文件并生成卡片，选中它，切到 Inspector 并聚焦名称。 | 名称为空时 Enter 不可用并提示。Escape 收起该行，保留搜索词。写入中卡片显示「保存中」，并向辅助技术播报。没有指针时，投放区可用 Space 打开文件选择器。 |
 | 拖入图片批量新建 | 把系统图片拖到库上，按文件名和当前类别预填名称，确认后每张图建一个实体。 | 逐项显示导入中、ID 冲突（自动加后缀）和失败原因，失败项可重试。键盘用文件选择器多选。 |
-| Inspector 编辑实体 | 依次为名称和类别、变体页签和「设为默认」、描述、媒体网格、「被 N 处引用」。描述失焦或空闲 300 ms 写入；「设为默认」只改根属性；拖动媒体调整顺序，第一张为主图。 | 多选时显示数量和批量操作。媒体网格的键盘菜单提供上移、下移、设为主图。保存状态显示在面板标题；冲突时显示「已被助手修改」，提供对比、保留我的、采用磁盘版本。离开选中项前先提交缓冲。 |
+| Inspector 编辑实体 | 依次为名称和类别、变体页签、描述、媒体网格、「被 N 处引用」。基础变体页签固定第一位，可以修改显示名、描述和媒体，不能删除或改 ID；备选变体可重命名和删除。描述失焦或空闲 300 ms 写入，拖动媒体调整顺序，第一张为主图。 | 多选时显示数量和批量操作。媒体网格的键盘菜单提供上移、下移、设为主图。保存状态显示在面板标题；冲突时显示「已被助手修改」，提供对比、保留我的、采用磁盘版本。离开选中项前先提交缓冲。 |
 | 挂载到画布 | 把库卡片或 Inspector 标题拖到画布空白处，在投放点（世界坐标）创建 `ref`。多选拖动时按库中顺序在投放点排成一行，作为一个撤销步骤。 | 键盘：选中卡片后菜单「添加到画布」，放在视口中心；也可复制后在画布粘贴。投放目标高亮说明会发生什么；Escape 或拒绝投放不写入任何内容。 |
 | 拖入提示词 | 拖到任一提示词或文档编辑器，在插入点写入引用 Chip；拖到生成卡片的正文，在其提示词末尾追加引用，并先预览改动；拖到输入把手，打开角色选择器。 | 键盘在编辑器中输入 `@` 得到同样的结果。 |
 | 画布上新建 | B2 菜单、双击空白处或键盘打开「添加节点」，选「新建实体 → 人物／地点／…」，在一个事务中创建 XML 和 `ref`，打开 Inspector 并聚焦名称。把系统图片拖到画布时弹出小菜单：「媒体节点」或「从图像新建实体」；导入、语义文件和挂载是一个撤销步骤。 | 操作中途取消不会留下半个事务。 |
@@ -862,6 +906,8 @@ impl AppHandle {
 | `project_model.` 下的稳定码 | 条件 |
 |---|---|
 | `unsupported_project`、`invalid_manifest`、`invalid_xml`、`invalid_markdown`、`invalid_schema` | 格式或结构错误。引用专用码见 DSL 一节。 |
+| `entity.default_variant_missing`、`entity.default_variant_duplicate` | 缺少基础变体，或实体定义了两个以上的 `default` 变体。 |
+| `xml.unknown_attribute` | XML 字段使用了未知属性，包含旧实体属性 `default-variant`。 |
 | `manifest.unknown_key`、`manifest.required_field`、`manifest.invalid_value` | 清单有未知键、缺失必填字段或值不合法。 |
 | `manifest.unsupported_version`、`manifest.model_pair`、`manifest.identity_changed` | 格式版本不可用、模型对不完整或清单身份意外改变。 |
 | `manifest.read_only_field` | 写入试图修改由应用维护的版本、身份或创建来源字段。 |
@@ -908,7 +954,7 @@ UI 把诊断码、状态和操作映射到 en、zh-CN 文案。日志只记录�
 
 ## 待定问题
 
-模型参数 schema 和旧项目数据兼容规则仍待负责人决定。格式待评测证据支持后签字。
+实体和生成节点的持久格式待评测签字（Q1）。
 
 ## 实施计划
 
@@ -919,25 +965,26 @@ UI 把诊断码、状态和操作映射到 en、zh-CN 文案。日志只记录�
 | 任务 | 难度与依赖 | 文件所有权与交付 | 独立验证 |
 |---|---|---|---|
 | 0A LLM 编辑评测 | 简单；无 | 新增最小 `crates/project-model`、`Cargo.lock` 中的评测依赖、`docs/migration/evals/project-model/{tasks.md,cases.json,fixtures/,sheets/,runs/,results.md,run.py}`、`crates/project-model/{tests/format_eval.rs,tests/evaluation/,tests/fixtures/evaluation/,examples/format_diagnostics.rs}`。单模型评测，模型运行与解析评分分开；评分测试和修复诊断共享解析器。 | `cargo test -p project-model --test format_eval` 根据记录复现 `results.md`；负责人据此签字（Q1）。 |
-| 1A 核心格式 | 难；0A | `Cargo.toml`、`Cargo.lock`，扩充 `crates/project-model/Cargo.toml`、`src/project_model.rs`，新增 `src/schema.rs`、`src/contracts.rs`。登记核心实现依赖（含 `pinyin`、`blake3`、`nucleo-matcher` 和测试依赖）。严格清单 schema、创作默认值与成对模型、实体和节点 XML、产出记录、UUID v7 项目 ID 与语义对象 ID 规则。 | 新增 `crates/project-model/tests/formats.rs` 及清单一致性夹具快照；`cargo test -p project-model --test formats`。 |
+| 1A 核心格式 | 难；0A | `Cargo.toml`、`Cargo.lock`，扩充 `crates/project-model/Cargo.toml`、`src/project_model.rs`，新增 `src/schema.rs`、`src/contracts.rs`。登记核心实现依赖（含 `pinyin`、`blake3`、`nucleo-matcher` 和测试依赖）。严格清单 schema、创作默认值与成对模型、固定基础变体、实体和节点 XML、产出记录、UUID v7 项目 ID 与语义对象 ID 规则。 | 新增 `crates/project-model/tests/formats.rs` 及清单一致性夹具快照；`cargo test -p project-model --test formats`。 |
 | 1B DSL | 难；1A | 新增 `crates/project-model/src/syntax.rs`、`tests/reference_language.rs`、`tests/reference_examples.json`、`benches/references.rs`、`fuzz/Cargo.toml`、`fuzz/fuzz_targets/references.rs`；修改 `src/project_model.rs` 以接线。 | `cargo test -p project-model --test reference_language`；`cargo bench -p project-model --bench references`；在 fuzz 目录运行 `cargo fuzz run references`。 |
 | 1C Markdown 源码范围 | 难；1A（锁文件顺序） | `Cargo.toml`、`Cargo.lock`、`crates/text/Cargo.toml`、`crates/text/src/text.rs`、`crates/text/src/contracts.rs`，新增 `crates/text/src/markdown.rs`。用 `markdown =1.0.0` 的 mdast 位置和 `yaml-rust2` 返回 front matter、标题锚点和可扫描区间。 | `cargo test -p text`，覆盖 front matter、锚点和代码区跳过。 |
 | 2A 工作区事务 | 难；无 | `crates/workspace/src/{workspace,files,operations,contracts,watch,settings}.rs`，新增 `crates/workspace/src/journal.rs`、`crates/workspace/tests/project_journal.rs`。稳定的目录清单、多文件发布、修订、恢复和故障注入。为项目 ID 登记及本地状态提供受检读写。参考 Z7。 | `cargo test -p workspace --test project_journal`，覆盖同步、重启和外部替换。 |
 | 2B 本地 Git | 难；2A、1C | `Cargo.toml`、`Cargo.lock`、`crates/workspace/Cargo.toml`、`crates/workspace/src/{workspace,contracts,watch}.rs`，新增 `crates/workspace/src/repository.rs`、`crates/workspace/tests/project_repository.rs`。Z11 只说明与 Zed 的差异。 | `cargo test -p workspace --test project_repository`，在三个平台 PATH 中没有 Git 的环境运行 init、commit、索引更新、历史、读 blob 和外部锁测试。 |
-| 2C 编译、依赖图与语言服务 | 难；1B | `crates/project-model/src/{project_model,contracts}.rs`，新增 `src/{compiler,graph,language}.rs`、`tests/compile_policy.rs`、`benches/semantic_snapshot.rs` 和策略快照。按字段继承创作默认值、确定内容语言及引用依赖。参考 Z3、Z4、Z5、Z6。 | `cargo test -p project-model --test compile_policy`；`cargo bench -p project-model --bench semantic_snapshot`。 |
-| 2D 媒体事实 | 难；无 | `crates/media/src/{media,playback,contracts}.rs`、`crates/media/src/playback/{macos,windows,linux}.rs`，新增 `crates/media/tests/semantic_media.rs`。 | `cargo test -p media --test semantic_media`，各平台真实夹具和假后端。 |
-| 2E Provider 参数 schema 与槽位渲染 | 难；2C | `crates/providers/src/{providers,contracts,media,builtin,template}.rs`，新增 `crates/providers/tests/semantic_requests.rs`。参数 schema 由各 adapter 声明（内置 adapter 在代码中，插件在清单中）；`model_catalog.json` 只是文本模型目录，不改。 | `cargo test -p providers --test semantic_requests`，验证继承与覆盖在参数 schema 中的校验、非法默认值诊断和中立片段渲染。 |
+| 2C 编译、依赖图与语言服务 | 难；1B | `crates/project-model/src/{project_model,contracts}.rs`，新增 `src/{compiler,graph,language}.rs`、`tests/compile_policy.rs`、`benches/semantic_snapshot.rs` 和策略快照。按字段继承创作默认值，确定内容语言、基础变体别名以及跨来源帧引用依赖。参考 Z3、Z4、Z5、Z6。 | `cargo test -p project-model --test compile_policy`；`cargo bench -p project-model --bench semantic_snapshot`。 |
+| 2D 媒体事实 | 难；无 | `crates/media/src/{media,playback,contracts}.rs`、`crates/media/src/playback/{macos,windows,linux}.rs`，新增 `crates/media/tests/semantic_media.rs`。 | `cargo test -p media --test semantic_media`，各平台真实夹具和假后端，覆盖 VFR、edit list、黑帧与重复帧。 |
+| 2E Provider 参数 schema 与槽位渲染 | 难；2C | `crates/providers/src/{providers,contracts,media,builtin,template}.rs`，新增 `crates/providers/tests/semantic_requests.rs`。完整参数 schema 首批覆盖内置 adapter；插件可在清单声明，未声明的模型禁止生成。`model_catalog.json` 只是文本模型目录，不改。 | `cargo test -p providers --test semantic_requests`，验证继承与覆盖在参数 schema 中的校验、非法默认值诊断和中立片段渲染。 |
 | 2F 画布版本 2 | 难；无 | `crates/canvas/src/{canvas,contracts,document,clipboard,session,structure,layout,query}.rs`，新增 `crates/canvas/tests/semantic_canvas.rs`。与旧格式并存地增加版本 2 文档、五种节点和视图补丁，布局接受外部传入的投影线；视口迁至本地项目状态。 | `cargo test -p canvas --test semantic_canvas`。 |
 | 3A 项目会话、快照与事务 | 难；2B、2C、2F | `Cargo.lock`、`crates/app/Cargo.toml`、`crates/app/src/{app,contracts,runtime,project,project_checks,project_library,project_overview,watcher,documents,operations,save,canvas_slot,text_search}.rs`、`crates/app/src/adapters/{project_clone,project_export}.rs`，新增 `crates/app/src/{semantic,project_transaction}.rs`、`crates/app/tests/semantic_transactions.rs`。创建规范清单，按 ID 登记和恢复项目，处理副本与重新定位。管理本地状态、封面回退、快照、事务、撤销栈与 watcher 回声抑制。参考 Z6、Z7、Z8。 | `cargo test -p app --test semantic_transactions`：副本身份与租约、清单字段修订、外部编辑、事件版本和日志重放。 |
 | 3B 版本历史与回收站 | 难；3A | `crates/app/src/{app,contracts}.rs`，新增 `crates/app/src/{project_history,project_trash}.rs`、`crates/app/tests/semantic_history.rs`。决策 10 的四种自动触发、手动检查点、历史、恢复、回收站入站与清除。 | `cargo test -p app --test semantic_history`：四种自动触发只提交脏工作树、空闲计时及级联只检查一次、清单封面与 HEAD 引用保护、到期、手动清空、恢复时从回收站取回媒体。 |
 | 3C 生成接线 | 难；3B、2D、2E | `crates/app/src/{contracts,canvas_run,media_generation,tasks,asset_library,platform_entry}.rs`、`crates/app/src/adapters/{media_checkpoint,media_provider_plugin,task_checkpoint_sink}.rs`，新增 `crates/app/tests/semantic_generation.rs`。媒体事实收集、编译、报价、两种级联、候选和采纳、按项目 ID 验证任务记录。 | `cargo test -p app --test semantic_generation`：假 provider、take 归属、两种级联、候选入站时机、不重复提交。 |
 | 3D Agent 接线 | 难；3C | `crates/app/src/{adapters,agent_queries,contracts}.rs`、`crates/app/src/adapters/{execution_host,tool_provider,canvas_tools,session_store,attachment_store}.rs`，新增 `crates/app/src/adapters/semantic_tools.rs`；`crates/agent/src/{contracts,turn,context,attachments,execution,patch}.rs`；新增 `crates/app/tests/semantic_agent.rs`。 | `cargo test -p app --test semantic_agent`：原字节保持、修订冲突、受保护路径与清单字段、回合撤销、项目描述上下文、数据卡和工具返回。 |
-| 4A 工作区外壳、库与实体 Inspector | 难；3A | `crates/ui/src/workspace.rs`、`crates/ui/src/workspace/{workspace,file_tree}.rs`、`crates/ui/src/home/{home,new_project,projects}.rs`、`crates/ui/src/state/app_state.rs`、`crates/ui/src/shell/{root,menu_and_window,command_palette}.rs`，新增 `crates/ui/src/workspace/{semantic_library,semantic_inspector}.rs`、`crates/ui/tests/semantic_workspace.rs`。创建表单、首页封面与描述、重复 ID 操作、本地界面状态。参考 Z9、Z10。 | `cargo test -p ui --test semantic_workspace`：项目创建预设与验证、首页封面回退、页签宽度记忆、960×700 折叠、键盘路径。 |
-| 4B 引用编辑器 | 难；3D | `library/rich-text/src/{contracts,editor,document}.rs`、`crates/ui/src/{design,document}.rs`、`crates/ui/src/document/panel.rs`、`crates/ui/src/agent/{composer,transcript}.rs`、`docs/design/COMPONENTS.md`，新增 `crates/ui/src/design/mention_picker.rs`、`crates/ui/tests/semantic_mentions.rs`。Chip、补全、锚点标签、聊天数据卡。参考 Z1、Z2。 | `cargo test -p ui --test semantic_mentions` 和 `cargo test -p rich-text`：IME、锚点原样写回、补全键盘路径。 |
+| 4A 工作区外壳、库与实体 Inspector | 难；3A | `crates/ui/src/workspace.rs`、`crates/ui/src/workspace/{workspace,file_tree}.rs`、`crates/ui/src/home/{home,new_project,projects}.rs`、`crates/ui/src/state/app_state.rs`、`crates/ui/src/shell/{root,menu_and_window,command_palette}.rs`，新增 `crates/ui/src/workspace/{semantic_library,semantic_inspector}.rs`、`crates/ui/tests/semantic_workspace.rs`。创建表单、首页封面与描述、重复 ID 操作、本地界面状态、固定基础变体页签。参考 Z9、Z10。 | `cargo test -p ui --test semantic_workspace`：项目创建预设与验证、首页封面回退、页签宽度记忆、960×700 折叠、键盘路径。 |
+| 4B 引用编辑器 | 难；3D | `library/rich-text/src/{contracts,editor,document}.rs`、`crates/ui/src/{design,document}.rs`、`crates/ui/src/document/panel.rs`、`crates/ui/src/agent/{composer,transcript}.rs`、`docs/design/COMPONENTS.md`，新增 `crates/ui/src/design/mention_picker.rs`、`crates/ui/tests/semantic_mentions.rs`。Chip、补全、锚点标签、聊天数据卡及首尾帧的排序和呈现。参考 Z1、Z2。 | `cargo test -p ui --test semantic_mentions` 和 `cargo test -p rich-text`：IME、锚点原样写回、补全键盘路径。 |
 | 4C 画布与生成卡 | 难；4A、4B、3C | `crates/ui/src/canvas.rs`、`crates/ui/src/canvas/{panel,projection,nodes,node_card}.rs`、`crates/ui/src/canvas/nodes/{basic,generation,media_nodes,scene_nodes,truman_map}.rs`、`crates/ui/src/workspace/semantic_inspector.rs`（生成节点表单），新增 `crates/ui/src/canvas/nodes/semantic.rs`、`crates/ui/tests/semantic_canvas.rs`。 | `cargo test -p ui --test semantic_canvas`：投影线、角色选择、跨项目引用卡拒绝、重复挂载、状态徽标、候选条、运行栏和 image-gen Inspector 场景工具。 |
 | 4D 版本历史与回收站界面 | 简单；4A、3B | `crates/ui/src/workspace.rs`、`crates/ui/src/workspace/workspace.rs`，新增 `crates/ui/src/workspace/{project_history,project_trash}.rs`、`crates/ui/tests/semantic_history_ui.rs`。历史默认折叠连续的自动检查点。与 4C 文件不重叠，可并行。 | `cargo test -p ui --test semantic_history_ui`。 |
 | 4E 本地化与界面快照 | 简单；4C、4D | `resources/i18n/{en,zhCn}.json`、`crates/ui/examples/ui_snapshot.rs`。 | `cargo test -p ui --test style_hygiene --test i18n`；按 UI 指南生成工作区、B2、Inspector、库、版本历史和回收站的快照。 |
-| 5A 切换与删除 | 难；全部 | 下节「切换时删除的旧路径」所列文件及其测试和夹具；`crates/AGENTS.md` 的数据兼容规则（待 Q5 确认）。启用新格式，删除旧代码。 | `cargo test --workspace`；旧项目样本打开时零写入。 |
+| 4F 旧项目 AI 迁移指南 | 难；Q1 签字、3B、3D、4A | 新增 `resources/skills/project-migration/SKILL.md`、`crates/app/tests/project_migration.rs` 与 `crates/app/tests/fixtures/project_migration/`；修改 `crates/app/src/{project,project_checks,project_library,contracts}.rs`、`crates/app/src/adapters/{execution_host,tool_provider}.rs`、`crates/ui/src/home/{home,new_project,projects}.rs` 及对应本地化资源。接线旧格式错误对话框、Agent 授权和迁移结果确认，复用导入与采纳事务。 | `cargo test -p app --test project_migration`：回放迁移，校验新项目诊断、媒体和 Git 检查点，断言旧目录全树零写入。 |
+| 5A 切换与删除 | 难；全部（含 4F） | 启用新格式，删除下节所列旧路径及原地打开用例。按决策 2 改写 `crates/AGENTS.md` 的 Data compatibility 和 Required coverage、`docs/migration/AGENTS.md` 及其链接的模块兼容与验收规则：拒绝原地打开旧项目，采用内置指南的只读 AI 迁移。 | `cargo test --workspace`；旧项目拒绝打开时零写入，指南录制用例通过。 |
 
 每个任务都运行仓库规定的 `cargo fmt --check`、`cargo clippy --workspace --all-targets --all-features -- --deny warnings` 和相应测试，5A 最后运行 `cargo test --workspace`。构建前检查磁盘空间，验证后按工作区规则清理构建输出。
 

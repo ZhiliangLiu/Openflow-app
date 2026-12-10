@@ -157,13 +157,13 @@ The video player does not introduce GStreamer: decoding and audio/video synchron
 
 ## 4. Data compatibility and performance acceptance
 
-[语义项目切换](modules/project-model.md)是项目格式兼容性的例外：不打开或迁移旧项目、旧画布及旧项目任务记录。仍对照旧工作流验证保留的行为；全局安装和设置继续各自的验收。
+[语义项目切换](modules/project-model.md#旧项目的-ai-迁移)拒绝原地打开旧项目及旧画布。应用随附 Markdown 迁移指南，由 Agent 在只读查看旧项目的条件下把可迁内容写到新项目。对照旧工作流验证保留的行为；全局安装和设置继续各自的验收。
 
 The following are acceptance items. First fix the input with `master` behavior and sanitized historical samples, then record the test commands, platform, input size, metrics and results.
 
 | Acceptance | Sample and operation | Result to verify |
 |---|---|---|
-| 项目新格式和全局数据 | 以旧项目样本测试拒绝打开；以新项目样本测试打开、编辑、恢复、导出。全局设置使用其历史样本。 | 旧项目零写入；语义与画布通过数据格式和事务验收；全局设置按相应兼容规则验收。 |
+| 项目新格式和全局数据 | 以旧项目样本测试拒绝打开及迁移录制回放；以新项目样本测试打开、编辑、恢复、导出。全局设置使用其历史样本。 | 拒绝打开和迁移均对旧项目零写入；新项目媒体引用有效且语义诊断清洁；全局设置按相应兼容规则验收。 |
 | Write safety and undo | Concurrent saves, external modification, cross-project paste, deleting the last canvas, interrupted publishing, Unix symbolic links and Windows reparse points. | A complete file is published exclusively, an old revision never overwrites new content, and edits remain unsaved after a failure. Canvas commands and undo can be compared, and the last canvas is preserved. |
 | Task and subscription recovery | Session fixtures with scripted model streams and a local fake provider, simulating subscription lag, re-subscribing while awaiting approval, quitting, and a crash after automation claim. | Re-fetchable snapshots, approvals and terminal states are preserved. Verify streaming tool fragments, cancellation, branching, compaction and recovery, with no duplicate claims or dispatch. |
 | Duplicate paid submission | A fake provider accepts the request and then times out, returns 5xx, or the application fails to write the checkpoint or restarts. | Shows the result as unknown, prefers recovering the remote ID and verified artifacts, and keeps the submission count at one when there is no idempotency support. |

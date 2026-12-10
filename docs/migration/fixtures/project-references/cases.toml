@@ -1,0 +1,90 @@
+[[entity]]
+id = "missing_default"
+before = 'id="default"'
+after = 'id="young"'
+diagnostic = "entity.default_variant_missing"
+location = "entity"
+
+[[entity]]
+id = "duplicate_default"
+before = 'id="elder"'
+after = 'id="default"'
+diagnostic = "entity.default_variant_duplicate"
+location = "variant[2].id"
+
+[[entity]]
+id = "removed_attribute"
+before = 'kind="character"'
+after = 'kind="character" default-variant="elder"'
+diagnostic = "xml.unknown_attribute"
+location = "entity.default-variant"
+
+[[reference]]
+spelling = '@{linxiao}'
+canonical = '@{linxiao}'
+resolved_member = "linxiao/default"
+
+[[reference]]
+spelling = '@{linxiao/default}'
+canonical = '@{linxiao}'
+resolved_member = "linxiao/default"
+
+[[reference]]
+spelling = '@{linxiao/default#name}'
+canonical = '@{linxiao/default#name}'
+resolved_member = "linxiao/default"
+
+[[reference]]
+spelling = '@{shot01#first}'
+canonical = '@{shot01#first}'
+frame = "first_displayed"
+
+[[reference]]
+spelling = '@{shot01#last}'
+canonical = '@{shot01#last}'
+frame = "last_displayed"
+
+[[reference]]
+spelling = '@{linxiao/default/clip#last}'
+canonical = '@{linxiao/default/clip#last}'
+frame = "last_displayed"
+
+[[reference]]
+spelling = '@{media:imports/a.mp4#first}'
+canonical = '@{media:imports/a.mp4#first}'
+frame = "first_displayed"
+
+[[reference]]
+spelling = '@{media:imports/still.png#last}'
+diagnostic = "ref.selector_forbidden"
+
+[[input]]
+role = "first-frame"
+target = "shot01#first"
+frame = "first_displayed"
+
+[[input]]
+role = "last-frame"
+target = "linxiao/default/clip#last"
+frame = "last_displayed"
+
+[[input]]
+role = "last-frame"
+target = "media:imports/a.mp4#first"
+frame = "first_displayed"
+
+[[timeline]]
+id = "edit_list_and_variable_rate"
+source_pts_ms = [-40, 0, 40, 125, 350]
+decoded_labels = ["preroll", "opening", "duplicate", "black", "postroll"]
+displayed_labels = ["opening", "duplicate", "black"]
+first_displayed = "opening"
+last_displayed = "black"
+
+[[timeline]]
+id = "displayed_trailing_duplicate"
+source_pts_ms = [0, 55, 180]
+decoded_labels = ["opening", "main", "duplicate"]
+displayed_labels = ["opening", "main", "duplicate"]
+first_displayed = "opening"
+last_displayed = "duplicate"
