@@ -1,0 +1,4 @@
+<audio-gen id="voice-line" name="台词">
+  <params provider="voice" model="voice-preview" mode="voice" />
+  <prompt>Hi</prompt>
+</audio-gen>

@@ -1,0 +1,14 @@
+<entity id="linxiao" kind="character" name="林霄">
+  <alias>a1</alias>
+  <alias>a2</alias>
+  <alias>a3</alias>
+  <alias>a4</alias>
+  <alias>a5</alias>
+  <alias>a6</alias>
+  <alias>a7</alias>
+  <alias>a8</alias>
+  <alias>a9</alias>
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+  </variant>
+</entity>

@@ -4,10 +4,10 @@ use std::time::Instant;
 use rust_sugiyama::configure::{Config, CrossingMinimization, RankingType};
 use rust_sugiyama::from_vertices_and_edges;
 
-use crate::document::{CanvasDocument, NodeId, Point, Size};
+use crate::document::{CanvasDocument, CanvasDocumentV2, CanvasNodeType, NodeId, Point, Size};
 use crate::error::CanvasError;
-use crate::session::Edit;
-use crate::structure::{fit_group_bounds, selection_roots};
+use crate::session::{Edit, ViewPatch};
+use crate::structure::{fit_group_bounds, selection_roots, selection_roots_v2};
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -30,12 +30,48 @@ pub struct Arrangement {
     measured: HashMap<NodeId, Size>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ProjectionPurpose {
+    StructuralInput,
+    Prompt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectionLine {
+    source: NodeId,
+    target: NodeId,
+    purpose: ProjectionPurpose,
+}
+
+impl ProjectionLine {
+    pub fn new(source: NodeId, target: NodeId, purpose: ProjectionPurpose) -> Self {
+        Self {
+            source,
+            target,
+            purpose,
+        }
+    }
+
+    pub fn source(&self) -> &NodeId {
+        &self.source
+    }
+
+    pub fn target(&self) -> &NodeId {
+        &self.target
+    }
+
+    pub fn purpose(&self) -> ProjectionPurpose {
+        self.purpose
+    }
+}
+
 #[derive(Clone, Debug)]
 struct LayoutNode {
     id: NodeId,
     parent: Option<String>,
     position: Option<Point>,
-    node_type: Option<String>,
+    is_group: bool,
     draggable: bool,
 }
 
@@ -71,6 +107,46 @@ impl ArrangementInput {
 }
 
 impl Arrangement {
+    pub fn positions(&self) -> &[(NodeId, Point)] {
+        &self.positions
+    }
+
+    pub fn into_patches(self, document: &CanvasDocumentV2) -> Result<Vec<ViewPatch>, CanvasError> {
+        let mut staged = document.clone();
+        for (id, position) in &self.positions {
+            let node = staged.node_mut(id).ok_or(CanvasError::InvalidCommand)?;
+            node.set_position(*position);
+        }
+        if !self.groups.is_empty() {
+            let groups: HashSet<NodeId> = self.groups.iter().cloned().collect();
+            fit_group_bounds_v2(&mut staged, &groups, &self.measured)?;
+        }
+        let mut patches = Vec::new();
+        for node in staged.nodes() {
+            let original = document
+                .node(node.id())
+                .ok_or(CanvasError::InvalidCommand)?;
+            if original.position() != node.position() {
+                patches.push(ViewPatch::MoveNode {
+                    node: node.id().clone(),
+                    position: node.position(),
+                });
+            }
+            if original.size() != node.size() {
+                match node.size() {
+                    Some(size) => patches.push(ViewPatch::ResizeNode {
+                        node: node.id().clone(),
+                        size,
+                    }),
+                    None => patches.push(ViewPatch::ClearSize {
+                        node: node.id().clone(),
+                    }),
+                }
+            }
+        }
+        Ok(patches)
+    }
+
     pub(crate) fn into_edit(self, document: &CanvasDocument) -> Result<Edit, CanvasError> {
         let mut edit = Edit::new();
         for (id, position) in &self.positions {
@@ -129,7 +205,7 @@ impl CanvasDocument {
                 id: node.id().clone(),
                 parent: parent.map(str::to_owned),
                 position: node.position(),
-                node_type: node.node_type().map(str::to_owned),
+                is_group: node.node_type() == Some("canvasGroup"),
                 draggable: node
                     .fields()
                     .get("draggable")
@@ -182,7 +258,7 @@ impl CanvasDocument {
                         break;
                     }
                     current = node_of(&input, parent).ok_or(CanvasError::InvalidCommand)?;
-                    if current.node_type.as_deref() == Some("canvasGroup") {
+                    if current.is_group {
                         groups.push(current.id.clone());
                     }
                 }
@@ -220,6 +296,210 @@ impl CanvasDocument {
         }
         Ok(ArrangementInput { input })
     }
+}
+
+impl CanvasDocumentV2 {
+    pub fn arrangement_input(
+        &self,
+        scope: ArrangeScope,
+        measured: &[(NodeId, Size)],
+        available: Option<Size>,
+        projection_lines: &[ProjectionLine],
+    ) -> Result<ArrangementInput, CanvasError> {
+        let mut sizes = HashMap::new();
+        for (id, size) in measured {
+            if sizes.insert(id.clone(), *size).is_some() {
+                return Err(CanvasError::InvalidCommand);
+            }
+        }
+        let mut nodes = Vec::with_capacity(self.nodes().len());
+        for node in self.nodes() {
+            nodes.push(LayoutNode {
+                id: node.id().clone(),
+                parent: node.parent().map(|parent| parent.as_str().to_owned()),
+                position: Some(node.position()),
+                is_group: node.node_type() == CanvasNodeType::Group,
+                draggable: true,
+            });
+        }
+        let index: HashMap<String, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(position, node)| (node.id.as_str().to_owned(), position))
+            .collect();
+        for line in projection_lines {
+            if !index.contains_key(line.source().as_str())
+                || !index.contains_key(line.target().as_str())
+            {
+                return Err(CanvasError::InvalidCommand);
+            }
+        }
+        let edges = projection_lines
+            .iter()
+            .map(|line| (line.source().clone(), line.target().clone()))
+            .collect();
+        let roots = match &scope {
+            ArrangeScope::All => nodes
+                .iter()
+                .filter(|node| node.parent.is_none())
+                .map(|node| node.id.clone())
+                .collect(),
+            ArrangeScope::Horizontal(selection)
+            | ArrangeScope::Vertical(selection)
+            | ArrangeScope::Grid(selection) => selection_roots_v2(self, selection),
+        };
+        let mut input = LayoutInput {
+            scope,
+            nodes,
+            index,
+            edges,
+            measured: sizes,
+            available,
+            roots,
+            groups: Vec::new(),
+        };
+        if !matches!(&input.scope, ArrangeScope::All) && input.roots.len() >= 2 {
+            let mut groups = Vec::new();
+            let mut seen = HashSet::new();
+            for root in &input.roots {
+                let mut current =
+                    node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
+                let mut visited = HashSet::new();
+                while let Some(parent) = current.parent.as_deref() {
+                    if !visited.insert(current.id.as_str()) {
+                        return Err(CanvasError::InvalidCommand);
+                    }
+                    if !seen.insert(parent) {
+                        break;
+                    }
+                    current = node_of(&input, parent).ok_or(CanvasError::InvalidCommand)?;
+                    if current.is_group {
+                        groups.push(current.id.clone());
+                    }
+                }
+            }
+            for group in &groups {
+                world_position_in(&input, group.as_str())?;
+                for child in input
+                    .nodes
+                    .iter()
+                    .filter(|node| node.parent.as_deref() == Some(group.as_str()))
+                {
+                    if !input.measured.contains_key(&child.id) {
+                        return Err(CanvasError::MissingDimensions);
+                    }
+                }
+            }
+            input.groups = groups;
+        }
+        if input.roots.len() >= 2 || matches!(&input.scope, ArrangeScope::All) {
+            for root in &input.roots {
+                let node = node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
+                if !input.measured.contains_key(root) {
+                    return Err(CanvasError::MissingDimensions);
+                }
+                if node.parent.is_some() {
+                    world_position_in(&input, root.as_str())?;
+                }
+            }
+        }
+        Ok(ArrangementInput { input })
+    }
+}
+
+fn fit_group_bounds_v2(
+    document: &mut CanvasDocumentV2,
+    groups: &HashSet<NodeId>,
+    measured: &HashMap<NodeId, Size>,
+) -> Result<(), CanvasError> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let mut order = Vec::new();
+    for id in groups {
+        let Some(index) = document.node_index(id) else {
+            continue;
+        };
+        order.push((v2_depth(document, id), index, id.clone()));
+    }
+    order.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    let mut computed_sizes: HashMap<NodeId, Size> = HashMap::new();
+    for (_, _, id) in order {
+        let children: Vec<NodeId> = document
+            .nodes()
+            .iter()
+            .filter(|node| node.parent() == Some(&id))
+            .map(|node| node.id().clone())
+            .collect();
+        if children.is_empty() {
+            continue;
+        }
+        let group_position = document
+            .node(&id)
+            .ok_or(CanvasError::InvalidCommand)?
+            .position();
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_right = f64::NEG_INFINITY;
+        let mut max_bottom = f64::NEG_INFINITY;
+        let mut layouts = Vec::with_capacity(children.len());
+        for child_id in children {
+            let child_position = document
+                .node(&child_id)
+                .ok_or(CanvasError::InvalidCommand)?
+                .position();
+            let size = computed_sizes
+                .get(&child_id)
+                .copied()
+                .or_else(|| measured.get(&child_id).copied())
+                .ok_or(CanvasError::MissingDimensions)?;
+            min_x = min_x.min(child_position.x());
+            min_y = min_y.min(child_position.y());
+            max_right = max_right.max(child_position.x() + size.width());
+            max_bottom = max_bottom.max(child_position.y() + size.height());
+            layouts.push((child_id, child_position));
+        }
+        let left = min_x - 24.0;
+        let top = min_y - 40.0;
+        let size = Size::new(max_right - left + 24.0, max_bottom - top + 24.0)?;
+        if left != 0.0 || top != 0.0 {
+            let group_target = Point::new(group_position.x() + left, group_position.y() + top)?;
+            document
+                .node_mut(&id)
+                .ok_or(CanvasError::InvalidCommand)?
+                .set_position(group_target);
+            for (child_id, child_position) in layouts {
+                let child_target = Point::new(child_position.x() - left, child_position.y() - top)?;
+                document
+                    .node_mut(&child_id)
+                    .ok_or(CanvasError::InvalidCommand)?
+                    .set_position(child_target);
+            }
+        }
+        document
+            .node_mut(&id)
+            .ok_or(CanvasError::InvalidCommand)?
+            .set_size(Some(size));
+        computed_sizes.insert(id, size);
+    }
+    Ok(())
+}
+
+fn v2_depth(document: &CanvasDocumentV2, id: &NodeId) -> usize {
+    let mut depth = 0;
+    let mut visited = HashSet::new();
+    visited.insert(id.clone());
+    let mut current = document.node(id).and_then(|node| node.parent().cloned());
+    while let Some(parent) = current {
+        if !visited.insert(parent.clone()) {
+            break;
+        }
+        depth += 1;
+        current = document
+            .node(&parent)
+            .and_then(|node| node.parent().cloned());
+    }
+    depth
 }
 
 fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {

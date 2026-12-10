@@ -1,0 +1,7 @@
+<text-gen id="draft" name="草稿">
+  <params provider="writer" model="text-preview" />
+  <prompt>Hi</prompt>
+  <markers>
+    <marker id="m1" name="点" t="1s" />
+  </markers>
+</text-gen>

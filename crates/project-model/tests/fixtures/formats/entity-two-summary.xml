@@ -1,0 +1,7 @@
+<entity id="linxiao" kind="character" name="林霄">
+  <summary>主角</summary>
+  <summary>配角</summary>
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+  </variant>
+</entity>
