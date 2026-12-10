@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use agent::{
-    ExecutionMode, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError, ToolInvocation,
-    ToolOutput,
+    ExecutionMode, Tool, ToolAccess, ToolContent, ToolContext, ToolDefinition, ToolError,
+    ToolInvocation, ToolOutput, WorkspaceFileEdit,
 };
 use canvas::{
-    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2, GroupContent,
-    GroupStyle, MediaContent, NodeId, NoteContent, Point, ReferenceView, TrumanMapContent,
-    ViewPatch, Viewport,
+    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2,
+    GroupContent, GroupStyle, MediaContent, NodeId, NoteContent, Point, ReferenceView,
+    TrumanMapContent, ViewPatch, Viewport,
 };
 use project_model::{
     Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SymbolCategory, SymbolRow, Target,
@@ -16,14 +16,9 @@ use project_model::{
 };
 use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
-use workspace::{
-    EntryType, FileContent, FileRevision, Workspace, WorkspaceEntryKey, WorkspaceError,
-    WorkspacePath,
-};
+use workspace::{EntryType, FileContent, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
-use crate::project_transaction::{
-    AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
-};
+use crate::project_transaction::{AgentEditError, AgentTurnKey, ProjectEpoch};
 use crate::{
     AppHandle, PortFuture, SemanticAgentDiagnostic, SemanticAgentFix, SemanticSnapshot, Shared,
     StateMutex,
@@ -33,6 +28,7 @@ const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_FIND_RESULTS: usize = 500;
 const MAX_GREP_RESULTS: usize = 200;
 const MAX_CACHED_BASES: usize = 128;
+const MAX_CACHED_BASE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHED_RESULTS: usize = 64;
 const DEFAULT_QUERY_LIMIT: usize = 20;
 const MAXIMUM_QUERY_LIMIT: usize = 50;
@@ -44,7 +40,6 @@ const RESERVED_WRITE_SEGMENTS: [&str; 4] = [".git", ".agent", ".openflow", "resu
 struct ObservedBase {
     bytes: Arc<[u8]>,
     revision: FileRevision,
-    entry: WorkspaceEntryKey,
 }
 
 #[derive(Clone)]
@@ -165,13 +160,14 @@ impl SemanticToolRun {
         path: &WorkspacePath,
         content: FileContent,
     ) -> Result<ObservedBase, ToolError> {
-        let entry = content.entry_key().clone();
         let (bytes, revision) = content.into_parts();
         let base = ObservedBase {
             bytes: Arc::from(bytes),
             revision,
-            entry,
         };
+        if base.bytes.len() > MAX_CACHED_BASE_BYTES {
+            return Ok(base);
+        }
         let mut bases = self.bases.lock().unwrap_or_else(|error| error.into_inner());
         if bases.len() >= MAX_CACHED_BASES
             && !bases.contains_key(path.as_str())
@@ -230,50 +226,6 @@ impl SemanticToolRun {
         );
         Ok(output)
     }
-
-    async fn commit_patches(
-        &self,
-        context: &ToolContext,
-        patches: Vec<ProjectPatch>,
-    ) -> Result<(crate::TransactionReceipt, Arc<SemanticSnapshot>), ToolError> {
-        if patches.is_empty() {
-            return Err(ToolError::Failed("agent.empty_edit".to_owned()));
-        }
-        let handle = self.app_handle()?;
-        let turn = Self::turn_key(context);
-        let transaction = ProjectTransaction::new(self.epoch.clone()).with_patches(patches);
-        match handle
-            .commit_agent_edit(turn, transaction, context.cancel.clone())
-            .await
-        {
-            Ok(result) => Ok(result),
-            Err(AgentEditError::Conflict(conflict)) => Err(ToolError::Failed(format!(
-                "project_model.revision_conflict:{}",
-                conflict.path().as_str()
-            ))),
-            Err(AgentEditError::Manifest(diagnostics)) => Err(ToolError::Failed(
-                diagnostics
-                    .first()
-                    .map(|diagnostic| diagnostic.code().as_str().to_owned())
-                    .unwrap_or_else(|| "project_model.invalid_manifest".to_owned()),
-            )),
-            Err(AgentEditError::Error(error)) => {
-                if context.cancel.is_cancelled() {
-                    Err(ToolError::Cancelled)
-                } else {
-                    Err(ToolError::Failed(error.code().as_str().to_owned()))
-                }
-            }
-        }
-    }
-
-    async fn commit_patch(
-        &self,
-        context: &ToolContext,
-        patch: ProjectPatch,
-    ) -> Result<(crate::TransactionReceipt, Arc<SemanticSnapshot>), ToolError> {
-        self.commit_patches(context, vec![patch]).await
-    }
 }
 
 pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Tool>> {
@@ -283,6 +235,7 @@ pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Too
         Arc::new(SemanticFindTool::new(Arc::clone(&run))),
         Arc::new(SemanticGrepTool::new(Arc::clone(&run))),
         Arc::new(SemanticQueryTool::new(Arc::clone(&run))),
+        Arc::new(SemanticCanvasQueryTool::new(Arc::clone(&run))),
     ];
     if !run.read_only {
         tools.extend([
@@ -695,8 +648,7 @@ impl Tool for SemanticWriteTool {
                 .arguments
                 .get("expectedRevision")
                 .ok_or_else(|| ToolError::InvalidArguments("expectedRevision".to_owned()))?;
-            let bytes: Arc<[u8]> = Arc::from(content.as_bytes());
-            let patch = match expected {
+            let edit = match expected {
                 Value::Null => {
                     let workspace = self.run.workspace()?;
                     match workspace.stat(&path).await {
@@ -705,35 +657,36 @@ impl Tool for SemanticWriteTool {
                                 "semantic_edit.create_collision: the path already exists",
                             ));
                         }
-                        Ok(None) | Err(WorkspaceError::NotFound) => {
-                            ProjectPatch::agent_create(path.clone(), Arc::clone(&bytes))
-                        }
+                        Ok(None) | Err(WorkspaceError::NotFound) => WorkspaceFileEdit::Create {
+                            path: path.as_str().to_owned(),
+                            bytes: content.as_bytes().to_vec(),
+                        },
                         Err(error) => return Err(workspace_tool_error(error)),
                     }
                 }
                 Value::String(revision) => {
                     let observed = self.run.cached(&path, revision)?;
-                    ProjectPatch::agent_replace(
-                        path.clone(),
-                        Arc::clone(&observed.bytes),
-                        observed.revision,
-                        Some(observed.entry),
-                        Arc::clone(&bytes),
-                    )
+                    WorkspaceFileEdit::Replace {
+                        path: path.as_str().to_owned(),
+                        base: observed.bytes.to_vec(),
+                        observed_revision: observed.revision.as_str().to_owned(),
+                        bytes: content.as_bytes().to_vec(),
+                    }
                 }
                 _ => return Err(ToolError::InvalidArguments("expectedRevision".to_owned())),
             };
-            let (receipt, snapshot) = self.run.commit_patch(&context, patch).await?;
-            self.run.refresh_observed(&path, &context.cancel).await?;
             let handle = self.run.app_handle()?;
-            let details =
-                mutation_details(&handle, &snapshot, &receipt, std::slice::from_ref(&path));
-            let output = ToolOutput::text(mutation_text(
-                &snapshot,
-                &receipt,
-                std::slice::from_ref(&path),
-            ))
-            .with_details(details);
+            let turn = SemanticToolRun::turn_key(&context);
+            let output = handle
+                .apply_agent_file_batch(
+                    self.run.epoch.clone(),
+                    turn,
+                    vec![edit],
+                    context.cancel.clone(),
+                )
+                .await?;
+            self.run.refresh_observed(&path, &context.cancel).await?;
+            let output = augment_repair_token(&handle, output, &path);
             self.run.deduplicated(&call, output)
         })
     }
@@ -813,25 +766,24 @@ impl Tool for SemanticEditTool {
                 }
             }
             let updated = text.replacen(old_text, new_text, 1);
-            let bytes: Arc<[u8]> = Arc::from(updated.as_bytes());
-            let patch = ProjectPatch::agent_replace(
-                path.clone(),
-                Arc::clone(&observed.bytes),
-                observed.revision,
-                Some(observed.entry),
-                Arc::clone(&bytes),
-            );
-            let (receipt, snapshot) = self.run.commit_patch(&context, patch).await?;
-            self.run.refresh_observed(&path, &context.cancel).await?;
+            let edit = WorkspaceFileEdit::Replace {
+                path: path.as_str().to_owned(),
+                base: observed.bytes.to_vec(),
+                observed_revision: observed.revision.as_str().to_owned(),
+                bytes: updated.into_bytes(),
+            };
             let handle = self.run.app_handle()?;
-            let details =
-                mutation_details(&handle, &snapshot, &receipt, std::slice::from_ref(&path));
-            let output = ToolOutput::text(mutation_text(
-                &snapshot,
-                &receipt,
-                std::slice::from_ref(&path),
-            ))
-            .with_details(details);
+            let turn = SemanticToolRun::turn_key(&context);
+            let output = handle
+                .apply_agent_file_batch(
+                    self.run.epoch.clone(),
+                    turn,
+                    vec![edit],
+                    context.cancel.clone(),
+                )
+                .await?;
+            self.run.refresh_observed(&path, &context.cancel).await?;
+            let output = augment_repair_token(&handle, output, &path);
             self.run.deduplicated(&call, output)
         })
     }
@@ -1103,10 +1055,75 @@ impl Tool for SemanticQueryTool {
             } else if let Some(name) = &arguments.suggest_id_for {
                 suggest_query(&snapshot, name, &arguments)?
             } else {
-                symbol_query(&snapshot, &arguments, offset)
+                symbol_query(&snapshot, &arguments, offset)?
             };
             let output = ToolOutput::text(value.to_string()).with_details(value);
             self.run.deduplicated(&call, output)
+        })
+    }
+}
+
+struct SemanticCanvasQueryTool {
+    run: Arc<SemanticToolRun>,
+}
+
+impl SemanticCanvasQueryTool {
+    fn new(run: Arc<SemanticToolRun>) -> Self {
+        Self { run }
+    }
+}
+
+impl Tool for SemanticCanvasQueryTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "getCanvas",
+            "Get a semantic canvas overview and its node layout.",
+            json!({
+                "type": "object",
+                "properties": { "canvasId": { "type": "string" } }
+            }),
+        )
+        .with_access(ToolAccess::ReadOnly)
+        .with_execution_mode(ExecutionMode::Parallel)
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        context: ToolContext,
+    ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            self.run.verify_active(&context, false)?;
+            let path = resolve_semantic_canvas(&self.run, &call.arguments).await?;
+            let workspace = self.run.workspace()?;
+            let observed = self.run.observe(&workspace, &path, &context.cancel).await?;
+            let document = CanvasDocumentV2::parse(&observed.bytes)
+                .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
+            let nodes = document
+                .nodes()
+                .iter()
+                .map(|node| {
+                    json!({
+                        "id": node.id().as_str(),
+                        "type": canvas_node_type_name(node.node_type()),
+                        "x": node.position().x(),
+                        "y": node.position().y(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let value = json!({
+                "path": path.as_str(),
+                "revision": observed.revision.as_str(),
+                "id": document.id(),
+                "name": document.name(),
+                "canvasId": document.id(),
+                "nodeCount": nodes.len(),
+                "nodes": nodes,
+            });
+            self.run.deduplicated(
+                &call,
+                ToolOutput::text(value.to_string()).with_details(value),
+            )
         })
     }
 }
@@ -1306,24 +1323,19 @@ async fn apply_canvas_patch(
         .document()
         .to_bytes()
         .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
-    let bytes: Arc<[u8]> = Arc::from(bytes);
-    let commit = ProjectPatch::agent_replace(
-        path.clone(),
-        Arc::clone(&observed.bytes),
-        observed.revision,
-        Some(observed.entry),
-        Arc::clone(&bytes),
-    );
-    let (receipt, snapshot) = run.commit_patch(context, commit).await?;
-    run.refresh_observed(path, &context.cancel).await?;
+    let edit = WorkspaceFileEdit::Replace {
+        path: path.as_str().to_owned(),
+        base: observed.bytes.to_vec(),
+        observed_revision: observed.revision.as_str().to_owned(),
+        bytes,
+    };
     let handle = run.app_handle()?;
-    let details = mutation_details(&handle, &snapshot, &receipt, std::slice::from_ref(path));
-    Ok(ToolOutput::text(mutation_text(
-        &snapshot,
-        &receipt,
-        std::slice::from_ref(path),
-    ))
-    .with_details(details))
+    let turn = SemanticToolRun::turn_key(context);
+    let output = handle
+        .apply_agent_file_batch(run.epoch.clone(), turn, vec![edit], context.cancel.clone())
+        .await?;
+    run.refresh_observed(path, &context.cancel).await?;
+    Ok(output)
 }
 
 async fn set_canvas_viewport(
@@ -1428,6 +1440,17 @@ async fn resolve_semantic_canvas(
         return Ok(path.clone());
     }
     Err(ToolError::Failed("app.not_found".to_owned()))
+}
+
+fn canvas_node_type_name(node_type: CanvasNodeType) -> &'static str {
+    match node_type {
+        CanvasNodeType::Reference => "ref",
+        CanvasNodeType::Media => "media",
+        CanvasNodeType::Note => "note",
+        CanvasNodeType::Group => "group",
+        CanvasNodeType::TrumanMap => "trumanmap",
+        _ => "unknown",
+    }
 }
 
 fn canvas_node_id(arguments: &Value) -> Result<NodeId, ToolError> {
@@ -1557,20 +1580,26 @@ fn string_field(object: &Map<String, Value>, field: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn symbol_query(snapshot: &SemanticSnapshot, arguments: &QueryArguments, offset: usize) -> Value {
+fn symbol_query(
+    snapshot: &SemanticSnapshot,
+    arguments: &QueryArguments,
+    offset: usize,
+) -> Result<Value, ToolError> {
     let category = arguments
         .category
         .as_deref()
         .map(parse_category)
-        .transpose()
-        .ok()
-        .flatten();
+        .transpose()?;
     let needle = arguments
         .search
         .as_deref()
         .map(normalize_search_text)
         .unwrap_or_default();
-    let rows = collect_rows(snapshot, category);
+    let rows = if arguments.search.is_some() {
+        snapshot.symbols().collect()
+    } else {
+        collect_rows(snapshot, category)
+    };
     let matched = rows
         .into_iter()
         .filter(|row| category.is_none_or(|category| row.category() == category))
@@ -1585,13 +1614,13 @@ fn symbol_query(snapshot: &SemanticSnapshot, arguments: &QueryArguments, offset:
         .collect::<Vec<_>>();
     let next = offset.saturating_add(items.len()) < total;
     let cursor = next.then(|| query_cursor(snapshot, arguments, offset + items.len()));
-    json!({
+    Ok(json!({
         "project": snapshot.project_id(),
         "snapshotVersion": snapshot.version(),
         "total": total,
         "items": items,
         "nextCursor": cursor,
-    })
+    }))
 }
 
 fn collect_rows(snapshot: &SemanticSnapshot, category: Option<SymbolCategory>) -> Vec<&SymbolRow> {
@@ -1913,35 +1942,6 @@ fn mutation_details(
     details
 }
 
-fn mutation_text(
-    snapshot: &SemanticSnapshot,
-    receipt: &crate::TransactionReceipt,
-    changed: &[WorkspacePath],
-) -> String {
-    let mut lines = Vec::new();
-    for file in published_files(snapshot, receipt, changed) {
-        let path = file.get("path").and_then(Value::as_str).unwrap_or_default();
-        let revision = file
-            .get("revision")
-            .and_then(Value::as_str)
-            .unwrap_or("absent");
-        lines.push(format!("{path} {revision}"));
-    }
-    let (diagnostics, omitted) = dependent_diagnostics(snapshot, receipt, changed);
-    for diagnostic in &diagnostics {
-        lines.push(diagnostic.summary_line());
-    }
-    if omitted > 0 {
-        lines.push(format!(
-            "{omitted} more diagnostics; use semantic_query with diagnosticsPath"
-        ));
-    }
-    if lines.is_empty() {
-        lines.push("no changes".to_owned());
-    }
-    lines.join("\n")
-}
-
 fn published_files(
     snapshot: &SemanticSnapshot,
     receipt: &crate::TransactionReceipt,
@@ -2037,6 +2037,42 @@ fn repair_token(
         }
     }
     None
+}
+
+fn augment_repair_token(
+    handle: &AppHandle,
+    mut output: ToolOutput,
+    path: &WorkspacePath,
+) -> ToolOutput {
+    let Ok(semantic) = handle.semantic_project() else {
+        return output;
+    };
+    let Some(evidence) = semantic.repair_evidence(path) else {
+        return output;
+    };
+    if semantic.source_revision(path).as_ref() != Some(&evidence.after_revision) {
+        return output;
+    }
+    let token = json!({
+        "path": path.as_str(),
+        "revision": evidence.after_revision.as_str(),
+    });
+    match output.details.as_mut() {
+        Some(Value::Object(details)) => {
+            details.insert("repairLast".to_owned(), token);
+        }
+        _ => {
+            output.details = Some(json!({ "repairLast": token }));
+        }
+    }
+    if let Some(ToolContent::Text(text)) = output.content.first_mut() {
+        text.push_str(&format!(
+            "\nrepairLast {} {}",
+            path.as_str(),
+            evidence.after_revision.as_str()
+        ));
+    }
+    output
 }
 
 fn line_column(text: &str, offset: usize) -> (usize, usize) {
