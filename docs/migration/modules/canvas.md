@@ -2,7 +2,7 @@
 
 > Priority: P0　Owning agent: unassigned　Type: business crate　Location: `crates/canvas/`
 
-The target canvas protocol is in [project-model](project-model.md#画布数据与投影); the existing layout, query and session commands are kept below as wiring reference. Storage, run and undo paths marked as legacy are removed at the semantic cutover.
+The target canvas protocol is in [project-model](project-model.md#canvas-data-and-projection); the existing layout, query and session commands are kept below as wiring reference. Storage, run and undo paths marked as legacy are removed at the semantic cutover.
 
 ## Responsibilities
 
@@ -54,7 +54,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Document model
 
-[Canvas data and projection](project-model.md#画布数据与投影) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Keep the `parentNode` relative coordinates and the existing grouping gestures. Legacy canvases and unknown node types are refused on open; the original bytes are kept when the document is unedited.
+[Canvas data and projection](project-model.md#canvas-data-and-projection) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Keep the `parentNode` relative coordinates and the existing grouping gestures. Legacy canvases and unknown node types are refused on open; the original bytes are kept when the document is unedited.
 
 ### Shared snapshot
 
@@ -70,7 +70,7 @@ Commands still provide group, ungroup, arrange, move, resize and viewport change
 
 ### Validation
 
-The pinned version, types and fields are validated by the [canvas protocol](project-model.md#画布数据与投影). Node IDs must be unique, geometry finite and parent groups valid. Reference semantics and projection are resolved by `app` from the semantic snapshot.
+The pinned version, types and fields are validated by the [canvas protocol](project-model.md#canvas-data-and-projection). Node IDs must be unique, geometry finite and parent groups valid. Reference semantics and projection are resolved by `app` from the semantic snapshot.
 
 ### Arrangement
 
@@ -351,7 +351,7 @@ The cutover deletes `DanglingEdge`, `EdgeNotFound`, `AmbiguousEdgeId` and `Histo
 
 ### Data formats
 
-The target format reads and writes only version 2; see the [canvas protocol](project-model.md#画布数据与投影). Historical canvases are not accepted. The old `CanvasSession::undo/redo`, old clipboard and old node run-field interfaces only identify what to delete at the cutover.
+The target format reads and writes only version 2; see the [canvas protocol](project-model.md#canvas-data-and-projection). Historical canvases are not accepted. The old `CanvasSession::undo/redo`, old clipboard and old node run-field interfaces only identify what to delete at the cutover.
 
 ### Concurrency and threading
 

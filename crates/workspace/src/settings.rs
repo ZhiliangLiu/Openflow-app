@@ -453,7 +453,7 @@ impl ProjectRegistry {
         previous_directory: Option<&Path>,
     ) -> Result<ProjectEntry, WorkspaceError> {
         if project_id.trim().is_empty() {
-            return Err(WorkspaceError::InvalidName);
+            return Err(WorkspaceError::InvalidSettingsValue);
         }
         self.register_entry(root, Some(project_id), name, previous_directory)
             .await

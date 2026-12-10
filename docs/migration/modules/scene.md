@@ -4,7 +4,7 @@
 
 ## Entry point in a semantic project
 
-Panorama, lighting and multi-angle preview are provided by the image-gen Inspector. When a framing image is adopted, `app` writes the image to `media/imports/` and adds the corresponding address to the generation node's structured input. See [project model decision 17](project-model.md#关键决策).
+Panorama, lighting and multi-angle preview are provided by the image-gen Inspector. When a framing image is adopted, `app` writes the image to `media/imports/` and adds the corresponding address to the generation node's structured input. See [project model decision 17](project-model.md#key-decisions).
 
 ## Responsibilities
 

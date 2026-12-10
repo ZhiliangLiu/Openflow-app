@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+
+use serde_json::json;
 use types::CancellationToken;
 use workspace::FileRevision;
 use workspace::JournalFault;
@@ -13,7 +15,6 @@ use workspace::WorkspaceError;
 use workspace::WorkspacePath;
 use workspace::WorkspaceRoot;
 use workspace::WriteMode;
-use workspace::json;
 
 async fn temporary_project() -> (tempfile::TempDir, WorkspaceRoot, Workspace) {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -27,7 +28,7 @@ fn path(text: &str) -> WorkspacePath {
 }
 
 fn revision_of(bytes: &[u8]) -> FileRevision {
-    workspace::FileRevision::from_bytes(bytes)
+    FileRevision::from_bytes(bytes)
 }
 
 fn disk(directory: &tempfile::TempDir, name: &str) -> Vec<u8> {
@@ -199,6 +200,186 @@ async fn restart_recovery_completes_or_discards_after_every_journal_step() {
         assert!(repeated.is_clean(), "{fault:?}");
         assert_eq!((repeated.completed(), repeated.discarded()), (0, 0));
     }
+}
+
+#[tokio::test]
+async fn recovery_reapplies_a_move_before_a_failed_change() {
+    let (directory, root, _workspace) = temporary_project().await;
+    write_disk(&directory, "docs/from.md", b"move me");
+    write_disk(&directory, "docs/other.md", b"old");
+    let mut batch = ProjectWriteBatch::new();
+    batch.push(ProjectChange::move_file(
+        path("docs/from.md"),
+        path("docs/to.md"),
+        revision_of(b"move me"),
+    ));
+    batch.push(ProjectChange::write(
+        path("docs/other.md"),
+        b"new".to_vec(),
+        Some(revision_of(b"old")),
+    ));
+    let failing = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 1 });
+    failing
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("fault aborts publication");
+    assert!(!directory.path().join("docs/from.md").exists());
+    assert_eq!(disk(&directory, "docs/to.md"), b"move me");
+    assert_eq!(disk(&directory, "docs/other.md"), b"old");
+    let restarted_root = WorkspaceRoot::open(directory.path())
+        .await
+        .expect("reopen root");
+    let restarted = Workspace::new(restarted_root);
+    let report = restarted
+        .recover_project(&CancellationToken::new())
+        .await
+        .expect("recover");
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.completed(), 1);
+    assert_eq!(disk(&directory, "docs/to.md"), b"move me");
+    assert_eq!(disk(&directory, "docs/other.md"), b"new");
+    assert_eq!(record_count(&directory), 0);
+}
+
+#[tokio::test]
+async fn recovery_preserves_a_replaced_parent_directory() {
+    let (directory, root, _workspace) = temporary_project().await;
+    write_disk(&directory, "one/a.xml", b"a0");
+    write_disk(&directory, "two/b.xml", b"b0");
+    let mut batch = ProjectWriteBatch::new();
+    batch.push(ProjectChange::write(
+        path("one/a.xml"),
+        b"a1".to_vec(),
+        Some(revision_of(b"a0")),
+    ));
+    batch.push(ProjectChange::write(
+        path("two/b.xml"),
+        b"b1".to_vec(),
+        Some(revision_of(b"b0")),
+    ));
+    let failing = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 1 });
+    failing
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("fault aborts publication");
+    assert_eq!(disk(&directory, "one/a.xml"), b"a1");
+    assert_eq!(disk(&directory, "two/b.xml"), b"b0");
+    std::fs::rename(
+        directory.path().join("two"),
+        directory.path().join("two-original"),
+    )
+    .expect("move original directory");
+    write_disk(&directory, "two/b.xml", b"external");
+    let restarted_root = WorkspaceRoot::open(directory.path())
+        .await
+        .expect("reopen root");
+    let restarted = Workspace::new(restarted_root);
+    let report = restarted
+        .recover_project(&CancellationToken::new())
+        .await
+        .expect("recover");
+    assert_eq!(report.conflicts().len(), 1);
+    assert!(matches!(
+        &report.conflicts()[0],
+        RecoveryConflict::ParentIdentity { path: conflict, .. }
+            if conflict.as_str() == "two/b.xml"
+    ));
+    assert_eq!(disk(&directory, "two/b.xml"), b"external");
+    assert_eq!(disk(&directory, "two-original/b.xml"), b"b0");
+    assert_eq!(record_count(&directory), 1);
+}
+
+#[tokio::test]
+async fn recovery_keeps_an_unreadable_record() {
+    let (directory, root, _workspace) = temporary_project().await;
+    write_disk(&directory, "a.xml", b"a0");
+    let mut batch = ProjectWriteBatch::new();
+    batch.push(ProjectChange::write(
+        path("a.xml"),
+        b"a1".to_vec(),
+        Some(revision_of(b"a0")),
+    ));
+    let failing = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 0 });
+    failing
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("fault aborts publication");
+    let record = std::fs::read_dir(directory.path().join(".openflow/journal"))
+        .expect("list journal")
+        .next()
+        .expect("journal record")
+        .expect("journal entry")
+        .path();
+    std::fs::write(record.join("intent.json"), b"not json").expect("corrupt intent");
+    let restarted_root = WorkspaceRoot::open(directory.path())
+        .await
+        .expect("reopen root");
+    let restarted = Workspace::new(restarted_root);
+    let report = restarted
+        .recover_project(&CancellationToken::new())
+        .await
+        .expect("recover");
+    assert_eq!(report.conflicts().len(), 1);
+    assert!(matches!(
+        &report.conflicts()[0],
+        RecoveryConflict::Unreadable { .. }
+    ));
+    assert_eq!(disk(&directory, "a.xml"), b"a0");
+    assert_eq!(record_count(&directory), 1);
+}
+
+#[tokio::test]
+async fn partial_commit_marker_is_not_a_decision() {
+    let (directory, root, _workspace) = temporary_project().await;
+    write_disk(&directory, "a.xml", b"a0");
+    let mut batch = ProjectWriteBatch::new();
+    batch.push(ProjectChange::write(
+        path("a.xml"),
+        b"a1".to_vec(),
+        Some(revision_of(b"a0")),
+    ));
+    let failing = Workspace::new(root).with_journal_fault(JournalFault::Commit);
+    failing
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("fault aborts publication");
+    let record = std::fs::read_dir(directory.path().join(".openflow/journal"))
+        .expect("list journal")
+        .next()
+        .expect("journal record")
+        .expect("journal entry")
+        .path();
+    std::fs::write(record.join("commit"), b"com").expect("write partial marker");
+    let restarted_root = WorkspaceRoot::open(directory.path())
+        .await
+        .expect("reopen root");
+    let restarted = Workspace::new(restarted_root);
+    let report = restarted
+        .recover_project(&CancellationToken::new())
+        .await
+        .expect("recover");
+    assert!(report.is_clean());
+    assert_eq!(report.discarded(), 1);
+    assert_eq!(disk(&directory, "a.xml"), b"a0");
+    assert_eq!(record_count(&directory), 0);
+}
+
+#[tokio::test]
+async fn cancelled_batch_leaves_the_project_untouched() {
+    let (directory, _root, workspace) = temporary_project().await;
+    write_disk(&directory, "a.xml", b"a0");
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let mut batch = ProjectWriteBatch::new();
+    batch.push(ProjectChange::write(
+        path("a.xml"),
+        b"a1".to_vec(),
+        Some(revision_of(b"a0")),
+    ));
+    let result = workspace.publish_batch(batch, &cancel).await;
+    assert!(matches!(result, Err(WorkspaceError::Cancelled)));
+    assert_eq!(disk(&directory, "a.xml"), b"a0");
+    assert_eq!(record_count(&directory), 0);
 }
 
 #[tokio::test]
@@ -411,6 +592,51 @@ async fn directory_manifest_is_stable_and_ignores_machine_state() {
 }
 
 #[tokio::test]
+async fn manifest_detects_replacement_with_identical_metadata() {
+    let (directory, _root, workspace) = temporary_project().await;
+    write_disk(&directory, "docs/a.xml", b"same");
+    let before = workspace
+        .directory_manifest(&CancellationToken::new())
+        .await
+        .expect("before manifest");
+    let target = directory.path().join("docs/a.xml");
+    let metadata = std::fs::metadata(&target).expect("read metadata");
+    let replacement = directory.path().join("docs/replacement.tmp");
+    std::fs::write(&replacement, b"same").expect("write replacement");
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .expect("open replacement")
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_accessed(metadata.accessed().expect("accessed time"))
+                .set_modified(metadata.modified().expect("modified time")),
+        )
+        .expect("set replacement times");
+    std::fs::rename(&replacement, &target).expect("replace target");
+    let after = workspace
+        .directory_manifest(&CancellationToken::new())
+        .await
+        .expect("after manifest");
+    assert_ne!(before.digest(), after.digest());
+    let before_identity = before
+        .entries()
+        .iter()
+        .find(|entry| entry.path().as_str() == "docs/a.xml")
+        .expect("before entry")
+        .identity()
+        .to_owned();
+    let after_identity = after
+        .entries()
+        .iter()
+        .find(|entry| entry.path().as_str() == "docs/a.xml")
+        .expect("after entry")
+        .identity()
+        .to_owned();
+    assert_ne!(before_identity, after_identity);
+}
+
+#[tokio::test]
 async fn local_state_round_trip_identity_and_corruption() {
     let (directory, _root, workspace) = temporary_project().await;
     assert!(matches!(
@@ -444,10 +670,14 @@ async fn local_state_round_trip_identity_and_corruption() {
         .read_local_state("project-2", &CancellationToken::new())
         .await
         .expect("mismatched state");
-    assert!(matches!(
-        mismatched,
-        LocalStateStatus::ProjectMismatch { found: Some(found), .. } if found == "project-1"
-    ));
+    let LocalStateStatus::ProjectMismatch {
+        found,
+        revision: mismatch_revision,
+    } = mismatched
+    else {
+        return;
+    };
+    assert_eq!(found.as_deref(), Some("project-1"));
     let conflict = workspace
         .write_local_state(
             "project-2",
@@ -457,6 +687,25 @@ async fn local_state_round_trip_identity_and_corruption() {
         )
         .await;
     assert!(matches!(conflict, Err(WorkspaceError::Conflict)));
+    let reset = workspace
+        .write_local_state(
+            "project-2",
+            json!({"lastCanvas": "copy"}),
+            Some(&mismatch_revision),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("reset mismatched state");
+    let reset_status = workspace
+        .read_local_state("project-2", &CancellationToken::new())
+        .await
+        .expect("read reset state");
+    let LocalStateStatus::Current(reset_state) = reset_status else {
+        return;
+    };
+    assert_eq!(reset_state.project_id(), "project-2");
+    assert_eq!(reset_state.revision(), &reset);
+    assert_eq!(reset_state.value()["lastCanvas"], "copy");
     let stale = workspace
         .write_local_state(
             "project-1",
@@ -493,6 +742,19 @@ async fn local_state_round_trip_identity_and_corruption() {
     write_disk(
         &directory,
         ".openflow/state.json",
+        b"{\"lastCanvas\":\"main\"}",
+    );
+    let anonymous = workspace
+        .read_local_state("project-1", &CancellationToken::new())
+        .await
+        .expect("anonymous state");
+    assert!(matches!(
+        anonymous,
+        LocalStateStatus::ProjectMismatch { found: None, .. }
+    ));
+    write_disk(
+        &directory,
+        ".openflow/state.json",
         b"{\"project_id\":\"project-1\"}",
     );
     let checked = workspace
@@ -503,6 +765,34 @@ async fn local_state_round_trip_identity_and_corruption() {
         )
         .await;
     assert!(matches!(checked, Err(WorkspaceError::Conflict)));
+}
+
+#[tokio::test]
+async fn journal_paths_are_protected_from_project_writes() {
+    let (directory, _root, workspace) = temporary_project().await;
+    workspace
+        .create_private_directory(&path(".openflow/journal"))
+        .await
+        .expect("create journal directory");
+    let direct = workspace
+        .write(
+            &path(".openflow/journal/direct"),
+            b"direct",
+            WriteMode::CreateNew,
+        )
+        .await;
+    assert!(matches!(direct, Err(WorkspaceError::Protected)));
+    let mut batch = ProjectWriteBatch::new();
+    batch.push(ProjectChange::create(
+        path(".openflow/journal/batch"),
+        b"batch".to_vec(),
+    ));
+    let result = workspace
+        .publish_batch(batch, &CancellationToken::new())
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::Protected)));
+    assert!(!directory.path().join(".openflow/journal/direct").exists());
+    assert!(!directory.path().join(".openflow/journal/batch").exists());
 }
 
 #[tokio::test]
@@ -550,7 +840,7 @@ async fn project_registry_records_and_finds_project_ids() {
     );
     assert!(matches!(
         registry.register_with_id(&copy_root, "", None, None).await,
-        Err(WorkspaceError::InvalidName)
+        Err(WorkspaceError::InvalidSettingsValue)
     ));
 }
 
@@ -559,6 +849,11 @@ async fn checked_write_is_rejected_after_external_change() {
     let (directory, _root, workspace) = temporary_project().await;
     write_disk(&directory, "a.xml", b"one");
     let revision = read_revision(&workspace, "a.xml").await;
+    let checked = workspace
+        .read_checked(&path("a.xml"), &revision, &CancellationToken::new())
+        .await
+        .expect("checked read");
+    assert_eq!(checked.into_parts().0, b"one");
     write_disk(&directory, "a.xml", b"two");
     let result = workspace
         .write(

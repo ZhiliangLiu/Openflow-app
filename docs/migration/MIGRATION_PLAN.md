@@ -158,7 +158,7 @@ The video player does not introduce GStreamer: decoding and audio/video synchron
 
 ## 4. Data compatibility and performance acceptance
 
-The [semantic project cutover](modules/project-model.md#旧项目的-ai-迁移) rejects opening a legacy project and legacy canvas in place. The application ships a Markdown migration guide, and the Agent writes migratable content into the new project while viewing the legacy project read-only. Verify retained behavior against the legacy workflow; global installation and settings keep their own acceptance.
+The [semantic project cutover](modules/project-model.md#ai-migration-of-legacy-projects) rejects opening a legacy project and legacy canvas in place. The application ships a Markdown migration guide, and the Agent writes migratable content into the new project while viewing the legacy project read-only. Verify retained behavior against the legacy workflow; global installation and settings keep their own acceptance.
 
 The following are acceptance items. First fix the input with `master` behavior and sanitized historical samples, then record the test commands, platform, input size, metrics and results.
 
