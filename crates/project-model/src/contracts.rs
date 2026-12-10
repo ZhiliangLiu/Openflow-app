@@ -6,6 +6,7 @@ pub struct DiagnosticCode(&'static str);
 
 impl DiagnosticCode {
     pub const INVALID_XML: Self = Self::new("invalid_xml");
+    pub const INVALID_MANIFEST: Self = Self::new("invalid_manifest");
     pub const INVALID_OUTPUT: Self = Self::new("invalid_output");
     pub const INVALID_IDENTITY: Self = Self::new("identity.invalid_id");
     pub const INVALID_ALIAS: Self = Self::new("identity.invalid_alias");
@@ -20,6 +21,8 @@ impl DiagnosticCode {
     pub const INVALID_VALUE: Self = Self::new("manifest.invalid_value");
     pub const UNSUPPORTED_VERSION: Self = Self::new("manifest.unsupported_version");
     pub const MODEL_PAIR: Self = Self::new("manifest.model_pair");
+    pub const IDENTITY_CHANGED: Self = Self::new("manifest.identity_changed");
+    pub const READ_ONLY_FIELD: Self = Self::new("manifest.read_only_field");
 
     pub const fn new(value: &'static str) -> Self {
         Self(value)
@@ -729,7 +732,7 @@ impl std::error::Error for ManifestUpdateError {}
 #[non_exhaustive]
 pub struct ManifestValueError {
     pub(crate) field: String,
-    pub(crate) message: String,
+    pub(crate) expected: String,
 }
 
 impl ManifestValueError {
@@ -737,14 +740,14 @@ impl ManifestValueError {
         &self.field
     }
 
-    pub fn message(&self) -> &str {
-        &self.message
+    pub fn expected(&self) -> &str {
+        &self.expected
     }
 }
 
 impl Display for ManifestValueError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.field, self.message)
+        write!(formatter, "{}: {}", self.field, self.expected)
     }
 }
 
