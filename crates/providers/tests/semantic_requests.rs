@@ -614,25 +614,25 @@ fn frames_and_reference_media_cannot_be_combined() {
 }
 
 #[test]
-fn declared_plugin_models_render_negative_prompts_and_extra_parameters() {
+fn declared_plugin_models_render_via_the_legacy_generic_schema() {
     let calls = Arc::new(AtomicUsize::new(0));
     let registry = plugin_registry(calls);
     let schema = registry.model_schema("declared", "declared-image").unwrap();
     assert_eq!(schema.family, "declared");
 
-    let rendered = registry
-        .render_generation(
-            MediaSelection::new("declared", "declared-image"),
-            NeutralRequest::new()
-                .with_part(PromptPart::text("portrait"))
-                .with_part(PromptPart::media(
-                    ReferenceRole::ReferenceImage,
-                    image("reference"),
-                ))
-                .with_negative_prompt("blurry")
-                .with_override("guidance", json!(7)),
-        )
-        .unwrap();
+    let rendered = render_generation(
+        &schema,
+        MediaSelection::new("declared", "declared-image"),
+        NeutralRequest::new()
+            .with_part(PromptPart::text("portrait"))
+            .with_part(PromptPart::media(
+                ReferenceRole::ReferenceImage,
+                image("reference"),
+            ))
+            .with_negative_prompt("blurry")
+            .with_override("guidance", json!(7)),
+    )
+    .unwrap();
     let MediaRequest::Image(request) = rendered.request else {
         panic!("expected an image request");
     };
@@ -935,4 +935,738 @@ fn an_undeclared_model_has_no_parameter_schema() {
         .unwrap_err();
     assert_eq!(error.code, SchemaDiagnosticCode::SchemaUnavailable);
     assert_eq!(error.location, "model_defaults.model");
+}
+struct SchemaPlugin {
+    descriptor: ProviderDescriptor,
+    calls: Arc<AtomicUsize>,
+    assets: Vec<GeneratedMedia>,
+}
+
+impl MediaProviderPlugin for SchemaPlugin {
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        (model_id == "bytes-image")
+            .then(|| ModelParameterSchema::new("bytes", "bytes-image", "bytes", MediaType::Image))
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "bytes-1"
+    }
+
+    fn generate(
+        &self,
+        _request: MediaRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(MediaSubmission::Complete(self.assets.clone())) })
+    }
+
+    fn resume(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        Box::pin(async { Ok(MediaPoll::Pending(None)) })
+    }
+
+    fn cancel(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+    }
+
+    fn price(
+        &self,
+        _request: PriceRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn balance(
+        &self,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        Box::pin(async { Err(ProviderError::unsupported("no balance")) })
+    }
+}
+
+struct AsyncBytesPlugin {
+    descriptor: ProviderDescriptor,
+    calls: Arc<AtomicUsize>,
+    assets: Vec<GeneratedMedia>,
+}
+
+impl MediaProviderPlugin for AsyncBytesPlugin {
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        (model_id == "async-bytes-image").then(|| {
+            ModelParameterSchema::new(
+                "async-bytes",
+                "async-bytes-image",
+                "async-bytes",
+                MediaType::Image,
+            )
+        })
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "async-bytes-1"
+    }
+
+    fn generate(
+        &self,
+        _request: MediaRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(MediaSubmission::Accepted(ProviderTaskData::new("job-1"))) })
+    }
+
+    fn resume(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        let assets = self.assets.clone();
+        Box::pin(async move { Ok(MediaPoll::Complete(assets)) })
+    }
+
+    fn cancel(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+    }
+
+    fn price(
+        &self,
+        _request: PriceRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn balance(
+        &self,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        Box::pin(async { Err(ProviderError::unsupported("no balance")) })
+    }
+}
+
+struct RecordingSink {
+    events: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl TaskCheckpointSink for RecordingSink {
+    fn save<'a>(
+        &'a self,
+        _task_id: &'a TaskId,
+        _checkpoint: &'a MediaCheckpoint,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        self.events.lock().unwrap().push("checkpoint".to_owned());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct RecordingDelivery {
+    events: Arc<std::sync::Mutex<Vec<String>>>,
+    calls: Arc<AtomicUsize>,
+    fail: bool,
+}
+
+impl InlineAssetDelivery for RecordingDelivery {
+    fn stage<'a>(
+        &'a self,
+        _task_id: &'a TaskId,
+        assets: &'a [GeneratedMedia],
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("delivered:{}", assets.len()));
+        if self.fail {
+            Box::pin(async { Err(ProviderError::task_failed("staging failed")) })
+        } else {
+            Box::pin(async { Ok(()) })
+        }
+    }
+}
+
+fn bytes_registry(calls: Arc<AtomicUsize>, assets: Vec<GeneratedMedia>) -> ProviderRegistry {
+    let mut descriptor = ProviderDescriptor::new("bytes", "Bytes", "1");
+    descriptor.models = vec![ProviderModel::new(
+        "bytes-image",
+        "Bytes Image",
+        ProviderModelType::Image,
+    )];
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register_plugin(
+            MediaProviderConfig::new("bytes", "revision-1"),
+            Arc::new(SchemaPlugin {
+                descriptor,
+                calls,
+                assets,
+            }),
+        )
+        .unwrap();
+    registry
+}
+
+fn async_bytes_registry(calls: Arc<AtomicUsize>, assets: Vec<GeneratedMedia>) -> ProviderRegistry {
+    let mut descriptor = ProviderDescriptor::new("async-bytes", "Async Bytes", "1");
+    descriptor.models = vec![ProviderModel::new(
+        "async-bytes-image",
+        "Async Bytes Image",
+        ProviderModelType::Image,
+    )];
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register_plugin(
+            MediaProviderConfig::new("async-bytes", "revision-1"),
+            Arc::new(AsyncBytesPlugin {
+                descriptor,
+                calls,
+                assets,
+            }),
+        )
+        .unwrap();
+    registry
+}
+
+fn bytes_asset() -> GeneratedMedia {
+    GeneratedMedia::new(
+        0,
+        MediaType::Image,
+        MediaSource::Bytes(vec![0x89, b'P', b'N', b'G']),
+        "image/png",
+    )
+}
+
+#[test]
+fn strict_schema_lookup_requires_a_declared_schema_while_legacy_lookup_stays_permissive() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = plugin_registry(calls);
+    let strict = registry
+        .semantic_model_schema("declared", "declared-image")
+        .unwrap_err();
+    assert_eq!(strict.code, SchemaDiagnosticCode::SchemaUnavailable);
+    assert_eq!(strict.location, "model_defaults.model");
+    let legacy = registry.model_schema("declared", "declared-image").unwrap();
+    assert_eq!(legacy.family, "declared");
+    assert!(legacy.allow_unknown_parameters);
+    let strict_render = registry
+        .render_generation(
+            MediaSelection::new("declared", "declared-image"),
+            NeutralRequest::new().with_part(PromptPart::text("portrait")),
+        )
+        .unwrap_err();
+    assert_eq!(
+        diagnostic_codes(&strict_render),
+        vec!["providers.schema_unavailable"]
+    );
+
+    let builtin = builtin_registry();
+    let schema = builtin
+        .semantic_model_schema(PROVIDER_ID, IMAGE_MODEL)
+        .unwrap();
+    assert_eq!(schema.media_type, Some(MediaType::Image));
+    assert_eq!(schema.family, "seedream");
+    assert_eq!(
+        builtin
+            .semantic_model_schema(PROVIDER_ID, "missing-model")
+            .unwrap_err()
+            .code,
+        SchemaDiagnosticCode::SchemaUnavailable
+    );
+}
+
+#[test]
+fn media_client_semantic_rendering_rejects_models_without_a_declared_schema() {
+    let client = MediaClient::new(
+        plugin_registry(Arc::new(AtomicUsize::new(0))),
+        Arc::new(Sink),
+    )
+    .unwrap();
+    let failure = client
+        .render_generation(
+            MediaSelection::new("declared", "declared-image"),
+            NeutralRequest::new().with_part(PromptPart::text("portrait")),
+        )
+        .unwrap_err();
+    assert_eq!(
+        diagnostic_codes(&failure),
+        vec!["providers.schema_unavailable"]
+    );
+}
+
+#[test]
+fn slot_parts_render_each_reference_once_and_share_prompt_markers() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
+    let neutral = NeutralRequest::new()
+        .with_attachment(PromptAttachment::new(
+            ReferenceRole::ReferenceVideo,
+            video("motion"),
+        ))
+        .with_attachment(PromptAttachment::new(
+            ReferenceRole::ReferenceImage,
+            image("face"),
+        ))
+        .with_part(PromptPart::text("animate "))
+        .with_part(PromptPart::slot(0))
+        .with_part(PromptPart::text(" with "))
+        .with_part(PromptPart::slot(1))
+        .with_part(PromptPart::text(" again "))
+        .with_part(PromptPart::slot(0));
+
+    let lowered = lower_generation(&schema, &neutral).unwrap();
+    assert_eq!(
+        lowered.prompt,
+        "animate {{ref 1}} with {{ref 2}} again {{ref 1}}"
+    );
+    assert_eq!(lowered.slots.len(), 2);
+    assert_eq!(lowered.slots[0].role, ReferenceRole::ReferenceVideo);
+    assert_eq!(lowered.slots[0].index, 0);
+    assert_eq!(lowered.slots[0].occurrences, 2);
+    assert_eq!(lowered.slots[0].reference_position, Some(1));
+    assert_eq!(lowered.slots[1].role, ReferenceRole::ReferenceImage);
+    assert_eq!(lowered.slots[1].occurrences, 1);
+    assert_eq!(lowered.slots[1].reference_position, Some(2));
+
+    let rendered = render_generation(
+        &schema,
+        MediaSelection::new(PROVIDER_ID, VIDEO_MODEL),
+        neutral,
+    )
+    .unwrap();
+    let MediaRequest::Video(request) = rendered.request else {
+        panic!("expected a video request");
+    };
+    assert_eq!(request.videos.len(), 1);
+    assert_eq!(request.images.len(), 1);
+    assert_eq!(
+        request.reference_order,
+        vec![
+            ReferenceSlot::Media {
+                media_type: MediaType::Video,
+                index: 0,
+            },
+            ReferenceSlot::Media {
+                media_type: MediaType::Image,
+                index: 0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn lowering_reports_parameter_origins_and_slot_metadata_before_materializing() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, IMAGE_MODEL).unwrap();
+    let neutral = NeutralRequest::new()
+        .with_part(PromptPart::text("ink painting"))
+        .with_attachment(PromptAttachment::new(
+            ReferenceRole::ReferenceImage,
+            image("reference"),
+        ))
+        .with_creative(
+            CreativeValues::new()
+                .with_aspect_ratio("16:9")
+                .with_resolution("1080p"),
+        )
+        .with_override("output-format", json!("jpeg"));
+
+    let lowered = lower_generation(&schema, &neutral).unwrap();
+    assert_eq!(lowered.prompt, "ink painting");
+    assert_eq!(lowered.parameters.get("resolution"), Some(&json!("1.5K")));
+    assert_eq!(
+        lowered.origins.get("resolution"),
+        Some(&ParameterOrigin::CreativeDefault)
+    );
+    assert_eq!(
+        lowered.origins.get("aspect-ratio"),
+        Some(&ParameterOrigin::CreativeDefault)
+    );
+    assert_eq!(
+        lowered.origins.get("output-format"),
+        Some(&ParameterOrigin::ExplicitOverride)
+    );
+    assert_eq!(
+        lowered.origins.get("watermark"),
+        Some(&ParameterOrigin::SchemaDefault)
+    );
+    assert_eq!(lowered.slots.len(), 1);
+    assert_eq!(lowered.slots[0].role, ReferenceRole::ReferenceImage);
+    assert_eq!(lowered.slots[0].media_type, Some(MediaType::Image));
+    assert_eq!(lowered.slots[0].attachment, 0);
+}
+
+#[test]
+fn lowering_preserves_role_capacities_mime_and_combination_checks() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
+
+    let combination = lower_generation(
+        &schema,
+        &NeutralRequest::new()
+            .with_part(PromptPart::text("morph"))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::FirstFrame,
+                image("first"),
+            ))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("style"),
+            )),
+    )
+    .unwrap_err();
+    assert_eq!(
+        diagnostic_codes(&combination),
+        vec!["providers.parameter_combination"]
+    );
+
+    let mime = lower_generation(
+        &schema,
+        &NeutralRequest::new()
+            .with_part(PromptPart::text("morph"))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                audio("voice"),
+            )),
+    )
+    .unwrap_err();
+    assert_eq!(diagnostic_codes(&mime), vec!["providers.slot_media_type"]);
+
+    let capacity = lower_generation(
+        &schema,
+        &NeutralRequest::new()
+            .with_part(PromptPart::text("morph"))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::FirstFrame,
+                image("first"),
+            ))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::FirstFrame,
+                image("second"),
+            )),
+    )
+    .unwrap_err();
+    assert_eq!(diagnostic_codes(&capacity), vec!["providers.slot_count"]);
+
+    let orphan = lower_generation(
+        &schema,
+        &NeutralRequest::new()
+            .with_part(PromptPart::text("morph"))
+            .with_part(PromptPart::slot(3)),
+    )
+    .unwrap_err();
+    assert_eq!(
+        diagnostic_codes(&orphan),
+        vec!["providers.slot_unavailable"]
+    );
+}
+
+#[test]
+fn text_models_declare_parameters_and_vision_from_their_configuration() {
+    let vision_model = ModelConfig::new("vision-model", "Vision Model")
+        .with_extra(overrides(json!({ "vision": true })));
+    let config = ProviderConfig::new(
+        "text-provider",
+        Url::parse("https://example.invalid/v1").unwrap(),
+        Protocol::OpenAiCompletions,
+    )
+    .with_models(vec![
+        vision_model,
+        ModelConfig::new("plain-model", "Plain Model"),
+    ]);
+    let client = TextClient::new(config, Secret::new("key".to_owned())).unwrap();
+
+    let schema = client.model_schema("vision-model").unwrap();
+    assert!(schema.is_text());
+    assert_eq!(schema.media_type, None);
+    assert!(schema.supports_vision);
+    assert!(schema.input_role(ReferenceRole::ReferenceImage).is_some());
+    assert_eq!(
+        schema
+            .parameter("vision")
+            .map(|specification| &specification.value_type),
+        Some(&ParameterValueType::Boolean)
+    );
+    assert!(schema.parameter("doc-glossary").is_some());
+    assert!(
+        client.model_schema("missing-model").unwrap_err().code
+            == SchemaDiagnosticCode::SchemaUnavailable
+    );
+
+    let plain = client.model_schema("plain-model").unwrap();
+    assert!(!plain.supports_vision);
+    assert!(plain.input_role(ReferenceRole::ReferenceImage).is_none());
+    let unsupported_vision = plain.resolve(
+        &CreativeValues::new(),
+        &overrides(json!({ "vision": true })),
+    );
+    assert_eq!(
+        unsupported_vision.diagnostics,
+        vec![SchemaDiagnostic::new(
+            SchemaDiagnosticCode::InvalidValue,
+            "vision",
+            "params.vision",
+        )]
+    );
+    let unknown = plain.resolve(
+        &CreativeValues::new(),
+        &overrides(json!({ "temperature": 0.5 })),
+    );
+    assert_eq!(
+        unknown.diagnostics,
+        vec![SchemaDiagnostic::new(
+            SchemaDiagnosticCode::UnknownParameter,
+            "temperature",
+            "params.temperature",
+        )]
+    );
+
+    let rejected_image = lower_generation(
+        &plain,
+        &NeutralRequest::new()
+            .with_part(PromptPart::text("describe "))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::Attachment,
+                image("face"),
+            )),
+    )
+    .unwrap_err();
+    assert_eq!(
+        diagnostic_codes(&rejected_image),
+        vec!["providers.slot_unavailable"]
+    );
+
+    let lowered = lower_generation(
+        &schema,
+        &NeutralRequest::new()
+            .with_part(PromptPart::text("describe "))
+            .with_attachment(PromptAttachment::new(
+                ReferenceRole::ReferenceImage,
+                image("face"),
+            ))
+            .with_part(PromptPart::slot(0)),
+    )
+    .unwrap();
+    assert_eq!(lowered.prompt, "describe ");
+    assert_eq!(lowered.slots.len(), 1);
+    assert_eq!(lowered.slots[0].role, ReferenceRole::ReferenceImage);
+    assert_eq!(lowered.slots[0].media_type, Some(MediaType::Image));
+    assert_eq!(lowered.slots[0].occurrences, 1);
+
+    let unsupported = render_generation(
+        &schema,
+        MediaSelection::new("text-provider", "vision-model"),
+        NeutralRequest::new().with_part(PromptPart::text("describe")),
+    )
+    .unwrap_err();
+    assert_eq!(
+        diagnostic_codes(&unsupported),
+        vec!["providers.unsupported_request"]
+    );
+}
+
+#[tokio::test]
+async fn inline_assets_are_staged_before_the_task_reports_completion() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let delivery_calls = Arc::new(AtomicUsize::new(0));
+    let client = MediaClient::new(
+        bytes_registry(calls.clone(), vec![bytes_asset()]),
+        Arc::new(RecordingSink {
+            events: events.clone(),
+        }),
+    )
+    .unwrap()
+    .with_inline_asset_delivery(Arc::new(RecordingDelivery {
+        events: events.clone(),
+        calls: delivery_calls.clone(),
+        fail: false,
+    }));
+    let output = client
+        .generate(
+            TaskId::new(),
+            MediaRequest::Image(ImageRequest::new(
+                MediaSelection::new("bytes", "bytes-image"),
+                "portrait",
+            )),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<TaskEvent<Vec<GeneratedMedia>>>>()
+        .await;
+    let Some(TaskEvent::Succeeded { output, .. }) = output.last() else {
+        panic!("expected a succeeded terminal event");
+    };
+    assert_eq!(output.len(), 1);
+    assert!(matches!(output[0].source, MediaSource::Bytes(_)));
+    assert_eq!(delivery_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            "checkpoint".to_owned(),
+            "checkpoint".to_owned(),
+            "delivered:1".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn asynchronous_inline_assets_are_staged_before_completion() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let delivery_calls = Arc::new(AtomicUsize::new(0));
+    let client = MediaClient::new(
+        async_bytes_registry(calls.clone(), vec![bytes_asset()]),
+        Arc::new(RecordingSink {
+            events: events.clone(),
+        }),
+    )
+    .unwrap()
+    .with_inline_asset_delivery(Arc::new(RecordingDelivery {
+        events: events.clone(),
+        calls: delivery_calls.clone(),
+        fail: false,
+    }));
+    let output = client
+        .generate(
+            TaskId::new(),
+            MediaRequest::Image(ImageRequest::new(
+                MediaSelection::new("async-bytes", "async-bytes-image"),
+                "portrait",
+            )),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<TaskEvent<Vec<GeneratedMedia>>>>()
+        .await;
+    let Some(TaskEvent::Succeeded { output, .. }) = output.last() else {
+        panic!("expected a succeeded terminal event");
+    };
+    assert_eq!(output.len(), 1);
+    assert!(matches!(output[0].source, MediaSource::Bytes(_)));
+    assert_eq!(delivery_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            "checkpoint".to_owned(),
+            "checkpoint".to_owned(),
+            "checkpoint".to_owned(),
+            "delivered:1".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn failed_inline_delivery_reports_an_unknown_result_without_resubmitting() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let delivery_calls = Arc::new(AtomicUsize::new(0));
+    let client = MediaClient::new(
+        bytes_registry(calls.clone(), vec![bytes_asset()]),
+        Arc::new(RecordingSink {
+            events: events.clone(),
+        }),
+    )
+    .unwrap()
+    .with_inline_asset_delivery(Arc::new(RecordingDelivery {
+        events: events.clone(),
+        calls: delivery_calls.clone(),
+        fail: true,
+    }));
+    let output = client
+        .generate(
+            TaskId::new(),
+            MediaRequest::Image(ImageRequest::new(
+                MediaSelection::new("bytes", "bytes-image"),
+                "portrait",
+            )),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<TaskEvent<Vec<GeneratedMedia>>>>()
+        .await;
+    let Some(TaskEvent::ResultUnknown { .. }) = output.last() else {
+        panic!("expected an unknown terminal event");
+    };
+    assert_eq!(delivery_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+struct FailingResultSink {
+    events: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl TaskCheckpointSink for FailingResultSink {
+    fn save<'a>(
+        &'a self,
+        _task_id: &'a TaskId,
+        checkpoint: &'a MediaCheckpoint,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        if checkpoint.stage == Some(SubmissionStage::ResultsAvailable) {
+            return Box::pin(async {
+                Err(ProviderError::task_failed(
+                    "checkpoint storage is unavailable",
+                ))
+            });
+        }
+        self.events.lock().unwrap().push("checkpoint".to_owned());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn inline_assets_are_staged_before_an_unsaved_result_is_reported_unknown() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let delivery_calls = Arc::new(AtomicUsize::new(0));
+    let client = MediaClient::new(
+        bytes_registry(calls.clone(), vec![bytes_asset()]),
+        Arc::new(FailingResultSink {
+            events: events.clone(),
+        }),
+    )
+    .unwrap()
+    .with_inline_asset_delivery(Arc::new(RecordingDelivery {
+        events: events.clone(),
+        calls: delivery_calls.clone(),
+        fail: false,
+    }));
+    let output = client
+        .generate(
+            TaskId::new(),
+            MediaRequest::Image(ImageRequest::new(
+                MediaSelection::new("bytes", "bytes-image"),
+                "portrait",
+            )),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<TaskEvent<Vec<GeneratedMedia>>>>()
+        .await;
+    assert!(matches!(
+        output.last(),
+        Some(TaskEvent::ResultUnknown { .. })
+    ));
+    assert_eq!(delivery_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["checkpoint".to_owned(), "delivered:1".to_owned()]
+    );
 }
