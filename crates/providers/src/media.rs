@@ -132,6 +132,25 @@ pub(crate) fn generate(
                 checkpoint.assets = checkpoint_assets(&assets);
                 if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
                     logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                    let inline_only = assets
+                        .iter()
+                        .all(|asset| matches!(asset.source, MediaSource::Bytes(_)));
+                    if inline_only {
+                        let verified = BTreeSet::new();
+                        let source = DownloadSource {
+                            adapter: &adapter,
+                            timeouts: descriptor.timeouts,
+                        };
+                        if let Ok(output) = finish_assets(&client, &task_id, &source, assets, &verified, &mut checkpoint, &cancel).await {
+                            match deliver_inline_assets(&client, &task_id, &output).await {
+                                Ok(()) => {
+                                    yield succeeded(&task_id, output);
+                                    return;
+                                }
+                                Err(delivery) => logging::warn!(task_id = %task_id, error.code = delivery.code(), "media inline asset delivery failed"),
+                            }
+                        }
+                    }
                     yield unknown_event(&task_id, ProviderError::ResultUnknown { remote_id: None });
                     return;
                 }
@@ -144,7 +163,15 @@ pub(crate) fn generate(
                     timeouts: descriptor.timeouts,
                 };
                 match finish_assets(&client, &task_id, &source, assets, &verified, &mut checkpoint, &cancel).await {
-                    Ok(output) => yield succeeded(&task_id, output),
+                    Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
+                        Ok(()) => yield succeeded(&task_id, output),
+                        Err(error) => {
+                            logging::warn!(task_id = %task_id, error.code = error.code(), "media inline asset delivery failed");
+                            yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                remote_id: remote_identifier(&checkpoint),
+                            });
+                        }
+                    },
                     Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
                 }
             }
@@ -335,7 +362,15 @@ pub(crate) fn resume(
                 timeouts: descriptor.timeouts,
             };
             match finish_assets(&client, &task_id, &source, assets, &verified_indices, &mut checkpoint, &cancel).await {
-                Ok(output) => yield succeeded(&task_id, output),
+                Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
+                    Ok(()) => yield succeeded(&task_id, output),
+                    Err(error) => {
+                        logging::warn!(task_id = %task_id, error.code = error.code(), "media inline asset delivery failed");
+                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                            remote_id: remote_identifier(&checkpoint),
+                        });
+                    }
+                },
                 Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
             }
             return;
@@ -417,7 +452,15 @@ pub(crate) fn resume(
                         timeouts: descriptor.timeouts,
                     };
                     match finish_assets(&client, &task_id, &source, assets, &verified_indices, &mut checkpoint, &cancel).await {
-                        Ok(output) => yield succeeded(&task_id, output),
+                        Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
+                            Ok(()) => yield succeeded(&task_id, output),
+                            Err(error) => {
+                                logging::warn!(task_id = %task_id, error.code = error.code(), "media inline asset delivery failed");
+                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                    remote_id: remote_identifier(&checkpoint),
+                                });
+                            }
+                        },
                         Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
                     }
                     return;
@@ -471,7 +514,10 @@ pub(crate) async fn price(
         .registry
         .model_schema(&request.provider_id, &request.model)
         .map_err(|_| ProviderError::unsupported("selected media model has no parameter schema"))?;
-    if request.kind.is_some_and(|kind| kind != schema.media_type) {
+    if request
+        .kind
+        .is_some_and(|kind| schema.media_type != Some(kind))
+    {
         return Err(ProviderError::unsupported(
             "selected media model does not match the price request type",
         ));
@@ -542,6 +588,23 @@ fn validate_request(
         return Err(ProviderError::invalid_config("media prompt is empty"));
     }
     Ok(())
+}
+
+async fn deliver_inline_assets(
+    client: &MediaClient,
+    task_id: &TaskId,
+    assets: &[GeneratedMedia],
+) -> Result<(), ProviderError> {
+    if !assets
+        .iter()
+        .any(|asset| matches!(asset.source, MediaSource::Bytes(_)))
+    {
+        return Ok(());
+    }
+    let Some(delivery) = client.inline_assets.as_ref() else {
+        return Ok(());
+    };
+    delivery.stage(task_id, assets).await
 }
 
 fn checkpoint_assets(assets: &[GeneratedMedia]) -> Vec<CheckpointAsset> {
