@@ -1,18 +1,52 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use connectors::{FetchOptions, SearchOptions, WebClient};
+use futures::StreamExt;
+use media::contracts::{
+    ClipMaterializationRequest, ClipMaterializer, FactRequirements, FrameExtractionRequest,
+    FrameSelector, MediaFactRequest as MediaProbeRequest, MediaFacts as ProbedMediaFacts,
+    MediaTimeRange,
+};
+use media::playback::PixelSize;
+use project_model::{
+    AudioMode, CompilePlan, CompileResult, Diagnostic, DiagnosticCode, GenerationKind, InputRole,
+    MarkerTime, MediaFactCategory, MediaFactEntry, MediaFactError,
+    MediaFacts as SemanticMediaFacts, MediaType as SemanticMediaType, ModelSchema, ModelTask,
+    ParameterRule, ParameterValueType, PromptPart, SelectorValue,
+    SemanticSnapshot as CoreSemanticSnapshot, Severity, SlotSource, SlotTransform, SymbolId,
+    Target, TimeMilliseconds, TypedParams, compile, resolve,
+};
+use providers::{
+    CreativeField, CreativeValues, MediaInput, MediaSelection, ModelParameterSchema,
+    PriceReference, PriceRequest, ProviderDescriptor, ReferenceRole, SchemaDiagnostic,
+    SchemaDiagnosticCode, TextRequest,
+};
 use serde_json::{Map, Value};
 use types::CancellationToken;
-use workspace::{Workspace, WriteMode};
+use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
 
 use crate::adapters::{
     attachment_store, chat_image, dialogs, file_manager, project_clone, project_export,
     session_store::ProjectStoreMode, url_opener,
 };
 use crate::runtime::ClipboardEntry;
+use crate::semantic_run::{
+    PreparedSemanticGeneration, PreparedSemanticRequest, RenderInputs, SemanticMediaRange,
+    SemanticMediaSource, SemanticProviderIdentity, SemanticProviderRequest, SemanticReadToken,
+    SemanticRunScope,
+};
 use crate::tasks::TaskDescriptor;
 use crate::*;
+
+const MAX_FACT_CONCURRENCY: usize = 4;
+const MAX_FACT_ROUNDS: usize = 6;
+const MAX_FACT_PATHS: usize = 512;
+const MAX_FRAME_EXTRACTION_EDGE: u32 = 2048;
+const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 
 const WORKSPACE_REFERENCE_KEYS: &[&str] = &["textPath", "trumanMapPath"];
 
@@ -1060,5 +1094,1655 @@ fn mime_type(path: &WorkspacePath) -> &'static str {
         "pdf" => "application/pdf",
         "zip" => "application/zip",
         _ => "application/octet-stream",
+    }
+}
+
+struct SemanticNodeSchema {
+    schema: ModelSchema,
+    provider_schema: Option<ModelParameterSchema>,
+    identity: SemanticProviderIdentity,
+    explicit_parameters: BTreeSet<String>,
+    revision: String,
+    definition: Range<usize>,
+}
+
+struct SchemaIssue {
+    code: DiagnosticCode,
+    field: Option<String>,
+    expected: String,
+}
+
+struct CollectedFact {
+    path: String,
+    entry: MediaFactEntry,
+}
+
+impl SemanticNodeSchema {
+    fn diagnostic(
+        &self,
+        code: DiagnosticCode,
+        field: Option<&str>,
+        expected: impl Into<String>,
+    ) -> Diagnostic {
+        let mut diagnostic = Diagnostic::new(
+            code,
+            Severity::Error,
+            self.definition.clone(),
+            self.revision.clone(),
+        )
+        .with_expected(expected.into());
+        if let Some(field) = field {
+            diagnostic = diagnostic.with_field(field.to_owned());
+        }
+        diagnostic
+    }
+}
+
+fn semantic_node_missing(node: &SymbolId) -> Diagnostic {
+    Diagnostic::new(
+        DiagnosticCode::new("project_model.ref.root_missing"),
+        Severity::Error,
+        0..0,
+        String::new(),
+    )
+    .with_field("node")
+    .with_expected(format!("a generation node named {node}"))
+}
+
+fn model_task(kind: GenerationKind) -> ModelTask {
+    match kind {
+        GenerationKind::Text => ModelTask::Text,
+        GenerationKind::Image => ModelTask::Image,
+        GenerationKind::Video => ModelTask::Video,
+        GenerationKind::Audio => ModelTask::Audio,
+        _ => ModelTask::Text,
+    }
+}
+
+fn provider_media_type(kind: GenerationKind) -> Option<providers::MediaType> {
+    match kind {
+        GenerationKind::Text => None,
+        GenerationKind::Image => Some(providers::MediaType::Image),
+        GenerationKind::Video => Some(providers::MediaType::Video),
+        GenerationKind::Audio => Some(providers::MediaType::Audio),
+        _ => None,
+    }
+}
+
+fn semantic_media_type(media_type: media::contracts::MediaType) -> SemanticMediaType {
+    match media_type {
+        media::contracts::MediaType::Image => SemanticMediaType::Image,
+        media::contracts::MediaType::Video => SemanticMediaType::Video,
+        media::contracts::MediaType::Audio => SemanticMediaType::Audio,
+        _ => SemanticMediaType::Other,
+    }
+}
+
+fn generation_kind_for_provider_media(media_type: Option<providers::MediaType>) -> GenerationKind {
+    match media_type {
+        Some(providers::MediaType::Image) => GenerationKind::Image,
+        Some(providers::MediaType::Video) => GenerationKind::Video,
+        Some(providers::MediaType::Audio) => GenerationKind::Audio,
+        Some(_) | None => GenerationKind::Text,
+    }
+}
+
+fn providers_media_type(media_type: SemanticMediaType) -> providers::MediaType {
+    match media_type {
+        SemanticMediaType::Image => providers::MediaType::Image,
+        SemanticMediaType::Video => providers::MediaType::Video,
+        SemanticMediaType::Audio => providers::MediaType::Audio,
+        SemanticMediaType::Other => providers::MediaType::Image,
+        _ => providers::MediaType::Image,
+    }
+}
+
+fn provider_input_role(role: ReferenceRole) -> InputRole {
+    match role {
+        ReferenceRole::FirstFrame => InputRole::FirstFrame,
+        ReferenceRole::LastFrame => InputRole::LastFrame,
+        ReferenceRole::ReferenceImage => InputRole::ReferenceImage,
+        ReferenceRole::StyleReference => InputRole::StyleReference,
+        ReferenceRole::InpaintMask => InputRole::InpaintMask,
+        ReferenceRole::ControlDepth => InputRole::ControlDepth,
+        ReferenceRole::ControlPose => InputRole::ControlPose,
+        ReferenceRole::ReferenceVideo => InputRole::ReferenceVideo,
+        ReferenceRole::VoiceReference => InputRole::VoiceReference,
+        ReferenceRole::AudioReference => InputRole::AudioReference,
+        ReferenceRole::BackgroundAudio => InputRole::BackgroundAudio,
+        ReferenceRole::LipSyncAudio => InputRole::LipSyncAudio,
+        ReferenceRole::SystemContext => InputRole::SystemContext,
+        ReferenceRole::Attachment => InputRole::Attachment,
+        _ => InputRole::Attachment,
+    }
+}
+
+fn provider_reference_role(role: InputRole) -> ReferenceRole {
+    match role {
+        InputRole::FirstFrame => ReferenceRole::FirstFrame,
+        InputRole::LastFrame => ReferenceRole::LastFrame,
+        InputRole::ReferenceImage => ReferenceRole::ReferenceImage,
+        InputRole::StyleReference => ReferenceRole::StyleReference,
+        InputRole::InpaintMask => ReferenceRole::InpaintMask,
+        InputRole::ControlDepth => ReferenceRole::ControlDepth,
+        InputRole::ControlPose => ReferenceRole::ControlPose,
+        InputRole::ReferenceVideo => ReferenceRole::ReferenceVideo,
+        InputRole::VoiceReference => ReferenceRole::VoiceReference,
+        InputRole::AudioReference => ReferenceRole::AudioReference,
+        InputRole::BackgroundAudio => ReferenceRole::BackgroundAudio,
+        InputRole::LipSyncAudio => ReferenceRole::LipSyncAudio,
+        InputRole::SystemContext => ReferenceRole::SystemContext,
+        InputRole::Attachment => ReferenceRole::Attachment,
+        _ => ReferenceRole::Attachment,
+    }
+}
+
+fn provider_value_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Bool(value) => Some(value.to_string()),
+        Value::Number(value) => Some(value.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+fn parameter_rule(parameter: &providers::ParameterSpec) -> Result<ParameterRule, SchemaIssue> {
+    let value_type = match &parameter.value_type {
+        providers::ParameterValueType::Integer { minimum, maximum } => {
+            let mut rule = ParameterRule::new(ParameterValueType::Integer);
+            if minimum.is_some() || maximum.is_some() {
+                rule = rule
+                    .with_numeric_range(minimum.unwrap_or(i64::MIN), maximum.unwrap_or(i64::MAX));
+            }
+            rule
+        }
+        providers::ParameterValueType::Number { minimum, maximum } => {
+            let mut rule = ParameterRule::new(ParameterValueType::Number);
+            if minimum.is_some() || maximum.is_some() {
+                let minimum = minimum.map_or(i64::MIN, |value| value.floor() as i64);
+                let maximum = maximum.map_or(i64::MAX, |value| value.ceil() as i64);
+                rule = rule.with_numeric_range(minimum, maximum);
+            }
+            rule
+        }
+        providers::ParameterValueType::Boolean => ParameterRule::new(ParameterValueType::Boolean),
+        providers::ParameterValueType::Text { .. } => ParameterRule::new(ParameterValueType::Text),
+        providers::ParameterValueType::Enumeration { values } => {
+            let mut allowed = Vec::new();
+            for value in values {
+                let Some(text) = provider_value_text(value) else {
+                    return Err(SchemaIssue {
+                        code: DiagnosticCode::INVALID_SCHEMA,
+                        field: Some(parameter.key.clone()),
+                        expected: "an enumeration of scalar values".to_owned(),
+                    });
+                };
+                allowed.push(text);
+            }
+            ParameterRule::new(ParameterValueType::Enum).with_allowed_values(allowed)
+        }
+        _ => ParameterRule::new(ParameterValueType::Text),
+    };
+    let value_type = value_type.with_required(parameter.required);
+    match &parameter.default {
+        Some(default) => {
+            let normalized =
+                parameter
+                    .value_type
+                    .normalize(default)
+                    .ok_or_else(|| SchemaIssue {
+                        code: DiagnosticCode::INVALID_SCHEMA,
+                        field: Some(parameter.key.clone()),
+                        expected: "a schema default accepted by its parameter type".to_owned(),
+                    })?;
+            let text = provider_value_text(&normalized).ok_or_else(|| SchemaIssue {
+                code: DiagnosticCode::INVALID_SCHEMA,
+                field: Some(parameter.key.clone()),
+                expected: "a scalar schema default".to_owned(),
+            })?;
+            Ok(value_type.with_default(text))
+        }
+        None => Ok(value_type),
+    }
+}
+
+fn translate_model_schema(
+    provider_schema: &ModelParameterSchema,
+    kind: GenerationKind,
+) -> Result<ModelSchema, Vec<SchemaIssue>> {
+    let expected_media_type = provider_media_type(kind);
+    if provider_schema.media_type != expected_media_type {
+        return Err(vec![SchemaIssue {
+            code: DiagnosticCode::MODEL_UNAVAILABLE,
+            field: Some("model".to_owned()),
+            expected: format!("a model declared for {}", kind.tag_name()),
+        }]);
+    }
+    let mut schema = ModelSchema::new(&provider_schema.provider_id, &provider_schema.model);
+    let mut issues = Vec::new();
+    let mut image_slots = 0;
+    let mut video_slots = 0;
+    let mut audio_slots = 0;
+    let mut style_slots = 0;
+    for role in &provider_schema.input_roles {
+        let input_role = provider_input_role(role.role);
+        schema = schema.with_role(input_role);
+        let capacity = usize::from(role.maximum);
+        if role.role == ReferenceRole::StyleReference {
+            style_slots = style_slots.max(capacity);
+        }
+        match role.media_type.or_else(|| role.role.expected_media_type()) {
+            Some(providers::MediaType::Image) => image_slots = image_slots.max(capacity),
+            Some(providers::MediaType::Video) => video_slots = video_slots.max(capacity),
+            Some(providers::MediaType::Audio) => audio_slots = audio_slots.max(capacity),
+            Some(_) | None => {}
+        }
+    }
+    schema = schema
+        .with_capacity(image_slots, video_slots, audio_slots)
+        .with_style_slots(style_slots)
+        .with_vision(provider_schema.supports_vision);
+    for parameter in &provider_schema.parameters {
+        if is_structural_parameter(&parameter.key) {
+            continue;
+        }
+        if is_creative_parameter(&parameter.key) || parameter.creative.is_some() {
+            continue;
+        }
+        match parameter_rule(parameter) {
+            Ok(rule) => schema = schema.with_parameter(parameter.key.clone(), rule),
+            Err(issue) => issues.push(issue),
+        }
+    }
+    for parameter in &provider_schema.parameters {
+        if parameter.creative != Some(CreativeField::Language) {
+            continue;
+        }
+        schema = schema.with_language_parameter(parameter.key.clone());
+    }
+    if kind == GenerationKind::Audio
+        && let Some(language) = provider_schema
+            .parameters
+            .iter()
+            .find(|parameter| parameter.creative == Some(CreativeField::Language))
+    {
+        schema = schema.with_language_parameter(language.key.clone());
+    }
+    if issues.is_empty() {
+        Ok(schema)
+    } else {
+        Err(issues)
+    }
+}
+
+fn is_structural_parameter(name: &str) -> bool {
+    matches!(
+        name,
+        "provider" | "model" | "mode" | "vision" | "doc-glossary"
+    )
+}
+
+fn is_creative_parameter(name: &str) -> bool {
+    matches!(name, "aspect-ratio" | "resolution" | "fps" | "language")
+}
+
+fn push_identity_part(target: &mut String, value: &str) {
+    target.push_str(&value.len().to_string());
+    target.push(':');
+    target.push_str(value);
+    target.push('\n');
+}
+
+fn provider_connection_revision(
+    descriptor: &ProviderDescriptor,
+    schema: &ModelParameterSchema,
+) -> String {
+    let mut identity = String::new();
+    push_identity_part(&mut identity, &descriptor.id);
+    push_identity_part(&mut identity, &descriptor.version);
+    push_identity_part(&mut identity, &schema.provider_id);
+    push_identity_part(&mut identity, &schema.model);
+    push_identity_part(&mut identity, &schema.family);
+    for role in &schema.input_roles {
+        push_identity_part(&mut identity, role.role.as_str());
+        push_identity_part(&mut identity, &role.minimum.to_string());
+        push_identity_part(&mut identity, &role.maximum.to_string());
+    }
+    for parameter in &schema.parameters {
+        push_identity_part(&mut identity, &parameter.key);
+        push_identity_part(&mut identity, &format!("{:?}", parameter.value_type));
+        push_identity_part(&mut identity, &parameter.required.to_string());
+    }
+    crate::adapters::attachment_store::sha256_hex(identity.as_bytes())
+}
+
+fn catalog_version(identity: &SemanticProviderIdentity, schema: &ModelParameterSchema) -> String {
+    let mut version = String::new();
+    push_identity_part(&mut version, identity.provider_id());
+    push_identity_part(&mut version, identity.adapter_identity());
+    push_identity_part(&mut version, identity.connection_revision());
+    push_identity_part(&mut version, &schema.family);
+    crate::adapters::attachment_store::sha256_hex(version.as_bytes())
+}
+
+fn creative_values(parameters: &TypedParams) -> CreativeValues {
+    let mut creative = CreativeValues::new();
+    if let Some(value) = parameters.get("aspect-ratio") {
+        creative = creative.with_aspect_ratio(value);
+    }
+    if let Some(value) = parameters.get("resolution") {
+        creative = creative.with_resolution(value);
+    }
+    if let Some(value) = parameters
+        .get("fps")
+        .and_then(|value| value.parse::<u32>().ok())
+    {
+        creative = creative.with_frames_per_second(value);
+    }
+    if let Some(value) = parameters.get("language") {
+        creative = creative.with_language(value);
+    }
+    creative
+}
+
+fn parameter_overrides(parameters: &TypedParams) -> Map<String, Value> {
+    let mut overrides = Map::new();
+    for (name, value) in parameters.iter() {
+        if is_structural_parameter(name) && name != "mode" {
+            continue;
+        }
+        if is_creative_parameter(name) {
+            continue;
+        }
+        overrides.insert(name.clone(), Value::String(value.clone()));
+    }
+    overrides
+}
+
+fn schema_failure(diagnostic: &SchemaDiagnostic) -> AppError {
+    AppError::builder(ErrorCode::from_static(diagnostic.code.as_str()))
+        .param("parameter", diagnostic.parameter.as_str())
+        .build()
+}
+
+fn slot_source_path(snapshot: &CoreSemanticSnapshot, source: &SlotSource) -> Option<String> {
+    match source {
+        SlotSource::Media { path, .. } => Some(path.clone()),
+        SlotSource::Marker { address } => {
+            let target = Target::parse(address).ok()?;
+            resolve(snapshot, &target)
+                .ok()
+                .and_then(|target| target.media().map(|media| media.path().to_owned()))
+        }
+        SlotSource::TextOutput { .. } => None,
+        _ => None,
+    }
+}
+
+fn slot_materializes_frame(transform: SlotTransform) -> bool {
+    match transform {
+        SlotTransform::FirstFrame
+        | SlotTransform::LastFrame
+        | SlotTransform::Frame
+        | SlotTransform::Time
+        | SlotTransform::Ratio => true,
+        SlotTransform::Whole | SlotTransform::Range => false,
+        _ => false,
+    }
+}
+
+fn slot_needs_frame_schedule(slot: &project_model::BoundSlot) -> bool {
+    match slot.transform() {
+        SlotTransform::Whole => false,
+        SlotTransform::FirstFrame
+        | SlotTransform::LastFrame
+        | SlotTransform::Frame
+        | SlotTransform::Time
+        | SlotTransform::Ratio
+        | SlotTransform::Range => true,
+        _ => true,
+    }
+}
+
+fn fact_error(error: &media::playback::PlaybackError) -> MediaFactError {
+    match error {
+        media::playback::PlaybackError::FileMissing => MediaFactError::Missing,
+        media::playback::PlaybackError::UnsupportedCodec
+        | media::playback::PlaybackError::MissingPlugin
+        | media::playback::PlaybackError::BackendUnavailable => MediaFactError::Unsupported,
+        media::playback::PlaybackError::FileChanged
+        | media::playback::PlaybackError::PermissionDenied
+        | media::playback::PlaybackError::CorruptMedia
+        | media::playback::PlaybackError::DeviceLost
+        | media::playback::PlaybackError::OutputUnavailable
+        | media::playback::PlaybackError::RateUnavailable
+        | media::playback::PlaybackError::TimedOut
+        | media::playback::PlaybackError::InvalidRequest
+        | media::playback::PlaybackError::Busy
+        | media::playback::PlaybackError::Cancelled
+        | media::playback::PlaybackError::Interrupted => MediaFactError::Unreadable,
+    }
+}
+
+fn playback_error(error: media::playback::PlaybackError) -> AppError {
+    let code = match error {
+        media::playback::PlaybackError::Cancelled => "app.cancelled",
+        media::playback::PlaybackError::FileMissing => "project_model.ref.media_missing",
+        media::playback::PlaybackError::FileChanged => "project_model.stale_plan",
+        media::playback::PlaybackError::UnsupportedCodec
+        | media::playback::PlaybackError::MissingPlugin
+        | media::playback::PlaybackError::BackendUnavailable => "media.capability_unavailable",
+        media::playback::PlaybackError::PermissionDenied
+        | media::playback::PlaybackError::CorruptMedia
+        | media::playback::PlaybackError::DeviceLost
+        | media::playback::PlaybackError::OutputUnavailable
+        | media::playback::PlaybackError::RateUnavailable
+        | media::playback::PlaybackError::TimedOut
+        | media::playback::PlaybackError::InvalidRequest
+        | media::playback::PlaybackError::Busy
+        | media::playback::PlaybackError::Interrupted => "media.decode_failed",
+    };
+    AppError::new(ErrorCode::from_static(code))
+}
+
+fn media_fact_entry(
+    facts: &ProbedMediaFacts,
+    digest: &str,
+    fallback_type: SemanticMediaType,
+) -> MediaFactEntry {
+    let media_type = facts
+        .media_type()
+        .map(semantic_media_type)
+        .unwrap_or(fallback_type);
+    let mut entry = MediaFactEntry::new()
+        .with_media_type(media_type)
+        .with_source_digest(digest.to_owned());
+    if let Some(size) = facts.size_bytes() {
+        entry = entry.with_size(size);
+    }
+    if let Some(dimensions) = facts.dimensions() {
+        entry = entry.with_dimensions(dimensions.0, dimensions.1);
+    }
+    if let Some(duration) = facts.presentation_duration() {
+        let milliseconds = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        entry = entry.with_duration(TimeMilliseconds::new(milliseconds));
+    }
+    if let Some(schedule) = facts.frame_schedule()
+        && !schedule.is_empty()
+    {
+        let times = schedule
+            .frames()
+            .iter()
+            .map(|frame| {
+                TimeMilliseconds::new(
+                    u64::try_from(frame.presentation_time().as_millis()).unwrap_or(u64::MAX),
+                )
+            })
+            .collect::<Vec<_>>();
+        entry = entry.with_frame_times(times);
+    }
+    entry
+}
+
+fn fallback_fact_entry(digest: &str, size: u64, media_type: SemanticMediaType) -> MediaFactEntry {
+    MediaFactEntry::new()
+        .with_media_type(media_type)
+        .with_source_digest(digest.to_owned())
+        .with_size(size)
+}
+
+fn media_type_for_path(path: &str) -> SemanticMediaType {
+    SemanticMediaType::from_path(path)
+}
+
+fn width_and_height(entry: &MediaFactEntry) -> (Option<u32>, Option<u32>) {
+    (entry.width(), entry.height())
+}
+
+fn duration_seconds(entry: &MediaFactEntry) -> Option<f64> {
+    entry
+        .duration()
+        .map(|duration| duration.get() as f64 / 1_000.0)
+        .filter(|duration| duration.is_finite() && *duration >= 0.0)
+}
+
+fn frame_rate(entry: &MediaFactEntry) -> Option<f64> {
+    let frames = entry.frame_times()?;
+    let duration = duration_seconds(entry)?;
+    if frames.len() < 2 || duration <= 0.0 {
+        return None;
+    }
+    let rate = frames.len() as f64 / duration;
+    rate.is_finite().then_some(rate)
+}
+
+impl AppHandle {
+    pub fn capture_semantic_run_scope(&self) -> Result<SemanticRunScope, AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let snapshot = semantic.snapshot();
+        let runtime_id = self.state().project()?.id;
+        Ok(SemanticRunScope::new(
+            semantic.epoch().clone(),
+            runtime_id,
+            workspace,
+            SemanticReadToken::new(snapshot.version(), semantic.watch_generation()),
+            snapshot,
+        ))
+    }
+
+    fn ensure_semantic_scope_current(&self, scope: &SemanticRunScope) -> Result<(), AppError> {
+        let semantic = self.semantic_project()?;
+        let watch_current = semantic.watch_generation() == scope.read_token().watch_generation();
+        if semantic.epoch() != scope.epoch() || !watch_current {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        Ok(())
+    }
+
+    pub async fn prepare_semantic_generation(
+        &self,
+        scope: &SemanticRunScope,
+        node: &SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedSemanticGeneration, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        self.ensure_semantic_scope_current(scope)?;
+        let resolved = match self
+            .resolve_semantic_node_schema(scope, node, cancel)
+            .await?
+        {
+            Ok(resolved) => resolved,
+            Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
+        };
+        let snapshot = scope.snapshot();
+        let core = snapshot.core();
+        let mut facts = SemanticMediaFacts::new();
+        let mut collected: BTreeMap<String, MediaFactEntry> = BTreeMap::new();
+        for (path, entry) in core.facts().iter() {
+            facts.insert(path.clone(), entry.clone());
+            collected.insert(path.clone(), entry.clone());
+        }
+        let mut attempted = HashSet::new();
+        for _ in 0..MAX_FACT_ROUNDS {
+            let result = compile(core, node, &resolved.schema, &facts);
+            match result {
+                CompileResult::Invalid(diagnostics) => {
+                    return Ok(PreparedSemanticGeneration::Invalid(diagnostics));
+                }
+                CompileResult::Pending(requests) => {
+                    let mut wanted = BTreeMap::new();
+                    for request in records(requests) {
+                        wanted.insert(request.path, request.frame_schedule);
+                    }
+                    let mut fresh = BTreeMap::new();
+                    for (path, frame_schedule) in wanted {
+                        if collected.contains_key(&path) {
+                            continue;
+                        }
+                        if !attempted.insert(path.clone()) {
+                            return Ok(PreparedSemanticGeneration::Invalid(vec![
+                                resolved.diagnostic(
+                                    DiagnosticCode::MODEL_UNAVAILABLE,
+                                    Some("media"),
+                                    "media facts for a required input",
+                                ),
+                            ]));
+                        }
+                        fresh.insert(path, frame_schedule);
+                    }
+                    if fresh.is_empty() {
+                        return Ok(PreparedSemanticGeneration::Invalid(vec![
+                            resolved.diagnostic(
+                                DiagnosticCode::MODEL_UNAVAILABLE,
+                                Some("media"),
+                                "media facts for a required input",
+                            ),
+                        ]));
+                    }
+                    let path_count = fresh.len();
+                    let results = self.probe_semantic_facts(scope, fresh, cancel).await?;
+                    for result in results {
+                        facts.insert(result.path.clone(), result.entry.clone());
+                        collected.insert(result.path, result.entry);
+                    }
+                    logging::debug!(
+                        node = %node,
+                        count = path_count as u64,
+                        "semantic media facts collected"
+                    );
+                }
+                CompileResult::Ready(plan) => {
+                    let mut wanted = BTreeMap::new();
+                    for slot in plan.slots() {
+                        let Some(path) = slot_source_path(core, slot.source()) else {
+                            continue;
+                        };
+                        let has_digest = facts
+                            .get(&path)
+                            .and_then(MediaFactEntry::source_digest)
+                            .is_some();
+                        if !has_digest && attempted.insert(path.clone()) {
+                            wanted.insert(path, slot_needs_frame_schedule(slot));
+                        }
+                    }
+                    if !wanted.is_empty() {
+                        let results = self.probe_semantic_facts(scope, wanted, cancel).await?;
+                        for result in results {
+                            facts.insert(result.path.clone(), result.entry.clone());
+                            collected.insert(result.path, result.entry);
+                        }
+                        continue;
+                    }
+                    let sources = match self
+                        .build_semantic_media_sources(core, &plan, &facts, &resolved)
+                        .await
+                    {
+                        Ok(sources) => sources,
+                        Err(diagnostics) => {
+                            return Ok(PreparedSemanticGeneration::Invalid(diagnostics));
+                        }
+                    };
+                    let price_request = match &resolved.provider_schema {
+                        Some(provider_schema) if provider_schema.media_type.is_some() => {
+                            match build_semantic_price_request(
+                                provider_schema,
+                                &plan,
+                                &sources,
+                                &collected,
+                                &resolved,
+                            ) {
+                                Ok(price) => Some(price),
+                                Err(diagnostics) => {
+                                    return Ok(PreparedSemanticGeneration::Invalid(diagnostics));
+                                }
+                            }
+                        }
+                        Some(_) | None => None,
+                    };
+                    let render_inputs = RenderInputs::new(
+                        plan.prompt().to_vec(),
+                        plan.slots().to_vec(),
+                        plan.params().clone(),
+                        sources,
+                    );
+                    let fingerprint = plan.fingerprint().to_owned();
+                    return Ok(PreparedSemanticGeneration::Ready(
+                        PreparedSemanticRequest::new(
+                            plan,
+                            render_inputs,
+                            fingerprint,
+                            resolved.identity,
+                            price_request,
+                        ),
+                    ));
+                }
+                _ => {
+                    return Ok(PreparedSemanticGeneration::Invalid(vec![
+                        resolved.diagnostic(
+                            DiagnosticCode::MODEL_UNAVAILABLE,
+                            Some("model"),
+                            "a supported compile result",
+                        ),
+                    ]));
+                }
+            }
+        }
+        Ok(PreparedSemanticGeneration::Invalid(vec![
+            resolved.diagnostic(
+                DiagnosticCode::MODEL_UNAVAILABLE,
+                Some("media"),
+                "media facts for a required input",
+            ),
+        ]))
+    }
+
+    async fn resolve_semantic_node_schema(
+        &self,
+        scope: &SemanticRunScope,
+        node: &SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<Result<SemanticNodeSchema, Vec<Diagnostic>>, AppError> {
+        let snapshot = scope.snapshot();
+        let core = snapshot.core();
+        let Some(row) = core.row(node.as_str()) else {
+            return Ok(Err(vec![semantic_node_missing(node)]));
+        };
+        if row.category() != project_model::SymbolCategory::GenerationNode {
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                row.definition().clone(),
+                row.revision().to_owned(),
+            )
+            .with_field("node")
+            .with_expected("a generation node");
+            return Ok(Err(vec![diagnostic]));
+        }
+        let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
+        let parameters = row.generation_params();
+        let manifest = snapshot.manifest();
+        let defaults = manifest.model_defaults().get(model_task(kind));
+        let explicit_provider = parameters.and_then(|parameters| parameters.provider());
+        let explicit_model = parameters.and_then(|parameters| parameters.model());
+        if explicit_provider.is_some() != explicit_model.is_some() {
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::MODEL_UNAVAILABLE,
+                Severity::Error,
+                row.definition().clone(),
+                row.revision().to_owned(),
+            )
+            .with_field("model")
+            .with_expected("both provider and model on the node or both in the manifest");
+            return Ok(Err(vec![diagnostic]));
+        }
+        let provider = explicit_provider
+            .map(str::to_owned)
+            .or_else(|| defaults.map(|selection| selection.provider().to_string()));
+        let model = explicit_model
+            .map(str::to_owned)
+            .or_else(|| defaults.map(|selection| selection.model().to_string()));
+        let (Some(provider), Some(model)) = (provider, model) else {
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::MODEL_UNAVAILABLE,
+                Severity::Error,
+                row.definition().clone(),
+                row.revision().to_owned(),
+            )
+            .with_field("model")
+            .with_expected("a model pair for this generation type");
+            return Ok(Err(vec![diagnostic]));
+        };
+        let (provider_schema, identity) = if kind == GenerationKind::Text {
+            let selection = match self.resolve_text_selection(&provider, &model, cancel).await {
+                Ok(selection) => selection,
+                Err(_) if cancel.is_cancelled() => return Err(app_error("app.cancelled")),
+                Err(_) => {
+                    return Ok(Err(vec![
+                        Diagnostic::new(
+                            DiagnosticCode::MODEL_UNAVAILABLE,
+                            Severity::Error,
+                            row.definition().clone(),
+                            row.revision().to_owned(),
+                        )
+                        .with_field("model")
+                        .with_expected("a configured text model pair"),
+                    ]));
+                }
+            };
+            let Some(provider_schema) = self.text_model_schema(&provider, &model) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("a declared text model schema");
+                return Ok(Err(vec![diagnostic]));
+            };
+            let identity = SemanticProviderIdentity::new(
+                provider.clone(),
+                "text".to_owned(),
+                selection.connection_revision.clone(),
+            );
+            (provider_schema, identity)
+        } else {
+            let Some(plugin) = self.0.ports.semantic_media_provider().cloned() else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("an installed media provider");
+                return Ok(Err(vec![diagnostic]));
+            };
+            let descriptor = plugin.descriptor();
+            if descriptor.id != provider {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("a provider with the declared id");
+                return Ok(Err(vec![diagnostic]));
+            }
+            if !descriptor.models.iter().any(|entry| entry.id == model) {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("a model declared by the provider");
+                return Ok(Err(vec![diagnostic]));
+            }
+            let Some(provider_schema) = plugin.parameter_schema(&model) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("an explicit semantic parameter schema");
+                return Ok(Err(vec![diagnostic]));
+            };
+            let connection_revision = provider_connection_revision(&descriptor, &provider_schema);
+            let identity = SemanticProviderIdentity::new(
+                provider.clone(),
+                plugin.adapter_identity().to_owned(),
+                connection_revision,
+            );
+            (provider_schema, identity)
+        };
+        let mut schema = match translate_model_schema(&provider_schema, kind) {
+            Ok(schema) => schema,
+            Err(issues) => {
+                let diagnostics = issues
+                    .iter()
+                    .map(|issue| {
+                        Diagnostic::new(
+                            issue.code,
+                            Severity::Error,
+                            row.definition().clone(),
+                            row.revision().to_owned(),
+                        )
+                        .with_field(issue.field.clone().unwrap_or_default())
+                        .with_expected(issue.expected.clone())
+                    })
+                    .collect();
+                return Ok(Err(diagnostics));
+            }
+        };
+        schema = schema.with_catalog_version(catalog_version(&identity, &provider_schema));
+        if kind == GenerationKind::Audio
+            && let Some(mode) = parameters
+                .and_then(|parameters| parameters.audio_mode())
+                .and_then(AudioMode::parse)
+        {
+            schema = schema.with_mode(mode);
+        }
+        Ok(Ok(SemanticNodeSchema {
+            schema,
+            provider_schema: Some(provider_schema),
+            identity,
+            explicit_parameters: parameters
+                .map(|parameters| parameters.attributes().keys().cloned().collect())
+                .unwrap_or_default(),
+            revision: row.revision().to_owned(),
+            definition: row.definition().clone(),
+        }))
+    }
+
+    async fn resolve_text_selection(
+        &self,
+        provider: &str,
+        model: &str,
+        cancel: &CancellationToken,
+    ) -> Result<agent::ModelSelection, AppError> {
+        let resolver =
+            crate::adapters::model_stream::AppModelResolver::new(Arc::downgrade(&self.0));
+        agent::ModelResolver::resolve(
+            &resolver,
+            agent::ModelResolveRequest::new(provider.to_owned(), model.to_owned()),
+            cancel.clone(),
+        )
+        .await
+        .map_err(AppError::from)
+    }
+
+    fn text_model_schema(&self, provider: &str, model: &str) -> Option<ModelParameterSchema> {
+        for value in crate::adapters::model_stream::provider_values_from_settings(self) {
+            let Ok((config, _)) = providers::provider_config_from_value(&value) else {
+                continue;
+            };
+            if config.id != provider {
+                continue;
+            }
+            let Some(config) = config.model(model) else {
+                continue;
+            };
+            return Some(providers::text_model_schema(provider, config));
+        }
+        None
+    }
+
+    async fn probe_semantic_facts(
+        &self,
+        scope: &SemanticRunScope,
+        wanted: BTreeMap<String, bool>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<CollectedFact>, AppError> {
+        let (workspace, root) = self.current_project()?;
+        let backend = self.0.ports.semantic_media_facts().cloned();
+        let mut items = wanted.into_iter().collect::<Vec<_>>();
+        items.sort_by(|left, right| left.0.cmp(&right.0));
+        items.truncate(MAX_FACT_PATHS);
+        let watch_generation = scope.read_token().watch_generation();
+        let snapshot_version = scope.read_token().snapshot_version();
+        let workspace = workspace.clone();
+        let root = root.clone();
+        let cancel = cancel.clone();
+        let results = futures::stream::iter(items.into_iter().map(|(path, frame_schedule)| {
+            let workspace = workspace.clone();
+            let root = root.clone();
+            let backend = backend.clone();
+            let cancel = cancel.clone();
+            async move {
+                probe_semantic_fact(&workspace, &root, backend, &path, frame_schedule, &cancel)
+                    .await
+            }
+        }))
+        .buffer_unordered(MAX_FACT_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+        let semantic = self.semantic_project()?;
+        let current = semantic.watch_generation();
+        if semantic.epoch() != scope.epoch() || current != watch_generation {
+            logging::debug!(
+                previous = watch_generation,
+                current,
+                version = snapshot_version,
+                "semantic media facts discarded after a watch change"
+            );
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let mut collected = Vec::new();
+        for result in results {
+            collected.push(result?);
+        }
+        Ok(collected)
+    }
+
+    async fn build_semantic_media_sources(
+        &self,
+        core: &CoreSemanticSnapshot,
+        plan: &CompilePlan,
+        facts: &SemanticMediaFacts,
+        resolved: &SemanticNodeSchema,
+    ) -> Result<Vec<SemanticMediaSource>, Vec<Diagnostic>> {
+        let mut sources = Vec::new();
+        for slot in plan.slots() {
+            let (path, selector, time_range, media_type) = match slot.source() {
+                SlotSource::Media { path, selector } => {
+                    let Some(entry) = facts.get(path) else {
+                        return Err(vec![resolved.diagnostic(
+                            DiagnosticCode::MODEL_UNAVAILABLE,
+                            Some("media"),
+                            "media facts for a required input",
+                        )]);
+                    };
+                    let media_type = entry
+                        .media_type()
+                        .unwrap_or_else(|| media_type_for_path(path));
+                    (path.clone(), *selector, None, media_type)
+                }
+                SlotSource::Marker { address } => {
+                    let Ok(target) = Target::parse(address) else {
+                        return Err(vec![resolved.diagnostic(
+                            DiagnosticCode::INVALID_PARAMETER,
+                            Some("inputs"),
+                            "a resolvable time marker",
+                        )]);
+                    };
+                    let Ok(marker) = resolve(core, &target) else {
+                        return Err(vec![resolved.diagnostic(
+                            DiagnosticCode::new("project_model.ref.marker_missing"),
+                            Some("inputs"),
+                            "a resolvable time marker",
+                        )]);
+                    };
+                    let Some(media) = marker.media() else {
+                        return Err(vec![resolved.diagnostic(
+                            DiagnosticCode::new("project_model.ref.media_missing"),
+                            Some("inputs"),
+                            "an adopted media output for the marker",
+                        )]);
+                    };
+                    let path = media.path().to_owned();
+                    let Some(entry) = facts.get(&path) else {
+                        return Err(vec![resolved.diagnostic(
+                            DiagnosticCode::MODEL_UNAVAILABLE,
+                            Some("media"),
+                            "media facts for a required input",
+                        )]);
+                    };
+                    let media_type = entry
+                        .media_type()
+                        .unwrap_or_else(|| media_type_for_path(&path));
+                    let (selector, time_range) = match marker.marker_time() {
+                        Some(MarkerTime::Point(point)) => (Some(SelectorValue::Time(*point)), None),
+                        Some(MarkerTime::Interval { start, end }) => {
+                            let Some(range) = SemanticMediaRange::new(start.get(), end.get())
+                            else {
+                                return Err(vec![resolved.diagnostic(
+                                    DiagnosticCode::INVALID_PARAMETER,
+                                    Some("inputs"),
+                                    "a non-empty time interval",
+                                )]);
+                            };
+                            (None, Some(range))
+                        }
+                        Some(_) | None => (None, None),
+                    };
+                    (path, selector, time_range, media_type)
+                }
+                SlotSource::TextOutput { .. } => {
+                    return Err(vec![resolved.diagnostic(
+                        DiagnosticCode::MODEL_UNAVAILABLE,
+                        Some("media"),
+                        "a media input for every provider slot",
+                    )]);
+                }
+                _ => {
+                    return Err(vec![resolved.diagnostic(
+                        DiagnosticCode::MODEL_UNAVAILABLE,
+                        Some("media"),
+                        "a media input for every provider slot",
+                    )]);
+                }
+            };
+            let Some(entry) = facts.get(&path) else {
+                return Err(vec![resolved.diagnostic(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Some("media"),
+                    "media facts for a required input",
+                )]);
+            };
+            let Some(digest) = entry.source_digest() else {
+                return Err(vec![resolved.diagnostic(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Some("media"),
+                    "a content digest for a required input",
+                )]);
+            };
+            let Ok(workspace_path) = WorkspacePath::parse(&path) else {
+                return Err(vec![resolved.diagnostic(
+                    DiagnosticCode::INVALID_PARAMETER,
+                    Some("inputs"),
+                    "a project-relative media path",
+                )]);
+            };
+            let revision = FileRevision::from_bytes(digest.as_bytes());
+            let mut source = SemanticMediaSource::new(
+                workspace_path,
+                revision,
+                selector,
+                slot.transform(),
+                providers_media_type(media_type),
+            )
+            .with_digest(digest);
+            if let Some(time_range) = time_range {
+                source = source.with_time_range(time_range);
+            }
+            sources.push(source);
+        }
+        Ok(sources)
+    }
+
+    pub async fn materialize_semantic_request(
+        &self,
+        scope: &SemanticRunScope,
+        ready: &PreparedSemanticRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SemanticProviderRequest, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        self.ensure_semantic_scope_current(scope)?;
+        let plan = ready.plan();
+        let provider = ready.provider();
+        let Some(plugin) = self.0.ports.semantic_media_provider().cloned() else {
+            return self
+                .materialize_semantic_text_request(plan, ready, cancel)
+                .await;
+        };
+        let descriptor = plugin.descriptor();
+        if descriptor.id != provider.provider_id() {
+            return self
+                .materialize_semantic_text_request(plan, ready, cancel)
+                .await;
+        }
+        let Some(provider_schema) =
+            plugin.parameter_schema(plan.params().get("model").unwrap_or_default())
+        else {
+            return Err(app_error("model_unavailable"));
+        };
+        if provider_schema.media_type.is_none() {
+            return self
+                .materialize_semantic_text_request(plan, ready, cancel)
+                .await;
+        }
+        if plan.slots().len() != ready.render_inputs().media_sources().len() {
+            return Err(app_error("required_slot_unavailable"));
+        }
+        let (workspace, root) = self.current_project()?;
+        let backend = self.0.ports.semantic_media_facts().cloned();
+        let clip = self.0.ports.semantic_clip_materializer().cloned();
+        let mut attachments = Vec::new();
+        for (slot, source) in plan
+            .slots()
+            .iter()
+            .zip(ready.render_inputs().media_sources())
+        {
+            let input = materialize_semantic_media_input(
+                &workspace,
+                &root,
+                backend.clone(),
+                clip.clone(),
+                source,
+                slot,
+                cancel,
+            )
+            .await?;
+            attachments.push(providers::PromptAttachment::new(
+                provider_reference_role(slot.role()),
+                input,
+            ));
+        }
+        let mut parts = Vec::new();
+        let mut has_prompt_part = false;
+        for part in plan.prompt() {
+            match part {
+                PromptPart::Text(text) => {
+                    parts.push(providers::PromptPart::text(text.clone()));
+                    has_prompt_part = true;
+                }
+                PromptPart::Language(language) => {
+                    let prefix = if has_prompt_part { "\n" } else { "" };
+                    parts.push(providers::PromptPart::text(format!(
+                        "{prefix}Language: {language}"
+                    )));
+                    has_prompt_part = true;
+                }
+                PromptPart::Slot(index) => {
+                    parts.push(providers::PromptPart::slot(*index));
+                    has_prompt_part = true;
+                }
+                _ => {}
+            }
+        }
+        let mut neutral =
+            providers::NeutralRequest::new().with_creative(creative_values(plan.params()));
+        for (name, value) in parameter_overrides(plan.params()) {
+            neutral = neutral.with_override(name, value);
+        }
+        for part in parts {
+            neutral = neutral.with_part(part);
+        }
+        for attachment in attachments {
+            neutral = neutral.with_attachment(attachment);
+        }
+        let model = plan.params().get("model").unwrap_or_default().to_owned();
+        let selection = MediaSelection::new(provider.provider_id().to_owned(), model);
+        let rendered = providers::render_generation(&provider_schema, selection, neutral).map_err(
+            |failure| {
+                failure
+                    .diagnostics()
+                    .first()
+                    .map(schema_failure)
+                    .unwrap_or_else(|| app_error("model_unavailable"))
+            },
+        )?;
+        Ok(SemanticProviderRequest::Media {
+            request: rendered.request,
+            identity: ready.provider().clone(),
+        })
+    }
+
+    async fn materialize_semantic_text_request(
+        &self,
+        plan: &CompilePlan,
+        ready: &PreparedSemanticRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SemanticProviderRequest, AppError> {
+        let provider = ready.provider();
+        let model = plan.params().get("model").unwrap_or_default().to_owned();
+        let selection = self
+            .resolve_text_selection(provider.provider_id(), &model, cancel)
+            .await?;
+        let mut blocks = Vec::new();
+        let mut text = String::new();
+        for part in plan.prompt() {
+            match part {
+                PromptPart::Text(value) => text.push_str(value),
+                PromptPart::Language(language) => {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str("Language: ");
+                    text.push_str(language);
+                }
+                PromptPart::Slot(index) => {
+                    if !text.is_empty() {
+                        blocks.push(providers::MessageBlock::text(std::mem::take(&mut text)));
+                    }
+                    let Some(source) = ready.render_inputs().media_sources().get(*index) else {
+                        return Err(app_error("required_slot_unavailable"));
+                    };
+                    let (workspace, root) = self.current_project()?;
+                    let backend = self.0.ports.semantic_media_facts().cloned();
+                    let clip = self.0.ports.semantic_clip_materializer().cloned();
+                    let input = materialize_semantic_media_input(
+                        &workspace,
+                        &root,
+                        backend,
+                        clip,
+                        source,
+                        plan.slots()
+                            .get(*index)
+                            .ok_or_else(|| app_error("required_slot_unavailable"))?,
+                        cancel,
+                    )
+                    .await?;
+                    blocks.push(providers::MessageBlock::image(input));
+                }
+                _ => {}
+            }
+        }
+        if !text.is_empty() || blocks.is_empty() {
+            blocks.push(providers::MessageBlock::text(text));
+        }
+        let mut request = TextRequest::new(
+            selection.model_id.clone(),
+            vec![providers::Message::new(
+                providers::MessageRole::User,
+                blocks,
+            )],
+        );
+        if selection.max_output_tokens > 0 {
+            request = request.with_max_output_tokens(selection.max_output_tokens);
+        }
+        request
+            .validate_limits(&providers::TextRequestLimits::node_generation())
+            .map_err(AppError::from)?;
+        Ok(SemanticProviderRequest::Text { request, selection })
+    }
+}
+
+fn records(requests: Vec<project_model::MediaFactRequest>) -> Vec<FactRequestRecord> {
+    requests
+        .into_iter()
+        .map(|request| FactRequestRecord {
+            path: request.path().to_owned(),
+            frame_schedule: request.category() == MediaFactCategory::FrameSchedule,
+        })
+        .collect()
+}
+
+struct FactRequestRecord {
+    path: String,
+    frame_schedule: bool,
+}
+
+async fn probe_semantic_fact(
+    workspace: &Workspace,
+    root: &WorkspaceRoot,
+    backend: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
+    path: &str,
+    frame_schedule: bool,
+    cancel: &CancellationToken,
+) -> Result<CollectedFact, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let Ok(workspace_path) = WorkspacePath::parse(path) else {
+        return Ok(CollectedFact {
+            path: path.to_owned(),
+            entry: MediaFactEntry::new().with_error(MediaFactError::Unreadable),
+        });
+    };
+    let fallback_type = media_type_for_path(path);
+    let digest_before = match workspace.digest_file(&workspace_path, cancel).await {
+        Ok(digest) => Some(digest),
+        Err(workspace::WorkspaceError::NotFound) => None,
+        Err(workspace::WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+        Err(error) => {
+            logging::debug!(
+                error.code = %AppError::from(error).code(),
+                "semantic media digest failed"
+            );
+            return Ok(CollectedFact {
+                path: path.to_owned(),
+                entry: MediaFactEntry::new()
+                    .with_media_type(fallback_type)
+                    .with_error(MediaFactError::Unreadable),
+            });
+        }
+    };
+    let Some(digest_before) = digest_before else {
+        return Ok(CollectedFact {
+            path: path.to_owned(),
+            entry: MediaFactEntry::new()
+                .with_media_type(fallback_type)
+                .with_error(MediaFactError::Missing),
+        });
+    };
+    let absolute = absolute_path(root.path(), &workspace_path);
+    let probed = match backend {
+        Some(backend) => {
+            let mut request = MediaProbeRequest::new(absolute, digest_before.blake3());
+            if frame_schedule {
+                request = request.with_requirements(FactRequirements::new().with_frame_schedule());
+            }
+            let cancel = cancel.clone();
+            tokio::task::spawn_blocking(move || backend.probe_facts(&request, &cancel))
+                .await
+                .map_err(join_error)?
+        }
+        None => Ok(ProbedMediaFacts::new()),
+    };
+    let digest_after = workspace.digest_file(&workspace_path, cancel).await;
+    let digest_after = match digest_after {
+        Ok(digest) => digest,
+        Err(workspace::WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+        Err(workspace::WorkspaceError::NotFound) => {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        Err(_) => return Err(app_error("project_model.stale_plan")),
+    };
+    if digest_before.blake3() != digest_after.blake3() {
+        return Err(app_error("project_model.stale_plan"));
+    }
+    let digest = digest_after.blake3().to_owned();
+    let entry = match probed {
+        Ok(facts) => media_fact_entry(&facts, &digest, fallback_type),
+        Err(media::playback::PlaybackError::Cancelled) => {
+            return Err(app_error("app.cancelled"));
+        }
+        Err(error) => fallback_fact_entry(&digest, digest_after.size(), fallback_type)
+            .with_error(fact_error(&error)),
+    };
+    Ok(CollectedFact {
+        path: path.to_owned(),
+        entry,
+    })
+}
+
+fn build_semantic_price_request(
+    provider_schema: &ModelParameterSchema,
+    plan: &CompilePlan,
+    sources: &[SemanticMediaSource],
+    facts: &BTreeMap<String, MediaFactEntry>,
+    resolved: &SemanticNodeSchema,
+) -> Result<PriceRequest, Vec<Diagnostic>> {
+    let schema = translate_model_schema(
+        provider_schema,
+        generation_kind_for_provider_media(provider_schema.media_type),
+    )
+    .map_err(|issues| {
+        issues
+            .iter()
+            .map(|issue| {
+                resolved.diagnostic(issue.code, issue.field.as_deref(), issue.expected.clone())
+            })
+            .collect::<Vec<_>>()
+    })?;
+    let parameters = provider_schema.resolve(
+        &creative_values(plan.params()),
+        &parameter_overrides(plan.params()),
+    );
+    if !parameters.diagnostics.is_empty() {
+        return Err(parameters
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let field =
+                    (!diagnostic.parameter.is_empty()).then_some(diagnostic.parameter.as_str());
+                let code = if diagnostic.code == SchemaDiagnosticCode::InvalidValue
+                    && is_creative_parameter(&diagnostic.parameter)
+                    && !resolved.explicit_parameters.contains(&diagnostic.parameter)
+                {
+                    DiagnosticCode::INVALID_CREATIVE_DEFAULT
+                } else {
+                    DiagnosticCode::new(diagnostic.code.as_str())
+                };
+                resolved.diagnostic(code, field, diagnostic.location.clone())
+            })
+            .collect());
+    }
+    let mut price = PriceRequest::new(schema.provider(), schema.model());
+    price.kind = provider_media_type(generation_kind_for_provider_media(
+        provider_schema.media_type,
+    ));
+    price.parameters = parameters.values;
+    for (slot, source) in plan.slots().iter().zip(sources) {
+        let path = source.path().as_str();
+        let entry = facts.get(path);
+        let (width, height) = entry.map(width_and_height).unwrap_or((None, None));
+        let materializes_frame = slot_materializes_frame(slot.transform());
+        let mut reference = PriceReference::default();
+        reference.mime_type = if materializes_frame {
+            "image/png".to_owned()
+        } else {
+            mime_type(source.path()).to_owned()
+        };
+        reference.size_bytes = entry.and_then(MediaFactEntry::size).unwrap_or(0);
+        reference.width = width;
+        reference.height = height;
+        reference.duration = entry.and_then(duration_seconds);
+        reference.frame_rate = entry.and_then(frame_rate);
+        price
+            .references
+            .entry(slot.role().as_str().to_owned())
+            .or_default()
+            .push(reference);
+    }
+    Ok(price)
+}
+
+async fn materialize_semantic_media_input(
+    workspace: &Workspace,
+    root: &WorkspaceRoot,
+    backend: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
+    clip_materializer: Option<Arc<dyn ClipMaterializer>>,
+    source: &SemanticMediaSource,
+    slot: &project_model::BoundSlot,
+    cancel: &CancellationToken,
+) -> Result<MediaInput, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    if let Some(range) = source.time_range() {
+        return materialize_semantic_clip(
+            workspace,
+            root,
+            backend,
+            clip_materializer,
+            source,
+            range,
+            cancel,
+        )
+        .await;
+    }
+    let path = source.path();
+    match slot.transform() {
+        SlotTransform::Whole => {
+            let content = workspace
+                .read_limited(path, MAX_MATERIALIZED_MEDIA_BYTES, cancel)
+                .await?;
+            let (bytes, _) = content.into_parts();
+            verify_materialized_digest(source, &bytes)?;
+            Ok(MediaInput::bytes(mime_type(path), bytes))
+        }
+        SlotTransform::FirstFrame
+        | SlotTransform::LastFrame
+        | SlotTransform::Frame
+        | SlotTransform::Time
+        | SlotTransform::Ratio => {
+            let Some(backend) = backend else {
+                return Err(app_error("media.capability_unavailable"));
+            };
+            verify_source_digest(workspace, source, cancel).await?;
+            let Some(digest) = source.digest() else {
+                return Err(app_error("project_model.stale_plan"));
+            };
+            let (absolute, facts) = probe_frame_facts(&backend, root, path, digest, cancel).await?;
+            let selector = frame_selector(source.selector(), slot.transform())?;
+            let location = facts
+                .select_frame(selector)
+                .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?;
+            let extraction = FrameExtractionRequest::new(
+                absolute,
+                digest,
+                location,
+                PixelSize(MAX_FRAME_EXTRACTION_EDGE, MAX_FRAME_EXTRACTION_EDGE),
+            )
+            .map_err(playback_error)?;
+            let extracted = {
+                let backend = Arc::clone(&backend);
+                let cancel = cancel.clone();
+                tokio::task::spawn_blocking(move || backend.extract_frame(&extraction, &cancel))
+                    .await
+                    .map_err(join_error)?
+            }
+            .map_err(playback_error)?;
+            let (_, _, frame) = extracted.into_parts();
+            let bytes = frame.encode_png().map_err(playback_error)?;
+            Ok(MediaInput::bytes("image/png", bytes))
+        }
+        SlotTransform::Range => Err(app_error("media.clip_invalid_input")),
+        _ => Err(app_error("media.capability_unavailable")),
+    }
+}
+
+async fn materialize_semantic_clip(
+    workspace: &Workspace,
+    root: &WorkspaceRoot,
+    backend: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
+    clip_materializer: Option<Arc<dyn ClipMaterializer>>,
+    source: &SemanticMediaSource,
+    range: SemanticMediaRange,
+    cancel: &CancellationToken,
+) -> Result<MediaInput, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let Some(clip_materializer) = clip_materializer else {
+        return Err(app_error("media.clip_unavailable"));
+    };
+    verify_source_digest(workspace, source, cancel).await?;
+    let Some(digest) = source.digest() else {
+        return Err(app_error("project_model.stale_plan"));
+    };
+    let media_range = MediaTimeRange::new(
+        Duration::from_millis(range.start_milliseconds()),
+        Duration::from_millis(range.end_milliseconds()),
+    )
+    .map_err(|_| app_error("media.clip_invalid_input"))?;
+    let absolute = absolute_path(root.path(), source.path());
+    let request = match source.media_type() {
+        providers::MediaType::Video => {
+            let Some(backend) = backend else {
+                return Err(app_error("media.capability_unavailable"));
+            };
+            let (_, facts) =
+                probe_frame_facts(&backend, root, source.path(), digest, cancel).await?;
+            ClipMaterializationRequest::video(&facts, absolute, digest, media_range)
+                .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?
+        }
+        providers::MediaType::Audio => {
+            ClipMaterializationRequest::audio(absolute, digest, media_range)
+        }
+        _ => return Err(app_error("media.clip_unavailable")),
+    };
+    let materialized = {
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || clip_materializer.materialize_clip(&request, &cancel))
+            .await
+            .map_err(join_error)?
+    };
+    let clip = materialized.map_err(|error| AppError::new(error.code()))?;
+    let mime_type = clip.mime_type().to_owned();
+    Ok(MediaInput::bytes(mime_type, clip.into_bytes()))
+}
+
+async fn probe_frame_facts(
+    backend: &Arc<dyn media::contracts::MediaFactsBackend>,
+    root: &WorkspaceRoot,
+    path: &WorkspacePath,
+    digest: &str,
+    cancel: &CancellationToken,
+) -> Result<(PathBuf, ProbedMediaFacts), AppError> {
+    let absolute = absolute_path(root.path(), path);
+    let request = MediaProbeRequest::new(absolute.clone(), digest)
+        .with_requirements(FactRequirements::new().with_frame_schedule());
+    let probe = {
+        let backend = Arc::clone(backend);
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || backend.probe_facts(&request, &cancel))
+            .await
+            .map_err(join_error)?
+    };
+    let facts = probe.map_err(playback_error)?;
+    Ok((absolute, facts))
+}
+
+async fn verify_source_digest(
+    workspace: &Workspace,
+    source: &SemanticMediaSource,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let Some(expected) = source.digest() else {
+        return Err(app_error("project_model.stale_plan"));
+    };
+    let digest = workspace.digest_file(source.path(), cancel).await?;
+    if digest.blake3() == expected {
+        Ok(())
+    } else {
+        Err(app_error("project_model.stale_plan"))
+    }
+}
+
+fn verify_materialized_digest(source: &SemanticMediaSource, bytes: &[u8]) -> Result<(), AppError> {
+    let Some(expected) = source.digest() else {
+        return Err(app_error("project_model.stale_plan"));
+    };
+    let actual = blake3::hash(bytes).to_hex().to_string();
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(app_error("project_model.stale_plan"))
+    }
+}
+
+fn frame_selector(
+    selector: Option<SelectorValue>,
+    transform: SlotTransform,
+) -> Result<FrameSelector, AppError> {
+    match (selector, transform) {
+        (_, SlotTransform::FirstFrame) | (Some(SelectorValue::First), _) => {
+            Ok(FrameSelector::First)
+        }
+        (_, SlotTransform::LastFrame) | (Some(SelectorValue::Last), _) => Ok(FrameSelector::Last),
+        (Some(SelectorValue::Frame(index)), _) => Ok(FrameSelector::Index(index.get())),
+        (Some(SelectorValue::Time(time)), _) => {
+            Ok(FrameSelector::At(Duration::from_millis(time.get())))
+        }
+        (Some(SelectorValue::Ratio(ratio)), _) => {
+            let basis_points = u16::try_from(ratio.get())
+                .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?;
+            Ok(FrameSelector::Ratio { basis_points })
+        }
+        (Some(SelectorValue::Image), _) => Ok(FrameSelector::First),
+        (
+            Some(
+                SelectorValue::Name
+                | SelectorValue::Summary
+                | SelectorValue::Desc
+                | SelectorValue::Output
+                | SelectorValue::Unknown,
+            )
+            | None,
+            _,
+        ) => Err(app_error("project_model.ref.selector_out_of_bounds")),
+        (Some(_), _) => Err(app_error("project_model.ref.selector_out_of_bounds")),
     }
 }

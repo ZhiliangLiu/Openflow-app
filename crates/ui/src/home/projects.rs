@@ -27,7 +27,8 @@ use crate::design::{
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
-    FolderPick, pick_and_open_project, pick_folder, show_new_project_dialog, surface_picker_failure,
+    FolderPick, ProjectOpenFailure, open_project_request, pick_and_open_project, pick_folder,
+    show_identity_conflict_dialog, show_new_project_dialog, surface_picker_failure,
 };
 use crate::layout::{HeightClass, WindowClass};
 use crate::shell::root::{Navigate, Route};
@@ -83,9 +84,45 @@ enum ProjectAction {
     Remove,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectCardSummary {
+    name: Option<String>,
+    description: Option<String>,
+    cover: Option<PathBuf>,
+    canvas_count: Option<usize>,
+    last_opened_ms: Option<u64>,
+    seed: String,
+}
+
+impl ProjectCardSummary {
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn cover(&self) -> Option<&Path> {
+        self.cover.as_deref()
+    }
+
+    pub fn canvas_count(&self) -> Option<usize> {
+        self.canvas_count
+    }
+
+    pub fn last_opened_ms(&self) -> Option<u64> {
+        self.last_opened_ms
+    }
+
+    pub fn seed(&self) -> &str {
+        &self.seed
+    }
+}
+
 pub(crate) enum ProjectDetails {
     Loading,
-    Ready(app::ProjectOverview),
+    Ready(ProjectCardSummary),
     Missing,
     Unavailable,
 }
@@ -575,17 +612,39 @@ impl ProjectsView {
 
     fn open_project(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
         cx.spawn(async move |this, cx| {
-            match handle
-                .open_project(app::ProjectLocation::new(directory))
-                .await
-            {
-                Ok(_) => {
+            match open_project_request(&handle, directory.clone()).await {
+                Ok(()) => {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
                     }
                 }
-                Err(error) => cx.update(|cx| ErrorCenter::report("projects.open", error, cx)),
+                Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
+                    let on_opened = {
+                        let this = this.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        })
+                    };
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, |_, window, cx| {
+                            show_identity_conflict_dialog(
+                                app_state, directory, conflicts, on_opened, window, cx,
+                            );
+                        }) {
+                            logging::warn!(reason = ?error, "identity conflict dialog failed");
+                        }
+                    });
+                }
+                Err(ProjectOpenFailure::Error(error)) => {
+                    cx.update(|cx| ErrorCenter::report("projects.open", error, cx))
+                }
             }
         })
         .detach();
@@ -594,16 +653,39 @@ impl ProjectsView {
     fn relocate_project(&mut self, project: app::ProjectSummary, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         let previous = project.directory().to_path_buf();
+        let semantic = project.project_id().is_some();
         let prompt = t!("projects.action.relocate").into_owned();
         cx.spawn(async move |this, cx| {
             let Some(folder) = pick_directory(prompt, cx).await else {
                 return;
             };
-            let location = app::ProjectLocation::new(folder);
-            match handle.relocate_project(&previous, location).await {
+            let location = app::ProjectLocation::new(folder.clone());
+            let result = if semantic {
+                handle.relocate_semantic_project(&previous, location).await
+            } else {
+                handle.relocate_project(&previous, location).await
+            };
+            match result {
                 Ok(_) => {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                    }
+                }
+                Err(error)
+                    if semantic && error.code().as_str() == "project_model.unsupported_project" =>
+                {
+                    match handle
+                        .relocate_project(&previous, app::ProjectLocation::new(folder))
+                        .await
+                    {
+                        Ok(_) => {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        }
+                        Err(error) => {
+                            cx.update(|cx| ErrorCenter::report("projects.relocate", error, cx))
+                        }
                     }
                 }
                 Err(error) => cx.update(|cx| ErrorCenter::report("projects.relocate", error, cx)),
@@ -1063,18 +1145,25 @@ impl ProjectsView {
             None
         };
         let canvases = overview
-            .map(|overview| {
-                crate::i18n::localize_count("projects.card.canvases", overview.canvas_count())
-            })
+            .and_then(|overview| overview.canvas_count())
+            .map(|count| crate::i18n::localize_count("projects.card.canvases", count))
             .unwrap_or_else(|| "\u{2014}".to_owned());
         let opened = overview
             .and_then(|overview| overview.last_opened_ms())
             .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
             .unwrap_or_else(|| "\u{2014}".to_owned());
         let cover = overview.and_then(|overview| overview.cover().map(Path::to_path_buf));
+        let name = overview
+            .and_then(|overview| overview.name().map(str::to_owned))
+            .unwrap_or_else(|| project.name().to_owned());
+        let seed = overview
+            .map(|overview| overview.seed().to_owned())
+            .unwrap_or_else(|| directory.display().to_string());
         Some(CardData {
             project,
             directory,
+            name,
+            seed,
             missing,
             is_current,
             status,
@@ -1229,12 +1318,9 @@ impl ProjectsView {
         let menu = self.project_menu(&data.project, is_current, focus.clone(), cx);
 
         if grid {
-            let cover = CoverArt::new(
-                &directory.display().to_string(),
-                data.project.name().to_owned().into(),
-            )
-            .image(image)
-            .status(status);
+            let cover = CoverArt::new(&data.seed, data.name.clone().into())
+                .image(image)
+                .status(status);
             let surface = project_card_surface(
                 ElementId::Name(SharedString::from(format!(
                     "project-card-{}",
@@ -1263,11 +1349,11 @@ impl ProjectsView {
                         typography(div(), TypographyRole::Control, size, cx)
                             .font_weight(FontWeight::MEDIUM)
                             .truncate()
-                            .child(data.project.name().to_owned()),
+                            .child(data.name.clone()),
                     )
                     .child(
                         typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.secondary)
+                            .text_color(theme.colors.text.muted)
                             .truncate()
                             .child(format!("{} · {}", data.canvases, data.opened)),
                     ),
@@ -1306,7 +1392,7 @@ impl ProjectsView {
                 directory.display()
             )));
             let mut row = Row::new(row_id.clone())
-                .label(data.project.name().to_owned())
+                .label(data.name.clone())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.run_action(action, target.clone(), None, window, cx);
                 }))
@@ -1403,7 +1489,7 @@ impl ProjectsView {
                         metrics.row_height - theme.style.border.divider_width,
                     ))
                     .focus_handle(&focus)
-                    .label(data.project.name().to_owned())
+                    .label(data.name.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_action(action, target.clone(), None, window, cx);
                     }))
@@ -1417,6 +1503,8 @@ impl ProjectsView {
 struct CardData {
     project: app::ProjectSummary,
     directory: PathBuf,
+    name: String,
+    seed: String,
     missing: bool,
     is_current: bool,
     status: Option<(StatusTone, String)>,
@@ -1458,13 +1546,46 @@ pub(crate) fn project_card_surface(id: impl Into<ElementId>, _cx: &App) -> Inter
     Surface::new().padding(Pixels::ZERO).interactive(id)
 }
 
+pub async fn project_card_summary(
+    handle: &app::AppHandle,
+    directory: &Path,
+) -> Result<ProjectCardSummary, app::AppError> {
+    match handle.semantic_project_overview(directory).await {
+        Ok(overview) => Ok(ProjectCardSummary {
+            name: Some(overview.name().to_owned()),
+            description: overview.description().map(str::to_owned),
+            cover: overview.cover().map(|cover| directory.join(cover.as_str())),
+            canvas_count: None,
+            last_opened_ms: None,
+            seed: overview.cover_seed().to_owned(),
+        }),
+        Err(error) if error.code().as_str() == "project_model.unsupported_project" => {
+            let overview = handle.project_overview(directory).await?;
+            Ok(ProjectCardSummary {
+                name: None,
+                description: None,
+                cover: overview.cover().map(Path::to_path_buf),
+                canvas_count: Some(overview.canvas_count()),
+                last_opened_ms: overview.last_opened_ms(),
+                seed: directory.display().to_string(),
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) async fn load_project_details(
     handle: &app::AppHandle,
     directory: &Path,
 ) -> ProjectDetails {
-    match handle.project_overview(directory).await {
-        Ok(overview) => ProjectDetails::Ready(overview),
-        Err(error) if error.code().as_str() == "app.not_found" => ProjectDetails::Missing,
+    match project_card_summary(handle, directory).await {
+        Ok(summary) => ProjectDetails::Ready(summary),
+        Err(error)
+            if error.code().as_str() == "app.not_found"
+                || error.code().as_str() == "workspace.not_found" =>
+        {
+            ProjectDetails::Missing
+        }
         Err(error) => {
             logging::warn!(error.code = %error.code(), "project overview failed");
             ProjectDetails::Unavailable

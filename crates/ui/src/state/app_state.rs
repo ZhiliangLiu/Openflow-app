@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use app::{
     AppError, AppEvent, AppEventDelivery, AppHandle, AppSnapshot, ApprovalId, CanvasChange,
     CanvasId, CanvasSaveState, ExternalFileChange, PendingApproval, PendingQuestion,
-    ProjectSummary, TaskSnapshot, UpdateStatus, WorkspacePath,
+    ProjectSummary, SemanticSnapshot, TaskSnapshot, UpdateStatus, WorkspacePath,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub struct AppState {
     document_saves: HashMap<app::DocumentId, app::DocumentSaveState>,
     local_model: LocalModelSummary,
     asr_ready: bool,
+    semantic_snapshot: Option<Arc<SemanticSnapshot>>,
     resync_count: u64,
     update_status: UpdateStatus,
     queue: Vec<AppEventDelivery>,
@@ -91,6 +93,7 @@ impl AppState {
                 .collect(),
             local_model: LocalModelSummary::Disabled,
             asr_ready: false,
+            semantic_snapshot: handle.semantic_snapshot().ok(),
             resync_count: 0,
             update_status: handle.update_status(),
             snapshot,
@@ -195,6 +198,7 @@ impl AppState {
         match event {
             AppEvent::ProjectChanged(project) => {
                 self.project = project;
+                self.refresh_semantic_snapshot();
                 cx.emit(AppStateEvent::ProjectChanged);
                 true
             }
@@ -275,6 +279,10 @@ impl AppState {
                 });
                 false
             }
+            AppEvent::SemanticSnapshotChanged { snapshot, .. } => {
+                self.semantic_snapshot = Some(snapshot);
+                true
+            }
             AppEvent::SettingsChanged { .. } => {
                 cx.emit(AppStateEvent::SettingsChanged);
                 false
@@ -324,6 +332,33 @@ impl AppState {
 
     pub fn snapshot(&self) -> &AppSnapshot {
         &self.snapshot
+    }
+
+    pub fn semantic_snapshot(&self) -> Option<&Arc<SemanticSnapshot>> {
+        self.semantic_snapshot.as_ref()
+    }
+
+    pub fn semantic_snapshot_version(&self) -> Option<u64> {
+        self.semantic_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.version())
+    }
+
+    pub fn local_project_state(&self) -> Option<app::ProjectLocalState> {
+        match self.handle.local_project_state() {
+            Ok(state) => Some(state),
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "local project state unavailable"
+                );
+                None
+            }
+        }
+    }
+
+    fn refresh_semantic_snapshot(&mut self) {
+        self.semantic_snapshot = self.handle.semantic_snapshot().ok();
     }
 
     pub fn project(&self) -> Option<&ProjectSummary> {
@@ -405,6 +440,7 @@ impl AppState {
             .iter()
             .map(|save| (*save.document(), save.clone()))
             .collect();
+        self.refresh_semantic_snapshot();
         self.queue.clear();
         self.start_pump(events, cx);
         self.refresh_projects(cx);

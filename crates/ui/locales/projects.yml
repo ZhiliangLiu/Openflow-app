@@ -245,3 +245,90 @@ projects.welcome.project_title:
 projects.welcome.project_body:
   en: 'Create a project or open an existing folder.'
   zh-CN: '创建项目或打开现有文件夹。'
+projects.new.name:
+  en: 'Project name'
+  zh-CN: '项目名称'
+projects.new.name_placeholder:
+  en: 'The inn'
+  zh-CN: '客栈'
+projects.new.name_required:
+  en: 'Enter a project name.'
+  zh-CN: '请输入项目名称。'
+projects.new.description:
+  en: 'Description (optional)'
+  zh-CN: '描述（可选）'
+projects.new.description_placeholder:
+  en: 'A story set in a rainy inn'
+  zh-CN: '一段发生在雨夜客栈的故事'
+projects.new.creative_defaults:
+  en: 'Creative defaults'
+  zh-CN: '创作默认值'
+projects.new.aspect_ratio:
+  en: 'Aspect ratio'
+  zh-CN: '画幅'
+projects.new.aspect_ratio_invalid:
+  en: 'Use two positive integers separated by a colon.'
+  zh-CN: '请用冒号分隔两个正整数。'
+projects.new.resolution:
+  en: 'Resolution'
+  zh-CN: '分辨率'
+projects.new.resolution_invalid:
+  en: 'Use a short-side pixel tier such as 1080p.'
+  zh-CN: '请使用短边像素档位，例如 1080p。'
+projects.new.frame_rate:
+  en: 'Frame rate'
+  zh-CN: '帧率'
+projects.new.frame_rate_invalid:
+  en: 'Use a positive frame rate.'
+  zh-CN: '帧率需要是正整数。'
+projects.new.language:
+  en: 'Content language'
+  zh-CN: '内容语言'
+projects.new.language_placeholder:
+  en: 'en'
+  zh-CN: 'zh-CN'
+projects.new.language_hint:
+  en: 'The language names and prompts are written in.'
+  zh-CN: '名称和提示词使用的语言。'
+projects.new.language_invalid:
+  en: 'Use a BCP 47 language tag such as en or zh-CN.'
+  zh-CN: '请使用 BCP 47 语言标签，例如 en 或 zh-CN。'
+projects.new.models:
+  en: 'Default models (optional)'
+  zh-CN: '默认模型（可选）'
+projects.new.model_pair_error:
+  en: 'Choose both a provider and a model for %{task}.'
+  zh-CN: '请为%{task}同时选择供应商和模型。'
+projects.new.model_task.text:
+  en: 'text'
+  zh-CN: '文本'
+projects.new.model_task.image:
+  en: 'image'
+  zh-CN: '图像'
+projects.new.model_task.video:
+  en: 'video'
+  zh-CN: '视频'
+projects.new.model_task.audio:
+  en: 'audio'
+  zh-CN: '音频'
+projects.new.provider_placeholder:
+  en: 'Provider ID'
+  zh-CN: '供应商 ID'
+projects.new.model_placeholder:
+  en: 'Model ID'
+  zh-CN: '模型 ID'
+projects.identity.title:
+  en: 'This project already exists elsewhere'
+  zh-CN: '此项目已在其他位置存在'
+projects.identity.body:
+  en: 'The same project ID is registered at %{original}. Open this folder as a copy, or relocate the original registration to %{current}.'
+  zh-CN: '相同的项目 ID 已登记在 %{original}。可以把这个文件夹作为副本打开，或把原项目重新定位到 %{current}。'
+projects.identity.body_unknown:
+  en: 'The same project ID is registered at another known location. Choose how to continue.'
+  zh-CN: '相同的项目 ID 已登记在其他已知位置。请选择继续方式。'
+projects.identity.open_copy:
+  en: 'Open as copy'
+  zh-CN: '作为副本打开'
+projects.identity.relocate:
+  en: 'Relocate original'
+  zh-CN: '重新定位原项目'
