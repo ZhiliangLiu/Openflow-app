@@ -191,7 +191,7 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 
 ### Shell
 
-The title bar separates the project 「版本历史」 (version history) and the assistant 「对话历史」 (conversation history). Version history offers comparison and file / project restore, and the trash shows media usage and expiry state. Tab collapsing and focus in narrow windows follow the [semantic interaction flow](project-model.md#用户体验与交互流程).
+The title bar separates the project 「版本历史」 (version history) and the assistant 「对话历史」 (conversation history). Version history offers comparison and file / project restore, and the trash shows media usage and expiry state. Tab collapsing and focus in narrow windows follow the [semantic interaction flow](project-model.md#user-experience-and-interaction-flows).
 
 **Home shell (A1–A8, C4–C6)**: GPUI Kit `Sidebar`. Combine it with the content area using `h_flex().items_stretch().size_full()` to prevent the top bar from being clipped by a full-height column under the default centered alignment; set `flex_1().min_w_0().min_h_0()` on the content area. The sidebar is 240 px wide, can be manually collapsed to 72 px, and collapses automatically when the window is narrower than 900 px; switching navigation groups returns the content area to the top; repeated submission is disabled while a project is opening or being created.
 
@@ -219,7 +219,7 @@ Left sidebar tabs:
 - **Outline**: a full-height view of the current tab's outline. A canvas lists nodes by group hierarchy and a document lists headings; clicking locates (canvas `center_on`, document scrolls to the heading). Both use virtual lists.
 - **Assets**: a browser of the project `assets/` and the global asset library: breadcrumb, type filter (all / images / videos / audio / other, with counts), grid, search, local upload, new folder, preview; item menu: insert into canvas, move to, reveal in Finder, rename, delete; items can be dragged to the canvas (C7), or "Add to canvas" places them at the viewport center (C9). The default folder tree expansion is controlled by `general.assetFoldersExpanded`.
 - **Skills**: the list from `list_skills`; clicking inserts `/skill:<name>` into the AI assistant input box.
-- **Library**: the semantic objects with an ID in the project (entities, docs, generation nodes), a category filter, Chinese and Pinyin search, a virtualized thumbnail grid and a quick-create row at the top; the width is remembered separately (default 280, 220–420). See the [semantic interaction flow](project-model.md#用户体验与交互流程). After the cutover, the project part of the 「素材」 (Assets) tab browses `media/imports/` and covers raw media files only.
+- **Library**: the semantic objects with an ID in the project (entities, docs, generation nodes), a category filter, Chinese and Pinyin search, a virtualized thumbnail grid and a quick-create row at the top; the width is remembered separately (default 280, 220–420). See the [semantic interaction flow](project-model.md#user-experience-and-interaction-flows). After the cutover, the project part of the 「素材」 (Assets) tab browses `media/imports/` and covers raw media files only.
 
 **Settings shell (D)**: "Back" and the title "Settings" at the top of the sidebar; sections in order: general, text models, media models, appearance, personalization, connectors, plugins, developer, logs and diagnostics, about. Section pages use GPUI Kit `SettingPage`, `SettingGroup` and table components, following the layouts of prototype series D.
 
@@ -229,7 +229,7 @@ Left sidebar tabs:
 
 ### Home and projects
 
-The A4 creation form of a semantic project reuses the existing dialog and field components and collects the name, an optional description, an authorized empty directory, aspect ratio, resolution, frame rate and content language; creative defaults are 16:9, 1080p, 24 fps and the current interface language. The pending creation instruction is independent of the project description. An invalid input shows the reason on the corresponding field, and a failed creation keeps the input. A1 「继续创作」 (continue creating) and the A2 project card show the manifest name, description and cover; when the cover is unavailable, the `CoverArt` generated from the project ID is reused. Renaming in A2 writes the manifest `name`, and when a duplicate ID is detected on opening it shows 「作为副本打开」 (open as a copy) and, where applicable, 「重新定位原项目」 (relocate the original project). Open tabs, workspace panel widths and the canvas viewport read and write local project state through `app`. Storage and error handling are in [project directory and manifest](project-model.md#项目目录和清单). When a legacy project is opened, the dialog offers 「用 AI 迁移到新项目」 (migrate to a new project with AI); after an empty directory is chosen, the new project and the migration assistant open, and the legacy directory is a read-only source in both the interface and the tools. The legacy creation and rename paths below are kept only as a reference for the behavior before the cutover.
+The A4 creation form of a semantic project reuses the existing dialog and field components and collects the name, an optional description, an authorized empty directory, aspect ratio, resolution, frame rate and content language; creative defaults are 16:9, 1080p, 24 fps and the current interface language. The pending creation instruction is independent of the project description. An invalid input shows the reason on the corresponding field, and a failed creation keeps the input. A1 「继续创作」 (continue creating) and the A2 project card show the manifest name, description and cover; when the cover is unavailable, the `CoverArt` generated from the project ID is reused. Renaming in A2 writes the manifest `name`, and when a duplicate ID is detected on opening it shows 「作为副本打开」 (open as a copy) and, where applicable, 「重新定位原项目」 (relocate the original project). Open tabs, workspace panel widths and the canvas viewport read and write local project state through `app`. Storage and error handling are in [project directory and manifest](project-model.md#project-directories-and-the-manifest). When a legacy project is opened, the dialog offers 「用 AI 迁移到新项目」 (migrate to a new project with AI); after an empty directory is chosen, the new project and the migration assistant open, and the legacy directory is a read-only source in both the interface and the tools. The legacy creation and rename paths below are kept only as a reference for the behavior before the cutover.
 
 **A1 Home**:
 
@@ -270,7 +270,7 @@ The global asset library root is `<data directory>/assets`, with listing and ope
 
 ### Canvas
 
-The base variant tab is always pinned first in the entity Inspector, its content is editable, and deletion and ID rename are disabled. A video reference chip uses the source name plus 「首帧」 (first frame) or 「尾帧」 (last frame); completion places these two before the other frame selectors. Semantic projects use [entity library, Inspector and canvas interaction](project-model.md#用户体验与交互流程) and [SCREENS](../../design/SCREENS.md#canvas-the-canvas-area-in-workspace). Generation, reference and asset nodes switch to `ref` or `media`, and the canvas persists view data locally only. The legacy node forms and action tables are kept only as a reference for the retained tool behavior.
+The base variant tab is always pinned first in the entity Inspector, its content is editable, and deletion and ID rename are disabled. A video reference chip uses the source name plus 「首帧」 (first frame) or 「尾帧」 (last frame); completion places these two before the other frame selectors. Semantic projects use [entity library, Inspector and canvas interaction](project-model.md#user-experience-and-interaction-flows) and [SCREENS](../../design/SCREENS.md#canvas-the-canvas-area-in-workspace). Generation, reference and asset nodes switch to `ref` or `media`, and the canvas persists view data locally only. The legacy node forms and action tables are kept only as a reference for the retained tool behavior.
 
 `CanvasPanel` is the controlled host of `node-graph`. Open canvases keep their task running state in the background; switching tabs does not interrupt in-flight generation.
 
@@ -333,7 +333,7 @@ Nodes that depend on `media`, `scene` or `plugins` are shown with the Simplified
 
 ### Documents
 
-The file tree, canvas list and editor tabs show [object display names](project-model.md#对象标识与显示名), and file operations use real ID paths. An ordinary rename changes the display field, and the Inspector offers a separate ID rename action. The editor handles chips, search and source switching per [reference source and interface presentation](project-model.md#引用源码与界面呈现).
+The file tree, canvas list and editor tabs show [object display names](project-model.md#object-identity-and-display-name), and file operations use real ID paths. An ordinary rename changes the display field, and the Inspector offers a separate ID rename action. The editor handles chips, search and source switching per [reference source and interface presentation](project-model.md#reference-source-and-interface-presentation).
 
 Semantic Markdown source and rich text keep the same source revision and support chips, jumps, diagnostics and quick fixes. Version history restore and document changes enter the same project undo.
 
@@ -351,7 +351,7 @@ Semantic Markdown source and rich text keep the same source revision and support
 
 ### AI assistant
 
-The input box and the chat transcript share [reference source and interface presentation](project-model.md#引用源码与界面呈现). The input stores IDs; a valid ID in the output presents its name through a snapshot, and an invalid reference keeps the source and gives a diagnostic.
+The input box and the chat transcript share [reference source and interface presentation](project-model.md#reference-source-and-interface-presentation). The input stores IDs; a valid ID in the output presents its name through a snapshot, and an invalid reference keeps the source and gives a diagnostic.
 
 The right column `AgentPanel`; each project can open multiple sessions and keeps the active session receiving streaming output when switched away.
 
@@ -698,7 +698,7 @@ Video and offscreen scenes obtain immutable, tightly packed CPU RGBA8 frames fro
 
 ### 3D and plugin views
 
-In a semantic project, the panorama, lighting and multi-angle preview entries are in the image-gen Inspector; an adopted framing image is shown in the structural input of that node. See [project-model decision 17](project-model.md#关键决策).
+In a semantic project, the panorama, lighting and multi-angle preview entries are in the image-gen Inspector; an adopted framing image is shown in the structural input of that node. See [project-model decision 17](project-model.md#key-decisions).
 
 - [scene](scene.md) owns its device and provides bounded-readback `PreviewFrame`s, displayed per the [frame composition spec](#frame-composition-for-video-and-offscreen-previews). Offscreen previews and captures for panorama, lighting and multi-angle are delivered separately. The home page and canvas entries of TrumanMap start a separate Bevy editor window through `app`, and process and release verification are in the [TrumanMap spec](trumanmap.md#process-and-window). The two paths are accepted separately.
 - Plugin `UiTree`: mapped to a fixed component set and theme tokens; plugins may not specify arbitrary styles or scripts; tree nodes and depth are limited; events are returned as `UiEvent`.
