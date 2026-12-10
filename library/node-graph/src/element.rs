@@ -1451,17 +1451,19 @@ mod tests {
         target.position = Point::new(300.0, 0.0);
         target.size = Some(Size::new(100.0, 50.0));
         target.ports = vec![port("in", PortSide::Left, 25.0)];
-        let mut edge = crate::contracts::GraphEdge::default();
-        edge.id = EdgeId::new("e");
-        edge.from = PortRef {
-            node: NodeId::new("a"),
-            port: PortId::new("out"),
+        let edge = crate::contracts::GraphEdge {
+            id: EdgeId::new("e"),
+            from: PortRef {
+                node: NodeId::new("a"),
+                port: PortId::new("out"),
+            },
+            to: PortRef {
+                node: NodeId::new("b"),
+                port: PortId::new("in"),
+            },
+            style: crate::contracts::EdgeStyle::Bezier,
+            ..crate::contracts::GraphEdge::default()
         };
-        edge.to = PortRef {
-            node: NodeId::new("b"),
-            port: PortId::new("in"),
-        };
-        edge.style = crate::contracts::EdgeStyle::Bezier;
         (vec![source, target], vec![edge])
     }
 

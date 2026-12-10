@@ -720,7 +720,7 @@ impl CanvasPanel {
                 return;
             }
             let undo_handle = handle.clone();
-            let undo_canvas = canvas.clone();
+            let undo_canvas = canvas;
             let undo_panel = panel.clone();
             if let Err(error) = panel.update_in(cx, move |_panel, window, cx| {
                 crate::design::toast::Toast::success(message)
@@ -743,7 +743,7 @@ impl CanvasPanel {
                             return;
                         }
                         let handle = undo_handle.clone();
-                        let canvas = undo_canvas.clone();
+                        let canvas = undo_canvas;
                         cx.spawn(async move |_cx| {
                             if let Err(error) = handle.undo(&canvas).await {
                                 logging::warn!(reason = ?error, "canvas undo failed");
@@ -1085,10 +1085,12 @@ impl CanvasPanel {
                     cx.notify();
                 }
             }))
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
-                this.controller
-                    .update_drag_modifiers(event.modifiers.alt, window, cx);
-            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
+                    this.controller
+                        .update_drag_modifiers(event.modifiers.alt, window, cx);
+                }),
+            )
             .child(graph)
             .into_any_element()
     }

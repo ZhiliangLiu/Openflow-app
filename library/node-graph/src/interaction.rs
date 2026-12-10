@@ -1525,19 +1525,18 @@ mod tests {
         );
         let from = reference("source", "input");
         let near = Point::new(150.0, 25.0);
-        let far = Point::new(400.0, 25.0);
         let output = Point::new(800.0, 25.0);
 
         let resolved = resolve_port_with(&graph, &from, near, 260.0, None).expect("resolved");
-        assert_eq!(resolved.target, far);
+        assert_eq!(resolved.target, reference("far", "input"));
         assert_eq!(
             resolved.canonical,
-            (far.clone(), from.clone()),
+            (reference("far", "input"), from.clone()),
             "dragging from an input is reported as Output to Input"
         );
         assert_eq!(
             resolve_port_with(&graph, &from, near, 260.0, None).map(|resolved| resolved.target),
-            Some(far.clone()),
+            Some(reference("far", "input")),
             "the closer same-direction port is skipped"
         );
 
@@ -1548,11 +1547,14 @@ mod tests {
         assert_eq!(invalid.target, reference("out", "output"));
         assert!(!invalid.valid);
 
-        let seen = std::cell::RefCell::new(Vec::new());
-        let recorder: ConnectionValidator = Rc::new(|left: &PortRef, right: &PortRef| {
-            seen.borrow_mut().push((left.clone(), right.clone()));
-            true
-        });
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorder: ConnectionValidator = {
+            let seen = seen.clone();
+            Rc::new(move |left: &PortRef, right: &PortRef| {
+                seen.borrow_mut().push((left.clone(), right.clone()));
+                true
+            })
+        };
         let forward = resolve_port_with(&graph, &from, output, 20.0, Some(&recorder)).expect("hit");
         assert_eq!(
             seen.borrow().as_slice(),

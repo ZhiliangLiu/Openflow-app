@@ -204,6 +204,9 @@ pub(crate) struct Alignment {
     pub(crate) y: Option<(f32, f32)>,
 }
 
+type AlignmentKey = (f32, u8, u32, u8, u8);
+type AlignmentChoice = (AlignmentKey, f32, f32);
+
 fn axis_features(origin: f32, length: f32) -> [f32; 3] {
     [origin, origin + length / 2.0, origin + length]
 }
@@ -213,7 +216,7 @@ fn axis_alignment(
     stationaries: &[AlignmentCandidate],
     vertical: bool,
 ) -> Option<(f32, f32)> {
-    let mut best: Option<((f32, u8, u32, u8, u8), f32, f32)> = None;
+    let mut best: Option<AlignmentChoice> = None;
     for candidate in stationaries {
         let (origin, length) = if vertical {
             (candidate.rect.origin.y, candidate.rect.size.height)

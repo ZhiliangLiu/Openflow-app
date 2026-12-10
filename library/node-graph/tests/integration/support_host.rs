@@ -280,9 +280,9 @@ pub fn node_with_port(
     graph_port.side = side;
     graph_port.direction = match side {
         node_graph::PortSide::Left => node_graph::PortDirection::Input,
-        node_graph::PortSide::Top
-        | node_graph::PortSide::Right
-        | node_graph::PortSide::Bottom => node_graph::PortDirection::Output,
+        node_graph::PortSide::Top | node_graph::PortSide::Right | node_graph::PortSide::Bottom => {
+            node_graph::PortDirection::Output
+        }
     };
     graph_port.offset = offset;
     node.ports = vec![graph_port];

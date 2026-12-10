@@ -542,13 +542,10 @@ impl RenderOnce for HoldToConfirmButton {
         let check = Icon::new(concept(Concept::Copied))
             .with_size(Size::Size(icon_size))
             .text_color(danger);
-        let leading = self
-            .icon
-            .clone()
-            .map(|icon| {
-                icon.with_size(Size::Size(icon_size))
-                    .text_color(if enabled { danger } else { disabled_text })
-            });
+        let leading = self.icon.clone().map(|icon| {
+            icon.with_size(Size::Size(icon_size))
+                .text_color(if enabled { danger } else { disabled_text })
+        });
         let label_text = role_text(div(), TypographyRole::Button, size, cx).child(label.clone());
         let entity = state.downgrade();
         let live_confirm = self.on_confirm.clone();

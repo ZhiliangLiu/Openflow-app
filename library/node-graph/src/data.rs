@@ -714,18 +714,19 @@ mod tests {
     }
 
     fn edge(id: &str, from: (&str, &str), to: (&str, &str)) -> GraphEdge {
-        let mut edge = GraphEdge::default();
-        edge.id = EdgeId::new(id);
-        edge.from = PortRef {
-            node: NodeId::new(from.0),
-            port: PortId::new(from.1),
-        };
-        edge.to = PortRef {
-            node: NodeId::new(to.0),
-            port: PortId::new(to.1),
-        };
-        edge.style = EdgeStyle::Bezier;
-        edge
+        GraphEdge {
+            id: EdgeId::new(id),
+            from: PortRef {
+                node: NodeId::new(from.0),
+                port: PortId::new(from.1),
+            },
+            to: PortRef {
+                node: NodeId::new(to.0),
+                port: PortId::new(to.1),
+            },
+            style: EdgeStyle::Bezier,
+            ..GraphEdge::default()
+        }
     }
 
     #[test]

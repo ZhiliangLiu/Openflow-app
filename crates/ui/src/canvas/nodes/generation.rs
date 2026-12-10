@@ -173,9 +173,7 @@ fn retry_handler(
     view: &NodeViewModel,
     actions: &Option<NodeCardActionHandler>,
 ) -> Option<RetryHandler> {
-    let Some(actions) = actions.clone() else {
-        return None;
-    };
+    let actions = actions.clone()?;
     let node = app::NodeId::parse(view.id.as_str()).ok()?;
     let retry = matches!(
         view.generation,

@@ -1,5 +1,3 @@
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,6 +14,7 @@ use crate::canvas::nodes::{
     self, NodeKind, basic, generation, media_nodes, scene_nodes, truman_map,
 };
 use crate::canvas::projection::{COLOR_BLOCK_SIZE, NodeMedia, NodeViewModel, ZoomTier};
+use crate::design::HoldToConfirmButton;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache as MediaCache, ThumbnailPresentation, ThumbnailRequest,
@@ -24,166 +23,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
 use crate::design::media::generation::GenerationStatus;
 use crate::design::status::StatusDot;
 use crate::design::typography;
-use crate::design::HoldToConfirmButton;
 
-const THUMBNAIL_CACHE_CAPACITY: usize = 64;
 const WORLD_UNITS_PER_REM: f32 = 16.0;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ThumbnailKey {
-    pub path: SharedString,
-    pub revision_tag: SharedString,
-    pub bucket_px: u16,
-}
-
-struct ThumbnailEntry {
-    image: Arc<RenderImage>,
-    bytes: usize,
-}
-
-pub struct ThumbnailCache {
-    capacity: usize,
-    max_bytes: usize,
-    bytes_used: usize,
-    entries: HashMap<ThumbnailKey, ThumbnailEntry>,
-    order: Vec<ThumbnailKey>,
-    visible: HashSet<ThumbnailKey>,
-    seen: HashSet<ThumbnailKey>,
-    failed: HashSet<ThumbnailKey>,
-    pending: HashMap<ThumbnailKey, Task<()>>,
-    flush_scheduled: bool,
-}
-
-impl ThumbnailCache {
-    pub fn new(max_bytes: usize) -> Self {
-        Self::with_capacity(max_bytes, THUMBNAIL_CACHE_CAPACITY)
-    }
-
-    pub fn with_capacity(max_bytes: usize, capacity: usize) -> Self {
-        Self {
-            capacity: capacity.max(1),
-            max_bytes: max_bytes.max(1),
-            bytes_used: 0,
-            entries: HashMap::new(),
-            order: Vec::new(),
-            visible: HashSet::new(),
-            seen: HashSet::new(),
-            failed: HashSet::new(),
-            pending: HashMap::new(),
-            flush_scheduled: false,
-        }
-    }
-
-    pub fn peek(&self, key: &ThumbnailKey) -> Option<Arc<RenderImage>> {
-        self.entries.get(key).map(|entry| Arc::clone(&entry.image))
-    }
-
-    pub fn request(
-        &mut self,
-        key: ThumbnailKey,
-        source_path: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<RenderImage>> {
-        if let Some(image) = self.peek(&key) {
-            self.record_hit(&key);
-            return Some(image);
-        }
-        if self.pending.contains_key(&key) || self.failed.contains(&key) {
-            return None;
-        }
-        let bucket = u32::from(key.bucket_px.max(1));
-        let decode_key = key.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let decoded = cx
-                .background_spawn(async move { decode_thumbnail(&source_path, bucket) })
-                .await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |cache, cx| {
-                    cache.pending.remove(&decode_key);
-                    match decoded {
-                        Some((image, bytes)) => {
-                            cache.store(decode_key, image, bytes);
-                            cx.notify();
-                        }
-                        None => {
-                            cache.failed.insert(decode_key);
-                        }
-                    }
-                });
-            }
-        });
-        self.pending.insert(key, task);
-        None
-    }
-
-    pub fn mark_visible(&mut self, key: ThumbnailKey) -> bool {
-        self.seen.insert(key);
-        if self.flush_scheduled {
-            false
-        } else {
-            self.flush_scheduled = true;
-            true
-        }
-    }
-
-    pub fn flush_visibility(&mut self) {
-        let seen = std::mem::take(&mut self.seen);
-        self.pending.retain(|key, _| seen.contains(key));
-        self.failed.retain(|key| seen.contains(key));
-        self.visible = seen;
-        self.flush_scheduled = false;
-    }
-
-    pub fn bytes_used(&self) -> usize {
-        self.bytes_used
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    fn record_hit(&mut self, key: &ThumbnailKey) {
-        if let Some(position) = self.order.iter().position(|candidate| candidate == key) {
-            self.order.remove(position);
-        }
-        self.order.push(key.clone());
-    }
-
-    fn store(&mut self, key: ThumbnailKey, image: Arc<RenderImage>, bytes: usize) {
-        self.failed.remove(&key);
-        if let Some(previous) = self
-            .entries
-            .insert(key.clone(), ThumbnailEntry { image, bytes })
-        {
-            self.bytes_used = self.bytes_used.saturating_sub(previous.bytes);
-        }
-        self.record_hit(&key);
-        self.bytes_used = self.bytes_used.saturating_add(bytes);
-        self.evict();
-    }
-
-    fn evict(&mut self) {
-        while self.entries.len() > self.capacity || self.bytes_used > self.max_bytes {
-            let candidate = self
-                .order
-                .iter()
-                .find(|key| !self.visible.contains(*key))
-                .cloned()
-                .or_else(|| self.order.first().cloned());
-            let Some(candidate) = candidate else {
-                break;
-            };
-            self.order.retain(|key| key != &candidate);
-            if let Some(entry) = self.entries.remove(&candidate) {
-                self.bytes_used = self.bytes_used.saturating_sub(entry.bytes);
-            }
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeCardAction {
@@ -283,7 +124,7 @@ impl NodeCardRenderer {
                     div()
                         .relative()
                         .flex_shrink_0()
-                        .child(Icon::new(icon.clone()).xsmall().text_color(color))
+                        .child(Icon::new(icon).xsmall().text_color(color))
                         .when(!matches!(kind, NodeKind::Group), |stack| {
                             stack.child(
                                 div()
@@ -668,6 +509,7 @@ pub(crate) const IMAGE_MAX_HEIGHT: f32 = 293.0;
 pub(crate) const CARD_WIDTH_REMS: f32 = 13.75;
 pub(crate) const SIMPLIFIED_CARD_WIDTH_REMS: f32 = 10.0;
 
+#[cfg(test)]
 pub(crate) fn image_frame_size(aspect: Option<f32>, zoom: f32) -> (f32, f32) {
     image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH)
 }
@@ -747,82 +589,9 @@ pub(crate) fn local_text(role: TypographyRole, cx: &App) -> Div {
     typography(div(), role, theme.style.default_size, cx).text_color(theme.colors.text.muted)
 }
 
-fn decode_thumbnail(path: &Path, bucket: u32) -> Option<(Arc<RenderImage>, usize)> {
-    let image = image::open(path).ok()?.into_rgba8();
-    let (width, height) = image.dimensions();
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let scale = (bucket as f32 / width.max(height) as f32).min(1.0);
-    let target_width = ((width as f32 * scale).round() as u32).max(1);
-    let target_height = ((height as f32 * scale).round() as u32).max(1);
-    let mut buffer = if scale < 1.0 {
-        image::imageops::resize(
-            &image,
-            target_width,
-            target_height,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        image
-    };
-    for pixel in buffer.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let bytes = buffer.as_raw().len();
-    let frame = image::Frame::new(buffer);
-    Some((Arc::new(RenderImage::new(vec![frame])), bytes))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ThumbnailCache, ThumbnailKey, image_frame_size};
-    use gpui_kit::{RenderImage, SharedString};
-
-    fn key(name: &str) -> ThumbnailKey {
-        ThumbnailKey {
-            path: SharedString::from(name.to_owned()),
-            revision_tag: SharedString::from(name.to_owned()),
-            bucket_px: 64,
-        }
-    }
-
-    fn image() -> std::sync::Arc<RenderImage> {
-        std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(
-            image::RgbaImage::new(2, 2),
-        )]))
-    }
-
-    #[test]
-    fn lru_eviction_drops_the_least_recently_used_entry() {
-        let mut cache = ThumbnailCache::with_capacity(usize::MAX, 2);
-        let first = key("first");
-        let second = key("second");
-        let third = key("third");
-        cache.store(first.clone(), image(), 16);
-        cache.store(second.clone(), image(), 16);
-        cache.record_hit(&first);
-        cache.store(third.clone(), image(), 16);
-        assert!(cache.peek(&first).is_some());
-        assert!(cache.peek(&second).is_none());
-        assert!(cache.peek(&third).is_some());
-        assert_eq!(cache.len(), 2);
-        assert_eq!(cache.bytes_used(), 32);
-    }
-
-    #[test]
-    fn eviction_prefers_entries_outside_the_visible_set() {
-        let mut cache = ThumbnailCache::with_capacity(usize::MAX, 2);
-        let first = key("first");
-        let second = key("second");
-        let third = key("third");
-        cache.store(first.clone(), image(), 16);
-        cache.store(second.clone(), image(), 16);
-        cache.visible.insert(first.clone());
-        cache.store(third.clone(), image(), 16);
-        assert!(cache.peek(&first).is_some());
-        assert!(cache.peek(&second).is_none());
-    }
+    use super::image_frame_size;
 
     #[test]
     fn image_frame_geometry_uses_oriented_dimensions_and_clamps() {

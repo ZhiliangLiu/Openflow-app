@@ -23,7 +23,6 @@ use crate::support::capture;
 use crate::support::count;
 use crate::support_host::Host;
 use crate::support_host::default_padding;
-use crate::support_host::host_point;
 use crate::support_host::node_with_port;
 use crate::support_host::open_host;
 use crate::support_host::open_host_without_theme;
