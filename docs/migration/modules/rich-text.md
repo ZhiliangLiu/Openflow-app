@@ -45,11 +45,11 @@ The editor is custom-built. Block editing, cross-block selection and input metho
 
 ### Source and edit state
 
-语义引用遵循[引用源码与界面呈现](project-model.md#引用源码与界面呈现)。由宿主按当前缓冲修订提供原子行内装饰，富文本和提示词输入共享区间命中、选区扩展、一次删除、IME 与撤销语义。源码切换移除或恢复装饰，仍用同一缓冲。
+Semantic references follow [reference source and interface presentation](project-model.md#引用源码与界面呈现). The host provides atomic inline decorations for the current buffer revision; rich text and prompt input share range hits, selection expansion, single-delete, IME and undo semantics. Switching to source removes or restores the decorations and still uses the same buffer.
 
 The editor accepts only already-decoded source text. Saving produces bytes in the original encoding in `text`, and `app` saves by disk revision number. Opening, previewing, switching modes and IME pre-editing do not mark the document as changed. After an actual edit, the result is written back as a confirmable source block range, preserving unchanged hybrid HTML, image addresses and line breaks. Structures that cannot be edited faithfully keep their original text and the UI prompts to switch to source; this fallback still counts as a rich text compatibility gap. Images show a placeholder by default and are displayed after the host provides an authorized resource.
 
-合法的内联 `<br>` 映射为换行，`<u>…</u>` 映射为下划线。保留段内可编辑文字，未修改时保留标签的原始文本，结构修改后仍写内联标签。其他无法忠实映射的 HTML 通过 `has_opaque_blocks` 保留；常见换行或下划线不应使整个表格单元格失去编辑能力。
+A valid inline `<br>` maps to a line break and `<u>…</u>` maps to underline. Editable text inside the paragraph is kept; when unmodified the tag's original text is kept, and after a structural change inline tags are still written. Other HTML that cannot be mapped faithfully is kept through `has_opaque_blocks`; a common line break or underline must not make a whole table cell uneditable.
 
 ### IME, layout and accessibility
 
@@ -125,7 +125,7 @@ pub struct SearchSummary { pub matches: usize, pub current: Option<usize> }
 
 `open` returns `UnsupportedStructure` when the editor encounters a structure it cannot edit faithfully, and the host then uses the source editor. `Changed` means an edit change has been committed; `edited_source` provides only the result of a successfully finished edit and is empty when the edit has been reverted to the original content. The read-only state preserves selection, browsing and copying.
 
-`has_opaque_blocks` is true when the document contains read-only verbatim blocks, and the host uses it to prompt that source can be switched to. `execute` is the command entry shared by the toolbar, menus and shortcuts; a `Table` command applies to the table at the cursor. 查找与替换由宿主驱动。默认检索显示文本，可改为检索源码。替换跳过引用区间并报告跳过数；其余替换按单次编辑命令入撤销栈。 `provide_image` returns an image authorized by the host to the control, and `source` matches the address carried by `ImageRequested`.
+`has_opaque_blocks` is true when the document contains read-only verbatim blocks, and the host uses it to prompt that source can be switched to. `execute` is the command entry shared by the toolbar, menus and shortcuts; a `Table` command applies to the table at the cursor. Find and replace are driven by the host. The search covers displayed text by default and can be switched to source text. Replacement skips reference ranges and reports the number skipped; the remaining replacements enter the undo stack as a single edit command. `provide_image` returns an image authorized by the host to the control, and `source` matches the address carried by `ImageRequested`.
 
 ### Required ports
 
@@ -158,7 +158,7 @@ Events and errors are non-exhaustive enums. The contract is finalized through ho
 The acceptance items follow. Run `cargo test -p rich-text`; host integration is accepted in `ui` and data round trips are accepted in [text](text.md).
 
 - **Tables**: Edit legacy HTML tables containing `rowspan`, `colspan`, multiple paragraphs per cell and header rows other than the first. Check selection, keyboard navigation, row and column insertion and removal, merge, split, undo and redo, and the structure after reopening. Verify compact output for plain GFM tables separately.
-- **语义引用。** 比对装饰前后的源码和选区，验证键盘导航与原子删除、IME、带私有格式的剪贴板往返、源码切换、替换跳过引用、只读与无障碍表现，并测量每键输入延迟。
+- **Semantic references.** Compare the source and selection before and after decoration; verify keyboard navigation and atomic deletion, IME, clipboard round trips with private formats, source switching, replacement skipping references, read-only and accessibility behavior, and measure per-key input latency.
 - **Chinese input methods**: Automated verification of start, update, cancel and commit, then verification in real windows on macOS, Windows and Linux (IBus or Fcitx) of Pinyin candidates, composition cursor, undo after commit and high DPI.
 - **Behavior and data**: Task lists, cross-block editing, undo, find and replace, image and text paste, asset path authorization, relative links and source mode. Without manual edits the original bytes are identical; after changing one plain paragraph the existing complex tables and image paths remain identical.
 - **Performance and accessibility**: Measure first layout, scrolling and input latency for a 100,000-character document and long tables in a real window. Manually verify table navigation and selection reading with the keyboard and the system screen reader.
