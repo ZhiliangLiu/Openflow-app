@@ -2037,7 +2037,6 @@ pub fn render_generation(
     selection: MediaSelection,
     neutral: NeutralRequest,
 ) -> Result<RenderedGeneration, RenderFailure> {
-    let (prepared, plan) = prepare_generation(schema, &neutral)?;
     let Some(media_type) = schema.media_type else {
         return Err(RenderFailure::new(vec![SchemaDiagnostic::new(
             SchemaDiagnosticCode::UnsupportedRequest,
@@ -2045,6 +2044,7 @@ pub fn render_generation(
             "model.media_type",
         )]));
     };
+    let (prepared, plan) = prepare_generation(schema, &neutral)?;
     let NeutralRequest {
         parts, attachments, ..
     } = neutral;
@@ -4283,7 +4283,7 @@ impl ProviderRegistry {
         neutral: NeutralRequest,
     ) -> Result<RenderedGeneration, RenderFailure> {
         let schema = self
-            .model_schema(&selection.provider_id, &selection.model)
+            .semantic_model_schema(&selection.provider_id, &selection.model)
             .map_err(|diagnostic| RenderFailure::new(vec![diagnostic]))?;
         render_generation(&schema, selection, neutral)
     }
