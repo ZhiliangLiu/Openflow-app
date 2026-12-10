@@ -6,8 +6,7 @@ pub struct DiagnosticCode(&'static str);
 
 impl DiagnosticCode {
     pub const INVALID_XML: Self = Self::new("invalid_xml");
-    pub const INVALID_OUTPUT: Self = Self::new("invalid_output");
-    pub const INVALID_IDENTITY: Self = Self::new("identity.invalid_id");
+    pub const INVALID_SCHEMA: Self = Self::new("invalid_schema");
     pub const INVALID_ALIAS: Self = Self::new("identity.invalid_alias");
     pub const DUPLICATE_SEARCH_NAME: Self = Self::new("identity.duplicate_search_name");
     pub const UNKNOWN_ATTRIBUTE: Self = Self::new("xml.unknown_attribute");
@@ -268,7 +267,7 @@ impl SymbolId {
             return Ok(Self(value.to_owned()));
         }
         Err(Diagnostic::new(
-            DiagnosticCode::INVALID_IDENTITY,
+            DiagnosticCode::INVALID_SCHEMA,
             Severity::Error,
             0..value.len(),
             String::new(),
@@ -290,7 +289,7 @@ impl SymbolId {
     }
 
     pub fn file_name(&self, extension: &str) -> Option<String> {
-        if !is_valid_extension(extension) {
+        if !is_valid_extension(extension) || self.is_base_variant() {
             return None;
         }
         Some(format!("{}.{extension}", self.0))
