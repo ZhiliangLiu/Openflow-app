@@ -162,6 +162,9 @@ impl EditSession {
         if self.source_mode {
             return selection;
         }
+        if selection.is_collapsed() {
+            return Selection::caret(self.snap_position(selection.head));
+        }
         let Some((start, end)) = self.document.ordered(&selection) else {
             return selection;
         };
@@ -284,6 +287,26 @@ impl EditSession {
             .iter()
             .filter(|reference| !reference.anchor)
             .nth(ordinal)
+            .map(|reference| reference.raw.clone())
+    }
+
+    pub(crate) fn selected_reference_source(&self) -> Option<String> {
+        if self.source_mode || self.selection.is_collapsed() {
+            return None;
+        }
+        let (start, end) = self.document.ordered(&self.selection)?;
+        if start.block != end.block || start.leaf != end.leaf {
+            return None;
+        }
+        let projection = self.projection(start.block, start.leaf)?;
+        projection
+            .references
+            .iter()
+            .find(|reference| {
+                !reference.anchor
+                    && reference.source.start == start.offset
+                    && reference.source.end == end.offset
+            })
             .map(|reference| reference.raw.clone())
     }
 
@@ -713,7 +736,7 @@ impl EditSession {
             editing::apply(&mut self.document, transaction, false)?;
         }
         if let Some(first) = transactions.last() {
-            self.selection = first.selection_before;
+            self.selection = self.normalized_selection(first.selection_before);
         }
         self.serialized = serialize(&self.document)?;
         self.edited = self.serialized != self.document.original;
@@ -750,7 +773,7 @@ impl EditSession {
             editing::apply(&mut self.document, transaction, true)?;
         }
         if let Some(last) = transactions.last() {
-            self.selection = last.selection_after;
+            self.selection = self.normalized_selection(last.selection_after);
         }
         self.serialized = serialize(&self.document)?;
         self.edited = self.serialized != self.document.original;
@@ -955,7 +978,7 @@ impl EditSession {
         } else {
             self.history.push(transaction.clone());
         }
-        self.selection = transaction.selection_after;
+        self.selection = self.normalized_selection(transaction.selection_after);
         self.serialized = serialized;
         self.edited = self.serialized != self.document.original;
         self.revision = self.revision.wrapping_add(1);
@@ -1027,6 +1050,9 @@ fn preserve_heading_anchors(document: &mut SourceDocument, transaction: &Transac
         }
         if let Some(range) = heading_anchor(&text.text) {
             text.text.replace_range(range, "");
+        }
+        while let Some(found) = text.text.find(anchor) {
+            text.text.replace_range(found..found + anchor.len(), "");
         }
         let trimmed = text.text.trim_end().len();
         text.text.truncate(trimmed);
@@ -1512,5 +1538,38 @@ mod tests {
         );
         assert_eq!(session.selection().head.leaf as usize, leaves.len() - 1);
         assert_eq!(session.selection().head.offset, last.len());
+    }
+
+    #[test]
+    fn partial_reference_selection_expands_for_copy_and_delete() {
+        let mut session = session("甲 @{linxiao} 乙\n");
+        let catalog = ReferenceCatalog::from_spans([crate::contracts::ReferenceSpan::new(
+            "@{linxiao}",
+            crate::contracts::ReferenceDisplay::new("林霄"),
+        )]);
+        session.set_references(catalog);
+        let block = session.document().blocks[0].id;
+        let selection = Selection {
+            anchor: Position {
+                block,
+                leaf: 0,
+                offset: 3,
+            },
+            head: Position {
+                block,
+                leaf: 0,
+                offset: 6,
+            },
+        };
+        session.set_selection(selection);
+        assert_eq!(session.selected_source_text(), " @{linxiao}");
+        assert_eq!(session.selected_display_text(), " 林霄");
+        session
+            .edit(EditOperation::Delete(
+                Direction::Backward,
+                Granularity::Grapheme,
+            ))
+            .expect("delete applies");
+        assert_eq!(session.edited_source(), Some("甲 乙\n"));
     }
 }

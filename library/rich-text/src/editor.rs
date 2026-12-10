@@ -923,6 +923,13 @@ impl RichTextEditor {
                 self.apply(EditOperation::Delete(direction, granularity), window, cx)
             }
             "enter" => {
+                if !shift
+                    && !secondary
+                    && let Some(source) = self.session.selected_reference_source()
+                {
+                    cx.emit(EditorEvent::ReferenceActivated(source));
+                    return true;
+                }
                 let operation = if shift || secondary {
                     EditOperation::InsertHardBreak
                 } else {
@@ -1337,7 +1344,12 @@ impl RichTextEditor {
             && let Some(range) = geometry.atom_at(event.position)
             && let Some(reference) = projection.reference_at_coordinate(range.start)
         {
-            cx.emit(EditorEvent::ReferenceActivated(reference.raw.clone()));
+            let event = if event.modifiers.secondary(cx) {
+                EditorEvent::ReferenceJumpRequested(reference.raw.clone())
+            } else {
+                EditorEvent::ReferenceActivated(reference.raw.clone())
+            };
+            cx.emit(event);
         }
     }
 
@@ -2502,5 +2514,61 @@ mod tests {
             assert_eq!(ranges.len(), 1);
             assert_eq!(ranges[0].0, 0..leaves[leaf as usize].len());
         }
+    }
+
+    fn rendered_paragraph_texts(blocks: &[RenderedBlock]) -> Vec<Option<Vec<String>>> {
+        blocks
+            .iter()
+            .map(|block| match block {
+                RenderedBlock::Kit {
+                    node: BlockNode::Paragraph(paragraph),
+                    ..
+                } => Some(
+                    paragraph
+                        .children()
+                        .iter()
+                        .map(|child| child.text().to_string())
+                        .collect(),
+                ),
+                RenderedBlock::Kit { .. }
+                | RenderedBlock::Table { .. }
+                | RenderedBlock::TaskList { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn incremental_rebuild_matches_full_rebuild_after_multi_block_replace() {
+        let document = parse_document("foo 一\n\nfoo 二\n\nfoo 三\n").expect("fixture parses");
+        let mut session = EditSession::new(document).expect("session opens");
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let mut rendered = build_rendered(&session, &theme);
+        let query = SearchQuery {
+            text: "foo".to_string(),
+            case_sensitive: false,
+            mode: SearchMode::Displayed,
+        };
+        let matches = session.search_matches(&query);
+        let transaction = session
+            .plan_replace(&query, &matches, "bar")
+            .expect("replace plans")
+            .expect("matches kept");
+        let change = session.apply_planned(transaction).expect("replace applies");
+        let SessionChange::Content(splices) = change else {
+            panic!("replace changed content");
+        };
+        rebuild_rendered_blocks(&mut rendered, &session, &splices, &theme);
+        let full = build_rendered(&session, &theme);
+        let incremental_texts = rendered_paragraph_texts(&rendered);
+        let full_texts = rendered_paragraph_texts(&full);
+        assert_eq!(incremental_texts, full_texts);
+        assert_eq!(
+            full_texts,
+            vec![
+                Some(vec!["bar 一".to_string()]),
+                Some(vec!["bar 二".to_string()]),
+                Some(vec!["bar 三".to_string()]),
+            ]
+        );
     }
 }

@@ -679,3 +679,163 @@ fn per_key_render_stays_within_the_input_budget(cx: &mut TestAppContext) {
         "p95 per-key input took {input_p95:?}, draw {draw_p95:?}, budget {budget:?}"
     );
 }
+
+fn word_forward() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "alt-right"
+    } else {
+        "ctrl-right"
+    }
+}
+
+#[gpui_kit::test]
+fn word_motion_snaps_to_a_chip_boundary(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_left(test_cx, "甲 ");
+    test_cx.simulate_keystrokes("right");
+    test_cx.simulate_keystrokes(word_forward());
+    test_cx.simulate_input("x");
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("甲 x@{linxiao} 乙\n".to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn home_and_end_keep_a_chip_whole(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_left(test_cx, "甲 ");
+    test_cx.simulate_keystrokes("end");
+    test_cx.simulate_input("z");
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("甲 @{linxiao} 乙z\n".to_string())
+    );
+    test_cx.simulate_keystrokes("home");
+    test_cx.simulate_input("y");
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("y甲 @{linxiao} 乙z\n".to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn home_and_end_keep_the_heading_anchor_last(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "## 标题 {#s01}\n");
+    draw(test_cx);
+    click_left(test_cx, "标题 ");
+    test_cx.simulate_keystrokes("end");
+    test_cx.simulate_input("！");
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("## 标题 ！{#s01}\n".to_string())
+    );
+    test_cx.simulate_keystrokes("home");
+    test_cx.simulate_input("你");
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("## 你标题 ！{#s01}\n".to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn cut_over_a_chip_removes_it_whole_and_copies_the_source(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_right(test_cx, "甲 ");
+    test_cx.simulate_keystrokes("shift-right");
+    test_cx.simulate_keystrokes(&command("x"));
+    assert_eq!(edited_source(test_cx, &host), Some("甲  乙\n".to_string()));
+    let clipboard = test_cx
+        .update(|_, cx| cx.read_from_clipboard())
+        .expect("clipboard entry");
+    assert_eq!(clipboard.text().as_deref(), Some("林霄"));
+    assert!(
+        clipboard
+            .metadata()
+            .is_some_and(|metadata| metadata.contains("@{linxiao}")),
+        "{:?}",
+        clipboard.metadata()
+    );
+}
+
+#[gpui_kit::test]
+fn enter_on_a_selected_chip_requests_the_picker(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_right(test_cx, "甲 ");
+    test_cx.simulate_keystrokes("shift-right");
+    test_cx.simulate_keystrokes("enter");
+    assert_eq!(source_text(test_cx, &host), "甲 @{linxiao} 乙\n");
+    assert!(
+        events(test_cx, &host)
+            .iter()
+            .any(|event| event == &EditorEvent::ReferenceActivated("@{linxiao}".to_string())),
+        "{:?}",
+        events(test_cx, &host)
+    );
+}
+
+#[gpui_kit::test]
+fn secondary_click_on_a_chip_requests_the_definition(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "@{linxiao} 推开木门。\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = chip_bounds(test_cx, "实体 林霄");
+    let modifiers = test_cx.update(|_, cx| Modifiers::secondary_key(cx));
+    test_cx.simulate_click(bounds.center(), modifiers);
+    assert!(
+        events(test_cx, &host)
+            .iter()
+            .any(|event| event == &EditorEvent::ReferenceJumpRequested("@{linxiao}".to_string())),
+        "{:?}",
+        events(test_cx, &host)
+    );
+}
+
+#[gpui_kit::test]
+fn heading_anchor_stays_last_when_a_following_paragraph_merges(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "## 标题 {#s01}\n\n正文\n");
+    draw(test_cx);
+    click_left(test_cx, "正文");
+    test_cx.simulate_keystrokes("backspace");
+    let edited = edited_source(test_cx, &host).expect("document edited");
+    assert_eq!(edited, "## 标题 正文 {#s01}\n");
+    assert_eq!(edited.matches("{#s01}").count(), 1);
+}
+
+#[gpui_kit::test]
+fn source_toggle_round_trips_the_heading_anchor_bytes(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "## 客栈初遇 {#s01}\n\n正文\n");
+    draw(test_cx);
+    let original = source_text(test_cx, &host);
+    for _ in 0..2 {
+        host.update_in(test_cx, |host, window, cx| {
+            host.editor
+                .update(cx, |editor, cx| editor.toggle_source_mode(window, cx));
+        });
+    }
+    assert_eq!(source_text(test_cx, &host), original);
+    assert_eq!(edited_source(test_cx, &host), None);
+}
+
+#[gpui_kit::test]
+fn undo_keeps_the_caret_outside_a_restored_chip(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_right(test_cx, "甲 ");
+    test_cx.simulate_keystrokes("delete");
+    test_cx.simulate_keystrokes(&command("z"));
+    test_cx.simulate_input("x");
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("甲 x@{linxiao} 乙\n".to_string())
+    );
+}

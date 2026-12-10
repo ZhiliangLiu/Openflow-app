@@ -8,6 +8,7 @@ pub enum EditorEvent {
     Changed,
     LinkActivated(String),
     ReferenceActivated(String),
+    ReferenceJumpRequested(String),
     ImageRequested(String),
     PasteRequested {
         text: Option<String>,
