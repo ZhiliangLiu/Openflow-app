@@ -18,7 +18,8 @@ use types::CancellationToken;
 
 use crate::contracts::{
     AudioFacts, ExtractedFrame, FrameExtractionRequest, FrameSchedule, MediaFactRequest,
-    MediaFacts, MediaFactsBackend, MediaKind,
+    MediaFacts, MediaFactsBackend, MediaType, media_type_for_mime, mime_type_for_path,
+    trim_frame_times_to_display,
 };
 
 use super::{
@@ -156,25 +157,27 @@ fn probe_facts(
         .find(|stream| !stream.is_image())
         .or_else(|| streams.first());
     let is_image = !streams.is_empty() && streams.iter().all(|stream| stream.is_image());
-    let kind = match (is_image, video.is_some(), metadata.audio.is_some()) {
-        (true, ..) => Some(MediaKind::Image),
-        (false, true, _) => Some(MediaKind::Video),
-        (false, false, true) => Some(MediaKind::Audio),
+    let detected_media_type = match (is_image, video.is_some(), metadata.audio.is_some()) {
+        (true, ..) => Some(MediaType::Image),
+        (false, true, _) => Some(MediaType::Video),
+        (false, false, true) => Some(MediaType::Audio),
         (false, false, false) => None,
     };
+    let mime_type = mime_type_for_path(request.path());
+    let media_type = detected_media_type.or(mime_type.and_then(media_type_for_mime));
     let size_bytes = std::fs::metadata(request.path())
         .map_err(|error| io_error(error.kind()))?
         .len();
-    let duration = match kind {
-        Some(MediaKind::Image) => None,
-        Some(MediaKind::Video) | Some(MediaKind::Audio) | None => metadata.duration,
+    let duration = match media_type {
+        Some(MediaType::Image) => None,
+        Some(MediaType::Video) | Some(MediaType::Audio) | None => metadata.duration,
     };
     let mut facts = MediaFacts::new().with_size_bytes(size_bytes);
-    if let Some(mime_type) = container_mime(&info) {
+    if let Some(mime_type) = mime_type {
         facts = facts.with_mime_type(mime_type);
     }
-    if let Some(kind) = kind {
-        facts = facts.with_kind(kind);
+    if let Some(media_type) = media_type {
+        facts = facts.with_media_type(media_type);
     }
     if let Some(duration) = duration {
         facts = facts.with_duration(duration);
@@ -195,7 +198,7 @@ fn probe_facts(
         }
         facts = facts.with_audio(audio_facts);
     }
-    if request.requirements().frame_schedule() && kind == Some(MediaKind::Video) {
+    if request.requirements().frame_schedule() && media_type == Some(MediaType::Video) {
         facts = facts.with_frame_schedule(scan_frame_schedule(request.path(), duration, cancel)?);
     }
     Ok(facts)
@@ -211,12 +214,6 @@ fn finish_with_source_check<T>(
         Ok(_) => Err(PlaybackError::FileChanged),
         Err(error) => Err(error),
     }
-}
-
-fn container_mime(info: &DiscovererInfo) -> Option<String> {
-    let caps = info.stream_info().and_then(|stream| stream.caps())?;
-    caps.structure(0)
-        .map(|structure| structure.name().as_str().to_owned())
 }
 
 fn stream_size(
@@ -337,12 +334,16 @@ fn collect_schedule_samples(
             continue;
         }
         if appsink.is_eos() {
+            if let Some(error) = poll_pipeline_error(pipeline, path) {
+                return Err(error);
+            }
             break;
         }
         if let Some(error) = poll_pipeline_error(pipeline, path) {
             return Err(error);
         }
     }
+    let times = trim_frame_times_to_display(times, duration);
     FrameSchedule::from_presentation_times(times, duration).map_err(|_| PlaybackError::CorruptMedia)
 }
 
@@ -1730,6 +1731,9 @@ fn file_error(path: &Path) -> PlaybackError {
 
 fn discover(path: &Path) -> Result<PlaybackMetadata, PlaybackError> {
     let info = discover_info(path)?;
+    if info.result() == DiscovererResult::MissingPlugins {
+        return Err(PlaybackError::UnsupportedCodec);
+    }
     Ok(metadata_from_info(&info))
 }
 
@@ -1741,8 +1745,7 @@ fn discover_info(path: &Path) -> Result<DiscovererInfo, PlaybackError> {
         .discover_uri(uri.as_str())
         .map_err(|error| classify_glib_error(&error, path))?;
     match info.result() {
-        DiscovererResult::Ok => {}
-        DiscovererResult::MissingPlugins => return Err(PlaybackError::UnsupportedCodec),
+        DiscovererResult::Ok | DiscovererResult::MissingPlugins => {}
         DiscovererResult::Timeout => return Err(PlaybackError::TimedOut),
         DiscovererResult::Busy => return Err(PlaybackError::Busy),
         DiscovererResult::UriInvalid | DiscovererResult::Error => return Err(file_error(path)),

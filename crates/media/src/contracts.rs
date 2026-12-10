@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use types::CancellationToken;
 
-use crate::playback::{BgraFrame, PixelSize, PlaybackError};
-
-const MAX_FRAME_EDGE: u32 = 1024;
+use crate::playback::{BgraFrame, MAX_EXTRACTION_FRAME, PixelSize, PlaybackError};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FactRequirements {
@@ -33,7 +31,7 @@ impl FactRequirements {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum MediaKind {
+pub enum MediaType {
     Image,
     Video,
     Audio,
@@ -43,7 +41,7 @@ pub enum MediaKind {
 #[non_exhaustive]
 pub struct MediaFacts {
     mime_type: Option<String>,
-    kind: Option<MediaKind>,
+    media_type: Option<MediaType>,
     size_bytes: Option<u64>,
     duration: Option<Duration>,
     dimensions: Option<PixelSize>,
@@ -62,8 +60,8 @@ impl MediaFacts {
         self
     }
 
-    pub fn with_kind(mut self, kind: MediaKind) -> Self {
-        self.kind = Some(kind);
+    pub fn with_media_type(mut self, media_type: MediaType) -> Self {
+        self.media_type = Some(media_type);
         self
     }
 
@@ -103,8 +101,8 @@ impl MediaFacts {
         self.mime_type.as_deref()
     }
 
-    pub fn kind(&self) -> Option<MediaKind> {
-        self.kind
+    pub fn media_type(&self) -> Option<MediaType> {
+        self.media_type
     }
 
     pub fn size_bytes(&self) -> Option<u64> {
@@ -155,7 +153,7 @@ impl MediaFacts {
         &self,
         selector: FrameSelector,
     ) -> Result<FrameLocation, FrameSelectionError> {
-        if self.kind != Some(MediaKind::Video) && self.frame_schedule.is_none() {
+        if self.media_type != Some(MediaType::Video) && self.frame_schedule.is_none() {
             return Err(FrameSelectionError::NoVideo);
         }
         let schedule = self
@@ -173,7 +171,7 @@ impl MediaFacts {
         &self,
         range: MediaTimeRange,
     ) -> Result<Vec<FrameLocation>, FrameSelectionError> {
-        if self.kind != Some(MediaKind::Video) && self.frame_schedule.is_none() {
+        if self.media_type != Some(MediaType::Video) && self.frame_schedule.is_none() {
             return Err(FrameSelectionError::NoVideo);
         }
         let schedule = self
@@ -607,8 +605,8 @@ impl FrameExtractionRequest {
     ) -> Result<Self, PlaybackError> {
         if max_size.0 == 0
             || max_size.1 == 0
-            || max_size.0 > MAX_FRAME_EDGE
-            || max_size.1 > MAX_FRAME_EDGE
+            || max_size.0 > MAX_EXTRACTION_FRAME
+            || max_size.1 > MAX_EXTRACTION_FRAME
         {
             return Err(PlaybackError::InvalidRequest);
         }
@@ -676,6 +674,52 @@ impl ExtractedFrame {
     pub fn into_parts(self) -> (Duration, Duration, BgraFrame) {
         (self.presentation_time, self.media_time, self.frame)
     }
+}
+
+pub(crate) fn mime_type_for_path(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime_type = match extension.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "ogg" | "opus" => "audio/ogg",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "heic" | "heif" => "image/heic",
+        _ => return None,
+    };
+    Some(mime_type)
+}
+
+pub(crate) fn media_type_for_mime(mime_type: &str) -> Option<MediaType> {
+    if mime_type.starts_with("image/") {
+        Some(MediaType::Image)
+    } else if mime_type.starts_with("video/") {
+        Some(MediaType::Video)
+    } else if mime_type.starts_with("audio/") {
+        Some(MediaType::Audio)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn trim_frame_times_to_display(
+    mut times: Vec<Duration>,
+    display_end: Option<Duration>,
+) -> Vec<Duration> {
+    let Some(display_end) = display_end else {
+        return times;
+    };
+    let origin = times.iter().copied().min().unwrap_or(Duration::ZERO);
+    times.retain(|time| time.saturating_sub(origin) < display_end);
+    times
 }
 
 pub trait MediaFactsBackend: Send + Sync {
@@ -798,4 +842,28 @@ fn fake_frame(size: PixelSize) -> Result<BgraFrame, PlaybackError> {
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or(PlaybackError::InvalidRequest)?;
     BgraFrame::new(size, vec![0; length]).map_err(|_| PlaybackError::InvalidRequest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_samples_after_the_normalized_display_end() {
+        let times = vec![
+            Duration::from_millis(500),
+            Duration::from_millis(600),
+            Duration::from_millis(700),
+            Duration::from_millis(900),
+        ];
+        assert_eq!(
+            trim_frame_times_to_display(times.clone(), Some(Duration::from_millis(300))),
+            vec![
+                Duration::from_millis(500),
+                Duration::from_millis(600),
+                Duration::from_millis(700)
+            ]
+        );
+        assert_eq!(trim_frame_times_to_display(times, None).len(), 4);
+    }
 }

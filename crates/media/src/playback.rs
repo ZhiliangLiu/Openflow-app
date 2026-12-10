@@ -337,7 +337,7 @@ impl PlaybackArbiter {
 
 const FAKE_FRAME_PERIOD: Duration = Duration::from_millis(40);
 const FAKE_EXTRACTION_WAITING: usize = 16;
-const MAX_EXTRACTION_FRAME: u32 = 1024;
+pub(crate) const MAX_EXTRACTION_FRAME: u32 = 1024;
 const MAX_SCRUB_FRAMES: u16 = 10;
 const MAX_WAVEFORM_BINS: u16 = 2048;
 

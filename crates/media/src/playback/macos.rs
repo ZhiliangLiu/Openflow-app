@@ -11,9 +11,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, ClassType, MainThreadMarker, Message};
 use objc2_av_foundation::{
-    AVAsset, AVAssetImageGenerator, AVAssetReader, AVAssetReaderTrackOutput, AVAssetTrack,
-    AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput,
-    AVURLAsset,
+    AVAsset, AVAssetImageGenerator, AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput,
+    AVAssetTrack, AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus,
+    AVPlayerItemVideoOutput, AVURLAsset,
 };
 use objc2_core_foundation::{CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -32,7 +32,8 @@ use super::{
 };
 use crate::contracts::{
     AudioFacts, ExtractedFrame, FrameExtractionRequest, FrameSchedule, MediaFactRequest,
-    MediaFacts, MediaFactsBackend, MediaKind,
+    MediaFacts, MediaFactsBackend, MediaType, media_type_for_mime, mime_type_for_path,
+    trim_frame_times_to_display,
 };
 use types::CancellationToken;
 
@@ -1147,66 +1148,7 @@ impl MediaFactsBackend for MacFactsBackend {
         request: &MediaFactRequest,
         cancel: &CancellationToken,
     ) -> Result<MediaFacts, PlaybackError> {
-        if cancel.is_cancelled() {
-            return Err(PlaybackError::Cancelled);
-        }
-        let size_bytes = std::fs::metadata(request.path())
-            .map_err(|error| local_media_error(error.kind()))?
-            .len();
-        let asset = local_asset(request.path())?;
-        let metadata = read_metadata(asset.as_super());
-        let video = video_track(asset.as_super());
-        let audio = audio_track(asset.as_super());
-        let is_image = video.as_ref().is_some_and(|track| {
-            (unsafe { track.nominalFrameRate() }) <= 0.0
-                && metadata.duration.is_none_or(|duration| duration.is_zero())
-        });
-        let kind = match (is_image, video.is_some(), audio.is_some()) {
-            (true, ..) => Some(MediaKind::Image),
-            (false, true, _) => Some(MediaKind::Video),
-            (false, false, true) => Some(MediaKind::Audio),
-            (false, false, false) => None,
-        };
-        let duration = match kind {
-            Some(MediaKind::Image) => None,
-            Some(MediaKind::Video) | Some(MediaKind::Audio) | None => metadata.duration,
-        };
-        let mut facts = MediaFacts::new().with_size_bytes(size_bytes);
-        if let Some(mime_type) = mime_type(request.path()) {
-            facts = facts.with_mime_type(mime_type);
-        }
-        if let Some(kind) = kind {
-            facts = facts.with_kind(kind);
-        }
-        if let Some(duration) = duration {
-            facts = facts.with_duration(duration);
-        }
-        if let Some(video) = video.as_ref() {
-            facts = facts.with_dimensions(oriented_size(video));
-        }
-        if let Some(frame_rate) = metadata.video.as_ref().and_then(|video| video.frame_rate) {
-            facts = facts.with_frame_rate(frame_rate);
-        }
-        if let Some(audio) = metadata.audio.as_ref() {
-            let mut audio_facts = AudioFacts::new();
-            if let Some(sample_rate) = audio.sample_rate {
-                audio_facts = audio_facts.with_sample_rate(sample_rate);
-            }
-            if let Some(channels) = audio.channels {
-                audio_facts = audio_facts.with_channels(channels);
-            }
-            facts = facts.with_audio(audio_facts);
-        }
-        if request.requirements().frame_schedule() && kind == Some(MediaKind::Video) {
-            let times = frame_times(asset.as_super())?;
-            let schedule = FrameSchedule::from_presentation_times(times, duration)
-                .map_err(|_| PlaybackError::CorruptMedia)?;
-            facts = facts.with_frame_schedule(schedule);
-        }
-        if cancel.is_cancelled() {
-            return Err(PlaybackError::Cancelled);
-        }
-        Ok(facts)
+        objc2::rc::autoreleasepool(|_| read_facts(request, cancel))
     }
 
     fn extract_frame(
@@ -1214,19 +1156,102 @@ impl MediaFactsBackend for MacFactsBackend {
         request: &FrameExtractionRequest,
         cancel: &CancellationToken,
     ) -> Result<ExtractedFrame, PlaybackError> {
-        if cancel.is_cancelled() {
-            return Err(PlaybackError::Cancelled);
-        }
-        let asset = local_asset(request.path())?;
-        let generator = image_generator(asset.as_super(), request.max_size())?;
-        if cancel.is_cancelled() {
-            return Err(PlaybackError::Cancelled);
-        }
-        let (presentation_time, frame) =
-            generate_image(&generator, request.presentation_time(), request.max_size())?;
-        let media_time = presentation_time.saturating_add(request.timeline_origin());
-        Ok(ExtractedFrame::new(presentation_time, media_time, frame))
+        objc2::rc::autoreleasepool(|_| extract_requested_frame(request, cancel))
     }
+}
+
+fn read_facts(
+    request: &MediaFactRequest,
+    cancel: &CancellationToken,
+) -> Result<MediaFacts, PlaybackError> {
+    if cancel.is_cancelled() {
+        return Err(PlaybackError::Cancelled);
+    }
+    let mime_type = mime_type_for_path(request.path());
+    let hinted_media_type = mime_type.and_then(media_type_for_mime);
+    let size_bytes = std::fs::metadata(request.path())
+        .map_err(|error| local_media_error(error.kind()))?
+        .len();
+    let asset = local_asset(request.path(), hinted_media_type == Some(MediaType::Image))?;
+    let metadata = read_metadata(asset.as_super());
+    let video = video_track(asset.as_super());
+    let audio = audio_track(asset.as_super());
+    let is_image = match hinted_media_type {
+        Some(MediaType::Image) => video
+            .as_ref()
+            .is_none_or(|track| (unsafe { track.nominalFrameRate() }) <= 0.0),
+        Some(MediaType::Video) | Some(MediaType::Audio) | None => {
+            video.as_ref().is_some_and(|track| {
+                (unsafe { track.nominalFrameRate() }) <= 0.0
+                    && metadata.duration.is_none_or(|duration| duration.is_zero())
+            })
+        }
+    };
+    let media_type = match (is_image, video.is_some(), audio.is_some()) {
+        (true, ..) => Some(MediaType::Image),
+        (false, true, _) => Some(MediaType::Video),
+        (false, false, true) => Some(MediaType::Audio),
+        (false, false, false) => None,
+    };
+    let duration = match media_type {
+        Some(MediaType::Image) => None,
+        Some(MediaType::Video) | Some(MediaType::Audio) | None => metadata.duration,
+    };
+    let mut facts = MediaFacts::new().with_size_bytes(size_bytes);
+    if let Some(mime_type) = mime_type {
+        facts = facts.with_mime_type(mime_type);
+    }
+    if let Some(media_type) = media_type {
+        facts = facts.with_media_type(media_type);
+    }
+    if let Some(duration) = duration {
+        facts = facts.with_duration(duration);
+    }
+    if let Some(video) = video.as_ref() {
+        facts = facts.with_dimensions(oriented_size(video));
+    }
+    if let Some(frame_rate) = metadata.video.as_ref().and_then(|video| video.frame_rate) {
+        facts = facts.with_frame_rate(frame_rate);
+    }
+    if let Some(audio) = metadata.audio.as_ref() {
+        let mut audio_facts = AudioFacts::new();
+        if let Some(sample_rate) = audio.sample_rate {
+            audio_facts = audio_facts.with_sample_rate(sample_rate);
+        }
+        if let Some(channels) = audio.channels {
+            audio_facts = audio_facts.with_channels(channels);
+        }
+        facts = facts.with_audio(audio_facts);
+    }
+    if request.requirements().frame_schedule() && media_type == Some(MediaType::Video) {
+        let times = frame_times(asset.as_super(), Some(cancel))?;
+        let times = trim_frame_times_to_display(times, duration);
+        let schedule = FrameSchedule::from_presentation_times(times, duration)
+            .map_err(|_| PlaybackError::CorruptMedia)?;
+        facts = facts.with_frame_schedule(schedule);
+    }
+    if cancel.is_cancelled() {
+        return Err(PlaybackError::Cancelled);
+    }
+    Ok(facts)
+}
+
+fn extract_requested_frame(
+    request: &FrameExtractionRequest,
+    cancel: &CancellationToken,
+) -> Result<ExtractedFrame, PlaybackError> {
+    if cancel.is_cancelled() {
+        return Err(PlaybackError::Cancelled);
+    }
+    let asset = local_asset(request.path(), false)?;
+    let generator = image_generator(asset.as_super(), request.max_size())?;
+    if cancel.is_cancelled() {
+        return Err(PlaybackError::Cancelled);
+    }
+    let (presentation_time, frame) =
+        generate_image(&generator, request.presentation_time(), request.max_size())?;
+    let media_time = presentation_time.saturating_add(request.timeline_origin());
+    Ok(ExtractedFrame::new(presentation_time, media_time, frame))
 }
 
 fn local_media_error(kind: std::io::ErrorKind) -> PlaybackError {
@@ -1239,7 +1264,7 @@ fn local_media_error(kind: std::io::ErrorKind) -> PlaybackError {
     }
 }
 
-fn local_asset(path: &Path) -> Result<Retained<AVURLAsset>, PlaybackError> {
+fn local_asset(path: &Path, allow_unplayable: bool) -> Result<Retained<AVURLAsset>, PlaybackError> {
     let metadata = std::fs::metadata(path).map_err(|error| local_media_error(error.kind()))?;
     if !metadata.is_file() {
         return Err(PlaybackError::FileMissing);
@@ -1247,32 +1272,10 @@ fn local_asset(path: &Path) -> Result<Retained<AVURLAsset>, PlaybackError> {
     let path = path.to_str().ok_or(PlaybackError::InvalidRequest)?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
     let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-    if !unsafe { asset.isPlayable() } {
+    if !allow_unplayable && !unsafe { asset.isPlayable() } {
         return Err(PlaybackError::UnsupportedCodec);
     }
     Ok(asset)
-}
-
-fn mime_type(path: &Path) -> Option<String> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    let mime = match extension.as_str() {
-        "mp4" | "m4v" => "video/mp4",
-        "mov" => "video/quicktime",
-        "webm" => "video/webm",
-        "mkv" => "video/x-matroska",
-        "avi" => "video/x-msvideo",
-        "wav" => "audio/wav",
-        "mp3" => "audio/mpeg",
-        "m4a" | "aac" => "audio/mp4",
-        "ogg" | "opus" => "audio/ogg",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        "heic" | "heif" => "image/heic",
-        _ => return None,
-    };
-    Some(mime.to_owned())
 }
 
 fn playback_loop(
@@ -1602,7 +1605,10 @@ fn format_description(track: &AVAssetTrack) -> Option<CFRetained<CMFormatDescrip
     Some(unsafe { CFRetained::retain(pointer) })
 }
 
-fn frame_times(asset: &AVAsset) -> Result<Vec<Duration>, PlaybackError> {
+fn frame_times(
+    asset: &AVAsset,
+    cancel: Option<&CancellationToken>,
+) -> Result<Vec<Duration>, PlaybackError> {
     let Some(track) = video_track(asset) else {
         return Ok(Vec::new());
     };
@@ -1623,6 +1629,11 @@ fn frame_times(asset: &AVAsset) -> Result<Vec<Duration>, PlaybackError> {
     }
     let mut times = Vec::new();
     while let Some(sample) = unsafe { output.copyNextSampleBuffer() } {
+        if let Some(cancel) = cancel
+            && cancel.is_cancelled()
+        {
+            return Err(PlaybackError::Cancelled);
+        }
         if let Some(time) =
             duration_from_seconds(cm_seconds(unsafe { sample.presentation_time_stamp() }))
         {
@@ -1631,11 +1642,27 @@ fn frame_times(asset: &AVAsset) -> Result<Vec<Duration>, PlaybackError> {
     }
     times.sort_unstable();
     times.dedup();
+    let status = unsafe { reader.status() };
+    if status == AVAssetReaderStatus::Failed {
+        return Err(PlaybackError::CorruptMedia);
+    }
+    if status == AVAssetReaderStatus::Cancelled {
+        return Err(PlaybackError::Cancelled);
+    }
+    if status != AVAssetReaderStatus::Completed {
+        return Err(PlaybackError::Interrupted);
+    }
     Ok(times)
 }
 
 fn read_frame_times(asset: &AVAsset) -> Vec<Duration> {
-    let mut times = frame_times(asset).unwrap_or_default();
+    let mut times = match frame_times(asset, None) {
+        Ok(times) => times,
+        Err(error) => {
+            logging::debug!(?error, "macos playback frame time scan failed");
+            Vec::new()
+        }
+    };
     if let Some(first) = times.first().copied() {
         for time in &mut times {
             *time = time.saturating_sub(first);

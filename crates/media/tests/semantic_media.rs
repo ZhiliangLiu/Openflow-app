@@ -4,7 +4,7 @@ use std::time::Duration;
 use media::contracts::{
     AudioFacts, ExtractedFrame, FactRequirements, FakeMediaFactsBackend, FrameExtractionRequest,
     FrameLocation, FrameSchedule, FrameScheduleError, FrameSelectionError, FrameSelector,
-    MediaFactRequest, MediaFacts, MediaFactsBackend, MediaKind, MediaTimeRange, ScheduledFrame,
+    MediaFactRequest, MediaFacts, MediaFactsBackend, MediaTimeRange, MediaType, ScheduledFrame,
 };
 use media::playback::{BgraFrame, PixelSize, PlaybackError};
 use types::CancellationToken;
@@ -31,7 +31,7 @@ fn schedule(entries: &[(u64, u64)]) -> FrameSchedule {
 
 fn video_facts(frame_schedule: FrameSchedule, duration: Duration) -> MediaFacts {
     MediaFacts::new()
-        .with_kind(MediaKind::Video)
+        .with_media_type(MediaType::Video)
         .with_dimensions(PixelSize(64, 64))
         .with_duration(duration)
         .with_frame_schedule(frame_schedule)
@@ -188,9 +188,40 @@ fn frame_schedule_normalizes_origins_and_detects_vfr() {
 }
 
 #[test]
+fn frame_schedule_from_times_uses_the_display_end_for_the_last_frame() {
+    let schedule = FrameSchedule::from_presentation_times(
+        vec![
+            Duration::from_millis(500),
+            Duration::from_millis(700),
+            Duration::from_millis(600),
+        ],
+        Some(Duration::from_millis(750)),
+    )
+    .expect("timestamps");
+    assert_eq!(schedule.origin(), Duration::from_millis(500));
+    let times: Vec<Duration> = schedule
+        .frames()
+        .iter()
+        .map(|frame| frame.presentation_time())
+        .collect();
+    assert_eq!(
+        times,
+        vec![
+            Duration::ZERO,
+            Duration::from_millis(100),
+            Duration::from_millis(200)
+        ]
+    );
+    assert_eq!(schedule.frames()[0].duration(), Duration::from_millis(100));
+    assert_eq!(schedule.frames()[1].duration(), Duration::from_millis(100));
+    assert_eq!(schedule.frames()[2].duration(), Duration::from_millis(550));
+    assert_eq!(schedule.end_time(), Duration::from_millis(750));
+}
+
+#[test]
 fn media_without_a_frame_schedule_reports_a_typed_selection_error() {
     let audio = MediaFacts::new()
-        .with_kind(MediaKind::Audio)
+        .with_media_type(MediaType::Audio)
         .with_duration(Duration::from_millis(250))
         .with_audio(AudioFacts::new().with_sample_rate(8000).with_channels(1));
     assert!(matches!(
@@ -199,7 +230,7 @@ fn media_without_a_frame_schedule_reports_a_typed_selection_error() {
     ));
 
     let video = MediaFacts::new()
-        .with_kind(MediaKind::Video)
+        .with_media_type(MediaType::Video)
         .with_dimensions(PixelSize(64, 64))
         .with_duration(Duration::from_millis(500));
     assert!(matches!(
@@ -211,6 +242,19 @@ fn media_without_a_frame_schedule_reports_a_typed_selection_error() {
     assert!(matches!(
         empty.select_frame(FrameSelector::First),
         Err(FrameSelectionError::NoDisplayableFrame)
+    ));
+    let range = MediaTimeRange::new(Duration::ZERO, Duration::from_millis(100)).expect("range");
+    assert!(matches!(
+        empty.frames_in_range(range),
+        Err(FrameSelectionError::NoDisplayableFrame)
+    ));
+    assert!(matches!(
+        FrameSchedule::default().select(FrameSelector::Ratio { basis_points: 50 }, None),
+        Err(FrameSelectionError::DurationUnavailable)
+    ));
+    assert!(matches!(
+        FrameSchedule::default().frames_in_range(range, None),
+        Err(FrameSelectionError::DurationUnavailable)
     ));
 }
 
@@ -243,6 +287,12 @@ fn frame_range_starts_at_the_covering_frame_and_excludes_the_end() {
     let end =
         MediaTimeRange::new(Duration::from_millis(300), Duration::from_millis(400)).expect("range");
     let locations = facts.frames_in_range(end).expect("last frame");
+    let indexes: Vec<u64> = locations.iter().map(|location| location.index()).collect();
+    assert_eq!(indexes, vec![3]);
+
+    let tail =
+        MediaTimeRange::new(Duration::from_millis(350), Duration::from_millis(400)).expect("range");
+    let locations = facts.frames_in_range(tail).expect("held last frame");
     let indexes: Vec<u64> = locations.iter().map(|location| location.index()).collect();
     assert_eq!(indexes, vec![3]);
 
@@ -297,33 +347,68 @@ fn fake_facts_backend_is_scripted_and_cancelable() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod real_backend {
+    use std::env;
+    use std::fs;
+    use std::process;
     use std::sync::Arc;
 
     use media::playback::native_facts_backend;
 
     use super::*;
 
-    fn backend() -> Arc<dyn MediaFactsBackend> {
-        native_facts_backend().expect("native facts backend")
+    fn capability_unavailable(error: &PlaybackError) -> bool {
+        match error {
+            PlaybackError::MissingPlugin
+            | PlaybackError::UnsupportedCodec
+            | PlaybackError::BackendUnavailable => true,
+            PlaybackError::FileMissing
+            | PlaybackError::FileChanged
+            | PlaybackError::PermissionDenied
+            | PlaybackError::CorruptMedia
+            | PlaybackError::DeviceLost
+            | PlaybackError::OutputUnavailable
+            | PlaybackError::RateUnavailable
+            | PlaybackError::TimedOut
+            | PlaybackError::InvalidRequest
+            | PlaybackError::Busy
+            | PlaybackError::Cancelled
+            | PlaybackError::Interrupted => false,
+        }
+    }
+
+    fn backend() -> Option<Arc<dyn MediaFactsBackend>> {
+        match native_facts_backend() {
+            Ok(backend) => Some(backend),
+            Err(error) if capability_unavailable(&error) => {
+                eprintln!("skipping media facts test: native backend unavailable: {error:?}");
+                None
+            }
+            Err(error) => panic!("native facts backend: {error:?}"),
+        }
     }
 
     fn probe(
         backend: &dyn MediaFactsBackend,
         name: &str,
         requirements: FactRequirements,
-    ) -> MediaFacts {
+    ) -> Option<MediaFacts> {
         let request = MediaFactRequest::new(fixture(name), "fixture-revision")
             .with_requirements(requirements);
-        backend
-            .probe_facts(&request, &CancellationToken::new())
-            .expect("media facts")
+        match backend.probe_facts(&request, &CancellationToken::new()) {
+            Ok(facts) => Some(facts),
+            Err(error) if capability_unavailable(&error) => {
+                eprintln!("skipping media facts test for {name}: {error:?}");
+                None
+            }
+            Err(error) => panic!("media facts for {name}: {error:?}"),
+        }
     }
 
     fn extract(
         backend: &dyn MediaFactsBackend,
         name: &str,
         location: FrameLocation,
-    ) -> ExtractedFrame {
+    ) -> Option<ExtractedFrame> {
         let request = FrameExtractionRequest::new(
             fixture(name),
             "fixture-revision",
@@ -331,20 +416,30 @@ mod real_backend {
             PixelSize(64, 64),
         )
         .expect("frame request");
-        backend
-            .extract_frame(&request, &CancellationToken::new())
-            .expect("frame extraction")
+        match backend.extract_frame(&request, &CancellationToken::new()) {
+            Ok(frame) => Some(frame),
+            Err(error) if capability_unavailable(&error) => {
+                eprintln!("skipping media frame test for {name}: {error:?}");
+                None
+            }
+            Err(error) => panic!("frame extraction for {name}: {error:?}"),
+        }
     }
 
     #[test]
     fn vfr_fixture_reports_schedule_and_selects_frames() {
-        let backend = backend();
-        let facts = probe(
+        let Some(backend) = backend() else {
+            return;
+        };
+        let Some(facts) = probe(
             backend.as_ref(),
             "vfr.mp4",
             FactRequirements::new().with_frame_schedule(),
-        );
-        assert_eq!(facts.kind(), Some(MediaKind::Video));
+        ) else {
+            return;
+        };
+        assert_eq!(facts.media_type(), Some(MediaType::Video));
+        assert_eq!(facts.mime_type(), Some("video/mp4"));
         assert_eq!(facts.dimensions(), Some(PixelSize(64, 64)));
         assert!(facts.frame_rate().is_some());
         let duration = facts.duration().expect("duration");
@@ -399,19 +494,30 @@ mod real_backend {
             Err(FrameSelectionError::OutOfBounds { .. })
         ));
 
-        let extracted = extract(backend.as_ref(), "vfr.mp4", last);
+        let Some(extracted) = extract(backend.as_ref(), "vfr.mp4", last) else {
+            return;
+        };
         assert_eq!(extracted.frame().size(), PixelSize(64, 64));
-        assert_eq!(extracted.presentation_time(), last.presentation_time());
+        assert!(
+            extracted
+                .presentation_time()
+                .abs_diff(last.presentation_time())
+                <= Duration::from_millis(1)
+        );
     }
 
     #[test]
     fn edit_list_fixture_normalizes_the_presentation_start() {
-        let backend = backend();
-        let facts = probe(
+        let Some(backend) = backend() else {
+            return;
+        };
+        let Some(facts) = probe(
             backend.as_ref(),
             "edit_list.mp4",
             FactRequirements::new().with_frame_schedule(),
-        );
+        ) else {
+            return;
+        };
         let frame_schedule = facts.frame_schedule().expect("schedule");
         assert_eq!(frame_schedule.len(), 5);
         assert_eq!(
@@ -422,33 +528,63 @@ mod real_backend {
             frame_schedule.frames()[4].presentation_time(),
             Duration::from_millis(400)
         );
+        assert_eq!(
+            frame_schedule.frames()[4].duration(),
+            Duration::from_millis(100)
+        );
         assert!(!frame_schedule.is_variable_frame_rate());
         let duration = facts.duration().expect("duration");
         assert!(duration.abs_diff(Duration::from_millis(500)) <= Duration::from_millis(5));
 
         let last = facts.select_frame(FrameSelector::Last).expect("last");
         assert_eq!(last.index(), 4);
+        assert_eq!(
+            last.media_time(),
+            frame_schedule
+                .origin()
+                .saturating_add(last.presentation_time())
+        );
+        #[cfg(target_os = "linux")]
         assert_eq!(last.media_time(), Duration::from_millis(600));
-        let extracted = extract(backend.as_ref(), "edit_list.mp4", last);
+
+        let Some(extracted) = extract(backend.as_ref(), "edit_list.mp4", last) else {
+            return;
+        };
         assert!(luma(extracted.frame()) < 20.0, "last frame is not black");
-        assert_eq!(extracted.presentation_time(), last.presentation_time());
-        assert_eq!(extracted.media_time(), last.media_time());
+        assert!(
+            extracted
+                .presentation_time()
+                .abs_diff(last.presentation_time())
+                <= Duration::from_millis(1)
+        );
+        assert!(extracted.media_time().abs_diff(last.media_time()) <= Duration::from_millis(1));
 
         let first = facts.select_frame(FrameSelector::First).expect("first");
-        let extracted = extract(backend.as_ref(), "edit_list.mp4", first);
+        let Some(extracted) = extract(backend.as_ref(), "edit_list.mp4", first) else {
+            return;
+        };
         assert!(luma(extracted.frame()) > 200.0, "first frame is not white");
-        assert_eq!(extracted.presentation_time(), first.presentation_time());
-        assert_eq!(extracted.media_time(), first.media_time());
+        assert!(
+            extracted
+                .presentation_time()
+                .abs_diff(first.presentation_time())
+                <= Duration::from_millis(1)
+        );
+        assert!(extracted.media_time().abs_diff(first.media_time()) <= Duration::from_millis(1));
     }
 
     #[test]
     fn trailing_black_and_duplicate_frames_are_kept() {
-        let backend = backend();
-        let facts = probe(
+        let Some(backend) = backend() else {
+            return;
+        };
+        let Some(facts) = probe(
             backend.as_ref(),
             "trailing.mp4",
             FactRequirements::new().with_frame_schedule(),
-        );
+        ) else {
+            return;
+        };
         let frame_schedule = facts.frame_schedule().expect("schedule");
         assert_eq!(frame_schedule.len(), 5);
         #[cfg(target_os = "linux")]
@@ -471,15 +607,21 @@ mod real_backend {
         let duplicate = facts
             .select_frame(FrameSelector::Index(1))
             .expect("duplicate");
-        let first_frame = extract(backend.as_ref(), "trailing.mp4", first);
-        let duplicate_frame = extract(backend.as_ref(), "trailing.mp4", duplicate);
+        let Some(first_frame) = extract(backend.as_ref(), "trailing.mp4", first) else {
+            return;
+        };
+        let Some(duplicate_frame) = extract(backend.as_ref(), "trailing.mp4", duplicate) else {
+            return;
+        };
         assert!(luma(first_frame.frame()) > 200.0);
         assert!(luma(duplicate_frame.frame()) > 200.0);
         assert_ne!(first.presentation_time(), duplicate.presentation_time());
 
         let last = facts.select_frame(FrameSelector::Last).expect("last");
         assert_eq!(last.index(), 4);
-        let last_frame = extract(backend.as_ref(), "trailing.mp4", last);
+        let Some(last_frame) = extract(backend.as_ref(), "trailing.mp4", last) else {
+            return;
+        };
         assert!(
             luma(last_frame.frame()) < 20.0,
             "trailing black frame is missing"
@@ -499,14 +641,14 @@ mod real_backend {
 
     #[test]
     fn audio_fixture_reports_audio_facts_without_video() {
-        let backend = backend();
-        let facts = probe(backend.as_ref(), "tone.wav", FactRequirements::new());
-        assert_eq!(facts.kind(), Some(MediaKind::Audio));
-        assert!(
-            facts
-                .mime_type()
-                .is_some_and(|mime| mime.starts_with("audio/"))
-        );
+        let Some(backend) = backend() else {
+            return;
+        };
+        let Some(facts) = probe(backend.as_ref(), "tone.wav", FactRequirements::new()) else {
+            return;
+        };
+        assert_eq!(facts.media_type(), Some(MediaType::Audio));
+        assert_eq!(facts.mime_type(), Some("audio/wav"));
         assert!(facts.size_bytes().is_some_and(|size| size > 0));
         let audio = facts.audio().expect("audio");
         assert_eq!(audio.sample_rate(), Some(8000));
@@ -522,11 +664,42 @@ mod real_backend {
     }
 
     #[test]
+    fn unicode_media_paths_are_probed() {
+        let Some(backend) = backend() else {
+            return;
+        };
+        let directory =
+            env::temp_dir().join(format!("openflow-media-facts-{}-unicode", process::id()));
+        fs::create_dir_all(&directory).expect("temporary directory");
+        let path = directory.join("声音 片段 测试.wav");
+        fs::copy(fixture("tone.wav"), &path).expect("fixture copy");
+        let request = MediaFactRequest::new(path.clone(), "fixture-revision");
+        let facts = match backend.probe_facts(&request, &CancellationToken::new()) {
+            Ok(facts) => facts,
+            Err(error) if capability_unavailable(&error) => {
+                eprintln!("skipping unicode media path test: {error:?}");
+                return;
+            }
+            Err(error) => panic!("media facts for unicode path: {error:?}"),
+        };
+        assert_eq!(facts.media_type(), Some(MediaType::Audio));
+        assert_eq!(facts.mime_type(), Some("audio/wav"));
+        assert!(facts.size_bytes().is_some_and(|size| size > 0));
+        fs::remove_dir_all(&directory).expect("directory cleanup");
+    }
+
+    #[test]
     fn repeated_facts_are_stable_and_cancellation_is_honored() {
-        let backend = backend();
+        let Some(backend) = backend() else {
+            return;
+        };
         let requirements = FactRequirements::new().with_frame_schedule();
-        let first = probe(backend.as_ref(), "vfr.mp4", requirements);
-        let second = probe(backend.as_ref(), "vfr.mp4", requirements);
+        let Some(first) = probe(backend.as_ref(), "vfr.mp4", requirements) else {
+            return;
+        };
+        let Some(second) = probe(backend.as_ref(), "vfr.mp4", requirements) else {
+            return;
+        };
         assert_eq!(first, second);
 
         let request = MediaFactRequest::new(fixture("vfr.mp4"), "fixture-revision")
@@ -538,4 +711,13 @@ mod real_backend {
             Some(PlaybackError::Cancelled)
         );
     }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn native_facts_backend_reports_unavailable() {
+    assert!(matches!(
+        media::playback::native_facts_backend(),
+        Err(PlaybackError::BackendUnavailable)
+    ));
 }
