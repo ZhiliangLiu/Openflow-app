@@ -38,11 +38,11 @@ pub use connectors::{
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
 pub use project_model::{
-    CompilePlan, CompileResult, CreativeDefaults, Diagnostic, Freshness, FreshnessInput,
-    ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema, ModelTask,
-    NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RunLayers, SkipReason,
-    SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target, Usage, code_actions, complete,
-    definition, hover,
+    CompilePlan, CompileResult, CreativeDefaults, Diagnostic, FileTextEdits, Freshness,
+    FreshnessInput, ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema,
+    ModelTask, NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RenamePlan,
+    RenameSubject, RunLayers, SkipReason, SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target,
+    TextEdit, Usage, code_actions, complete, definition, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
