@@ -1,0 +1,62 @@
+[[case]]
+id = "unknown_key"
+before = 'cover = "media/imports/cover.png"'
+after = 'endpoint = "https://example.invalid"'
+diagnostic = "manifest.unknown_key"
+field = "endpoint"
+
+[[case]]
+id = "unsupported_version"
+before = 'schema_version = 2'
+after = 'schema_version = 999'
+diagnostic = "manifest.unsupported_version"
+field = "schema_version"
+
+[[case]]
+id = "missing_identity"
+before = 'id = "01a25f49-c5c0-7012-8b56-4f90d9b941a2"'
+after = ""
+diagnostic = "manifest.required_field"
+field = "id"
+
+[[case]]
+id = "invalid_identity"
+before = 'id = "01a25f49-c5c0-7012-8b56-4f90d9b941a2"'
+after = 'id = "01a25f49-c5c0-4012-8b56-4f90d9b941a2"'
+diagnostic = "manifest.invalid_value"
+field = "id"
+
+[[case]]
+id = "invalid_created_at"
+before = 'created_at = "2026-12-10T09:30:00Z"'
+after = 'created_at = "2026-12-10 09:30"'
+diagnostic = "manifest.invalid_value"
+field = "created_at"
+
+[[case]]
+id = "cover_out_of_bounds"
+before = 'cover = "media/imports/cover.png"'
+after = 'cover = "media/imports/../../cover.png"'
+diagnostic = "manifest.invalid_value"
+field = "cover"
+
+[[case]]
+id = "invalid_fps"
+before = 'fps = 24'
+after = 'fps = 0'
+diagnostic = "manifest.invalid_value"
+field = "creative_defaults.fps"
+
+[[case]]
+id = "orphan_model"
+before = 'video_provider = "studio"'
+after = ""
+diagnostic = "manifest.model_pair"
+field = "defaults.video_model"
+
+[[case]]
+id = "local_state_in_manifest"
+before = 'description = "一段发生在雨夜客栈的故事。"'
+after = 'last_open_canvas = "canvases/main.json"'
+diagnostic = "manifest.unknown_key"
+field = "last_open_canvas"

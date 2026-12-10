@@ -6,7 +6,7 @@
 
 ## Responsibilities
 
-- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，保存视图节点、视口和组。画布不保存连线，显示的连线由 `app` 从语义快照投影。
+- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，保存视图节点和组；视口保存在项目的 `.openflow/state.json`。画布不保存连线，显示的连线由 `app` 从语义快照投影。
 - 布局命令产生可校验的字段补丁；编辑修订由会话维持，撤销、重做及事务由 `app` 管理。
 - Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node and edge queries.
 - Provide read-only documents to `app` through a copy-on-write shared snapshot so that view refreshes and saves do not deep-copy the canvas.
@@ -77,7 +77,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 - 整图排列所用的连线由 `app` 传入的投影连线提供。Whole-graph arrangement commits only the positions of root nodes; child nodes keep their relative coordinates. Edges across roots are projected onto the root nodes, components are traversed stably in source document order, and internally a left-to-right layering with top alignment is used. `nodesep = clamp(median height of upper ranks / 4, 96, 160)`, `ranksep = clamp(median width of upper ranks / 2, 160, 320)`, `edgesep = 32`. Component spacing is 1.5 times the larger of the two node spacings; the row width is computed from the aspect ratio of the unscaled available area (clamped to 0.75 to 2, 1.6 when missing) and the component areas including spacing. The row width floor is the widest component, and the origin is the per-axis minimum of the original node coordinates.
 - Selection arrangement in horizontal, vertical and grid modes follows the old position order, maximum width per column, maximum height per row and 80 px spacing. Horizontal mode centers vertically within the row, vertical mode centers horizontally within the column, and grid mode uses `ceil(sqrt(root count))` columns. Positions are restored to parent-group coordinates and fitted to affected ancestors; membership is never changed by arrangement. Fewer than two selection roots means no change. Fitting changes both the affected group's `position` and the relative coordinates of its direct children, so the arrangement result must include those position changes and must not commit only group sizes.
 - `measured` 必须覆盖参与排列的节点：整图排列为所有根节点；选区排列为每个根节点加上被适配组的直接子节点；编组为每个选区根；合并为每个选区根组；拖拽结束为被移动的根、所有可见的 `group` 节点和受影响组的直接子节点。缺少所需尺寸时返回 `MissingDimensions`。
-- Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the grouping and edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. The whole arrangement enters one structural history record, and fit-to-view is saved separately as a viewport update.
+- Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the grouping and edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. 布局命令记入一个结构历史项。语义项目的适配视图更新本地状态中的视口。
 
 ### Clipboard
 

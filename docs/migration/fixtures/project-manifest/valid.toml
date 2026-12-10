@@ -1,0 +1,23 @@
+schema_version = 2
+id = "01a25f49-c5c0-7012-8b56-4f90d9b941a2"
+name = "客栈"
+description = "一段发生在雨夜客栈的故事。"
+cover = "media/imports/cover.png"
+created_at = "2026-12-10T09:30:00Z"
+created_with = "0.1.0"
+
+[creative_defaults]
+aspect_ratio = "16:9"
+resolution = "1080p"
+fps = 24
+language = "zh-CN"
+
+[defaults]
+text_provider = "studio"
+text_model = "script-preview"
+image_provider = "studio"
+image_model = "poster-preview"
+video_provider = "studio"
+video_model = "video-preview"
+audio_provider = "studio"
+audio_model = "voice-preview"

@@ -229,6 +229,8 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 
 ### Home and projects
 
+语义项目的 A4 新建表单复用现有对话框与字段组件，收集名称、可选描述、授权空目录、比例、分辨率、帧率和内容语言；创作预设为 16:9、1080p、24 fps 和当前界面语言。待发创作指令独立于项目描述。输入无效时在对应字段显示原因，创建失败保留输入。A1「继续创作」和 A2 项目卡显示清单名称、描述与封面；封面不可用时复用按项目 ID 生成的 `CoverArt`。A2 改名写清单的 `name`，打开检测到重复 ID 时显示「作为副本打开」和适用的「重新定位原项目」。打开的页签、工作区面板宽度和画布视口通过 `app` 读写本地项目状态。存储与错误处理见[项目目录和清单](project-model.md#项目目录和清单)。下文旧创建与改名路径仅作为切换前行为参考。
+
 **A1 Home**:
 
 - The greeting is morning / afternoon / evening by local time; the subtitle is fixed text.

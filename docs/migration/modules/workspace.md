@@ -149,6 +149,8 @@ The global asset library is obtained as an independent `WorkspaceRoot` via `open
 
 ### Settings file and project list
 
+语义项目的最近登记以 [`openflow.toml` 的 `id`](project-model.md#openflowtoml) 为键，保留授权绝对路径、上次打开时间及展示缓存。路径与文件身份用于打开、确认副本和重新定位；登记自身不拥有项目名称。项目内的 `.openflow/state.json` 使用现有受检原子写入，操作验证相同项目 ID 与目录租约。下文按目录登记的项目规则描述切换前行为，场景登记沿用现有规则。
+
 `settings.json` under the data directory is read as a JSON object. Starting from empty settings is allowed only when the file explicitly does not exist, and the first write uses exclusive publishing. When reading succeeds but the file is not a valid JSON object, return `SettingsCorrupt`, keep the original file in place, and never rename, rebuild or overwrite it automatically. `app` may continue starting with in-memory defaults and display the reason. Permission errors are reported separately from other IO errors, and the original file is still kept.
 
 Updating settings changes only the target path, with nested keys treated as the given path segments and dots in keys treated as ordinary characters. Merge the latest committed object, write back and update the cache serially, preserving unrelated fields at each level. Save by file revision and keep the last committed cache on failure; after an external modification the caller calls `SettingsStore::reload` first and then retries, and the cache never overwrites external content by itself.
