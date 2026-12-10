@@ -1369,6 +1369,7 @@ pub struct ProjectFileSource {
     pub(crate) path: WorkspacePath,
     pub(crate) absolute_path: PathBuf,
     pub(crate) size: u64,
+    pub(crate) modified_ms: u64,
     pub(crate) mime_type: String,
 }
 
@@ -1383,6 +1384,10 @@ impl ProjectFileSource {
 
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    pub fn modified_ms(&self) -> u64 {
+        self.modified_ms
     }
 
     pub fn mime_type(&self) -> &str {

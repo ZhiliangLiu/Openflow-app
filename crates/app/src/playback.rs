@@ -91,49 +91,76 @@ impl AppHandle {
 
     async fn playback_cache_evict_in_runtime(&self, budget: u64) -> Result<usize, AppError> {
         let directory = self.playback_cache_directory()?;
-        let mut entries = Vec::new();
-        let mut reader = match tokio::fs::read_dir(&directory).await {
-            Ok(reader) => reader,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => {
-                return Err(AppError::builder(ErrorCode::from_static("app.io"))
+        evict_cache_directory(&directory, budget)
+            .await
+            .map_err(|error| {
+                AppError::builder(ErrorCode::from_static("app.io"))
                     .source(error)
-                    .build());
+                    .build()
+            })
+    }
+}
+
+async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, std::io::Error> {
+    let root = match tokio::fs::canonicalize(directory).await {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut entries = Vec::new();
+    let mut reader = tokio::fs::read_dir(&root).await?;
+    while let Some(entry) = reader.next_entry().await? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(CACHE_FILE_SUFFIX) {
+            continue;
+        }
+        let metadata = match tokio::fs::symlink_metadata(entry.path()).await {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                logging::warn!(reason = %error, "playback cache entry metadata failed");
+                continue;
             }
         };
-        while let Some(entry) = reader.next_entry().await.map_err(|error| {
-            AppError::builder(ErrorCode::from_static("app.io"))
-                .source(error)
-                .build()
-        })? {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(CACHE_FILE_SUFFIX) {
-                continue;
-            }
-            let Ok(metadata) = entry.metadata().await else {
-                continue;
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            let modified = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|duration| duration.as_millis() as u64)
-                .unwrap_or_default();
-            entries.push((name, metadata.len(), modified));
+        if !metadata.file_type().is_file() {
+            continue;
         }
-        let stale = cache_evictions(&entries, budget);
-        let mut removed = 0;
-        for name in stale {
-            let path = directory.join(name);
-            if tokio::fs::remove_file(&path).await.is_ok() {
-                removed += 1;
-            }
-        }
-        Ok(removed)
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or_default();
+        entries.push((name, metadata.len(), modified));
     }
+    let stale = cache_evictions(&entries, budget);
+    let mut removed = 0;
+    for name in stale {
+        let key = name.trim_end_matches(CACHE_FILE_SUFFIX);
+        let path = match cache_entry_path(&root, key) {
+            Ok(path) => path,
+            Err(_) => {
+                logging::warn!("playback cache entry outside the cache directory ignored");
+                continue;
+            }
+        };
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                logging::warn!(reason = %error, "playback cache entry removal failed");
+            }
+        }
+    }
+    Ok(removed)
+}
+
+fn cache_entry_path(directory: &Path, key: &str) -> Result<PathBuf, AppError> {
+    let name = cache_file_name(key)?;
+    let path = directory.join(&name);
+    if path.parent() != Some(directory) {
+        return Err(app_error("app.invalid_path"));
+    }
+    Ok(path)
 }
 
 fn cache_file_name(key: &str) -> Result<String, AppError> {
@@ -187,6 +214,43 @@ mod tests {
                 "app.invalid_path"
             );
         }
+    }
+
+    #[test]
+    fn cache_entry_paths_cannot_escape_the_cache_directory() {
+        let directory = Path::new("/cache");
+        assert_eq!(
+            cache_entry_path(directory, "poster-abc_123").expect("entry"),
+            PathBuf::from("/cache/poster-abc_123.bin")
+        );
+        for key in ["../user", "nested/key", "..", "a\\b"] {
+            assert_eq!(
+                cache_entry_path(directory, key)
+                    .expect_err(key)
+                    .code()
+                    .as_str(),
+                "app.invalid_path"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cache_eviction_never_deletes_outside_the_cache_directory() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let outside = temp.path().join("user.bin");
+        std::fs::write(&outside, b"user data").expect("outside file");
+        let cache = temp.path().join("playback");
+        std::fs::create_dir_all(&cache).expect("cache directory");
+        symlink(&outside, cache.join("link.bin")).expect("symlink");
+        std::fs::write(cache.join("real.bin"), vec![0u8; 256]).expect("cache file");
+        let removed = evict_cache_directory(&cache, 0).await.expect("eviction");
+        assert_eq!(removed, 1);
+        assert!(outside.exists());
+        assert!(std::fs::symlink_metadata(cache.join("link.bin")).is_ok());
+        assert!(!cache.join("real.bin").exists());
     }
 
     #[test]

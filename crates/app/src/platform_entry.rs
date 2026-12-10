@@ -535,6 +535,11 @@ impl AppHandle {
             Ok(ProjectFileSource {
                 absolute_path: absolute_path(root.path(), &path),
                 size: info.size(),
+                modified_ms: info
+                    .modified()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_millis() as u64)
+                    .unwrap_or_default(),
                 mime_type: mime_type(&path).to_owned(),
                 path,
             })

@@ -61,6 +61,16 @@ impl AudioPlayer {
         subscriptions.push(cx.observe(&observed, |this, runtime, cx| {
             this.sync(&runtime, cx);
         }));
+        subscriptions.push(cx.on_release(|player, cx| {
+            if let Some(session) = player.session.take()
+                && let Err(error) = player
+                    .runtime
+                    .downgrade()
+                    .update(cx, |runtime, cx| runtime.close(session, cx))
+            {
+                logging::debug!(reason = %error, "playback player released after runtime");
+            }
+        }));
         let muted = runtime.read(cx).preferred_muted();
         let opened = source.clone();
         let session = runtime.update(cx, |runtime, cx| {

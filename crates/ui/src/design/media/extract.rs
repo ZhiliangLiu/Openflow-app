@@ -66,6 +66,7 @@ struct SourceStamp {
     path: PathBuf,
     size: u64,
     modified: u64,
+    cacheable: bool,
 }
 
 #[derive(Default)]
@@ -81,7 +82,7 @@ struct ItemEntry {
 struct PendingRequest {
     key: ItemKey,
     kind: ExtractionKind,
-    disk_key: String,
+    disk_key: Option<String>,
 }
 
 pub struct MediaExtractionState {
@@ -255,14 +256,14 @@ impl ExtractionService {
                 return;
             };
             let disk_key = disk_key(&stamp, kind);
-            let cached = match app.as_ref() {
-                Some(app) => app
-                    .playback_cache_read(&disk_key)
+            let cached = match (app.as_ref(), disk_key.as_ref()) {
+                (Some(app), Some(disk_key)) => app
+                    .playback_cache_read(disk_key)
                     .await
                     .ok()
                     .flatten()
                     .and_then(|bytes| decode_result(kind, &bytes)),
-                None => None,
+                (Some(_), None) | (None, _) => None,
             };
             let result = this.update(cx, |service, cx| {
                 if let Some(result) = cached {
@@ -295,7 +296,7 @@ impl ExtractionService {
         item: MediaItem,
         kind: ExtractionKind,
         stamp: SourceStamp,
-        disk_key: String,
+        disk_key: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let key = ItemKey::new(&item);
@@ -362,9 +363,8 @@ impl ExtractionService {
             }
         };
         if let Some(bytes) = encode_result(&result)
-            && let Some(app) = self.app.clone()
+            && let (Some(app), Some(disk_key)) = (self.app.clone(), pending.disk_key.clone())
         {
-            let disk_key = pending.disk_key.clone();
             self.writes = self.writes.saturating_add(1);
             let evict = self.writes.is_multiple_of(CACHE_EVICT_EVERY);
             cx.background_spawn(async move {
@@ -493,6 +493,7 @@ async fn resolve_stamp(app: Option<&AppHandle>, item: &MediaItem) -> Option<Sour
                 path: source.absolute_path().to_path_buf(),
                 size: source.size(),
                 modified: source.modified_ms(),
+                cacheable: true,
             })
         }
         MediaSource::ProjectFile(path) => {
@@ -500,25 +501,30 @@ async fn resolve_stamp(app: Option<&AppHandle>, item: &MediaItem) -> Option<Sour
             Some(SourceStamp {
                 path: source.absolute_path().to_path_buf(),
                 size: source.size(),
-                modified: item.revision_tag(),
+                modified: source.modified_ms(),
+                cacheable: true,
             })
         }
         MediaSource::LocalFile(path) => Some(SourceStamp {
             path: path.clone(),
             size: 0,
             modified: 0,
+            cacheable: false,
         }),
         MediaSource::Encoded(_) | MediaSource::Placeholder(_) => None,
     }
 }
 
-fn disk_key(stamp: &SourceStamp, kind: ExtractionKind) -> String {
+fn disk_key(stamp: &SourceStamp, kind: ExtractionKind) -> Option<String> {
+    if !stamp.cacheable {
+        return None;
+    }
     let mut hasher = DefaultHasher::new();
     stamp.path.hash(&mut hasher);
     stamp.size.hash(&mut hasher);
     stamp.modified.hash(&mut hasher);
     kind.as_byte().hash(&mut hasher);
-    format!("e{}{:016x}", kind.as_byte(), hasher.finish())
+    Some(format!("e{}{:016x}", kind.as_byte(), hasher.finish()))
 }
 
 fn render_frame(frame: app::playback::BgraFrame) -> Option<(Arc<RenderImage>, usize)> {
@@ -693,6 +699,7 @@ mod tests {
             path: PathBuf::from("/media/clip.webm"),
             size: 10,
             modified: 100,
+            cacheable: true,
         };
         let poster = disk_key(&stamp, ExtractionKind::Poster);
         assert_eq!(poster, disk_key(&stamp, ExtractionKind::Poster));
@@ -703,6 +710,18 @@ mod tests {
         let mut touched = stamp;
         touched.modified = 101;
         assert_ne!(poster, disk_key(&touched, ExtractionKind::Poster));
+    }
+
+    #[test]
+    fn local_files_without_stamps_skip_the_disk_cache() {
+        let stamp = SourceStamp {
+            path: PathBuf::from("/media/clip.webm"),
+            size: 0,
+            modified: 0,
+            cacheable: false,
+        };
+        assert_eq!(disk_key(&stamp, ExtractionKind::Poster), None);
+        assert_eq!(disk_key(&stamp, ExtractionKind::Frames), None);
     }
 
     #[test]

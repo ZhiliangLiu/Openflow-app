@@ -124,6 +124,17 @@ impl VideoPlayer {
                 this.on_visibility(visibility, cx);
             }),
         );
+        subscriptions.push(cx.on_release(|player, cx| {
+            player.cancel_tasks();
+            if let Some(session) = player.session.take()
+                && let Err(error) = player
+                    .runtime
+                    .downgrade()
+                    .update(cx, |runtime, cx| runtime.close(session, cx))
+            {
+                logging::debug!(reason = %error, "playback player released after runtime");
+            }
+        }));
         let active = window.is_window_active();
         let mut player = Self {
             id: id.into(),
