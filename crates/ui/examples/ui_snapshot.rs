@@ -61,7 +61,7 @@ const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (650.0, 300.0);
 const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (318.0, 200.0);
 const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (640.0, 600.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
-const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 190.0);
+const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
 const SIDEBAR_WIDTH: f32 = 232.0;
 const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
@@ -1463,18 +1463,6 @@ fn capture_overlay(
         }
         return Ok(());
     }
-    let compact_panel = overlay == SnapshotOverlay::WorkspaceFileTreeContextMenu
-        && options.window_size.width < COMPACT_PANEL_MAX_WIDTH as u32;
-    if compact_panel {
-        cx.update(|cx| {
-            if let Some(workspace) = shell.read(cx).workspace().cloned() {
-                workspace.update(cx, |workspace, cx| workspace.toggle_left_panel(cx));
-            }
-            cx.refresh_windows();
-        });
-        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-        settle(cx, ROUTE_SETTLE_DELAY);
-    }
     let result = open_overlay(window_handle, shell, overlay, options.window_size, cx);
     if let Err(error) = result {
         eprintln!("skipped overlay {slug}: {error}");
@@ -1489,30 +1477,10 @@ fn capture_overlay(
         }
         if let Err(error) = save_capture(window_handle, &output_path, slug, cx) {
             remove_stale_capture(&output_path, slug);
-            close_compact_panel(window_handle, shell, compact_panel, cx)?;
             return Err(error);
         }
     }
-    close_compact_panel(window_handle, shell, compact_panel, cx)
-}
-
-fn close_compact_panel(
-    window_handle: AnyWindowHandle,
-    shell: &Entity<AppShell>,
-    enabled: bool,
-    cx: &mut HeadlessAppContext,
-) -> Result<(), String> {
-    if !enabled {
-        return Ok(());
-    }
-    reset_overlays(window_handle, cx)?;
-    cx.update(|cx| {
-        if let Some(workspace) = shell.read(cx).workspace().cloned() {
-            workspace.update(cx, |workspace, cx| workspace.toggle_left_panel(cx));
-        }
-        cx.refresh_windows();
-    });
-    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
+    Ok(())
 }
 
 fn save_capture(
