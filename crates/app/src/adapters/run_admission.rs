@@ -27,9 +27,10 @@ use crate::adapters::session_store::{AgentLifecycle, WorkspaceSessionStore};
 use crate::adapters::skill_catalog::AppSkillCatalog;
 use crate::adapters::team_catalog::WorkspaceTeamCatalog;
 use crate::adapters::tool_provider::AppToolProvider;
+use crate::tasks::TaskDescriptor;
 use crate::{
     AgentCommandResult, AgentMessage, AgentOutput, AppError, AppHandle, CanvasId, PortFuture,
-    ProjectSummary, Shared, StateMutex, TaskHandle, TaskState, app_error,
+    ProjectSummary, Shared, StateMutex, TaskHandle, TaskSource, TaskState, TaskType, app_error,
 };
 
 const MAX_INLINE_TEXT_BYTES: usize = 400_000;
@@ -477,10 +478,14 @@ impl RunAdmission for AppRunAdmission {
                 let token = cancel.clone();
                 Arc::new(move || token.cancel()) as Arc<dyn Fn() + Send + Sync>
             };
-            let registration = handle.register_task(
+            let descriptor = TaskDescriptor::new(TaskType::AgentRun).with_source(
+                TaskSource::project(project_id, project_summary.name().to_owned()),
+            );
+            let registration = handle.register_task_with(
                 TaskId::new(),
                 Some(project_id),
                 TaskState::Running,
+                descriptor,
                 Some(cancel_callback),
             );
             let run_id = run.run_id.clone();
@@ -739,10 +744,15 @@ impl AgentManager {
                 });
             }) as Arc<dyn Fn() + Send + Sync>
         };
-        let registration = handle.register_task(
+        let descriptor = TaskDescriptor::new(TaskType::AgentRun).with_source(TaskSource::project(
+            project_id,
+            project_summary.name().to_owned(),
+        ));
+        let registration = handle.register_task_with(
             TaskId::new(),
             Some(project_id),
             TaskState::Queued,
+            descriptor,
             Some(on_cancel),
         );
         self.runs.insert(ActiveRunBinding {
@@ -1131,10 +1141,14 @@ impl AppHandle {
                         .await
                 }
                 SendOutcome::Queued { run_id, .. } => {
-                    let registration = handle.register_task(
+                    let descriptor = TaskDescriptor::new(TaskType::AgentRun).with_source(
+                        TaskSource::project(project_id, project_summary.name().to_owned()),
+                    );
+                    let registration = handle.register_task_with(
                         TaskId::new(),
                         Some(project_id),
                         TaskState::Succeeded,
+                        descriptor,
                         None,
                     );
                     let (tx, rx) = oneshot::channel();

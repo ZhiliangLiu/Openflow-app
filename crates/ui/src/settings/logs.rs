@@ -774,7 +774,7 @@ impl LogsDiagnosticsPage {
                     break;
                 };
                 let bits = ticker_progress.load(Ordering::Relaxed);
-                let running = match this.update(cx, |page, cx| {
+                let running = this.update(cx, |page, cx| {
                     if !page.exporting {
                         return false;
                     }
@@ -783,13 +783,7 @@ impl LogsDiagnosticsPage {
                     };
                     cx.notify();
                     true
-                }) {
-                    Ok(running) => running,
-                    Err(error) => {
-                        logging::warn!(reason = ?error, "logs export progress update failed");
-                        false
-                    }
-                };
+                });
                 if !running {
                     break;
                 }

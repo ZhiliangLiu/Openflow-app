@@ -401,8 +401,8 @@ Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` 
 | Item | Content |
 | --- | --- |
 | Purpose | Background task entry and task list; no notification center ([Decided #18](DESIGN_LANGUAGE.md#decided)) |
-| API | `TaskCenterButton::new(id)` (status bar and sidebar bottom); `TaskCenterPopover` (width 360) reads the task list from `AppState` |
-| Rows | Type icon, name, source link, StageProgress or elapsed time, cancel / retry / open result |
+| API | `TaskCenterButton::new(id)` (status bar and sidebar bottom), with `icon_only(true)` for the collapsed sidebar rail; `TaskCenterPopover` (width 360) reads the task list from `AppState` |
+| Rows | Type icon, name, source, progress and elapsed time, cancel / retry / open result; retry and open appear only when the task has original inputs or a produced result |
 | Rules | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues) |
 | Replaces | The "N 个任务运行中" (N tasks running) text in `workspace/workspace.rs:1328` |
 

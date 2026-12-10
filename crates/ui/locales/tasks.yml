@@ -11,6 +11,57 @@ tasks.empty:
 tasks.row.unnamed:
   en: 'Background task'
   zh-CN: '后台任务'
+tasks.type.image_generation:
+  en: 'Image generation'
+  zh-CN: '图片生成'
+tasks.type.video_generation:
+  en: 'Video generation'
+  zh-CN: '视频生成'
+tasks.type.audio_generation:
+  en: 'Audio generation'
+  zh-CN: '音频生成'
+tasks.type.canvas_run:
+  en: 'Canvas run'
+  zh-CN: '画布运行'
+tasks.type.agent_run:
+  en: 'Agent run'
+  zh-CN: '智能体运行'
+tasks.type.asset_import:
+  en: 'Asset import'
+  zh-CN: '素材导入'
+tasks.type.project_export:
+  en: 'Project export'
+  zh-CN: '项目导出'
+tasks.type.project_clone:
+  en: 'Project clone'
+  zh-CN: '项目克隆'
+tasks.type.text_search:
+  en: 'Project search'
+  zh-CN: '项目搜索'
+tasks.type.text_replace:
+  en: 'Project replace'
+  zh-CN: '项目替换'
+tasks.type.quote:
+  en: 'Price estimate'
+  zh-CN: '价格预估'
+tasks.type.provider_setup:
+  en: 'Provider setup'
+  zh-CN: '供应商设置'
+tasks.type.update:
+  en: 'App update'
+  zh-CN: '应用更新'
+tasks.type.connector:
+  en: 'Connector'
+  zh-CN: '连接器'
+tasks.type.other:
+  en: 'Background task'
+  zh-CN: '后台任务'
+tasks.source.node:
+  en: 'Canvas node'
+  zh-CN: '画布节点'
+tasks.source.asset_library:
+  en: 'Asset library'
+  zh-CN: '素材库'
 tasks.state.queued:
   en: 'Queued'
   zh-CN: '排队中'
@@ -38,3 +89,12 @@ tasks.state.unknown:
 tasks.action.cancelling:
   en: 'Cancelling…'
   zh-CN: '正在取消…'
+tasks.action.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+tasks.action.open_result:
+  en: 'Open result'
+  zh-CN: '打开结果'
+tasks.error.viewer_unavailable:
+  en: 'The media viewer is unavailable.'
+  zh-CN: '媒体查看器暂不可用。'

@@ -20,6 +20,7 @@ use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
 use crate::adapters::model_stream::{AppModelResolver, AppModelStream};
+use crate::tasks::{TaskDescriptor, TaskRetryInput};
 use crate::*;
 
 const MAX_RUN_CONCURRENCY: usize = 4;
@@ -89,14 +90,37 @@ impl AppHandle {
         self.state().available()?;
         let slot = self.canvas_slot(canvas)?;
         let view = (*slot.shared_view()).clone();
-        let (project_id, project_summary) = {
+        let (project_id, project_name, project_summary) = {
             let state = self.state();
             let project = state.project()?;
-            (project.id, project.summary.clone())
+            (
+                project.id,
+                project.summary.name().to_owned(),
+                project.summary.clone(),
+            )
         };
         let plan = build_plan(&view, &scope)?;
-        let registration =
-            self.register_task(TaskId::new(), Some(project_id), TaskState::Queued, None);
+        let name = view
+            .path()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or(view.path().as_str())
+            .to_owned();
+        let descriptor = TaskDescriptor::new(TaskType::CanvasRun)
+            .named(name)
+            .with_source(TaskSource::project(project_id, project_name).with_canvas(*canvas))
+            .with_retry(TaskRetryInput::CanvasRun {
+                canvas: *canvas,
+                scope: scope.clone(),
+            });
+        let registration = self.register_task_with(
+            TaskId::new(),
+            Some(project_id),
+            TaskState::Queued,
+            descriptor,
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let task_handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();
@@ -172,7 +196,13 @@ impl AppHandle {
         fresh: bool,
     ) -> Result<TaskHandle<Option<ProviderPrice>>, AppError> {
         self.state().available()?;
-        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            None,
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::Quote),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();

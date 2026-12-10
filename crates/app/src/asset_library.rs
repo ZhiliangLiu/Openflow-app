@@ -9,6 +9,7 @@ use workspace::{
     DirectoryPageRequest, EntryType, Workspace, WorkspacePath, WorkspaceRoot, WriteMode,
 };
 
+use crate::tasks::{TaskDescriptor, TaskRetryInput};
 use crate::*;
 
 const MAX_ASSETS: usize = 5000;
@@ -143,7 +144,23 @@ impl AppHandle {
         directory: AssetPath,
     ) -> Result<TaskHandle<AssetImportReport>, AppError> {
         self.state().available()?;
-        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let name = match sources.as_slice() {
+            [source] => source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+            _ => String::new(),
+        };
+        let descriptor = TaskDescriptor::new(TaskType::AssetImport)
+            .named(name)
+            .with_source(TaskSource::default().with_asset(directory.clone()))
+            .with_retry(TaskRetryInput::AssetImport {
+                sources: sources.clone(),
+                directory: directory.clone(),
+            });
+        let registration =
+            self.register_task_with(TaskId::new(), None, TaskState::Queued, descriptor, None);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();
@@ -247,6 +264,20 @@ impl AppHandle {
             } else {
                 TaskState::Succeeded
             };
+            if matches!(&terminal, TaskState::Succeeded) {
+                let result = TaskResult::media(
+                    report
+                        .imported
+                        .iter()
+                        .map(|path| {
+                            TaskResultMedia::asset(path.clone(), asset_type_for_path(path.as_str()))
+                        })
+                        .collect(),
+                );
+                if !result.is_empty() && !app.set_task_result(&task_id, execution_id, result) {
+                    logging::warn!(task_id = %task_id, "asset import result was not recorded");
+                }
+            }
             app.finish_task_execution(&task_id, execution_id, terminal);
             logging::info!(
                 task_id = %task_id,
@@ -793,7 +824,7 @@ fn compare_assets(left: &AssetEntry, right: &AssetEntry, sort: AssetSort) -> std
     primary.then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
 }
 
-fn asset_type_for_path(path: &str) -> AssetType {
+pub(crate) fn asset_type_for_path(path: &str) -> AssetType {
     let extension = path
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())

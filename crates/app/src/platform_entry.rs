@@ -10,6 +10,7 @@ use crate::adapters::{
     chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
 };
 use crate::runtime::ClipboardEntry;
+use crate::tasks::TaskDescriptor;
 use crate::*;
 
 const WORKSPACE_REFERENCE_KEYS: &[&str] = &["textPath", "trumanMapPath"];
@@ -39,7 +40,10 @@ impl AppHandle {
             .ok_or_else(port_unavailable)?;
         let client = WebClient::new(SearchOptions::default(), FetchOptions::default())
             .map_err(AppError::from)?;
-        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let descriptor = TaskDescriptor::new(TaskType::ProjectClone)
+            .named(request.name().unwrap_or_default().to_owned());
+        let registration =
+            self.register_task_with(TaskId::new(), None, TaskState::Queued, descriptor, None);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let task_handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();
@@ -148,8 +152,13 @@ impl AppHandle {
             let project = state.project()?;
             (project.id, project.workspace.clone())
         };
-        let registration =
-            self.register_task(TaskId::new(), Some(project_id), TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            Some(project_id),
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::ProjectExport),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let task_handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();

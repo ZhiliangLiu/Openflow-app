@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cargo_packager_updater::{Config, Update, UpdaterBuilder};
 
+use crate::tasks::TaskDescriptor;
 use crate::*;
 
 pub(crate) struct UpdateCoordinator {
@@ -192,7 +193,13 @@ impl AppHandle {
     }
 
     pub fn install_update(&self) -> Result<TaskHandle<UpdateStatus>, AppError> {
-        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            None,
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::Update),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let task_handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();
@@ -232,7 +239,13 @@ impl AppHandle {
     }
 
     fn spawn_update_task(&self, download: bool) -> Result<TaskHandle<UpdateStatus>, AppError> {
-        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            None,
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::Update),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let task_handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();
