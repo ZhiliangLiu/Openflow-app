@@ -6,6 +6,8 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Side};
 use gpui_kit::{Action, App, ClickEvent, Context, FocusHandle, SharedString, Window};
 
+use super::icons::{self, Concept};
+
 const MAX_MENU_COMMANDS: usize = 12;
 
 type MenuSelect = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -37,6 +39,11 @@ impl AppMenuItem {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn concept(mut self, concept: Concept) -> Self {
+        self.icon = Some(icons::concept(concept));
         self
     }
 
@@ -337,6 +344,20 @@ mod tests {
             .separator()
             .separator()
             .debug_assert_shape();
+    }
+
+    #[test]
+    fn menu_items_accept_kit_icons_and_concepts() {
+        let kit = AppMenuItem::new("kit")
+            .icon(IconName::Check)
+            .into_popup_item();
+        let concept = AppMenuItem::new("concept")
+            .concept(crate::design::icons::Concept::Delete)
+            .into_popup_item();
+        let plain = AppMenuItem::new("plain").into_popup_item();
+        assert!(matches!(kit, PopupMenuItem::Item { icon: Some(_), .. }));
+        assert!(matches!(concept, PopupMenuItem::Item { icon: Some(_), .. }));
+        assert!(matches!(plain, PopupMenuItem::Item { icon: None, .. }));
     }
 
     #[test]

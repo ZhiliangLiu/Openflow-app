@@ -936,7 +936,7 @@ impl ProjectsView {
                             ProjectAction::Open,
                             true,
                         )
-                        .icon(concept(Concept::FolderOpen)),
+                        .concept(Concept::FolderOpen),
                     )
                     .item(
                         item(
@@ -960,7 +960,7 @@ impl ProjectsView {
                             ProjectAction::Reveal,
                             true,
                         )
-                        .icon(concept(Concept::Reveal)),
+                        .concept(Concept::Reveal),
                     );
             }
             app_menu
@@ -970,12 +970,12 @@ impl ProjectsView {
                         ProjectAction::Relocate,
                         true,
                     )
-                    .icon(concept(Concept::FolderOpen)),
+                    .concept(Concept::FolderOpen),
                 )
                 .separator()
                 .item(
                     item(remove_label.clone(), ProjectAction::Remove, !is_current)
-                        .icon(concept(Concept::Close))
+                        .concept(Concept::Close)
                         .danger(),
                 )
                 .build(menu)

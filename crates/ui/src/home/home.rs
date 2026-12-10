@@ -1025,7 +1025,7 @@ impl HomeView {
                     let target = directory.clone();
                     app = app.item(
                         AppMenuItem::new(name.clone())
-                            .icon(concept(Concept::Folder))
+                            .concept(Concept::Folder)
                             .checked(
                                 !create_new_project
                                     && menu_current.as_deref() == Some(directory.as_path()),
@@ -1043,7 +1043,7 @@ impl HomeView {
                 app.separator()
                     .item(
                         AppMenuItem::new(t!("home.composer.new_project"))
-                            .icon(concept(Concept::Add))
+                            .concept(Concept::Add)
                             .checked(create_new_project)
                             .on_select(move |_, _, cx| {
                                 if let Err(error) =
