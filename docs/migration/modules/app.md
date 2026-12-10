@@ -566,6 +566,8 @@ impl AppHandle {
     pub async fn send_agent_message(&self, request: AgentMessage) -> Result<TaskHandle<AgentOutput>, AppError>;
     pub async fn apply_agent_command(&self, session: &SessionHandle, command: AgentCommand) -> Result<AgentCommandResult, AppError>;
     pub fn task(&self, task: &TaskId) -> Option<TaskSnapshot>;
+    pub fn retry(&self, task: &TaskId) -> Result<TaskId, AppError>;
+    pub fn open_result(&self, task: &TaskId) -> Result<Option<TaskResult>, AppError>;
     pub fn cancel(&self, task: &TaskId) -> Result<(), AppError>;
     pub fn answer_question(&self, id: QuestionId, answer: QuestionAnswer) -> Result<(), AppError>;
     pub fn answer_approval(&self, id: ApprovalId, decision: ApprovalDecision) -> Result<(), AppError>;
@@ -636,9 +638,67 @@ impl ConnectorGrant {
 pub struct TaskSnapshot { }
 impl TaskSnapshot {
     pub fn id(&self) -> &TaskId;
+    pub fn name(&self) -> &str;
+    pub fn task_type(&self) -> TaskType;
+    pub fn source(&self) -> &TaskSource;
+    pub fn elapsed(&self, now: Instant) -> Duration;
+    pub fn retryable(&self) -> bool;
+    pub fn result(&self) -> Option<&TaskResult>;
     pub fn progress(&self) -> Option<&TaskProgress>;
     pub fn cancellation_requested(&self) -> bool;
     pub fn state(&self) -> &TaskState;
+}
+
+#[non_exhaustive]
+pub enum TaskType {
+    ImageGeneration,
+    VideoGeneration,
+    AudioGeneration,
+    CanvasRun,
+    AgentRun,
+    AssetImport,
+    ProjectExport,
+    ProjectClone,
+    TextSearch,
+    TextReplace,
+    Quote,
+    ProviderSetup,
+    Update,
+    Other,
+}
+
+pub struct TaskSource { }
+impl TaskSource {
+    pub fn project(project_id: u64, project_name: impl Into<String>) -> Self;
+    pub fn with_canvas(self, canvas: CanvasId) -> Self;
+    pub fn with_node(self, canvas: CanvasId, node: NodeId) -> Self;
+    pub fn with_node_label(self, label: impl Into<String>) -> Self;
+    pub fn with_asset(self, asset: AssetPath) -> Self;
+    pub fn project_name(&self) -> Option<&str>;
+    pub fn node(&self) -> Option<&NodeId>;
+    pub fn node_label(&self) -> Option<&str>;
+    pub fn asset(&self) -> Option<&AssetPath>;
+}
+
+pub struct TaskResult { }
+impl TaskResult {
+    pub fn media(media: Vec<TaskResultMedia>) -> Self;
+    pub fn media_items(&self) -> &[TaskResultMedia];
+    pub fn is_empty(&self) -> bool;
+}
+
+pub struct TaskResultMedia { }
+impl TaskResultMedia {
+    pub fn project_file(path: WorkspacePath, asset_type: AssetType) -> Self;
+    pub fn asset(path: AssetPath, asset_type: AssetType) -> Self;
+    pub fn path(&self) -> &TaskResultPath;
+    pub fn asset_type(&self) -> AssetType;
+}
+
+#[non_exhaustive]
+pub enum TaskResultPath {
+    ProjectFile(WorkspacePath),
+    Asset(AssetPath),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -684,7 +744,9 @@ pub enum UpdateStatus {
 }
 ```
 
-- `TaskSnapshot` provides the latest progress, cancellation state and terminal summary. `Failed` and `ResultUnknown` carry an `AppError`. `PendingQuestion` and `PendingApproval` provide the request ID, the owning object and the form or approval content. `CanvasSaveState` provides the canvas ID, whether the current edit is unsaved, the latest save error and the verified external change. `None` in a change event means the previous change notice has been cleared, and re-subscription can read the latest state from the snapshot.
+- `TaskSnapshot` provides the latest progress, cancellation state and terminal summary, plus the display name, task type, source, elapsed time, retry availability and result reference for the task center. `elapsed(now)` is computed from the stored start and finish instants at render time and is never stored as a growing value; a task registered directly in a terminal state reports zero elapsed. `Failed` and `ResultUnknown` carry an `AppError`. `PendingQuestion` and `PendingApproval` provide the request ID, the owning object and the form or approval content. `CanvasSaveState` provides the canvas ID, whether the current edit is unsaved, the latest save error and the verified external change. `None` in a change event means the previous change notice has been cleared, and re-subscription can read the latest state from the snapshot.
+- `retry` accepts a failed, interrupted or result-unknown task only while its registration still holds the original inputs and the task still belongs to the current project. It starts a new execution through the normal entry point and returns the new task ID; a result-unknown generation is retried through `resume_generation` with the original task ID. A started retry consumes the stored inputs, so the same snapshot cannot be retried twice; a retry attempt that fails to start keeps them. Tasks registered without inputs return `app.task_not_retryable`.
+- `open_result` returns the media targets recorded by a succeeded task so the UI can open them in the media viewer; a running, failed or cancelled task returns `app.task_not_finished`, and a succeeded task whose kind produces no result returns `None`.
 - The arguments, failure boundaries and `ConnectorOperationResult` of the five connector methods are defined by [connectors](connectors.md#host-assembly-contract) and listed and implemented by `app` here; `ConnectorOperation` additionally includes `ImportLegacySettings`, and the result additionally includes `LegacyImport(LegacyImportReport)`. `ConnectorSettingsSnapshot::view()` returns a typed projection without credentials; the UI modifies MCP servers, A2A registrations, browser, search and fetch settings through `ConnectorSettingsCommand` and does not assemble `connectors` private JSON. `ConnectorSettingsChange` is kept for internal migration and contract tests.
 - `CredentialStore` is the system credential backend port held by `app`; the default implementation uses `keyring`, and `TestAppHarness` injects an in-memory stand-in. Provider keys appear in settings only as `apiKeyRef`.
 - `UpdateStatus`, `UpdateConfig` and the three update task entry points are in [Data directory, credentials and updates](#data-directory-credentials-and-updates); build-time variables in `Cargo.toml` provide the channel, endpoint and public key.

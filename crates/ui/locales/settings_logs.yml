@@ -62,6 +62,9 @@ logs.export.button:
 logs.export.running:
   en: 'Exporting…'
   zh-CN: '正在导出…'
+logs.export.in_progress:
+  en: 'Export in progress. Cancel before starting another one.'
+  zh-CN: '导出进行中，请等待完成或取消后再导出。'
 logs.export.retry:
   en: 'Retry export'
   zh-CN: '重新导出'

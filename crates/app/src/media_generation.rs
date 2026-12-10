@@ -25,9 +25,10 @@ use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
 use crate::adapters::task_checkpoint_sink::MediaTaskCheckpointSink;
+use crate::tasks::{TaskDescriptor, TaskRetryInput};
 use crate::{
-    AppHandle, CanvasId, GenerationOutput, GenerationRequest, NodeId, TaskHandle, TaskState,
-    app_error,
+    AppHandle, AssetType, CanvasId, GenerationOutput, GenerationRequest, NodeId, TaskHandle,
+    TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType, app_error,
 };
 
 const MEDIA_TASKS_V2_DIR: &str = "mediaTasks/v2";
@@ -65,6 +66,68 @@ pub(crate) struct PublishedMediaArtifact {
     pub(crate) sha256: String,
     pub(crate) mime_type: String,
     pub(crate) media_type: MediaType,
+}
+
+fn generation_task_descriptor(
+    handle: &AppHandle,
+    request: &GenerationRequest,
+    project_id: u64,
+    project_name: &str,
+) -> TaskDescriptor {
+    let media_type = request.request().media_type();
+    let task_type = generation_task_type(media_type);
+    let mut source = TaskSource::project(project_id, project_name);
+    if let Some((canvas, node)) = request.target() {
+        source = source.with_node(*canvas, node.clone());
+        if let Ok(slot) = handle.canvas_slot(canvas)
+            && let Some(label) = slot
+                .shared_view()
+                .document()
+                .node(node)
+                .and_then(|node| node.label())
+        {
+            source = source.with_node_label(label.to_owned());
+        }
+    }
+    TaskDescriptor::new(task_type)
+        .named(request.request().prompt().to_owned())
+        .with_source(source)
+        .with_retry(TaskRetryInput::Generation(Arc::new(request.clone())))
+}
+
+fn generation_task_type(media_type: MediaType) -> TaskType {
+    match media_type {
+        MediaType::Image => TaskType::ImageGeneration,
+        MediaType::Video => TaskType::VideoGeneration,
+        MediaType::Audio => TaskType::AudioGeneration,
+        _ => TaskType::Other,
+    }
+}
+
+fn asset_type_for_media_type(media_type: MediaType) -> AssetType {
+    match media_type {
+        MediaType::Image => AssetType::Image,
+        MediaType::Video => AssetType::Video,
+        MediaType::Audio => AssetType::Audio,
+        _ => AssetType::Other,
+    }
+}
+
+fn media_result(artifacts: &[PublishedMediaArtifact]) -> Option<TaskResult> {
+    let media = artifacts
+        .iter()
+        .filter_map(|artifact| {
+            WorkspacePath::parse(&artifact.relative_path)
+                .ok()
+                .map(|path| {
+                    TaskResultMedia::project_file(
+                        path,
+                        asset_type_for_media_type(artifact.media_type),
+                    )
+                })
+        })
+        .collect::<Vec<_>>();
+    (!media.is_empty()).then(|| TaskResult::media(media))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -759,12 +822,13 @@ impl AppHandle {
         &self,
         request: GenerationRequest,
     ) -> Result<TaskHandle<GenerationOutput>, AppError> {
-        let (project_id, project_root, project_workspace, project_directory) = {
+        let (project_id, project_name, project_root, project_workspace, project_directory) = {
             let state = self.state();
             state.available()?;
             let project = state.project()?;
             (
                 project.id,
+                project.summary.name().to_owned(),
                 project.root.clone(),
                 project.workspace.clone(),
                 project.root.path().to_path_buf(),
@@ -773,9 +837,15 @@ impl AppHandle {
         if !self.0.media.is_accepting(project_id) {
             return Err(app_error("app.shutdown_in_progress"));
         }
+        let descriptor = generation_task_descriptor(self, &request, project_id, &project_name);
         let task_id = TaskId::new();
-        let registration =
-            self.register_task(task_id.clone(), Some(project_id), TaskState::Queued, None);
+        let registration = self.register_task_with(
+            task_id.clone(),
+            Some(project_id),
+            TaskState::Queued,
+            descriptor,
+            None,
+        );
         let execution_id = registration.execution_id;
         let cancel = registration.cancel.clone();
         let Some(active_guard) =
@@ -856,8 +926,13 @@ impl AppHandle {
             ResumeReservation::Reserved => {}
         }
 
-        let registration =
-            self.register_task(task.clone(), Some(project_id), TaskState::Queued, None);
+        let registration = self.register_task_with(
+            task.clone(),
+            Some(project_id),
+            TaskState::Queued,
+            TaskDescriptor::default(),
+            None,
+        );
         let (result_tx, result_rx) = oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
 
@@ -1297,6 +1372,7 @@ impl AppHandle {
             && count > 0
             && (0..count).all(|index| verified.indices.contains(&index))
         {
+            let task_result = media_result(&verified.artifacts);
             record.artifacts = verified.artifacts;
             record.checkpoint.files = artifacts_to_checkpoint_files(&record.artifacts);
             record.checkpoint.asset_count = Some(count);
@@ -1313,6 +1389,14 @@ impl AppHandle {
                     task_id = %task_id,
                     error.code = %error.code(),
                     "media v2 record update failed after offline artifact recovery"
+                );
+            }
+            if let Some(result) = task_result
+                && !self.set_task_result(&task_id, execution_id, result)
+            {
+                logging::warn!(
+                    task_id = %task_id,
+                    "resumed media task result was not recorded"
                 );
             }
             self.finish_task_execution(&task_id, execution_id, TaskState::Succeeded);
@@ -1511,6 +1595,7 @@ impl AppHandle {
                             let merged_artifacts =
                                 merge_artifacts(existing_artifacts.clone(), new_artifacts);
                             let checkpoint_files = artifacts_to_checkpoint_files(&merged_artifacts);
+                            let task_result = media_result(&merged_artifacts);
                             let total_count = merged_media.len();
                             let persist_result = self
                                 .0
@@ -1538,6 +1623,14 @@ impl AppHandle {
                                 );
                                 terminal_outcome = Some(Err(error));
                             } else {
+                                if let Some(result) = task_result
+                                    && !self.set_task_result(&task_id, execution_id, result)
+                                {
+                                    logging::warn!(
+                                        task_id = %task_id,
+                                        "media task result was not recorded"
+                                    );
+                                }
                                 self.finish_task_execution(
                                     &task_id,
                                     execution_id,
@@ -2442,4 +2535,71 @@ fn now_microseconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TaskResultPath, TaskType};
+
+    fn artifact(relative_path: &str, media_type: MediaType) -> PublishedMediaArtifact {
+        PublishedMediaArtifact {
+            index: 0,
+            relative_path: relative_path.to_owned(),
+            size: 4,
+            sha256: String::new(),
+            mime_type: default_mime_for_media_type(media_type).to_owned(),
+            media_type,
+        }
+    }
+
+    #[test]
+    fn generated_media_results_become_project_files_with_matching_types() {
+        let result = media_result(&[
+            artifact("assets/generated/first.png", MediaType::Image),
+            artifact("assets/generated/second.mp4", MediaType::Video),
+        ])
+        .expect("media result");
+        assert_eq!(result.media_items().len(), 2);
+        assert_eq!(result.media_items()[0].asset_type(), AssetType::Image);
+        assert!(matches!(
+            result.media_items()[0].path(),
+            TaskResultPath::ProjectFile(path) if path.as_str() == "assets/generated/first.png"
+        ));
+        assert_eq!(result.media_items()[1].asset_type(), AssetType::Video);
+    }
+
+    #[test]
+    fn generated_media_result_skips_unparsable_paths_and_empty_lists() {
+        assert!(media_result(&[artifact("../escape.png", MediaType::Image)]).is_none());
+        assert!(media_result(&[]).is_none());
+    }
+
+    #[test]
+    fn generation_task_types_follow_the_requested_media_type() {
+        assert_eq!(
+            generation_task_type(MediaType::Image),
+            TaskType::ImageGeneration
+        );
+        assert_eq!(
+            generation_task_type(MediaType::Video),
+            TaskType::VideoGeneration
+        );
+        assert_eq!(
+            generation_task_type(MediaType::Audio),
+            TaskType::AudioGeneration
+        );
+        assert_eq!(
+            asset_type_for_media_type(MediaType::Image),
+            AssetType::Image
+        );
+        assert_eq!(
+            asset_type_for_media_type(MediaType::Video),
+            AssetType::Video
+        );
+        assert_eq!(
+            asset_type_for_media_type(MediaType::Audio),
+            AssetType::Audio
+        );
+    }
 }

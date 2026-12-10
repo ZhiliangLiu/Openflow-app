@@ -6,7 +6,6 @@ pub mod shell_and_general;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{AlertDialog, Dialog};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{IndexPath, Selectable as _};
@@ -14,12 +13,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{
-    action_button, alert_dialog_style, clickable, dialog_style, dialog_width, input_style,
-    settings_field, textarea_style, typography,
-};
-
-pub const SETTINGS_COLUMN_MAX_WIDTH: Pixels = px(720.);
+use crate::design::{action_button, input_style, settings_field, textarea_style, typography};
 
 pub fn page_header(title: impl Into<SharedString>, action: Option<AnyElement>, cx: &App) -> Div {
     let theme = cx.global::<AppTheme>();
@@ -51,53 +45,6 @@ pub fn page_header(title: impl Into<SharedString>, action: Option<AnyElement>, c
         })
 }
 
-pub fn card_header(
-    title: impl Into<SharedString>,
-    description: Option<String>,
-    action: Option<AnyElement>,
-    cx: &App,
-) -> Div {
-    let theme = cx.global::<AppTheme>();
-    let title: SharedString = title.into();
-    let description = description.map(SharedString::from);
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .flex_wrap()
-        .items_start()
-        .justify_between()
-        .gap(theme.style.space.section_gap)
-        .child(
-            settings_field(cx)
-                .flex_1()
-                .child(
-                    typography(
-                        div(),
-                        TypographyRole::SectionTitle,
-                        theme.style.default_size,
-                        cx,
-                    )
-                    .child(title),
-                )
-                .when_some(description, |field, description| {
-                    field.child(
-                        typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .child(description),
-                    )
-                }),
-        )
-        .when_some(action, |header, action| {
-            header.child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(theme.style.space.control_gap)
-                    .child(action),
-            )
-        })
-}
-
 pub fn card_rows() -> Div {
     v_flex().w_full().min_w_0()
 }
@@ -110,16 +57,6 @@ pub fn card_row(row: Div, last: bool, cx: &App) -> Div {
         row.border_b(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
     }
-}
-
-pub fn segmented(cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    h_flex()
-        .flex_wrap()
-        .gap_0p5()
-        .p_0p5()
-        .rounded(theme.style.radius.md)
-        .bg(theme.colors.state.hover)
 }
 
 pub fn field_label(label: impl Into<SharedString>, cx: &App) -> Div {
@@ -153,35 +90,6 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
     .child(text)
 }
 
-pub fn two_column_field(
-    label: impl Into<SharedString>,
-    control: impl IntoElement,
-    cx: &App,
-) -> Div {
-    let style = cx.global::<AppTheme>().style.clone();
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .items_start()
-        .gap(style.space.section_gap)
-        .child(
-            div()
-                .w(px(84.))
-                .flex_shrink_0()
-                .pt(style.space.control_gap / 2.)
-                .child(field_label(label, cx)),
-        )
-        .child(div().flex_1().min_w_0().child(control))
-}
-
-pub fn form_actions(cx: &App) -> Div {
-    h_flex()
-        .w_full()
-        .flex_wrap()
-        .justify_end()
-        .gap(cx.global::<AppTheme>().style.space.control_gap)
-}
-
 pub fn filter_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -199,55 +107,6 @@ pub fn filter_chip(
                 .bg(colors.state.selected)
                 .text_color(colors.accent.text)
         })
-}
-
-pub fn table_surface(cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .rounded(theme.style.radius.md)
-        .overflow_hidden()
-}
-
-pub fn table_head(cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    h_flex()
-        .w_full()
-        .px_3()
-        .py_2()
-        .gap_3()
-        .bg(theme.colors.surface.raised)
-        .border_b(theme.style.border.width)
-        .border_color(theme.colors.border.subtle)
-}
-
-pub fn table_head_cell(width: Option<Pixels>, flex: bool, cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-        .text_color(theme.colors.text.muted)
-        .when(flex, |cell| cell.flex_1().min_w_0())
-        .when_some(width, |cell, width| cell.w(width).flex_shrink_0())
-}
-
-pub fn table_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> gpui_kit::Stateful<Div> {
-    let theme = cx.global::<AppTheme>();
-    let colors = &theme.colors;
-    clickable(
-        h_flex()
-            .id(id)
-            .w_full()
-            .min_h(px(30.))
-            .px_3()
-            .gap_3()
-            .items_center(),
-        true,
-    )
-    .when(selected, |row| row.bg(colors.state.selected))
-    .when(!selected, |row| {
-        row.hover(|style| style.bg(colors.surface.panel.blend(colors.state.hover)))
-            .active(|style| style.bg(colors.surface.panel.blend(colors.state.pressed)))
-    })
 }
 
 pub fn detail_rows() -> Div {
@@ -312,23 +171,6 @@ pub fn textarea_field(
 ) -> Textarea {
     let focused = input.read(cx).focus_handle(cx).is_focused(window);
     textarea_style(Textarea::new(input), enabled, focused, invalid, cx)
-}
-
-pub fn styled_dialog(dialog: Dialog, preferred_width: f32, window: &Window, cx: &App) -> Dialog {
-    dialog_style(dialog, dialog_width(px(preferred_width), window), cx)
-}
-
-pub fn styled_alert(
-    alert: AlertDialog,
-    preferred_width: f32,
-    window: &Window,
-    cx: &App,
-) -> AlertDialog {
-    alert_dialog_style(alert, dialog_width(px(preferred_width), window), cx)
-}
-
-pub fn modal_title(title: impl Into<SharedString>, _cx: &App) -> SharedString {
-    title.into()
 }
 
 #[derive(Clone, Debug, PartialEq)]

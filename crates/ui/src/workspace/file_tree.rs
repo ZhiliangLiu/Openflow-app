@@ -13,13 +13,13 @@ use gpui_kit::component::{Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::AppTheme;
+use theme::{AppTheme, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Row, SearchField,
-    SectionHeader, action_button, icon_button, input_style, tab_style,
+    SectionHeader, action_button, icon_button, input_style, tab_style, typography,
 };
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -32,6 +32,8 @@ pub enum FileTreeEvent {
 }
 
 actions!(openflow_workspace_file_tree, [RenameEntry, DeleteEntry]);
+
+const FILTER_DEBOUNCE: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LeftTab {
@@ -159,9 +161,7 @@ impl LeftSidebarPanel {
 
     fn schedule_filter(&mut self, cx: &mut Context<Self>) {
         self.filter_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
+            cx.background_executor().timer(FILTER_DEBOUNCE).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
                     let query = panel.filter.read(cx).value().to_lowercase();
@@ -688,10 +688,6 @@ impl LeftSidebarPanel {
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p_1()
-                    .rounded(theme.style.radius.md)
-                    .border(theme.style.border.width)
-                    .border_color(theme.colors.border.default)
                     .track_focus(&self.focus_handle)
                     .id("file-tree")
                     .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
@@ -709,9 +705,13 @@ impl LeftSidebarPanel {
                     }))
                     .when(row_count == 0, |state| {
                         state.size_full().items_center().justify_center().child(
-                            Label::new(empty_message)
-                                .text_xs()
-                                .text_color(theme.colors.text.muted),
+                            typography(
+                                Label::new(empty_message),
+                                TypographyRole::Caption,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted),
                         )
                     })
                     .when(row_count > 0, |state| {
@@ -754,25 +754,33 @@ impl Render for LeftSidebarPanel {
         let content = match self.tab {
             LeftTab::Files => self.files_tab(window, cx),
             LeftTab::Outline => {
-                let muted = cx.global::<AppTheme>().colors.text.muted;
+                let theme = cx.global::<AppTheme>();
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .gap_2()
                     .child(SectionHeader::new(t!("file_tree.outline.title")))
                     .child(
-                        Label::new(t!("file_tree.outline.empty"))
-                            .text_xs()
-                            .text_color(muted),
+                        typography(
+                            Label::new(t!("file_tree.outline.empty")),
+                            TypographyRole::Caption,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted),
                     )
                     .into_any_element()
             }
             LeftTab::Assets => {
-                let muted = cx.global::<AppTheme>().colors.text.muted;
-                Label::new(t!("file_tree.assets.empty"))
-                    .text_xs()
-                    .text_color(muted)
-                    .into_any_element()
+                let theme = cx.global::<AppTheme>();
+                typography(
+                    Label::new(t!("file_tree.assets.empty")),
+                    TypographyRole::Caption,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.text.muted)
+                .into_any_element()
             }
             LeftTab::Skills => {
                 let mut list = v_flex().flex_1().min_h_0().gap_1();
@@ -953,7 +961,7 @@ fn file_row_menu(
         let panel = panel.clone();
         let path = path.clone();
         AppMenuItem::new(t!("file_tree.action.delete"))
-            .icon(concept(Concept::Delete))
+            .concept(Concept::Delete)
             .danger()
             .action(Box::new(DeleteEntry))
             .on_select(move |_, window, cx| {
@@ -965,7 +973,7 @@ fn file_row_menu(
     let reveal = {
         let panel = panel.clone();
         AppMenuItem::new(t!("file_tree.action.reveal"))
-            .icon(concept(Concept::Reveal))
+            .concept(Concept::Reveal)
             .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.reveal_entry(&path, cx));
             })
@@ -973,7 +981,7 @@ fn file_row_menu(
     let refresh = {
         let panel = panel.clone();
         AppMenuItem::new(t!("file_tree.action.refresh"))
-            .icon(concept(Concept::Retry))
+            .concept(Concept::Retry)
             .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.refresh(false, cx));
             })

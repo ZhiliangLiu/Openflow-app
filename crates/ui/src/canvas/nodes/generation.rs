@@ -1,6 +1,5 @@
 use app::AppHandle;
 use gpui_kit::base::v_flex;
-use gpui_kit::component::label::Label;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -14,7 +13,6 @@ use crate::design::media::frame::{MediaFrame, MediaItem, MediaSource};
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::toast::Toast;
-use crate::design::typography;
 use crate::design::{Celebration, CelebrationGate, FIRST_GENERATION};
 use crate::state::ErrorCenter;
 
@@ -47,7 +45,6 @@ pub(crate) fn body(
             );
         }
         content = content.child(caption_label(
-            &theme,
             cx,
             caption_key(view).unwrap_or("node.generation.idle"),
         ));
@@ -111,7 +108,7 @@ pub(crate) fn body(
     }
     content = content.child(element);
     if let Some(key) = caption_key(view) {
-        content = content.child(caption_label(&theme, cx, key));
+        content = content.child(caption_label(cx, key));
     }
     content.into_any_element()
 }
@@ -126,10 +123,9 @@ pub(crate) fn glow_id(view: &NodeViewModel) -> Option<ElementId> {
     ))
 }
 
-fn caption_label(theme: &AppTheme, cx: &App, key: &'static str) -> AnyElement {
-    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-        .text_color(theme.colors.text.muted)
-        .child(Label::new(t!(key)))
+fn caption_label(cx: &App, key: &'static str) -> AnyElement {
+    local_text(TypographyRole::Caption, cx)
+        .child(t!(key))
         .into_any_element()
 }
 

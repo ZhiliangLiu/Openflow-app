@@ -23,6 +23,7 @@ use crate::support_host::Host;
 use crate::support_host::host_point;
 use crate::support_host::last_viewport;
 use crate::support_host::open_host;
+use crate::support_host::selection_of;
 
 fn node(id: &str, x: f32, y: f32, width: f32, height: f32) -> GraphNode {
     let mut node = GraphNode::default();
@@ -297,4 +298,29 @@ fn fit_with_max_zoom_ignores_invalid_max_zoom(cx: &mut TestAppContext) {
         frame(cx);
         assert_close(host.read_with(cx, |host, _| host.viewport.zoom), 8.0);
     }
+}
+
+#[gpui_kit::test]
+fn select_nodes_emits_the_requested_selection(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(
+        cx,
+        vec![
+            node("a", 0.0, 0.0, 100.0, 50.0),
+            node("b", 200.0, 0.0, 100.0, 50.0),
+        ],
+        Vec::new(),
+    );
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(800.0), px(600.0))),
+    );
+    let ids = vec![NodeId::new("a"), NodeId::new("b")];
+    cx.update(|window, cx| controller.select_nodes(ids.clone(), window, cx));
+    let events = host.read_with(cx, |host, _| host.events.borrow().clone());
+    let selection = selection_of(&events).expect("selection event");
+    assert_eq!(selection.nodes(), ids.as_slice());
+    assert!(selection.edges().is_empty());
 }

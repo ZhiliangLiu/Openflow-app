@@ -321,6 +321,7 @@ impl AppHandle {
             save.save_error = None;
             save.conflict = false;
             save.external_change = None;
+            save.saved_at = Some(std::time::Instant::now());
             (was_dirty, dirty)
         };
         let mut state = self.state();

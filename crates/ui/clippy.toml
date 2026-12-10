@@ -5,4 +5,10 @@ disallowed-methods = [
     { path = "gpui::linear_gradient", reason = "Gradients come from AppTheme, and E0 surfaces may not use them.", replacement = "AppTheme::cover_gradient, AppTheme::hero_wash or AppTheme::accent_gradient" },
     { path = "gpui::Window::request_animation_frame", reason = "Animation frames go through crate::motion so an idle window draws nothing.", replacement = "the motion helpers in crate::motion" },
     { path = "gpui::Styled::cursor_pointer", reason = "The pointing hand is reserved for links.", replacement = "link_button or the default cursor" },
+    { path = "gpui_component::ActiveTheme::theme", reason = "Theme styling comes from the AppTheme global; the Kit theme is a projection that shared UI must not read.", replacement = "cx.global::<AppTheme>()" },
+    { path = "gpui_component::Theme::global", reason = "Theme styling comes from the AppTheme global; only the design module's font scaler may read the Kit theme, through its own exception.", replacement = "cx.global::<AppTheme>()" },
+]
+disallowed-types = [
+    { path = "gpui::BoxShadow", reason = "Shadows come from AppTheme helpers so elevation and focus rings follow the active style.", replacement = "AppTheme::shadow, AppTheme::floating_shadow or AppTheme::focus_ring" },
+    { path = "rfd::AsyncFileDialog", reason = "File and folder pickers go through the GPUI path prompt or the platform Dialogs port so tests and policy can replace them.", replacement = "crate::home::new_project::pick_folder or the platform::Dialogs port" },
 ]

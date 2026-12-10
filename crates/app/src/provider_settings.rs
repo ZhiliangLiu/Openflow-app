@@ -15,6 +15,7 @@ use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
 use crate::adapters::model_resolver::connection_digest;
+use crate::tasks::TaskDescriptor;
 use crate::*;
 
 #[derive(Default)]
@@ -183,7 +184,13 @@ impl AppHandle {
             Some(key) => key,
             None => self.existing_provider_key(&draft.config.id)?,
         };
-        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            None,
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::ProviderSetup).named(draft.config.label.clone()),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();
@@ -416,7 +423,13 @@ impl AppHandle {
             return Err(provider_error("providers.invalid_config"));
         }
         let provider = provider.to_owned();
-        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            None,
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::ProviderSetup).named(provider.clone()),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();

@@ -1,7 +1,7 @@
 use gpui_kit::base::{Disableable, Selectable, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement,
     Styled, TestSupportExt as _, Window, div,
 };
@@ -81,6 +81,11 @@ impl RenderOnce for Surface {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let surface = surface_styles(theme, self.variant);
+        let shadow = match surface.shadow {
+            SurfaceShadow::None => Vec::new(),
+            SurfaceShadow::Elevated(elevation) => theme.shadow(elevation),
+            SurfaceShadow::Floating(elevation) => theme.floating_shadow(elevation),
+        };
         let padding = self.padding.unwrap_or(theme.style.space.panel_padding);
         div()
             .flex()
@@ -90,7 +95,7 @@ impl RenderOnce for Surface {
             .rounded(surface.radius)
             .border(surface.border)
             .border_color(surface.border_color)
-            .shadow(surface.shadow)
+            .shadow(shadow)
             .children(self.children)
             .refine_style(&layout_style(self.style))
     }
@@ -154,6 +159,11 @@ impl RenderOnce for InteractiveSurface {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let surface = surface_styles(theme, self.variant);
+        let shadow = match surface.shadow {
+            SurfaceShadow::None => Vec::new(),
+            SurfaceShadow::Elevated(elevation) => theme.shadow(elevation),
+            SurfaceShadow::Floating(elevation) => theme.floating_shadow(elevation),
+        };
         let selected = self.selected;
         let hover_border = if selected {
             theme.colors.accent.default
@@ -185,7 +195,7 @@ impl RenderOnce for InteractiveSurface {
             .rounded(surface.radius)
             .border(border_width)
             .border_color(border_color)
-            .shadow(surface.shadow)
+            .shadow(shadow)
             .when(enabled && clickable, |element| {
                 element
                     .role(Role::Button)
@@ -231,12 +241,19 @@ pub(super) fn layout_style(style: StyleRefinement) -> StyleRefinement {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SurfaceShadow {
+    None,
+    Elevated(Elevation),
+    Floating(Elevation),
+}
+
 struct SurfaceStyles {
     background: Hsla,
     border: Pixels,
     border_color: Hsla,
     radius: Pixels,
-    shadow: Vec<BoxShadow>,
+    shadow: SurfaceShadow,
 }
 
 fn surface_styles(theme: &AppTheme, variant: SurfaceVariant) -> SurfaceStyles {
@@ -247,35 +264,35 @@ fn surface_styles(theme: &AppTheme, variant: SurfaceVariant) -> SurfaceStyles {
             border: theme.style.border.width,
             border_color: colors.border.default,
             radius: theme.style.radius.card,
-            shadow: Vec::new(),
+            shadow: SurfaceShadow::None,
         },
         SurfaceVariant::Inset => SurfaceStyles {
             background: colors.surface.sunken,
             border: Pixels::ZERO,
             border_color: colors.border.subtle,
             radius: theme.style.radius.md,
-            shadow: Vec::new(),
+            shadow: SurfaceShadow::None,
         },
         SurfaceVariant::Raised => SurfaceStyles {
             background: colors.surface.raised,
             border: theme.style.border.width,
             border_color: colors.border.default,
             radius: theme.style.radius.md,
-            shadow: theme.shadow(Elevation::Control),
+            shadow: SurfaceShadow::Elevated(Elevation::Control),
         },
         SurfaceVariant::Floating => SurfaceStyles {
             background: colors.surface.raised,
             border: theme.style.border.width,
             border_color: colors.border.default,
             radius: theme.style.radius.md,
-            shadow: theme.floating_shadow(Elevation::Popover),
+            shadow: SurfaceShadow::Floating(Elevation::Popover),
         },
         SurfaceVariant::Overlay => SurfaceStyles {
             background: colors.surface.raised,
             border: theme.style.border.width,
             border_color: colors.border.default,
             radius: theme.style.radius.overlay,
-            shadow: theme.floating_shadow(Elevation::Overlay),
+            shadow: SurfaceShadow::Floating(Elevation::Overlay),
         },
     }
 }

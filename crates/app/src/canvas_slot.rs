@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::time::Instant;
 
 use crate::*;
 
@@ -25,6 +26,7 @@ pub(crate) struct SlotSaveState {
     pub(crate) save_error: Option<AppError>,
     pub(crate) external_change: Option<ExternalFileChange>,
     pub(crate) conflict: bool,
+    pub(crate) saved_at: Option<Instant>,
 }
 
 impl CanvasSlot {
@@ -62,6 +64,7 @@ impl CanvasSlot {
                 save_error: None,
                 external_change: None,
                 conflict: false,
+                saved_at: None,
             }),
         })
     }
@@ -115,6 +118,7 @@ impl CanvasSlot {
             modified,
             save_error: save.save_error.clone(),
             external_change: save.external_change.clone(),
+            saved_at: save.saved_at,
         }
     }
 

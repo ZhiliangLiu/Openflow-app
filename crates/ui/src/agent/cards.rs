@@ -25,11 +25,13 @@ use crate::design::{
 };
 use crate::i18n::localize_count;
 
-pub const TOOL_JSON_LIMIT_BYTES: usize = 4 * 1024;
+pub const TOOL_JSON_LIMIT_BYTES: usize = 4_096;
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
 pub const MESSAGE_IMAGE_MAX_WIDTH: f32 = 320.;
 pub const MESSAGE_IMAGE_MAX_HEIGHT: f32 = 240.;
 const MESSAGE_IMAGE_FALLBACK_ASPECT: f32 = 4. / 3.;
+
+type MentionSelectHandler = Rc<dyn Fn(app::AgentMention, &mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonToken {
@@ -367,7 +369,11 @@ fn render_attachments(
     )
 }
 
-fn render_mentions(mentions: &[app::AgentMention], cx: &App) -> Option<AnyElement> {
+fn render_mentions(
+    mentions: &[app::AgentMention],
+    on_mention: Option<MentionSelectHandler>,
+    cx: &App,
+) -> Option<AnyElement> {
     if mentions.is_empty() {
         return None;
     }
@@ -382,7 +388,7 @@ fn render_mentions(mentions: &[app::AgentMention], cx: &App) -> Option<AnyElemen
                     app::MentionSource::Canvas { .. } => concept(Concept::Canvas),
                     app::MentionSource::Asset { .. } => concept(Concept::AssetLibrary),
                 };
-                Tag::new()
+                let chip = Tag::new()
                     .outline()
                     .with_size(Size::Small)
                     .child(Icon::new(icon).with_size(Size::XSmall))
@@ -390,8 +396,22 @@ fn render_mentions(mentions: &[app::AgentMention], cx: &App) -> Option<AnyElemen
                         typography(div(), TypographyRole::Metadata, size, cx)
                             .text_color(theme.colors.text.secondary)
                             .child(mention.label.clone()),
-                    )
-                    .into_any_element()
+                    );
+                let id = ElementId::Name(format!("agent-mention-{}", mention.id).into());
+                let target = mention.clone();
+                match on_mention.clone() {
+                    Some(handler) => action_button(id, true, cx)
+                        .ghost()
+                        .xsmall()
+                        .p_0()
+                        .accessibility_label(mention.label.clone())
+                        .on_click(move |_, window, cx| {
+                            handler(target.clone(), window, cx);
+                        })
+                        .child(chip)
+                        .into_any_element(),
+                    None => chip.into_any_element(),
+                }
             }))
             .into_any_element(),
     )
@@ -401,13 +421,14 @@ pub fn render_user_message(
     view: &app::UserMessageView,
     thumbnails: &Entity<ThumbnailCache>,
     app: &AppHandle,
+    on_mention: Option<MentionSelectHandler>,
     scale: f32,
     cx: &App,
 ) -> AnyElement {
     let content = view.content.clone();
     let theme = cx.global::<AppTheme>();
     let attachments = render_attachments(view, thumbnails, app, scale, cx);
-    let mentions = render_mentions(&view.mentions, cx);
+    let mentions = render_mentions(&view.mentions, on_mention, cx);
     h_flex()
         .w_full()
         .justify_end()

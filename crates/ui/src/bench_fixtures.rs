@@ -1,7 +1,104 @@
 use std::sync::Arc;
 
-use app::{AgentEvent, CanvasDocument, MessagePart, SessionMessage, SessionMessageRole};
+use app::{AgentEvent, AssetType, CanvasDocument, MessagePart, SessionMessage, SessionMessageRole};
 use serde_json::json;
+
+use crate::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
+
+pub const SNAPSHOT_MEDIA_WIDTH: u32 = 320;
+pub const SNAPSHOT_MEDIA_HEIGHT: u32 = 200;
+
+pub fn generated_png(seed: u64, width: u32, height: u32) -> Arc<[u8]> {
+    let palette: [[u8; 3]; 5] = [
+        [42, 56, 84],
+        [52, 90, 128],
+        [96, 68, 138],
+        [146, 94, 62],
+        [58, 116, 100],
+    ];
+    let image = image::RgbaImage::from_fn(width, height, |x, y| {
+        let band = ((x + (seed as u32).wrapping_mul(11)) / 14) % palette.len() as u32;
+        let base = palette[band as usize];
+        let tint = ((y + (seed as u32).wrapping_mul(3)) % 28) as u8;
+        image::Rgba([
+            base[0].saturating_add(tint),
+            base[1].saturating_add(tint / 2),
+            base[2].saturating_add(tint / 3),
+            255,
+        ])
+    });
+    let mut bytes = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+    if let Err(error) = image::ImageEncoder::write_image(
+        encoder,
+        image.as_raw(),
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    ) {
+        logging::warn!(reason = ?error, "snapshot image fixture failed");
+        return Arc::from(Vec::new());
+    }
+    Arc::from(bytes)
+}
+
+pub fn snapshot_wav(seconds: u32) -> Vec<u8> {
+    let sample_rate = 8_000u32;
+    let samples = sample_rate.saturating_mul(seconds).max(1);
+    let data_length = samples.saturating_mul(2);
+    let mut bytes = Vec::with_capacity(44 + data_length as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_length).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_length.to_le_bytes());
+    for index in 0..samples {
+        let phase = index as f32 * 440. * std::f32::consts::TAU / sample_rate as f32;
+        let sample = (phase.sin() * 0.2 * f32::from(i16::MAX)) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+pub fn snapshot_video_bytes() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2_048);
+    bytes.extend_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+    let mut state = 0x9e37_79b9u32;
+    while bytes.len() < 2_048 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        bytes.extend_from_slice(&state.to_be_bytes());
+    }
+    bytes
+}
+
+pub fn snapshot_media_items(count: usize) -> Vec<MediaItem> {
+    (0..count)
+        .map(|index| {
+            MediaItem::new(
+                format!("snapshot-media-{index}"),
+                format!("frame-{:02}.png", index + 1),
+                AssetType::Image,
+                MediaSource::Encoded(generated_png(
+                    index as u64 + 1,
+                    SNAPSHOT_MEDIA_WIDTH,
+                    SNAPSHOT_MEDIA_HEIGHT,
+                )),
+            )
+            .metadata(
+                MediaMetadata::default()
+                    .dimensions(SNAPSHOT_MEDIA_WIDTH, SNAPSHOT_MEDIA_HEIGHT)
+                    .format("PNG"),
+            )
+        })
+        .collect()
+}
 
 pub fn build_dense_canvas_fixture(
     node_count: usize,
@@ -222,7 +319,7 @@ impl Deterministic {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_dense_canvas_fixture, build_million_char_session_fixture};
+    use super::{build_dense_canvas_fixture, build_million_char_session_fixture, generated_png};
 
     #[test]
     fn dense_canvas_has_expected_size() {
@@ -241,5 +338,14 @@ mod tests {
     fn million_char_session_is_large_enough() {
         let fixture = build_million_char_session_fixture();
         assert!(fixture.total_chars >= 1_000_000);
+    }
+
+    #[test]
+    fn generated_png_is_deterministic_per_seed() {
+        let first = generated_png(7, 32, 24);
+        let second = generated_png(7, 32, 24);
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
+        assert_ne!(first, generated_png(8, 32, 24));
     }
 }

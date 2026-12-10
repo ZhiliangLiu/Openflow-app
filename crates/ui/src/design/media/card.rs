@@ -1,19 +1,25 @@
 extern crate gpui_kit as gpui;
 
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
+use gpui::base::ElementExt as _;
 use gpui::component::tooltip::Tooltip;
 use gpui::component::{Disableable, Icon, Selectable, Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, px,
+    MouseMoveEvent, ParentElement as _, Pixels, RenderImage, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::cache::ThumbnailPresentation;
+use super::extract::ScrubFrames;
 use super::frame::{MediaFit, MediaFrame, MediaItem, MediaMetadata, type_label};
+use super::waveform::Waveform;
 use crate::design::icons::{Concept, concept};
 use crate::design::typography;
 
@@ -111,6 +117,29 @@ fn type_size_copy(item: &MediaItem) -> SharedString {
 
 type OpenHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type ChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
+type HoverHandler = dyn Fn(Option<f32>, &mut Window, &mut App);
+
+fn nearest_frame(
+    frames: &[(Duration, Arc<RenderImage>)],
+    duration: Option<Duration>,
+    fraction: f32,
+) -> Option<Arc<RenderImage>> {
+    let duration = duration.filter(|duration| !duration.is_zero())?;
+    let target = duration.as_secs_f64() * f64::from(fraction.clamp(0., 1.));
+    frames
+        .iter()
+        .min_by(|(left, _), (right, _)| {
+            let left = (left.as_secs_f64() - target).abs();
+            let right = (right.as_secs_f64() - target).abs();
+            left.total_cmp(&right)
+        })
+        .map(|(_, image)| image.clone())
+}
+
+fn frame_presentation(image: &Arc<RenderImage>) -> ThumbnailPresentation {
+    let size = image.size(0);
+    ThumbnailPresentation::extracted(image.clone(), u32::from(size.width), u32::from(size.height))
+}
 
 #[derive(IntoElement)]
 pub struct MediaCard {
@@ -124,8 +153,15 @@ pub struct MediaCard {
     focus: Option<FocusHandle>,
     size: Option<Size>,
     raster_aspect: Option<f32>,
+    poster: Option<Arc<RenderImage>>,
+    duration: Option<Duration>,
+    peaks: Option<Arc<[f32]>>,
+    audio_progress: Option<f32>,
+    hover_frames: Option<ScrubFrames>,
+    hover_fraction: Option<f32>,
     on_open: Option<Rc<OpenHandler>>,
     on_change: Option<Rc<ChangeHandler>>,
+    on_hover_fraction: Option<Rc<HoverHandler>>,
 }
 
 impl MediaCard {
@@ -141,9 +177,46 @@ impl MediaCard {
             focus: None,
             size: None,
             raster_aspect: None,
+            poster: None,
+            duration: None,
+            peaks: None,
+            audio_progress: None,
+            hover_frames: None,
+            hover_fraction: None,
             on_open: None,
             on_change: None,
+            on_hover_fraction: None,
         }
+    }
+
+    pub fn poster(mut self, poster: Option<Arc<RenderImage>>) -> Self {
+        self.poster = poster;
+        self
+    }
+
+    pub fn duration(mut self, duration: Option<Duration>) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    pub fn waveform(mut self, peaks: Option<Arc<[f32]>>, progress: Option<f32>) -> Self {
+        self.peaks = peaks;
+        self.audio_progress = progress;
+        self
+    }
+
+    pub fn hover_frames(mut self, frames: Option<ScrubFrames>, fraction: Option<f32>) -> Self {
+        self.hover_frames = frames;
+        self.hover_fraction = fraction;
+        self
+    }
+
+    pub fn on_hover_fraction(
+        mut self,
+        handler: impl Fn(Option<f32>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hover_fraction = Some(Rc::new(handler));
+        self
     }
 
     pub fn density(mut self, density: Density) -> Self {
@@ -276,6 +349,13 @@ impl RenderOnce for MediaCard {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.control_gap);
+        let duration = self.duration.or(self.entry.metadata_ref().duration);
+        let hover_image = self.hover_fraction.and_then(|fraction| {
+            self.hover_frames
+                .as_ref()
+                .and_then(|frames| nearest_frame(frames, duration, fraction))
+        });
+        let active_image = hover_image.or_else(|| self.poster.clone());
         let mut raster = MediaFrame::new(
             ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "raster".into()),
             self.entry.source().clone(),
@@ -285,12 +365,90 @@ impl RenderOnce for MediaCard {
         .aspect(Some(self.raster_aspect.unwrap_or_else(|| density.aspect())))
         .focal(self.entry.focal_point());
         if self.entry.asset_type() != app::AssetType::Image {
-            raster = raster.badge(super::frame::MediaBadge::Type(self.entry.asset_type()));
+            let badge = match (self.entry.asset_type(), duration) {
+                (app::AssetType::Video | app::AssetType::Audio, Some(duration)) => {
+                    super::frame::MediaBadge::Duration(duration)
+                }
+                _ => super::frame::MediaBadge::Type(self.entry.asset_type()),
+            };
+            raster = raster.badge(badge);
         }
-        if let Some(presentation) = self.presentation.clone() {
+        if let Some(image) = active_image.as_ref() {
+            raster = raster.presentation(frame_presentation(image));
+        } else if let Some(presentation) = self.presentation.clone() {
             raster = raster.presentation(presentation);
         }
-        content = content.child(raster);
+        let raster_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+        let hover_handler = self.on_hover_fraction.clone();
+        let mut raster_wrapper = div()
+            .id(ElementId::NamedChild(
+                Arc::new(self.id.clone()),
+                "raster-hover".into(),
+            ))
+            .relative()
+            .w_full()
+            .child(raster);
+        if self.entry.asset_type() == app::AssetType::Audio
+            && let Some(peaks) = self.peaks.clone()
+        {
+            raster_wrapper = raster_wrapper.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(48.))
+                    .flex()
+                    .items_center()
+                    .px(theme.style.space.control_gap)
+                    .child(
+                        Waveform::new(
+                            ElementId::NamedChild(Arc::new(self.id.clone()), "waveform".into()),
+                            peaks,
+                        )
+                        .height(px(32.))
+                        .progress(self.audio_progress.unwrap_or_default()),
+                    ),
+            );
+        }
+        if let Some(fraction) = self.hover_fraction {
+            raster_wrapper = raster_wrapper.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .h(px(2.))
+                    .w(relative(fraction.clamp(0., 1.)))
+                    .bg(theme.colors.accent.default),
+            );
+        }
+        let bounds_for_prepaint = raster_bounds.clone();
+        let bounds_for_move = raster_bounds;
+        let move_handler = hover_handler.clone();
+        raster_wrapper = raster_wrapper
+            .on_prepaint(move |bounds, _, _| {
+                bounds_for_prepaint.set(Some(bounds));
+            })
+            .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+                let Some(bounds) = bounds_for_move.get() else {
+                    return;
+                };
+                let width = bounds.size.width.as_f32();
+                if width <= 0. {
+                    return;
+                }
+                let offset = event.position.x.as_f32() - bounds.origin.x.as_f32();
+                let fraction = ((offset / width).clamp(0., 1.) * 200.).round() / 200.;
+                if let Some(handler) = &move_handler {
+                    handler(Some(fraction), window, cx);
+                }
+            })
+            .on_hover(move |hovered, window, cx| {
+                if !*hovered && let Some(handler) = &hover_handler {
+                    handler(None, window, cx);
+                }
+            });
+        content = content.child(raster_wrapper);
         if density != Density::Compact {
             content = content.child(
                 typography(div().min_w_0().truncate(), TypographyRole::Body, size, cx)
@@ -596,6 +754,28 @@ mod tests {
         window.update(|window, cx| window.click(check, cx));
         assert_eq!(changes.get(), 1);
         assert_eq!(opens.get(), 0);
+    }
+
+    #[test]
+    fn hover_scrub_chooses_the_nearest_frame_and_clamps() {
+        let image = || {
+            Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]))
+        };
+        let frames = vec![
+            (Duration::from_secs(0), image()),
+            (Duration::from_secs(5), image()),
+            (Duration::from_secs(10), image()),
+        ];
+        let duration = Some(Duration::from_secs(10));
+        let nearest = nearest_frame(&frames, duration, 0.52).expect("nearest");
+        assert!(Arc::ptr_eq(&nearest, &frames[1].1));
+        let first = nearest_frame(&frames, duration, -1.).expect("first");
+        assert!(Arc::ptr_eq(&first, &frames[0].1));
+        let last = nearest_frame(&frames, duration, 2.).expect("last");
+        assert!(Arc::ptr_eq(&last, &frames[2].1));
+        assert!(nearest_frame(&frames, None, 0.5).is_none());
     }
 
     #[test]

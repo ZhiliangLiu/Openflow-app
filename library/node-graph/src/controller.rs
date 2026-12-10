@@ -11,6 +11,7 @@ use tracing::trace;
 use crate::contracts::GraphEvent;
 use crate::contracts::NodeId;
 use crate::contracts::Point;
+use crate::contracts::Selection;
 use crate::contracts::Size;
 use crate::interaction;
 use crate::interaction::FrameInputs;
@@ -101,6 +102,11 @@ impl GraphController {
             );
             controller.emit(GraphEvent::ViewportChanged(viewport), window, cx);
         });
+    }
+
+    pub fn select_nodes(&self, nodes: Vec<NodeId>, window: &mut Window, cx: &mut App) {
+        let selection = Selection::new(nodes, Vec::new());
+        self.emit(GraphEvent::SelectionChanged(selection), window, cx);
     }
 
     pub fn center_on(&self, point: Point, zoom: Option<f32>, window: &mut Window) {

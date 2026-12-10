@@ -158,6 +158,14 @@ impl BgraFrame {
     pub fn into_parts(self) -> (PixelSize, Vec<u8>) {
         (self.size, self.bytes)
     }
+
+    pub fn size(&self) -> PixelSize {
+        self.size
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -548,6 +556,16 @@ impl FakePlaybackBackend {
             events.push(PlaybackEvent::Extracted(id, result));
         }
         self.emit(events);
+    }
+
+    pub fn extraction_ids(&self) -> Vec<ExtractionId> {
+        let state = self.lock();
+        let mut ids = Vec::new();
+        if let Some(active) = state.extraction.active {
+            ids.push(active);
+        }
+        ids.extend(state.extraction.waiting.iter().copied());
+        ids
     }
 
     fn lock(&self) -> MutexGuard<'_, FakeState> {

@@ -52,6 +52,7 @@ pub struct AppState {
     approvals: Vec<PendingApproval>,
     questions: Vec<PendingQuestion>,
     canvas_saves: HashMap<CanvasId, CanvasSaveState>,
+    document_saves: HashMap<app::DocumentId, app::DocumentSaveState>,
     local_model: LocalModelSummary,
     asr_ready: bool,
     resync_count: u64,
@@ -66,17 +67,27 @@ pub struct AppState {
 impl AppState {
     pub fn new(handle: AppHandle, cx: &mut gpui_kit::Context<Self>) -> Self {
         let (snapshot, events) = handle.subscribe();
+        let tasks = {
+            let mut tasks = snapshot.tasks().to_vec();
+            prune_finished_tasks(&mut tasks);
+            tasks
+        };
         let mut state = Self {
             handle: handle.clone(),
             project: snapshot.project().cloned(),
             projects: Vec::new(),
-            tasks: snapshot.tasks().to_vec(),
+            tasks,
             approvals: snapshot.pending_approvals().to_vec(),
             questions: snapshot.pending_questions().to_vec(),
             canvas_saves: snapshot
                 .canvases()
                 .iter()
                 .map(|save| (*save.canvas(), save.clone()))
+                .collect(),
+            document_saves: snapshot
+                .documents()
+                .iter()
+                .map(|save| (*save.document(), save.clone()))
                 .collect(),
             local_model: LocalModelSummary::Disabled,
             asr_ready: false,
@@ -134,7 +145,7 @@ impl AppState {
         self.flush_scheduled = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(0))
+                .timer(std::time::Duration::ZERO)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |state, cx| {
@@ -245,9 +256,15 @@ impl AppState {
                 cx.emit(AppStateEvent::UpdateChanged);
                 true
             }
-            AppEvent::DocumentSaved { .. }
-            | AppEvent::DocumentSaveFailed { .. }
-            | AppEvent::DocumentReloaded { .. } => {
+            AppEvent::DocumentSaved { document, .. }
+            | AppEvent::DocumentSaveFailed { document, .. } => {
+                self.refresh_document_save(document);
+                cx.emit(AppStateEvent::DocumentChanged);
+                false
+            }
+            AppEvent::DocumentReloaded { previous, document } => {
+                self.document_saves.remove(&previous);
+                self.refresh_document_save(document);
                 cx.emit(AppStateEvent::DocumentChanged);
                 false
             }
@@ -278,6 +295,21 @@ impl AppState {
                     "canvas save state unavailable"
                 );
                 false
+            }
+        }
+    }
+
+    fn refresh_document_save(&mut self, document: app::DocumentId) {
+        match self.handle.document_save_state(&document) {
+            Ok(save) => {
+                self.document_saves.insert(document, save);
+            }
+            Err(error) => {
+                self.document_saves.remove(&document);
+                logging::debug!(
+                    error.code = %error.code(),
+                    "document save state unavailable"
+                );
             }
         }
     }
@@ -318,6 +350,13 @@ impl AppState {
         self.canvas_saves.get(canvas)
     }
 
+    pub fn document_save_state(
+        &self,
+        document: &app::DocumentId,
+    ) -> Option<&app::DocumentSaveState> {
+        self.document_saves.get(document)
+    }
+
     pub fn canvas_save_failure(&self) -> bool {
         self.canvas_saves
             .values()
@@ -351,6 +390,7 @@ impl AppState {
         self.snapshot = snapshot;
         self.project = self.snapshot.project().cloned();
         self.tasks = self.snapshot.tasks().to_vec();
+        prune_finished_tasks(&mut self.tasks);
         self.approvals = self.snapshot.pending_approvals().to_vec();
         self.questions = self.snapshot.pending_questions().to_vec();
         self.canvas_saves = self
@@ -358,6 +398,12 @@ impl AppState {
             .canvases()
             .iter()
             .map(|save| (*save.canvas(), save.clone()))
+            .collect();
+        self.document_saves = self
+            .snapshot
+            .documents()
+            .iter()
+            .map(|save| (*save.document(), save.clone()))
             .collect();
         self.queue.clear();
         self.start_pump(events, cx);
@@ -444,12 +490,42 @@ impl gpui_kit::EventEmitter<AppStateEvent> for AppState {}
 
 #[cfg(test)]
 mod tests {
-    use super::prune_oldest_finished;
+    use super::{is_finished, prune_oldest_finished};
+    use app::{AppError, ErrorCode, TaskState};
+
+    fn test_error() -> AppError {
+        AppError::new(ErrorCode::from_static("ui.task_pruning"))
+    }
 
     #[test]
     fn pruning_drops_only_the_oldest_finished_items() {
         let mut items = vec![1, 2, 3, 4, 5, 6];
         prune_oldest_finished(&mut items, |item| item % 2 == 0, 1);
         assert_eq!(items, vec![1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn pruning_never_evicts_running_items() {
+        let mut items = vec![
+            (1, false),
+            (2, true),
+            (3, true),
+            (4, false),
+            (5, true),
+            (6, true),
+        ];
+        prune_oldest_finished(&mut items, |(_, finished)| *finished, 1);
+        assert_eq!(items, vec![(1, false), (4, false), (6, true)]);
+    }
+
+    #[test]
+    fn finished_pruning_skips_running_and_result_unknown_tasks() {
+        assert!(!is_finished(&TaskState::Queued));
+        assert!(!is_finished(&TaskState::Running));
+        assert!(is_finished(&TaskState::Succeeded));
+        assert!(is_finished(&TaskState::Failed(test_error())));
+        assert!(is_finished(&TaskState::Cancelled));
+        assert!(is_finished(&TaskState::Interrupted));
+        assert!(!is_finished(&TaskState::ResultUnknown(test_error())));
     }
 }

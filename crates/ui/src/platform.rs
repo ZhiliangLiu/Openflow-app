@@ -75,6 +75,10 @@ pub struct DesktopDialogs {
     bridge: Arc<UiPortBridge>,
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "The platform dialogs are the single owner of rfd; every other module reaches system dialogs through the Dialogs port."
+)]
 impl Dialogs for DesktopDialogs {
     fn select_directory(&self) -> PortFuture<'_, Option<PathBuf>> {
         Box::pin(async {
@@ -118,6 +122,10 @@ impl Dialogs for DesktopDialogs {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "The platform dialogs are the single owner of rfd; every other module reaches system dialogs through the Dialogs port."
+)]
 impl DesktopDialogs {
     pub async fn select_files(&self) -> Option<Vec<PathBuf>> {
         AsyncFileDialog::new().pick_files().await.map(|handles| {
@@ -132,6 +140,37 @@ impl DesktopDialogs {
 pub struct DesktopFileManager;
 
 impl FileManager for DesktopFileManager {
+    fn open(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if !path.is_file() {
+                return Err(AppError::new(app::ErrorCode::from_static(
+                    "workspace.not_found",
+                )));
+            }
+            let result = if cfg!(target_os = "macos") {
+                Command::new("open").arg(&path).status()
+            } else if cfg!(target_os = "windows") {
+                Command::new("cmd")
+                    .args(["/C", "start", ""])
+                    .arg(&path)
+                    .status()
+            } else {
+                Command::new("xdg-open").arg(&path).status()
+            };
+            match result {
+                Ok(status) if status.success() => Ok(()),
+                Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
+                    "app.port_unavailable",
+                ))),
+                Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
+                    "app.port_unavailable",
+                ))
+                .source(error)
+                .build()),
+            }
+        })
+    }
+
     fn reveal(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
             if !path.exists() {

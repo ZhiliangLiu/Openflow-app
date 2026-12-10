@@ -10,6 +10,7 @@ pub mod empty_state;
 pub mod feature_row;
 pub mod filter_bar;
 pub mod form;
+pub mod gallery;
 pub mod generative_art;
 pub mod hero;
 pub mod hold_confirm;
@@ -69,7 +70,7 @@ pub use task_center::{TaskCenterButton, TaskCenterPopover};
 
 use gpui_kit::base::{LogicalStyledExt as _, Switch};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogFooter};
+use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, DialogFooter};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -77,16 +78,17 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
-    h_flex, v_flex,
+    Disableable as _, FocusableExt as _, Icon, Sizable as _, Size, Theme, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, App, BoxShadow, Div, ElementId, FocusHandle, Font, IndentAdjustment,
-    InteractiveElement as _, LineFragment, ParentElement as _, Pixels, Rems, Role, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, Window, div, font, point, px, rems,
+    Action, App, Div, ElementId, FocusHandle, Font, IndentAdjustment, InteractiveElement as _,
+    LineFragment, ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div, font, px, rems,
 };
-use theme::{AppTheme, Elevation, StyleTokens, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, StyleTokens, TypographyRole};
+
+use icons::{Concept, concept};
 
 const MENU_ICON_COLUMN_INSET: Rems = rems(1.5);
 
@@ -110,7 +112,9 @@ pub fn button_state(button: Button, enabled: bool, loading: bool, cx: &App) -> B
         .focus_ring(false)
         .focus_visible(|style| {
             if enabled && !loading {
-                style.shadow(vec![focus_ring(theme, false)])
+                style.shadow(
+                    theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel),
+                )
             } else {
                 style
             }
@@ -146,38 +150,16 @@ pub fn menu_item(label: impl Into<SharedString>, enabled: bool, cx: &App) -> Pop
     menu_row(label.into(), enabled, false, None, None, cx)
 }
 
-pub fn danger_menu_item(label: impl Into<SharedString>, enabled: bool, cx: &App) -> PopupMenuItem {
-    menu_row(label.into(), enabled, true, None, None, cx)
-}
-
 pub fn check_menu_item(
     label: impl Into<SharedString>,
     checked: bool,
     icon: Option<Icon>,
     cx: &App,
 ) -> PopupMenuItem {
-    let leading = icon.or_else(|| checked.then(|| Icon::new(IconName::Check)));
+    let leading = icon.or_else(|| checked.then(|| Icon::new(concept(Concept::Copied))));
     menu_row(label.into(), true, false, None, Some(leading), cx)
         .icon(Icon::empty())
         .checked(checked)
-}
-
-pub fn menu_action_item(
-    label: impl Into<SharedString>,
-    enabled: bool,
-    action: Box<dyn Action>,
-    context: Option<FocusHandle>,
-    cx: &App,
-) -> PopupMenuItem {
-    menu_row(
-        label.into(),
-        enabled,
-        false,
-        Some((action.boxed_clone(), context)),
-        None,
-        cx,
-    )
-    .action(action)
 }
 
 fn menu_row(
@@ -339,7 +321,11 @@ pub fn list_row(id: impl Into<ElementId>, enabled: bool, selected: bool, cx: &Ap
         .rounded(theme.style.radius.sm)
         .when(enabled, |item| {
             item.active(|style| style.bg(theme.colors.state.pressed))
-                .focus_visible(|style| style.shadow(vec![focus_ring(theme, true)]))
+                .focus_visible(|style| {
+                    style.shadow(
+                        theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.panel),
+                    )
+                })
                 .when(selected, |item| item.text_color(theme.colors.accent.text))
         })
         .when(!enabled, |item| {
@@ -357,7 +343,9 @@ pub(crate) fn focusable_row(
     row.tab_index(0)
         .role(Role::Button)
         .aria_label(label)
-        .focus_visible(|style| style.shadow(vec![focus_ring(theme, true)]))
+        .focus_visible(|style| {
+            style.shadow(theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.panel))
+        })
 }
 
 #[expect(
@@ -414,7 +402,11 @@ pub fn selection_switch(
             switch
                 .hover(|style| style.bg(surface.blend(theme.colors.state.hover)))
                 .active(|style| style.bg(surface.blend(theme.colors.state.pressed)))
-                .focus_visible(|style| style.shadow(vec![focus_ring(theme, false)]))
+                .focus_visible(|style| {
+                    style.shadow(
+                        theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel),
+                    )
+                })
         })
         .when(!enabled, |switch| {
             switch.opacity(theme.style.disabled_opacity())
@@ -427,34 +419,6 @@ pub fn selection_switch(
         )
 }
 
-pub fn dialog_style(dialog: Dialog, preferred_width: Pixels, cx: &App) -> Dialog {
-    let theme = cx.global::<AppTheme>();
-    raised_surface(dialog.width(preferred_width).close_button(false), cx)
-        .p(theme.style.space.panel_padding)
-}
-
-fn dialog_close_button(cx: &App) -> Button {
-    icon_button(
-        "dialog-close",
-        IconName::Close,
-        rust_i18n::t!("shell.action.close"),
-        true,
-        cx,
-    )
-    .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx))
-}
-
-pub fn closable_dialog(dialog: Dialog) -> Dialog {
-    dialog.content(|content, _, cx| {
-        content
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .child(h_flex().justify_end().child(dialog_close_button(cx)))
-    })
-}
-
 pub fn alert_dialog_style(dialog: AlertDialog, preferred_width: Pixels, cx: &App) -> AlertDialog {
     raised_surface(dialog.width(preferred_width), cx)
         .p(px(20.))
@@ -465,21 +429,6 @@ pub fn dialog_width(preferred_width: Pixels, window: &Window) -> Pixels {
     let width = window.viewport_size().width;
     let margin = px(24.).min(width / 8.);
     preferred_width.min(width - margin * 2.)
-}
-
-pub fn dialog_footer(footer: DialogFooter, cx: &App) -> DialogFooter {
-    let theme = cx.global::<AppTheme>();
-    footer
-        .mx(-theme.style.space.panel_padding)
-        .mb(-theme.style.space.panel_padding)
-        .flex_wrap()
-        .justify_end()
-        .gap_2()
-        .py_3()
-        .px_4()
-        .border_t(theme.style.border.width)
-        .border_color(theme.colors.border.subtle)
-        .bg(theme.colors.surface.sunken)
 }
 
 pub fn confirm_footer(
@@ -506,20 +455,6 @@ pub fn confirm_footer(
         }))
 }
 
-pub fn settings_card(cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(theme.style.space.section_gap)
-        .p(theme.style.space.panel_padding)
-        .bg(theme.colors.surface.panel)
-        .rounded(theme.style.radius.lg)
-        .border(theme.style.border.width)
-        .border_color(theme.colors.border.default)
-        .shadow(theme.shadow(Elevation::Panel))
-}
-
 pub fn settings_row(cx: &App) -> Div {
     let style = &cx.global::<AppTheme>().style;
     h_flex()
@@ -539,14 +474,8 @@ pub fn settings_field(cx: &App) -> Div {
 
 pub fn typography<T: Styled>(element: T, role: TypographyRole, size: Size, cx: &App) -> T {
     let metrics = cx.global::<AppTheme>().style.typography(role, size);
-    let family = match role {
-        TypographyRole::Shortcut | TypographyRole::Metadata | TypographyRole::Code => {
-            cx.theme().mono_font_family.clone()
-        }
-        _ => cx.theme().font_family.clone(),
-    };
     element
-        .font_family(family)
+        .font_family(metrics.family)
         .text_size(scaled(metrics.size, cx))
         .line_height(scaled(metrics.line_height, cx))
         .font_weight(metrics.weight)
@@ -556,7 +485,7 @@ pub fn wrap_text(text: &str, role: TypographyRole, size: Size, width: Pixels, cx
     let metrics = cx.global::<AppTheme>().style.typography(role, size);
     let font = Font {
         weight: metrics.weight,
-        ..font(cx.theme().font_family.clone())
+        ..font(metrics.family)
     };
     let mut wrapper = cx
         .text_system()
@@ -572,9 +501,13 @@ pub fn wrap_text(text: &str, role: TypographyRole, size: Size, width: Pixels, cx
     lines.join("\n")
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The user's font scale lives only on the Kit theme, so this shared length scaler reads its runtime font size."
+)]
 fn scaled(length: Pixels, cx: &App) -> Pixels {
     let base_size = cx.global::<AppTheme>().style.font.size_md;
-    length * (cx.theme().font_size / base_size)
+    length * (Theme::global(cx).font_size / base_size)
 }
 
 fn field_style<T: Styled + FluentBuilder>(
@@ -600,7 +533,7 @@ fn field_style<T: Styled + FluentBuilder>(
         .border(border_width)
         .border_color(border_color)
         .when(enabled && focused, |field| {
-            field.shadow(vec![focus_ring(theme, true)])
+            field.shadow(theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken))
         })
         .when(!enabled, |field| field.opacity(style.disabled_opacity()))
 }
@@ -621,16 +554,6 @@ fn raised_surface<T: Styled>(element: T, cx: &App) -> T {
         .border(theme.style.border.width)
         .border_color(theme.colors.border.default)
         .shadow(theme.shadow(Elevation::Popover))
-}
-
-fn focus_ring(theme: &AppTheme, inset: bool) -> BoxShadow {
-    BoxShadow {
-        color: theme.colors.border.focus,
-        offset: point(Pixels::ZERO, Pixels::ZERO),
-        blur_radius: Pixels::ZERO,
-        spread_radius: theme.style.focus_ring_width(),
-        inset,
-    }
 }
 
 #[cfg(test)]
