@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use app::{TaskId, TaskProgress, TaskSnapshot, TaskState};
+use app::{
+    TaskId, TaskProgress, TaskResult, TaskResultPath, TaskSnapshot, TaskSource, TaskState, TaskType,
+};
+use gpui_kit::assets::IconName as ConceptIcon;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::popover::Popover;
@@ -10,19 +13,25 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
+    Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
+use crate::design::media::frame::{MediaItem, MediaSource};
+use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::format;
 use crate::i18n::localize_stage;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 use super::count_badge::CountBadge;
+use super::icons::{Concept, concept};
+use super::toast::Toast;
 use super::{action_button, typography};
+
+const SOURCE_SEPARATOR: &str = " · ";
 
 const FINISHED_TASK_RETENTION: Duration = Duration::from_secs(600);
 
@@ -34,6 +43,8 @@ pub struct TaskCenterButton {
     count: usize,
     attention: bool,
     open: bool,
+    icon_only: bool,
+    focus_handle: Option<FocusHandle>,
     on_click: Option<Rc<ClickHandler>>,
 }
 
@@ -44,6 +55,8 @@ impl TaskCenterButton {
             count: 0,
             attention: false,
             open: false,
+            icon_only: false,
+            focus_handle: None,
             on_click: None,
         }
     }
@@ -55,6 +68,16 @@ impl TaskCenterButton {
 
     pub fn attention(mut self, attention: bool) -> Self {
         self.attention = attention;
+        self
+    }
+
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
+        self
+    }
+
+    pub fn focus_handle(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
         self
     }
 
@@ -93,9 +116,14 @@ impl RenderOnce for TaskCenterButton {
         let button = action_button(self.id, true, cx)
             .ghost()
             .icon(Icon::new(IconName::Inbox))
-            .label(label.clone())
-            .accessibility_label(label)
+            .accessibility_label(label.clone())
+            .tooltip(label.clone())
             .selected(self.open)
+            .when(self.icon_only, |button| button.xsmall())
+            .when(!self.icon_only, |button| button.label(label))
+            .when_some(self.focus_handle.as_ref(), |button, focus| {
+                button.track_focus(focus)
+            })
             .when(self.count > 0, |button| {
                 button.child(CountBadge::new(self.count).attention(self.attention))
             });
@@ -110,9 +138,13 @@ impl RenderOnce for TaskCenterButton {
 pub struct TaskCenterPopover {
     app_state: Entity<AppState>,
     open: bool,
+    icon_only_trigger: bool,
+    trigger_focus: FocusHandle,
     finished_at: HashMap<TaskId, Instant>,
     cancelling: HashSet<TaskId>,
+    retried: HashSet<TaskId>,
     prune_task: Option<Task<()>>,
+    elapsed_task: Option<Task<()>>,
     _subscription: Subscription,
 }
 
@@ -130,13 +162,26 @@ impl TaskCenterPopover {
         let mut this = Self {
             app_state,
             open: false,
+            icon_only_trigger: false,
+            trigger_focus: cx.focus_handle(),
             finished_at: HashMap::new(),
             cancelling: HashSet::new(),
+            retried: HashSet::new(),
             prune_task: None,
+            elapsed_task: None,
             _subscription: subscription,
         };
         this.sync_tasks(cx);
         this
+    }
+
+    pub fn icon_only_trigger(mut self, icon_only: bool) -> Self {
+        self.icon_only_trigger = icon_only;
+        self
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.trigger_focus
     }
 
     fn visible_tasks(&self, cx: &App) -> Vec<TaskSnapshot> {
@@ -174,7 +219,9 @@ impl TaskCenterPopover {
                 self.cancelling.remove(task.id());
             }
         }
+        self.retried.retain(|id| live.contains(id));
         self.schedule_prune(cx);
+        self.schedule_elapsed_tick(cx);
     }
 
     fn schedule_prune(&mut self, cx: &mut Context<Self>) {
@@ -203,6 +250,31 @@ impl TaskCenterPopover {
         }));
     }
 
+    fn schedule_elapsed_tick(&mut self, cx: &mut Context<Self>) {
+        self.elapsed_task = None;
+        if !self.open
+            || !self
+                .visible_tasks(cx)
+                .iter()
+                .any(|task| is_active(task.state()))
+        {
+            return;
+        }
+        let interval = {
+            let motion = cx.global::<AppTheme>().style.motion;
+            motion.slow + motion.slow
+        };
+        self.elapsed_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(interval).await;
+            if let Err(error) = this.update(cx, |this, cx| {
+                this.schedule_elapsed_tick(cx);
+                cx.notify();
+            }) {
+                logging::debug!(reason = ?error, "task center closed before elapsed tick");
+            }
+        }));
+    }
+
     fn request_cancel(&mut self, id: TaskId, cx: &mut Context<Self>) {
         if self.cancelling.contains(&id) {
             return;
@@ -216,6 +288,21 @@ impl TaskCenterPopover {
             Err(error) => ErrorCenter::report("tasks.cancel", error, cx),
         }
     }
+
+    fn request_retry(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        if self.retried.contains(&id) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        match handle.retry(&id) {
+            Ok(_) => {
+                self.retried.insert(id);
+                self.schedule_elapsed_tick(cx);
+                cx.notify();
+            }
+            Err(error) => ErrorCenter::report("tasks.retry", error, cx),
+        }
+    }
 }
 
 impl Render for TaskCenterPopover {
@@ -224,12 +311,16 @@ impl Render for TaskCenterPopover {
         let active = tasks.iter().filter(|task| is_active(task.state())).count();
         let attention = tasks.iter().any(|task| needs_attention(task.state()));
         let cancelling = self.cancelling.clone();
+        let retried = self.retried.clone();
+        let handle = self.app_state.read(cx).handle().clone();
         let weak = cx.weak_entity();
         let open_weak = weak.clone();
         let close_weak = weak.clone();
         let trigger = TaskCenterButton::new("task-center-trigger")
             .count(active)
             .attention(attention)
+            .icon_only(self.icon_only_trigger)
+            .focus_handle(self.focus_handle())
             .selected(self.open);
         Popover::new("task-center-popover")
             .appearance(false)
@@ -241,6 +332,7 @@ impl Render for TaskCenterPopover {
                 let open = *open;
                 if let Err(error) = open_weak.update(cx, |this, cx| {
                     this.open = open;
+                    this.schedule_elapsed_tick(cx);
                     cx.notify();
                 }) {
                     logging::debug!(reason = ?error, "task center closed before open change");
@@ -250,6 +342,8 @@ impl Render for TaskCenterPopover {
                 render_panel(
                     tasks.clone(),
                     cancelling.clone(),
+                    retried.clone(),
+                    handle.clone(),
                     close_weak.clone(),
                     window,
                     cx,
@@ -261,6 +355,8 @@ impl Render for TaskCenterPopover {
 fn render_panel(
     tasks: Vec<TaskSnapshot>,
     cancelling: HashSet<TaskId>,
+    retried: HashSet<TaskId>,
+    handle: app::AppHandle,
     weak: WeakEntity<TaskCenterPopover>,
     window: &mut Window,
     cx: &App,
@@ -279,7 +375,7 @@ fn render_panel(
         );
     let rows = tasks.iter().enumerate().map(|(index, task)| {
         let last = index + 1 == tasks.len();
-        render_row(task, &cancelling, &weak, last, cx)
+        render_row(task, &cancelling, &retried, &handle, &weak, last, cx)
     });
     v_flex()
         .id("task-center-panel")
@@ -308,6 +404,8 @@ fn render_panel(
 fn render_row(
     task: &TaskSnapshot,
     cancelling: &HashSet<TaskId>,
+    retried: &HashSet<TaskId>,
+    handle: &app::AppHandle,
     weak: &WeakEntity<TaskCenterPopover>,
     last: bool,
     cx: &App,
@@ -318,8 +416,18 @@ fn render_row(
     let size = style.default_size;
     let metrics = style.size_metrics(size);
     let id = task.id().clone();
-    let (icon, tone, state_label) = task_status(task.state(), cx);
-    let title = task_title(task);
+    let (tone, state_label) = task_status(task.state(), cx);
+    let icon = task_type_icon(task.task_type());
+    let type_label = task_type_label(task.task_type());
+    let title = task_title(task, &type_label);
+    let source = task_source_label(task.source());
+    let detail = match source {
+        Some(source) if !source.is_empty() => {
+            format!("{state_label}{SOURCE_SEPARATOR}{source}")
+        }
+        Some(_) | None => state_label.clone(),
+    };
+    let elapsed = format::elapsed(task.elapsed(cx.background_executor().now()));
     let active = is_active(task.state());
     let requesting_cancel = cancelling.contains(&id) || task.cancellation_requested();
     let cancel_label = if requesting_cancel {
@@ -345,6 +453,40 @@ fn render_row(
             logging::debug!(reason = ?error, "task center closed before cancel");
         }
     });
+    let retry = (task.retryable() && !retried.contains(&id)).then(|| {
+        let retry_weak = weak.clone();
+        let retry_id = id.clone();
+        action_button(
+            SharedString::from(format!("task-center-retry-{id}")),
+            true,
+            cx,
+        )
+        .ghost()
+        .xsmall()
+        .label(t!("tasks.action.retry"))
+        .on_click(move |_, _, cx| {
+            if let Err(error) = retry_weak.update(cx, |this, cx| {
+                this.request_retry(retry_id.clone(), cx);
+            }) {
+                logging::debug!(reason = ?error, "task center closed before retry");
+            }
+        })
+    });
+    let open = open_action_available(task).then(|| {
+        let open_handle = handle.clone();
+        let open_id = id.clone();
+        action_button(
+            SharedString::from(format!("task-center-open-{id}")),
+            true,
+            cx,
+        )
+        .ghost()
+        .xsmall()
+        .label(t!("tasks.action.open_result"))
+        .on_click(move |_, window, cx| {
+            open_task_result(&open_handle, &open_id, window, cx);
+        })
+    });
     let percent = task.progress().and_then(progress_percent);
     let progress_label = title.clone();
     v_flex()
@@ -367,13 +509,25 @@ fn render_row(
                         .min_w_0()
                         .gap(style.space.control_gap)
                         .child(
-                            typography(div().truncate(), TypographyRole::Control, size, cx)
-                                .child(title),
+                            h_flex()
+                                .items_center()
+                                .gap(metrics.gap)
+                                .child(
+                                    typography(div().truncate(), TypographyRole::Control, size, cx)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(title),
+                                )
+                                .child(
+                                    typography(div(), TypographyRole::Metadata, size, cx)
+                                        .text_color(colors.text.muted)
+                                        .child(elapsed),
+                                ),
                         )
                         .child(
                             typography(div(), TypographyRole::Caption, size, cx)
                                 .text_color(colors.text.secondary)
-                                .child(state_label),
+                                .child(detail),
                         )
                         .when_some(percent, |body, percent| {
                             body.child(
@@ -398,63 +552,176 @@ fn render_row(
                             )
                         }),
                 )
-                .when(active, |row| row.child(cancel)),
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(style.space.control_gap)
+                        .when(active, |actions| actions.child(cancel))
+                        .when_some(retry, |actions, retry| actions.child(retry))
+                        .when_some(open, |actions, open| actions.child(open)),
+                ),
         )
         .into_any_element()
 }
 
-fn task_status(state: &TaskState, cx: &App) -> (IconName, Hsla, String) {
+fn task_status(state: &TaskState, cx: &App) -> (Hsla, String) {
     let colors = &cx.global::<AppTheme>().colors;
     match state {
-        TaskState::Queued => (
-            IconName::LoaderCircle,
-            colors.text.muted,
-            t!("tasks.state.queued").into_owned(),
-        ),
+        TaskState::Queued => (colors.text.muted, t!("tasks.state.queued").into_owned()),
         TaskState::Running => (
-            IconName::LoaderCircle,
             colors.text.secondary,
             t!("tasks.state.running").into_owned(),
         ),
         TaskState::Succeeded => (
-            IconName::CircleCheck,
             colors.status.success,
             t!("tasks.state.succeeded").into_owned(),
         ),
-        TaskState::Failed(_) => (
-            IconName::CircleAlert,
-            colors.status.danger,
-            t!("tasks.state.failed").into_owned(),
-        ),
-        TaskState::Cancelled => (
-            IconName::Ban,
-            colors.text.muted,
-            t!("tasks.state.cancelled").into_owned(),
-        ),
+        TaskState::Failed(_) => (colors.status.danger, t!("tasks.state.failed").into_owned()),
+        TaskState::Cancelled => (colors.text.muted, t!("tasks.state.cancelled").into_owned()),
         TaskState::Interrupted => (
-            IconName::TriangleAlert,
             colors.status.warning,
             t!("tasks.state.interrupted").into_owned(),
         ),
         TaskState::ResultUnknown(_) => (
-            IconName::TriangleAlert,
             colors.status.warning,
             t!("tasks.state.result_unknown").into_owned(),
         ),
         _ => (
-            IconName::Info,
             colors.text.secondary,
             t!("tasks.state.unknown").into_owned(),
         ),
     }
 }
 
-fn task_title(task: &TaskSnapshot) -> String {
+fn task_title(task: &TaskSnapshot, type_label: &str) -> String {
+    let name = task.name().trim();
+    if !name.is_empty() {
+        return name.to_owned();
+    }
     task.progress()
         .and_then(|progress| progress.stage())
         .map(localize_stage)
         .filter(|stage| !stage.is_empty())
-        .unwrap_or_else(|| t!("tasks.row.unnamed").into_owned())
+        .unwrap_or_else(|| type_label.to_owned())
+}
+
+fn task_type_icon(task_type: TaskType) -> ConceptIcon {
+    let icon = match task_type {
+        TaskType::ImageGeneration => Concept::Image,
+        TaskType::VideoGeneration => Concept::Video,
+        TaskType::AudioGeneration => Concept::Audio,
+        TaskType::CanvasRun => Concept::Canvas,
+        TaskType::AgentRun => Concept::Assistant,
+        TaskType::AssetImport => Concept::AssetLibrary,
+        TaskType::ProjectExport | TaskType::ProjectClone => Concept::Projects,
+        TaskType::TextSearch | TaskType::TextReplace => Concept::Search,
+        TaskType::Quote => Concept::Generate,
+        TaskType::ProviderSetup => Concept::Model,
+        TaskType::Update => Concept::Settings,
+        TaskType::Connector => Concept::Connector,
+        TaskType::Other => return ConceptIcon::Inbox,
+        _ => return ConceptIcon::Inbox,
+    };
+    concept(icon)
+}
+
+fn task_type_label(task_type: TaskType) -> String {
+    let key = match task_type {
+        TaskType::ImageGeneration => "tasks.type.image_generation",
+        TaskType::VideoGeneration => "tasks.type.video_generation",
+        TaskType::AudioGeneration => "tasks.type.audio_generation",
+        TaskType::CanvasRun => "tasks.type.canvas_run",
+        TaskType::AgentRun => "tasks.type.agent_run",
+        TaskType::AssetImport => "tasks.type.asset_import",
+        TaskType::ProjectExport => "tasks.type.project_export",
+        TaskType::ProjectClone => "tasks.type.project_clone",
+        TaskType::TextSearch => "tasks.type.text_search",
+        TaskType::TextReplace => "tasks.type.text_replace",
+        TaskType::Quote => "tasks.type.quote",
+        TaskType::ProviderSetup => "tasks.type.provider_setup",
+        TaskType::Update => "tasks.type.update",
+        TaskType::Connector => "tasks.type.connector",
+        TaskType::Other => "tasks.type.other",
+        _ => "tasks.type.other",
+    };
+    t!(key).into_owned()
+}
+
+fn task_source_label(source: &TaskSource) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(project) = source.project_name().filter(|name| !name.is_empty()) {
+        parts.push(project.to_owned());
+    }
+    if source.node().is_some() {
+        let node = source
+            .node_label()
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| t!("tasks.source.node").into_owned());
+        parts.push(node);
+    }
+    if let Some(asset) = source.asset() {
+        let label = asset
+            .as_str()
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| t!("tasks.source.asset_library").into_owned());
+        parts.push(label);
+    }
+    (!parts.is_empty()).then(|| parts.join(SOURCE_SEPARATOR))
+}
+
+fn open_action_available(task: &TaskSnapshot) -> bool {
+    matches!(task.state(), TaskState::Succeeded)
+        && task.result().is_some_and(|result| !result.is_empty())
+}
+
+fn task_media_items(result: &TaskResult) -> Vec<MediaItem> {
+    result
+        .media_items()
+        .iter()
+        .filter_map(|media| {
+            let (source, path) = match media.path() {
+                TaskResultPath::ProjectFile(path) => {
+                    (MediaSource::ProjectFile(path.clone()), path.as_str())
+                }
+                TaskResultPath::Asset(path) => (MediaSource::Asset(path.clone()), path.as_str()),
+                _ => return None,
+            };
+            let label = path.rsplit('/').next().filter(|name| !name.is_empty())?;
+            Some(MediaItem::new(
+                ElementId::Name(SharedString::from(format!("task-result-{path}"))),
+                label.to_owned(),
+                media.asset_type(),
+                source,
+            ))
+        })
+        .collect()
+}
+
+fn open_task_result(handle: &app::AppHandle, id: &TaskId, window: &mut Window, cx: &mut App) {
+    let result = match handle.open_result(id) {
+        Ok(result) => result,
+        Err(error) => {
+            ErrorCenter::report("tasks.open_result", error, cx);
+            return;
+        }
+    };
+    let Some(result) = result else {
+        return;
+    };
+    let items = task_media_items(&result);
+    if items.is_empty() {
+        return;
+    }
+    match MediaViewer::open(handle.clone(), items, 0, None, window, cx) {
+        ViewerOpenResult::HostUnavailable => {
+            Toast::error(t!("tasks.error.viewer_unavailable").into_owned()).push(window, cx);
+        }
+        ViewerOpenResult::Opened | ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
+    }
 }
 
 fn progress_percent(progress: &TaskProgress) -> Option<f32> {
@@ -491,9 +758,96 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FINISHED_TASK_RETENTION, finished_within_retention, is_active, needs_attention};
-    use app::TaskState;
+    use super::{
+        FINISHED_TASK_RETENTION, finished_within_retention, is_active, needs_attention,
+        task_source_label, task_type_icon, task_type_label,
+    };
+    use app::{AssetPath, TaskSource, TaskState, TaskType};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext};
+    use gpui_kit::{Window, div};
     use std::time::{Duration, Instant};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+
+    use crate::design::TaskCenterButton;
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    struct IconOnlyTaskButtonHost;
+
+    impl Render for IconOnlyTaskButtonHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                TaskCenterButton::new("task-button")
+                    .count(3)
+                    .attention(true)
+                    .icon_only(true),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn icon_only_task_button_keeps_its_accessible_label(cx: &mut TestAppContext) {
+        cx.update(|cx: &mut App| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| IconOnlyTaskButtonHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let button = window.update(|window, _| window.find("task-button"));
+        assert_eq!(button.role(), Some(Role::Button));
+        assert_eq!(button.label(), Some("Tasks"));
+        assert!(button.visible());
+    }
+
+    #[test]
+    fn task_types_map_to_their_concept_icons() {
+        assert_eq!(
+            task_type_icon(TaskType::ImageGeneration),
+            super::concept(super::Concept::Image)
+        );
+        assert_eq!(
+            task_type_icon(TaskType::CanvasRun),
+            super::concept(super::Concept::Canvas)
+        );
+        assert_eq!(
+            task_type_icon(TaskType::AgentRun),
+            super::concept(super::Concept::Assistant)
+        );
+    }
+
+    #[test]
+    fn task_source_joins_project_node_and_asset_without_empty_parts() {
+        assert_eq!(task_source_label(&TaskSource::default()), None);
+        let source = TaskSource::project(7, "Launch");
+        assert_eq!(task_source_label(&source).as_deref(), Some("Launch"));
+        let source = source.with_asset(AssetPath::parse("images/hero.png").expect("asset path"));
+        assert_eq!(
+            task_source_label(&source).as_deref(),
+            Some("Launch · hero.png")
+        );
+        let source = TaskSource::default().with_asset(AssetPath::root());
+        assert_eq!(
+            task_source_label(&source),
+            Some(rust_i18n::t!("tasks.source.asset_library").to_string())
+        );
+    }
+
+    #[test]
+    fn task_type_labels_have_a_fallback_for_new_variants() {
+        assert_eq!(
+            task_type_label(TaskType::ImageGeneration),
+            rust_i18n::t!("tasks.type.image_generation").into_owned()
+        );
+        assert_eq!(
+            task_type_label(TaskType::Other),
+            rust_i18n::t!("tasks.type.other").into_owned()
+        );
+    }
 
     #[test]
     fn finished_tasks_are_kept_for_ten_minutes() {

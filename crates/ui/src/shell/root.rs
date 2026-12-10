@@ -234,6 +234,7 @@ pub struct AppShell {
     reduce_motion_hydrated: bool,
     palette: Entity<CommandPalette>,
     tasks: Entity<TaskCenterPopover>,
+    tasks_rail: Entity<TaskCenterPopover>,
     single: Option<tokio::sync::mpsc::Receiver<crate::shell::single_instance::LaunchRequest>>,
     home: Option<Entity<HomeView>>,
     projects: Option<Entity<ProjectsView>>,
@@ -272,6 +273,8 @@ impl AppShell {
         let sidebar_focus = cx.focus_handle();
         let main_focus = cx.focus_handle();
         let tasks = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
+        let tasks_rail =
+            cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx).icon_only_trigger(true));
         prefs.update(cx, |prefs, cx| {
             prefs.set_system_mode(resolved_mode(window.appearance()), cx);
         });
@@ -382,6 +385,7 @@ impl AppShell {
             reduce_motion_hydrated: false,
             palette,
             tasks,
+            tasks_rail,
             single,
             home: None,
             projects: None,
@@ -630,7 +634,16 @@ impl AppShell {
         }
         self.region = region;
         match region {
-            ShellRegion::Sidebar => self.sidebar_focus.focus(window, cx),
+            ShellRegion::Sidebar => {
+                let rail_tasks =
+                    self.sidebar_collapsed && !self.app_state.read(cx).tasks().is_empty();
+                if rail_tasks {
+                    let focus = self.tasks_rail.read(cx).focus_handle().clone();
+                    focus.focus(window, cx);
+                } else {
+                    self.sidebar_focus.focus(window, cx);
+                }
+            }
             ShellRegion::Main => self.main_focus.focus(window, cx),
         }
         cx.notify();
@@ -1012,13 +1025,16 @@ impl AppShell {
         let settings_label = t!("shell.sidebar.settings").into_owned();
         let name = t!("shell.sidebar.local_workspace").into_owned();
         let has_tasks = !self.app_state.read(cx).tasks().is_empty();
+        let task_center = if collapsed {
+            self.tasks_rail.clone()
+        } else {
+            self.tasks.clone()
+        };
         v_flex()
             .w_full()
             .gap_2()
             .items_start()
-            .when(has_tasks && !collapsed, |footer| {
-                footer.child(self.tasks.clone())
-            })
+            .when(has_tasks, move |footer| footer.child(task_center))
             .child(
                 h_flex()
                     .w_full()

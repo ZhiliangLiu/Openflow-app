@@ -4,6 +4,7 @@ use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -924,9 +925,190 @@ pub enum TaskState {
     ResultUnknown(AppError),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TaskType {
+    ImageGeneration,
+    VideoGeneration,
+    AudioGeneration,
+    CanvasRun,
+    AgentRun,
+    AssetImport,
+    ProjectExport,
+    ProjectClone,
+    TextSearch,
+    TextReplace,
+    Quote,
+    ProviderSetup,
+    Update,
+    Connector,
+    #[default]
+    Other,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TaskSource {
+    pub(crate) project_id: Option<u64>,
+    pub(crate) project_name: Option<String>,
+    pub(crate) canvas: Option<CanvasId>,
+    pub(crate) node: Option<NodeId>,
+    pub(crate) node_label: Option<String>,
+    pub(crate) asset: Option<AssetPath>,
+}
+
+impl TaskSource {
+    pub fn project(project_id: u64, project_name: impl Into<String>) -> Self {
+        Self {
+            project_id: Some(project_id),
+            project_name: Some(project_name.into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_canvas(mut self, canvas: CanvasId) -> Self {
+        self.canvas = Some(canvas);
+        self
+    }
+
+    pub fn with_node(mut self, canvas: CanvasId, node: NodeId) -> Self {
+        self.canvas = Some(canvas);
+        self.node = Some(node);
+        self
+    }
+
+    pub fn with_node_label(mut self, label: impl Into<String>) -> Self {
+        self.node_label = Some(label.into());
+        self
+    }
+
+    pub fn with_asset(mut self, asset: AssetPath) -> Self {
+        self.asset = Some(asset);
+        self
+    }
+
+    pub fn project_id(&self) -> Option<u64> {
+        self.project_id
+    }
+
+    pub fn project_name(&self) -> Option<&str> {
+        self.project_name.as_deref()
+    }
+
+    pub fn canvas(&self) -> Option<&CanvasId> {
+        self.canvas.as_ref()
+    }
+
+    pub fn node(&self) -> Option<&NodeId> {
+        self.node.as_ref()
+    }
+
+    pub fn node_label(&self) -> Option<&str> {
+        self.node_label.as_deref()
+    }
+
+    pub fn asset(&self) -> Option<&AssetPath> {
+        self.asset.as_ref()
+    }
+
+    pub(crate) fn set_project_name(&mut self, name: impl Into<String>) {
+        self.project_name = Some(name.into());
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.project_id.is_none()
+            && self.project_name.is_none()
+            && self.canvas.is_none()
+            && self.node.is_none()
+            && self.node_label.is_none()
+            && self.asset.is_none()
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum TaskResultPath {
+    ProjectFile(WorkspacePath),
+    Asset(AssetPath),
+}
+
+#[derive(Clone, Debug)]
+pub struct TaskResultMedia {
+    pub(crate) path: TaskResultPath,
+    pub(crate) asset_type: AssetType,
+}
+
+impl TaskResultMedia {
+    pub fn project_file(path: WorkspacePath, asset_type: AssetType) -> Self {
+        Self {
+            path: TaskResultPath::ProjectFile(path),
+            asset_type,
+        }
+    }
+
+    pub fn asset(path: AssetPath, asset_type: AssetType) -> Self {
+        Self {
+            path: TaskResultPath::Asset(path),
+            asset_type,
+        }
+    }
+
+    pub fn path(&self) -> &TaskResultPath {
+        &self.path
+    }
+
+    pub fn asset_type(&self) -> AssetType {
+        self.asset_type
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TaskResult {
+    pub(crate) media: Vec<TaskResultMedia>,
+}
+
+impl TaskResult {
+    pub fn media(media: Vec<TaskResultMedia>) -> Self {
+        Self { media }
+    }
+
+    pub fn media_items(&self) -> &[TaskResultMedia] {
+        &self.media
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.media.is_empty()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TaskDisplay {
+    pub(crate) name: String,
+    pub(crate) task_type: TaskType,
+    pub(crate) source: TaskSource,
+    pub(crate) started_at: Instant,
+    pub(crate) finished_at: Option<Instant>,
+    pub(crate) retryable: bool,
+    pub(crate) result: Option<TaskResult>,
+}
+
+impl TaskDisplay {
+    pub(crate) fn new(name: String, task_type: TaskType, source: TaskSource) -> Self {
+        Self {
+            name,
+            task_type,
+            source,
+            started_at: Instant::now(),
+            finished_at: None,
+            retryable: false,
+            result: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TaskSnapshot {
     pub(crate) id: TaskId,
+    pub(crate) display: Box<TaskDisplay>,
     pub(crate) progress: Option<TaskProgress>,
     pub(crate) cancellation_requested: bool,
     pub(crate) state: TaskState,
@@ -935,6 +1117,41 @@ pub struct TaskSnapshot {
 impl TaskSnapshot {
     pub fn id(&self) -> &TaskId {
         &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.display.name
+    }
+
+    pub fn task_type(&self) -> TaskType {
+        self.display.task_type
+    }
+
+    pub fn source(&self) -> &TaskSource {
+        &self.display.source
+    }
+
+    pub fn started_at(&self) -> Instant {
+        self.display.started_at
+    }
+
+    pub fn finished_at(&self) -> Option<Instant> {
+        self.display.finished_at
+    }
+
+    pub fn elapsed(&self, now: Instant) -> Duration {
+        self.display
+            .finished_at
+            .unwrap_or(now)
+            .saturating_duration_since(self.display.started_at)
+    }
+
+    pub fn retryable(&self) -> bool {
+        self.display.retryable
+    }
+
+    pub fn result(&self) -> Option<&TaskResult> {
+        self.display.result.as_ref()
     }
 
     pub fn progress(&self) -> Option<&TaskProgress> {
@@ -2839,6 +3056,29 @@ mod tests {
     }
 
     #[test]
+    fn task_elapsed_freezes_at_the_finished_instant() {
+        let started_at = Instant::now();
+        let mut display = TaskDisplay::new(String::new(), TaskType::Other, TaskSource::default());
+        display.started_at = started_at;
+        let mut snapshot = TaskSnapshot {
+            id: TaskId::new(),
+            display: Box::new(display),
+            progress: None,
+            cancellation_requested: false,
+            state: TaskState::Running,
+        };
+        assert_eq!(
+            snapshot.elapsed(started_at + Duration::from_secs(5)),
+            Duration::from_secs(5)
+        );
+        snapshot.display.finished_at = Some(started_at + Duration::from_secs(3));
+        assert_eq!(
+            snapshot.elapsed(started_at + Duration::from_secs(30)),
+            Duration::from_secs(3)
+        );
+    }
+
+    #[test]
     fn contracts_compile() {
         fn assert_send_sync<T: Send + Sync>() {}
         fn contract_size<T>() -> usize {
@@ -2946,6 +3186,11 @@ mod tests {
         let _ = contract_size::<ReplaceFileOutcome>();
         let _ = contract_size::<TextReplaceFileReport>();
         let _ = contract_size::<TextReplaceReport>();
+        let _ = contract_size::<TaskType>();
+        let _ = contract_size::<TaskSource>();
+        let _ = contract_size::<TaskResultPath>();
+        let _ = contract_size::<TaskResultMedia>();
+        let _ = contract_size::<TaskResult>();
         let _ = contract_size::<PersonalizationDocument>();
         let _ = contract_size::<PersonalizationRevision>();
         let _ = contract_size::<PersonalizationSnapshot>();

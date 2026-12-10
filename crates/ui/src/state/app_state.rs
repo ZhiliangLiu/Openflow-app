@@ -66,11 +66,16 @@ pub struct AppState {
 impl AppState {
     pub fn new(handle: AppHandle, cx: &mut gpui_kit::Context<Self>) -> Self {
         let (snapshot, events) = handle.subscribe();
+        let tasks = {
+            let mut tasks = snapshot.tasks().to_vec();
+            prune_finished_tasks(&mut tasks);
+            tasks
+        };
         let mut state = Self {
             handle: handle.clone(),
             project: snapshot.project().cloned(),
             projects: Vec::new(),
-            tasks: snapshot.tasks().to_vec(),
+            tasks,
             approvals: snapshot.pending_approvals().to_vec(),
             questions: snapshot.pending_questions().to_vec(),
             canvas_saves: snapshot
@@ -351,6 +356,7 @@ impl AppState {
         self.snapshot = snapshot;
         self.project = self.snapshot.project().cloned();
         self.tasks = self.snapshot.tasks().to_vec();
+        prune_finished_tasks(&mut self.tasks);
         self.approvals = self.snapshot.pending_approvals().to_vec();
         self.questions = self.snapshot.pending_questions().to_vec();
         self.canvas_saves = self
@@ -444,12 +450,42 @@ impl gpui_kit::EventEmitter<AppStateEvent> for AppState {}
 
 #[cfg(test)]
 mod tests {
-    use super::prune_oldest_finished;
+    use super::{is_finished, prune_oldest_finished};
+    use app::{AppError, ErrorCode, TaskState};
+
+    fn test_error() -> AppError {
+        AppError::new(ErrorCode::from_static("ui.task_pruning"))
+    }
 
     #[test]
     fn pruning_drops_only_the_oldest_finished_items() {
         let mut items = vec![1, 2, 3, 4, 5, 6];
         prune_oldest_finished(&mut items, |item| item % 2 == 0, 1);
         assert_eq!(items, vec![1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn pruning_never_evicts_running_items() {
+        let mut items = vec![
+            (1, false),
+            (2, true),
+            (3, true),
+            (4, false),
+            (5, true),
+            (6, true),
+        ];
+        prune_oldest_finished(&mut items, |(_, finished)| *finished, 1);
+        assert_eq!(items, vec![(1, false), (4, false), (6, true)]);
+    }
+
+    #[test]
+    fn result_unknown_and_failed_tasks_are_terminal_but_running_tasks_are_not() {
+        assert!(!is_finished(&TaskState::Queued));
+        assert!(!is_finished(&TaskState::Running));
+        assert!(is_finished(&TaskState::Succeeded));
+        assert!(is_finished(&TaskState::Failed(test_error())));
+        assert!(is_finished(&TaskState::Cancelled));
+        assert!(is_finished(&TaskState::Interrupted));
+        assert!(!is_finished(&TaskState::ResultUnknown(test_error())));
     }
 }
