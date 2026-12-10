@@ -688,10 +688,6 @@ impl LeftSidebarPanel {
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p_1()
-                    .rounded(theme.style.radius.md)
-                    .border(theme.style.border.width)
-                    .border_color(theme.colors.border.default)
                     .track_focus(&self.focus_handle)
                     .id("file-tree")
                     .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
