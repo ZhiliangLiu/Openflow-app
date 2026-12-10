@@ -10,4 +10,7 @@ path = "src/text.rs"
 
 [dependencies]
 logging.workspace = true
+markdown.workspace = true
+thiserror.workspace = true
 types.workspace = true
+yaml-rust2.workspace = true
