@@ -136,6 +136,9 @@ impl AppHandle {
         snapshot: &Arc<crate::semantic::SemanticSnapshot>,
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        if receipt.paths().is_empty() {
+            return Ok(agent_unchanged_output(snapshot));
+        }
         let (workspace, _) = self
             .semantic_workspace()
             .map_err(|error| agent_tool_error(&error))?;
@@ -1449,6 +1452,26 @@ mod tests {
         assert_eq!(
             std::fs::read(directory.join("entities/hero.xml")).expect("read"),
             updated
+        );
+
+        let unchanged = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                turn.clone(),
+                vec![WorkspaceFileEdit::Replace {
+                    path: "entities/hero.xml".to_owned(),
+                    base: updated.clone(),
+                    observed_revision: FileRevision::from_bytes(&updated).as_str().to_owned(),
+                    bytes: updated.clone(),
+                }],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("no-op batch");
+        assert!(!unchanged.failed);
+        assert_eq!(
+            unchanged.details.as_ref().expect("details")["status"],
+            json!("unchanged")
         );
 
         let stale = handle

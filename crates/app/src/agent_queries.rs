@@ -16,6 +16,7 @@ use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspacePath};
 
 use crate::adapters::run_admission::AgentManager;
+use crate::adapters::session_store::{ProjectStoreMode, session_root};
 use crate::*;
 
 impl AppHandle {
@@ -87,13 +88,22 @@ impl AppHandle {
         if sessions.len() <= 1 {
             return Err(app_error("app.last_session"));
         }
-        let (current_id, file_ops) = {
+        let (current_id, file_ops, session_root) = {
             let state = self.state();
             let project = state.project()?;
             if project.id != project_id {
                 return Err(app_error("app.no_project"));
             }
-            (project.id, Arc::clone(&project.file_ops))
+            let mode = if project.semantic.is_some() {
+                ProjectStoreMode::Semantic
+            } else {
+                ProjectStoreMode::Legacy
+            };
+            (
+                project.id,
+                Arc::clone(&project.file_ops),
+                session_root(mode),
+            )
         };
         let _file_ops = file_ops.lock().await;
         let (current_id_now, _) = {
@@ -105,7 +115,7 @@ impl AppHandle {
             return Err(app_error("app.no_project"));
         }
         manager.close_session_by_file(project_id, file).await?;
-        let path = WorkspacePath::parse(&format!(".agent/sessions/{}", file.as_str()))?;
+        let path = WorkspacePath::parse(&format!("{session_root}/{}", file.as_str()))?;
         let target = workspace.prepare_deletion(&path, false).await?;
         workspace.remove(target.confirmed_by_user()).await?;
         logging::info!(session_file = %file, "agent session deleted");
@@ -909,9 +919,9 @@ impl ProjectAgentContext for AppProjectAgentContext {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(());
             };
-            let epoch = handle
-                .project_epoch()
-                .map_err(|_| agent::AgentError::ToolFailed)?;
+            let Ok(epoch) = handle.project_epoch() else {
+                return Ok(());
+            };
             let turn = AgentTurnKey::new(run, message_id);
             handle
                 .finish_agent_turn(&epoch, &turn)

@@ -61,6 +61,12 @@ async fn semantic_sessions_use_openflow_sessions_and_revision_checks() {
 
     let sessions = handle.list_agent_sessions().await.expect("list sessions");
     assert_eq!(sessions.len(), 2);
+    handle
+        .delete_agent_session(first.file())
+        .await
+        .expect("delete session");
+    assert!(!session_root.join(first.file().as_str()).exists());
+    assert!(!directory.join(".agent/sessions").exists());
     let remaining = session_root.join(second.file().as_str());
     #[cfg(unix)]
     {
@@ -159,7 +165,7 @@ struct FakeProviderServer {
 impl FakeProviderServer {
     fn start(responses: Vec<ScriptedResponse>) -> Self {
         use std::collections::VecDeque;
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
         use std::sync::{Arc, Mutex};
 
