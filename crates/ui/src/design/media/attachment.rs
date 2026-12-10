@@ -3,11 +3,12 @@ extern crate gpui_kit as gpui;
 use std::rc::Rc;
 
 use app::AssetType;
-use gpui::component::{Disableable as _, Icon, Sizable as _, Size, Tooltip, h_flex};
+use gpui::component::tooltip::Tooltip;
+use gpui::component::{Disableable as _, Icon, Sizable as _, Size, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -72,8 +73,6 @@ impl RenderOnce for AttachmentChip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = self.size.unwrap_or(theme.style.default_size);
-        let id = self.id.to_string();
-        let group = SharedString::from(format!("{id}-attachment"));
         let thumbnail = if self.attachment.asset_type() == AssetType::Image {
             let mut frame = MediaFrame::new(
                 ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "raster".into()),
@@ -110,35 +109,26 @@ impl RenderOnce for AttachmentChip {
             let label = rust_i18n::t!("media.attachment.remove", name = self.attachment.label())
                 .into_owned();
             remove = Some(
-                div()
-                    .opacity(0.)
-                    .group_hover(group.clone(), |style| style.opacity(1.))
-                    .child(
-                        icon_button::IconButton::new(
-                            ElementId::NamedChild(
-                                std::sync::Arc::new(self.id.clone()),
-                                "remove".into(),
-                            ),
-                            concept(Concept::Close),
-                            label,
-                        )
-                        .with_size(Size::XSmall)
-                        .disabled(self.disabled)
-                        .on_click(move |event, window, cx| {
-                            if self.disabled {
-                                return;
-                            }
-                            cx.stop_propagation();
-                            handler(event, window, cx);
-                        }),
-                    ),
+                icon_button::IconButton::new(
+                    ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "remove".into()),
+                    concept(Concept::Close),
+                    label,
+                )
+                .with_size(Size::XSmall)
+                .disabled(self.disabled)
+                .on_click(move |event, window, cx| {
+                    if self.disabled {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    handler(event, window, cx);
+                }),
             );
         }
         h_flex()
             .id(self.id.clone())
-            .group(group)
             .gap(theme.style.space.control_gap)
-            .p(px(theme.style.space.control_gap.as_f32() / 2.))
+            .p(theme.style.space.control_gap)
             .rounded(theme.style.radius.sm)
             .bg(theme.state_layer(theme.colors.surface.raised, theme::Interaction::Rest))
             .border(theme.style.border.width)
@@ -156,7 +146,7 @@ impl RenderOnce for AttachmentChip {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .gap(px(theme.style.space.control_gap.as_f32() / 2.))
+                    .gap(theme.style.space.control_gap)
                     .child(
                         typography(
                             div().max_w(px(180.)).truncate(),

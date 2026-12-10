@@ -530,6 +530,11 @@ impl RenderOnce for MediaFrame {
             plane = plane.child(icon);
         }
         frame = frame.child(plane);
+        if small && let Some(copy) = state_copy.clone() {
+            frame = frame.tooltip(move |window, cx| {
+                gpui::component::tooltip::Tooltip::new(copy.clone()).build(window, cx)
+            });
+        }
         if !small {
             if let Some(copy) = state_copy {
                 frame = frame.child(
@@ -538,8 +543,7 @@ impl RenderOnce for MediaFrame {
                         .left(px(0.))
                         .right(px(0.))
                         .bottom(px(0.))
-                        .px(px(4.))
-                        .py(px(2.))
+                        .p(theme.style.space.control_gap)
                         .bg(theme.scrim_soft())
                         .text_color(theme.colors.text.secondary)
                         .child(
@@ -639,8 +643,7 @@ fn badge_element(theme: &AppTheme, badge: MediaBadge, cx: &App) -> AnyElement {
 pub(crate) fn default_placeholder(asset_type: AssetType) -> MediaState {
     match asset_type {
         AssetType::Image => MediaState::Loading,
-        AssetType::Video | AssetType::Audio => MediaState::PosterUnavailable,
-        _ => MediaState::Unsupported(SharedString::from("")),
+        _ => MediaState::PosterUnavailable,
     }
 }
 

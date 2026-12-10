@@ -242,6 +242,7 @@ impl ThumbnailCache {
         }
         self.visible = visible;
         self.prefetch = prefetch;
+        self.prune_superseded();
         self.generation = self.generation.wrapping_add(1);
         self.prune_evicted();
         for job in &self.jobs {
@@ -319,6 +320,24 @@ impl ThumbnailCache {
         let keys = self.interest_keys();
         self.evicted_while_requested
             .retain(|key| keys.contains(key));
+    }
+
+    fn prune_superseded(&mut self) {
+        let mut latest: HashMap<ElementId, u64> = HashMap::new();
+        for request in self.visible.iter().chain(self.prefetch.iter()) {
+            let revision = request.item.revision_tag();
+            latest
+                .entry(request.item.id().clone())
+                .and_modify(|known| *known = (*known).max(revision))
+                .or_insert(revision);
+        }
+        let superseded = |key: &RevisionKey| {
+            latest
+                .get(&key.id)
+                .is_some_and(|revision| *revision != key.revision)
+        };
+        self.states.retain(|key, _| !superseded(key));
+        self.metadata.retain(|key, _| !superseded(key));
     }
 
     fn interest_contains_key(&self, key: &CacheKey) -> bool {
@@ -501,7 +520,7 @@ impl ThumbnailCache {
             return;
         };
         let job = self.jobs.remove(index);
-        if job.cancel.load(Ordering::Relaxed) || generation != self.generation {
+        if job.cancel.load(Ordering::Relaxed) {
             self.launch_jobs(cx);
             return;
         }
@@ -546,10 +565,8 @@ impl ThumbnailCache {
                 cx.notify();
             }
             Err(state) => {
-                if !matches!(state, MediaState::Loading | MediaState::Ready) {
-                    self.states.insert(key.revision.clone(), state);
-                    cx.notify();
-                }
+                self.states.insert(key.revision.clone(), state);
+                cx.notify();
             }
         }
         self.launch_jobs(cx);
@@ -705,13 +722,6 @@ fn decodable(item: &MediaItem) -> bool {
     }
 }
 
-pub(crate) fn oriented_dimensions(width: u32, height: u32, orientation: u8) -> (u32, u32) {
-    match orientation {
-        5..=8 => (height, width),
-        _ => (width, height),
-    }
-}
-
 pub(crate) fn decode_target(
     source_width: u32,
     source_height: u32,
@@ -837,11 +847,10 @@ fn decode_reader<R: BufRead + Seek>(
     reader: ImageReader<R>,
     request: &ThumbnailRequest,
 ) -> Result<DecodedImage, MediaState> {
-    let limits = Limits {
-        max_image_width: Some(u32::MAX),
-        max_image_height: Some(u32::MAX),
-        max_alloc: Some(MAX_ALLOC),
-    };
+    let mut limits = Limits::no_limits();
+    limits.max_image_width = Some(u32::MAX);
+    limits.max_image_height = Some(u32::MAX);
+    limits.max_alloc = Some(MAX_ALLOC);
     let mut reader = reader;
     reader.limits(limits);
     let reader = reader
@@ -928,11 +937,12 @@ fn animated_frame<'a, D: AnimationDecoder<'a>>(decoder: D) -> Result<RawImage, M
     let buffer = frame.into_buffer();
     let (width, height) = buffer.dimensions();
     check_dimensions(width, height)?;
+    let alpha = buffer.pixels().any(|pixel| pixel[3] != u8::MAX);
     Ok(RawImage {
         rgba: buffer,
         metadata: ImageMetadata {
             dimensions: (width, height),
-            alpha: true,
+            alpha,
             icc: false,
             format: "",
         },
@@ -1047,6 +1057,19 @@ mod tests {
         ThumbnailCache::for_test(budget)
     }
 
+    fn decode_png(orientation: u8, request: &ThumbnailRequest) -> DecodedImage {
+        let bytes = png_with_orientation(orientation);
+        let reader = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .unwrap();
+        assert_eq!(reader.format(), Some(ImageFormat::Png));
+        let mut decoded =
+            static_frame(image::codecs::png::PngDecoder::new(reader.into_inner()).unwrap())
+                .unwrap();
+        decoded.rung = resolve_decoded_rung(&decoded, request).unwrap();
+        finish_decoding(decoded, request).unwrap()
+    }
+
     #[test]
     fn cover_220_by_124_at_double_scale_selects_512() {
         let frame = Size {
@@ -1067,8 +1090,8 @@ mod tests {
         };
         let contain = request(frame, MediaFit::Contain, DecodeTier::Thumbnail);
         assert_eq!(decode_target(1920, 1080, &contain).unwrap(), 400);
-        assert_eq!(oriented_dimensions(3, 2, 6), (2, 3));
-        assert_eq!(oriented_dimensions(3, 2, 1), (3, 2));
+        assert_eq!(decode_png(6, &contain).metadata.dimensions, (2, 3));
+        assert_eq!(decode_png(1, &contain).metadata.dimensions, (3, 2));
         assert_eq!(crate::design::media::frame::extreme_badge(3.), None);
         assert!(crate::design::media::frame::extreme_badge(3.5).is_some());
         assert!(crate::design::media::frame::extreme_badge(0.3).is_some());
@@ -1130,29 +1153,16 @@ mod tests {
         assert_eq!(rung_dimensions(64, 32, 128), (64, 32));
     }
 
-    fn orient(orientation: u8, pixels: [[u8; 4]; 6]) -> Vec<[u8; 4]> {
-        let mut buffer = RgbaImage::new(3, 2);
-        for (index, pixel) in pixels.iter().enumerate() {
-            buffer.put_pixel((index % 3) as u32, (index / 3) as u32, image::Rgba(*pixel));
-        }
-        let mut image = DynamicImage::ImageRgba8(buffer);
-        image.apply_orientation(
-            image::metadata::Orientation::from_exif(orientation)
-                .unwrap_or(image::metadata::Orientation::NoTransforms),
-        );
-        let buffer = image.to_rgba8();
-        buffer.pixels().map(|pixel| pixel.0).collect()
-    }
-
     #[test]
     fn applies_all_eight_exif_orientations() {
-        let a = [1, 0, 0, 255];
-        let b = [2, 0, 0, 255];
-        let c = [3, 0, 0, 255];
-        let d = [4, 0, 0, 255];
-        let e = [5, 0, 0, 255];
-        let f = [6, 0, 0, 255];
-        let source = [a, b, c, d, e, f];
+        let request = request(
+            Size {
+                width: px(64.),
+                height: px(64.),
+            },
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        );
         let expected = [
             [1u8, 2, 3, 4, 5, 6],
             [3, 2, 1, 6, 5, 4],
@@ -1165,21 +1175,26 @@ mod tests {
         ];
         for (index, order) in expected.iter().enumerate() {
             let orientation = (index + 1) as u8;
-            let pixels = orient(orientation, source);
-            let ids: Vec<u8> = pixels.iter().map(|pixel| pixel[0]).collect();
+            let decoded = decode_png(orientation, &request);
+            let dimensions = if orientation >= 5 { (2, 3) } else { (3, 2) };
+            assert_eq!(
+                decoded.metadata.dimensions, dimensions,
+                "orientation {orientation}"
+            );
+            let raw = decoded.image.as_bytes(0).unwrap();
+            let ids: Vec<u8> = raw.chunks_exact(4).map(|pixel| pixel[2]).collect();
             assert_eq!(ids, order.to_vec(), "orientation {orientation}");
             assert!(
-                pixels
-                    .iter()
-                    .all(|pixel| pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 255)
+                raw.chunks_exact(4)
+                    .all(|pixel| pixel[0] == 9 && pixel[1] == 7 && pixel[3] == 255),
+                "orientation {orientation} color channels"
             );
         }
     }
 
     fn png_with_orientation(orientation: u8) -> Vec<u8> {
-        let image = RgbaImage::from_fn(3, 2, |x, y| {
-            image::Rgba([(x + 1) as u8, (y + 1) as u8, 9, 255])
-        });
+        let image =
+            RgbaImage::from_fn(3, 2, |x, y| image::Rgba([(y * 3 + x + 1) as u8, 7, 9, 255]));
         let mut bytes = Vec::new();
         let mut encoder = image::codecs::png::PngEncoder::new(&mut bytes);
         let exif = tiff_orientation(orientation);
@@ -1202,32 +1217,6 @@ mod tests {
     }
 
     #[test]
-    fn exif_png_orientation_changes_pixels_and_bgra_output() {
-        let bytes = png_with_orientation(6);
-        let reader = ImageReader::new(Cursor::new(bytes.as_slice()))
-            .with_guessed_format()
-            .unwrap();
-        assert_eq!(reader.format(), Some(ImageFormat::Png));
-        let decoded =
-            static_frame(image::codecs::png::PngDecoder::new(reader.into_inner()).unwrap())
-                .unwrap();
-        assert_eq!(decoded.metadata.dimensions, (2, 3));
-        let request = request(
-            Size {
-                width: px(100.),
-                height: px(100.),
-            },
-            MediaFit::Contain,
-            DecodeTier::Thumbnail,
-        );
-        let mut decoded = decoded;
-        decoded.rung = resolve_decoded_rung(&decoded, &request).unwrap();
-        let finished = finish_decoding(decoded, &request).unwrap();
-        let raw = finished.image.as_bytes(0).unwrap();
-        assert_eq!(&raw[0..4], &[9, 2, 1, 255]);
-    }
-
-    #[test]
     fn animated_decode_keeps_only_first_frame() {
         let request = request(
             Size {
@@ -1244,6 +1233,7 @@ mod tests {
         let decoded = decode_reader(decoded, &request).unwrap();
         let image = decoded.image;
         assert_eq!(image.as_bytes(0).unwrap().len(), 4);
+        assert!(image.as_bytes(1).is_none());
         let raw = image.as_bytes(0).unwrap();
         assert_eq!(&raw[0..4], &[30, 20, 10, 255]);
     }

@@ -10,8 +10,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement as _, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window,
-    div, list, px, uniform_list,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window, div, list, px, uniform_list,
 };
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
@@ -146,10 +146,64 @@ pub(crate) fn justify_rows(aspects: &[f32], available: f32, gap: f32) -> Vec<Jus
     rows
 }
 
+pub(crate) fn range_selection(
+    items: &[MediaItem],
+    anchor: &ElementId,
+    target: &ElementId,
+) -> Vec<ElementId> {
+    let anchor_index = items.iter().position(|item| item.id() == anchor);
+    let target_index = items.iter().position(|item| item.id() == target);
+    match (anchor_index, target_index) {
+        (Some(anchor_index), Some(target_index)) => {
+            let (start, end) = if anchor_index <= target_index {
+                (anchor_index, target_index)
+            } else {
+                (target_index, anchor_index)
+            };
+            items[start..=end]
+                .iter()
+                .map(|item| item.id().clone())
+                .collect()
+        }
+        _ => vec![target.clone()],
+    }
+}
+
+pub(crate) fn row_index_at(rows: &[JustifiedRow], offset: f32) -> usize {
+    let mut top = 0.;
+    for (index, row) in rows.iter().enumerate() {
+        if top + row.height > offset {
+            return index;
+        }
+        top += row.height;
+    }
+    rows.len().saturating_sub(1)
+}
+
+pub(crate) fn arrow_target(
+    items: &[MediaItem],
+    current: Option<&ElementId>,
+    columns: usize,
+    delta: isize,
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let current = current
+        .and_then(|id| items.iter().position(|item| item.id() == id))
+        .unwrap_or(0) as isize;
+    let next = (current + delta).clamp(0, items.len() as isize - 1) as usize;
+    if delta.abs() == 1 && columns > 0 && next / columns != current as usize / columns {
+        return None;
+    }
+    Some(next)
+}
+
 pub struct MediaGridState {
     cache: gpui::Entity<ThumbnailCache>,
     focus_handles: HashMap<ElementId, FocusHandle>,
     focus: Option<ElementId>,
+    anchor: Option<ElementId>,
     grid_scroll: UniformListScrollHandle,
     rows_scroll: ListState,
     list_scroll: UniformListScrollHandle,
@@ -165,6 +219,7 @@ impl MediaGridState {
             cache,
             focus_handles: HashMap::new(),
             focus: None,
+            anchor: None,
             grid_scroll: UniformListScrollHandle::new(),
             rows_scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             list_scroll: UniformListScrollHandle::new(),
@@ -208,31 +263,23 @@ impl MediaGridState {
         self.root_focus.clone()
     }
 
-    fn move_focus(
+    fn target_focus(
         &mut self,
         items: &[MediaItem],
         columns: usize,
         delta: isize,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if items.is_empty() {
-            return;
-        }
-        let current = self
-            .focus
-            .as_ref()
-            .and_then(|id| items.iter().position(|item| item.id() == id))
-            .unwrap_or(0);
-        let current_index = current as isize;
-        let next = (current_index + delta).clamp(0, items.len() as isize - 1) as usize;
-        if delta == 1 && columns > 0 && next / columns != current / columns && next < items.len()
-            || delta == -1 && columns > 0 && next / columns != current / columns
-        {
-            return;
-        }
+    ) -> Option<(ElementId, FocusHandle)> {
+        let next = arrow_target(items, self.focus.as_ref(), columns, delta)?;
         let id = items[next].id().clone();
-        self.focus_item(&id, window, cx);
+        let handle = self
+            .focus_handles
+            .entry(id.clone())
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        self.focus = Some(id.clone());
+        cx.notify();
+        Some((id, handle))
     }
 }
 
@@ -389,86 +436,143 @@ impl RenderOnce for MediaGrid {
         let handle_for_interest = {
             let state = state.downgrade();
             let items = items.clone();
+            let row_layout = rows.clone();
             move |bounds: Vec<Bounds<Pixels>>, window: &mut Window, cx: &mut App| {
                 let Some(first) = bounds.first().copied() else {
                     return;
                 };
-                let viewport = window.viewport_size();
+                if first.size.width <= px(0.) || first.size.height <= px(0.) {
+                    return;
+                }
+                let scale = window.scale_factor();
                 let columns = match view {
                     MediaView::List => 1,
-                    _ => column_count(viewport.width, density, gap).max(1),
+                    _ => column_count(first.size.width, density, gap).max(1),
                 };
                 let row_height = match view {
-                    MediaView::List => px(LIST_ROW_HEIGHT),
-                    _ => first.size.height.max(px(1.)),
+                    MediaView::List => LIST_ROW_HEIGHT,
+                    MediaView::Grid => first.size.height.as_f32().max(1.),
+                    MediaView::Rows => 1.,
                 };
                 let offset_y = state
                     .read_with(cx, |state, _| match view {
                         MediaView::List => state.list_scroll.0.borrow().base_handle.offset().y,
-                        MediaView::Grid | MediaView::Rows => {
-                            state.grid_scroll.0.borrow().base_handle.offset().y
-                        }
+                        MediaView::Grid => state.grid_scroll.0.borrow().base_handle.offset().y,
+                        MediaView::Rows => state.rows_scroll.scroll_px_offset_for_scrollbar().y,
                     })
-                    .unwrap_or(px(0.));
-                let start_row =
-                    ((offset_y.max(px(0.)) / row_height).floor() as usize).saturating_sub(1);
-                let visible_rows = (viewport.height / row_height).ceil() as usize + 3;
-                let start = start_row.saturating_mul(columns);
-                let end = ((start_row + visible_rows) * columns).min(items.len());
-                let requests: Vec<ThumbnailRequest> = items[start.min(end)..end]
+                    .map(|offset| (-offset).max(px(0.)))
+                    .unwrap_or(px(0.))
+                    .as_f32();
+                let first_row = match view {
+                    MediaView::Rows => row_index_at(&row_layout, offset_y),
+                    _ => (offset_y.max(0.) / row_height).floor() as usize,
+                };
+                let rendered_rows = bounds.len().max(1);
+                let (start, end) = match view {
+                    MediaView::Rows => {
+                        let start = row_layout.get(first_row).map(|row| row.start).unwrap_or(0);
+                        let end = row_layout
+                            .get(first_row + rendered_rows - 1)
+                            .map(|row| row.end)
+                            .unwrap_or(items.len());
+                        (start.min(items.len()), end.min(items.len()))
+                    }
+                    MediaView::List => (
+                        first_row.min(items.len()),
+                        (first_row + rendered_rows).min(items.len()),
+                    ),
+                    MediaView::Grid => {
+                        let start = first_row.saturating_mul(columns).min(items.len());
+                        let end = (first_row + rendered_rows)
+                            .saturating_mul(columns)
+                            .min(items.len());
+                        (start, end.max(start))
+                    }
+                };
+                let request_for = |item: &MediaItem| {
+                    ThumbnailRequest::new(
+                        item.clone(),
+                        gpui::Size {
+                            width: px(card_width),
+                            height: px(card_width / density.aspect()),
+                        },
+                        scale,
+                        MediaFit::Cover,
+                        DecodeTier::Thumbnail,
+                    )
+                };
+                let requests: Vec<ThumbnailRequest> =
+                    items[start..end].iter().map(request_for).collect();
+                let span = end.saturating_sub(start).max(1);
+                let prefetch_start = start.saturating_sub(span);
+                let prefetch_end = end.saturating_add(span).min(items.len());
+                let prefetch: Vec<ThumbnailRequest> = items[prefetch_start..start]
                     .iter()
-                    .map(|item| {
-                        ThumbnailRequest::new(
-                            item.clone(),
-                            gpui::Size {
-                                width: px(card_width),
-                                height: px(card_width / density.aspect()),
-                            },
-                            window.scale_factor(),
-                            MediaFit::Cover,
-                            DecodeTier::Thumbnail,
-                        )
-                    })
+                    .chain(items[end..prefetch_end].iter())
+                    .map(request_for)
                     .collect();
                 let visible: Vec<(ElementId, Bounds<Pixels>)> = bounds
                     .iter()
                     .enumerate()
-                    .flat_map(|(row, bound)| {
-                        let row = start_row + row;
+                    .flat_map(|(row_offset, bound)| {
+                        let row_index = first_row + row_offset;
                         let cell_width = bound.size.width.as_f32() / columns as f32;
-                        items
-                            .iter()
-                            .skip(row * columns)
-                            .take(columns)
-                            .enumerate()
-                            .map(move |(column, item)| {
+                        let row_items: Vec<MediaItem> = match view {
+                            MediaView::Grid => items
+                                .iter()
+                                .skip(row_index.saturating_mul(columns))
+                                .take(columns)
+                                .cloned()
+                                .collect(),
+                            MediaView::Rows => row_layout
+                                .get(row_index)
+                                .map(|row| items[row.start..row.end].to_vec())
+                                .unwrap_or_default(),
+                            MediaView::List => items.get(row_index).cloned().into_iter().collect(),
+                        };
+                        let widths: Vec<f32> = match view {
+                            MediaView::Grid => vec![cell_width; row_items.len()],
+                            MediaView::Rows => row_layout
+                                .get(row_index)
+                                .map(|row| row.widths.clone())
+                                .unwrap_or_default(),
+                            MediaView::List => vec![bound.size.width.as_f32()],
+                        };
+                        let mut x = bound.origin.x;
+                        row_items
+                            .into_iter()
+                            .zip(widths)
+                            .map(move |(item, width)| {
                                 let origin = gpui::Point {
-                                    x: bound.origin.x + px(cell_width * column as f32),
+                                    x,
                                     y: bound.origin.y,
                                 };
+                                x += px(width);
                                 (
                                     item.id().clone(),
                                     Bounds {
                                         origin,
                                         size: gpui::Size {
-                                            width: px(cell_width),
+                                            width: px(width),
                                             height: bound.size.height,
                                         },
                                     },
                                 )
                             })
+                            .collect::<Vec<_>>()
                     })
                     .collect();
+                let ids: Vec<ElementId> = items.iter().map(|item| item.id().clone()).collect();
                 let state = state.clone();
                 window.defer(cx, move |window, cx| {
                     let result = state.update(cx, |state, cx| {
                         state.visible = visible.iter().cloned().collect();
+                        state.anchor = state.anchor.clone().filter(|id| ids.contains(id));
+                        state.focus = state.focus.clone().filter(|id| ids.contains(id));
                         let cache = state.cache.clone();
-                        if let Err(error) = cache.update(cx, |cache, cx| {
-                            cache.replace_interest(requests.clone(), Vec::new(), window, cx);
-                        }) {
-                            logging::debug!(reason = %error, "thumbnail cache update dropped");
-                        }
+                        cache.update(cx, |cache, cx| {
+                            cache.replace_interest(requests.clone(), prefetch.clone(), window, cx);
+                        });
                     });
                     if let Err(error) = result {
                         logging::debug!(reason = %error, "grid interest update dropped");
@@ -477,10 +581,12 @@ impl RenderOnce for MediaGrid {
             }
         };
         let root = div()
+            .on_children_prepainted(handle_for_interest)
             .id(root_id)
             .relative()
             .size_full()
             .track_focus(&focus_handle)
+            .focusable()
             .focus_visible(|style| {
                 style.shadow(
                     theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.canvas),
@@ -497,13 +603,27 @@ impl RenderOnce for MediaGrid {
             .on_key_down({
                 let state = self.state.clone();
                 let items = self.items.clone();
+                let selected = self.selected_ids.clone();
+                let rows_layout = rows.clone();
                 let open = self.on_open.clone();
                 let change = self.on_change.clone();
                 move |event: &KeyDownEvent, window, cx| {
                     if disabled {
                         return;
                     }
+                    let navigation_columns = match view {
+                        MediaView::Grid => columns,
+                        MediaView::Rows | MediaView::List => 1,
+                    };
                     let key = event.keystroke.key.as_str();
+                    if key == "a" && event.keystroke.modifiers.secondary(cx) {
+                        let ids: Vec<ElementId> =
+                            items.iter().map(|item| item.id().clone()).collect();
+                        if let Some(handler) = &change {
+                            handler(&ids, window, cx);
+                        }
+                        return;
+                    }
                     if key == "enter" {
                         if let Some(id) = state
                             .read(cx)
@@ -523,7 +643,7 @@ impl RenderOnce for MediaGrid {
                         {
                             if selection_mode {
                                 if let Some(handler) = &change {
-                                    handler(&vec![id.clone()], window, cx);
+                                    handler(&toggle(&selected, &id), window, cx);
                                 }
                             } else if let Some(handler) = &open {
                                 handler(&id, window, cx);
@@ -536,19 +656,55 @@ impl RenderOnce for MediaGrid {
                     } else if let Some(delta) = match key {
                         "left" => Some(-1),
                         "right" => Some(1),
-                        "up" => Some(-(columns as isize)),
-                        "down" => Some(columns as isize),
+                        "up" => Some(-(navigation_columns as isize)),
+                        "down" => Some(navigation_columns as isize),
                         _ => None,
                     } {
-                        if let Err(error) = state.update(cx, |state, cx| {
-                            state.move_focus(&items, columns, delta, window, cx);
-                        }) {
-                            logging::debug!(reason = %error, "grid keyboard move dropped");
+                        let anchor_before = state.read(cx).anchor.clone();
+                        let focus_before = state.read(cx).focus.clone();
+                        let moved = state.update(cx, |state, cx| {
+                            state.target_focus(&items, navigation_columns, delta, cx)
+                        });
+                        if let Some((id, handle)) = moved {
+                            handle.focus(window, cx);
+                            let extending = event.keystroke.modifiers.shift;
+                            let anchor = if extending {
+                                anchor_before.or(focus_before).unwrap_or_else(|| id.clone())
+                            } else {
+                                id.clone()
+                            };
+                            let selection = if extending {
+                                range_selection(&items, &anchor, &id)
+                            } else {
+                                vec![id.clone()]
+                            };
+                            state.update(cx, |state, _| {
+                                state.anchor = Some(anchor);
+                            });
+                            if let Some(handler) = &change {
+                                handler(&selection, window, cx);
+                            }
+                            let index = items.iter().position(|item| item.id() == &id).unwrap_or(0);
+                            state.update(cx, |state, _| match view {
+                                MediaView::Grid => state.grid_scroll.scroll_to_item(
+                                    index / columns.max(1),
+                                    ScrollStrategy::Nearest,
+                                ),
+                                MediaView::Rows => {
+                                    let row = rows_layout
+                                        .iter()
+                                        .position(|row| index >= row.start && index < row.end)
+                                        .unwrap_or(0);
+                                    state.rows_scroll.scroll_to_reveal_item(row);
+                                }
+                                MediaView::List => state
+                                    .list_scroll
+                                    .scroll_to_item(index, ScrollStrategy::Nearest),
+                            });
                         }
                     }
                 }
-            })
-            .on_children_prepainted(handle_for_interest);
+            });
         match view {
             MediaView::Grid => {
                 let rows_count = items.len().div_ceil(columns);
@@ -570,9 +726,11 @@ impl RenderOnce for MediaGrid {
                                 let end = ((row + 1) * columns).min(items_for_render.len());
                                 let row_element = h_flex().w_full().gap(gap).children(
                                     items_for_render[start..end].iter().map(|item| {
-                                        grid_card(
+                                        gpui::div().flex_1().min_w_0().child(grid_card(
                                             item,
+                                            &items_for_render,
                                             density,
+                                            density.aspect(),
                                             selection_mode,
                                             disabled,
                                             selected_for_render.contains(item.id()),
@@ -582,7 +740,7 @@ impl RenderOnce for MediaGrid {
                                             &change,
                                             window,
                                             cx,
-                                        )
+                                        ))
                                     }),
                                 );
                                 rendered.push(row_element.into_any_element());
@@ -590,7 +748,9 @@ impl RenderOnce for MediaGrid {
                             rendered
                         },
                     )
-                    .track_scroll(&scroll),
+                    .track_scroll(&scroll)
+                    .flex_1()
+                    .min_h_0(),
                 )
                 .into_any_element()
             }
@@ -619,7 +779,9 @@ impl RenderOnce for MediaGrid {
                             items_for_render.get(row.start + offset).map(|item| {
                                 let card = grid_card(
                                     item,
-                                    density,
+                                    &items_for_render,
+                                    Density::Compact,
+                                    extent_aspect(item).unwrap_or_else(|| density.aspect()),
                                     selection_mode,
                                     disabled,
                                     selected_for_render.contains(item.id()),
@@ -639,6 +801,8 @@ impl RenderOnce for MediaGrid {
                         }))
                         .into_any_element()
                 }))
+                .flex_1()
+                .min_h_0()
                 .into_any_element()
             }
             MediaView::List => {
@@ -653,7 +817,7 @@ impl RenderOnce for MediaGrid {
                 root.child(
                     v_flex()
                         .size_full()
-                        .child(list_header(&theme, sort_column, sort_changes, cx))
+                        .child(list_header(&theme, density, sort_column, sort_changes, cx))
                         .child(
                             uniform_list(
                                 list_id,
@@ -664,6 +828,7 @@ impl RenderOnce for MediaGrid {
                                             items_for_render.get(index).map(|item| {
                                                 list_row(
                                                     item,
+                                                    &items_for_render,
                                                     density,
                                                     size,
                                                     disabled,
@@ -680,7 +845,9 @@ impl RenderOnce for MediaGrid {
                                         .collect()
                                 },
                             )
-                            .track_scroll(&scroll),
+                            .track_scroll(&scroll)
+                            .flex_1()
+                            .min_h_0(),
                         ),
                 )
                 .into_any_element()
@@ -695,7 +862,9 @@ impl RenderOnce for MediaGrid {
 )]
 fn grid_card(
     item: &MediaItem,
+    items: &Arc<[MediaItem]>,
     density: Density,
+    raster_aspect: f32,
     selection_mode: bool,
     disabled: bool,
     selected: bool,
@@ -710,7 +879,7 @@ fn grid_card(
         item.clone(),
         gpui::Size {
             width: px(180.),
-            height: px(180. / density.aspect()),
+            height: px(180. / raster_aspect),
         },
         window.scale_factor(),
         MediaFit::Cover,
@@ -720,12 +889,15 @@ fn grid_card(
     let focus = state.read(cx).source_focus(item.id());
     let mut card = MediaCard::new(item.id().clone(), item.clone())
         .density(density)
+        .raster_aspect(raster_aspect)
         .selection_mode(selection_mode)
         .selected(selected)
         .disabled(disabled)
         .presentation(presentation)
         .on_open({
             let id = item.id().clone();
+            let items = Arc::clone(items);
+            let state = state.clone();
             let open = open.clone();
             let change = change.clone();
             let selected_ids = selected_ids.clone();
@@ -735,9 +907,28 @@ fn grid_card(
                     if let Some(handler) = &open {
                         handler(&id, window, cx);
                     }
-                } else if selection_mode || modifiers.shift || modifiers.secondary(cx) {
+                    return;
+                }
+                if modifiers.shift {
                     if let Some(handler) = &change {
-                        handler(&toggle(&selected_ids, &id), window, cx);
+                        let anchor = state.read(cx).anchor.clone().unwrap_or_else(|| id.clone());
+                        let selection = range_selection(&items, &anchor, &id);
+                        let target = &mut *window;
+                        state.update(cx, move |state, cx| {
+                            state.anchor = Some(anchor.clone());
+                            state.focus_item(&id, target, cx);
+                        });
+                        handler(&selection, window, cx);
+                    }
+                } else if modifiers.secondary(cx) || selection_mode {
+                    if let Some(handler) = &change {
+                        let selection = toggle(&selected_ids, &id);
+                        let target = &mut *window;
+                        state.update(cx, move |state, cx| {
+                            state.anchor = Some(id.clone());
+                            state.focus_item(&id, target, cx);
+                        });
+                        handler(&selection, window, cx);
                     }
                 } else if let Some(handler) = &open {
                     handler(&id, window, cx);
@@ -746,21 +937,28 @@ fn grid_card(
         })
         .on_change({
             let id = item.id().clone();
+            let state = state.clone();
             let change = change.clone();
             let selected_ids = selected_ids.clone();
             move |next, window, cx| {
-                if let Some(handler) = &change {
-                    if selection_mode {
-                        if *next {
-                            handler(&toggle(&selected_ids, &id), window, cx);
-                        } else {
-                            handler(&remove(&selected_ids, &id), window, cx);
-                        }
-                    } else if *next {
-                        handler(&vec![id.clone()], window, cx);
+                let selection = if selection_mode {
+                    if *next {
+                        toggle(&selected_ids, &id)
                     } else {
-                        handler(&Vec::new(), window, cx);
+                        remove(&selected_ids, &id)
                     }
+                } else if *next {
+                    vec![id.clone()]
+                } else {
+                    Vec::new()
+                };
+                let target = &mut *window;
+                state.update(cx, move |state, cx| {
+                    state.anchor = Some(id.clone());
+                    state.focus_item(&id, target, cx);
+                });
+                if let Some(handler) = &change {
+                    handler(&selection, window, cx);
                 }
             }
         });
@@ -797,42 +995,45 @@ fn extent_aspect(item: &MediaItem) -> Option<f32> {
 
 fn list_header(
     theme: &AppTheme,
+    density: Density,
     _sort: Option<MediaSortColumn>,
     on_sort: Option<Rc<SortHandler>>,
     cx: &App,
 ) -> AnyElement {
     use MediaSortColumn as Column;
+    let columns: Vec<Column> = if density == Density::Compact {
+        vec![Column::Name, Column::Type, Column::Size]
+    } else {
+        vec![
+            Column::Name,
+            Column::Type,
+            Column::Extent,
+            Column::Size,
+            Column::Modified,
+        ]
+    };
     h_flex()
         .w_full()
         .h(px(32.))
         .px(px(8.))
         .border_b(theme.style.border.divider_width)
         .border_color(theme.colors.border.subtle)
-        .children(
-            [
-                Column::Name,
-                Column::Type,
-                Column::Extent,
-                Column::Size,
-                Column::Modified,
-            ]
-            .into_iter()
-            .map(|column| {
-                let handler = on_sort.clone();
-                let text = typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                    .text_color(theme.colors.text.secondary)
-                    .child(column.label());
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .on_click(move |_, window, cx| {
-                        if let Some(handler) = &handler {
-                            handler(&column, window, cx);
-                        }
-                    })
-                    .child(text)
-            }),
-        )
+        .children(columns.into_iter().map(|column| {
+            let handler = on_sort.clone();
+            let text = typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                .text_color(theme.colors.text.secondary)
+                .child(column.label());
+            div()
+                .flex_1()
+                .min_w_0()
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(handler) = &handler {
+                        handler(&column, window, cx);
+                    }
+                })
+                .child(text)
+        }))
         .into_any_element()
 }
 
@@ -842,6 +1043,7 @@ fn list_header(
 )]
 fn list_row(
     item: &MediaItem,
+    items: &Arc<[MediaItem]>,
     density: Density,
     size: Size,
     disabled: bool,
@@ -879,6 +1081,9 @@ fn list_row(
     }));
     thumbnail = thumbnail.filmstrip(true);
     let id = item.id().clone();
+    let focus = state.read(cx).source_focus(item.id());
+    let row_state = state.clone();
+    let items = Arc::clone(items);
     let open = open.clone();
     let change = change.clone();
     let selected_ids = selected_ids.clone();
@@ -903,14 +1108,39 @@ fn list_row(
             row.hover(move |style| style.bg(hover_color))
         })
         .when(disabled, |row| row.opacity(theme.style.disabled_opacity()))
+        .when_some(focus, |row, focus| {
+            let ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.canvas);
+            row.track_focus(&focus)
+                .focusable()
+                .focus_visible(move |style| style.shadow(ring))
+        })
         .on_click({
             let id = id.clone();
+            let items = items.clone();
+            let row_state = row_state.clone();
+            let selected_ids = selected_ids.clone();
             move |event, window, cx| {
                 if disabled {
                     return;
                 }
                 cx.stop_propagation();
-                if event.modifiers().secondary(cx) || event.modifiers().shift {
+                let shifted = event.modifiers().shift;
+                let anchor = row_state.read(cx).anchor.clone();
+                {
+                    let target = &mut *window;
+                    row_state.update(cx, |state, cx| {
+                        if !shifted {
+                            state.anchor = Some(id.clone());
+                        }
+                        state.focus_item(&id, target, cx);
+                    });
+                }
+                if shifted {
+                    if let Some(handler) = &change {
+                        let anchor = anchor.unwrap_or_else(|| id.clone());
+                        handler(&range_selection(&items, &anchor, &id), window, cx);
+                    }
+                } else if event.modifiers().secondary(cx) {
                     if let Some(handler) = &change {
                         handler(&toggle(&selected_ids, &id), window, cx);
                     }
@@ -935,17 +1165,19 @@ fn list_row(
                 .text_color(theme.colors.text.secondary)
                 .child(type_label(item.asset_type())),
         )
-        .child(
-            typography(div(), TypographyRole::Metadata, size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(extent_label(item)),
-        )
+        .when(density != Density::Compact, |row| {
+            row.child(
+                typography(div(), TypographyRole::Metadata, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(extent_label(item)),
+            )
+        })
         .child(
             typography(div(), TypographyRole::Metadata, size, cx)
                 .text_color(theme.colors.text.secondary)
                 .child(size_label(item)),
         )
-        .when(density == Density::Comfortable, |row| {
+        .when(density != Density::Compact, |row| {
             row.child(
                 typography(div(), TypographyRole::Metadata, size, cx)
                     .text_color(theme.colors.text.muted)
@@ -1013,10 +1245,74 @@ pub(crate) fn selection_after_click(
 
 #[cfg(test)]
 mod tests {
+    use super::super::frame::{MediaSource, MediaState};
     use super::*;
 
     fn aspects(count: usize) -> Vec<f32> {
         vec![4. / 3.; count]
+    }
+
+    fn selectable_items() -> Vec<MediaItem> {
+        (0..6)
+            .map(|index| {
+                MediaItem::new(
+                    ElementId::Name(format!("item-{index}").into()),
+                    format!("item-{index}.png"),
+                    app::AssetType::Image,
+                    MediaSource::Placeholder(MediaState::Loading),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shift_click_selects_inclusive_range_from_anchor() {
+        let items = selectable_items();
+        let ids = sorted_ids(&items);
+        assert_eq!(
+            range_selection(&items, &ids[0], &ids[2]),
+            ids[0..=2].to_vec()
+        );
+        assert_eq!(
+            range_selection(&items, &ids[2], &ids[0]),
+            ids[0..=2].to_vec()
+        );
+        assert_eq!(
+            range_selection(&items, &ids[1], &ids[1]),
+            vec![ids[1].clone()]
+        );
+        let missing = ElementId::Name("missing".into());
+        assert_eq!(
+            range_selection(&items, &missing, &ids[1]),
+            vec![ids[1].clone()]
+        );
+    }
+
+    #[test]
+    fn arrow_targets_never_wrap_rows() {
+        let items = selectable_items();
+        let ids = sorted_ids(&items);
+        assert_eq!(arrow_target(&items, Some(&ids[2]), 3, 1), None);
+        assert_eq!(arrow_target(&items, Some(&ids[3]), 3, -1), None);
+        assert_eq!(arrow_target(&items, Some(&ids[1]), 3, 3), Some(4));
+        assert_eq!(arrow_target(&items, None, 3, -1), Some(0));
+    }
+
+    #[test]
+    fn shift_arrow_extends_range_from_anchor() {
+        let items = selectable_items();
+        let ids = sorted_ids(&items);
+        let anchor = ids[1].clone();
+        let forward = arrow_target(&items, Some(&anchor), 3, 1).unwrap();
+        assert_eq!(
+            range_selection(&items, &anchor, &ids[forward]),
+            vec![ids[1].clone(), ids[2].clone()]
+        );
+        let back = arrow_target(&items, Some(&ids[2]), 3, -2).unwrap();
+        assert_eq!(
+            range_selection(&items, &anchor, &ids[back]),
+            ids[0..=1].to_vec()
+        );
     }
 
     #[test]

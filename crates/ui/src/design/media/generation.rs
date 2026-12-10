@@ -1,6 +1,7 @@
 extern crate gpui_kit as gpui;
 
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::component::button::Button;
@@ -8,15 +9,15 @@ use gpui::component::shimmer::ShimmerText;
 use gpui::component::{Disableable as _, Icon, Sizable as _, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
 use super::frame::MediaFrame;
 use crate::design::generative_art::{ArtTone, GenerativeArt};
 use crate::design::status::StatusTone;
-use crate::motion;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GenerationStatus {
@@ -56,7 +57,8 @@ pub enum GenerationAction {
     Variants,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GenerationPresentation {
     pub tone: StatusTone,
     pub caption: Option<SharedString>,
@@ -67,6 +69,14 @@ pub(crate) fn clamp_progress(progress: Option<f32>) -> Option<f32> {
     progress
         .filter(|value| value.is_finite())
         .map(|value| value.clamp(0., 1.))
+}
+
+pub(crate) fn generation_aspect(aspect: f32) -> f32 {
+    if aspect.is_finite() && aspect > 0. {
+        aspect
+    } else {
+        1.
+    }
 }
 
 pub(crate) fn generation_presentation(
@@ -362,14 +372,99 @@ impl RenderOnce for GenerationFrame {
         } = self;
         let theme = cx.global::<AppTheme>().clone();
         let size = size.unwrap_or(theme.style.default_size);
-        let aspect = if aspect.is_finite() && aspect > 0. {
-            aspect
-        } else {
-            1.
-        };
+        let aspect = generation_aspect(aspect);
         let presentation = generation_presentation(status, elapsed, position, reason.as_ref());
         let ambient = ambient && window.is_window_active() && motion::allows_ambient(cx);
         let progress = clamp_progress(progress);
+        let shows_result = status == GenerationStatus::Succeeded && result.is_some();
+        let active = window.is_window_active();
+        let result_opacity = motion::transition(
+            ElementId::NamedChild(Arc::new(id.clone()), "result-fade".into()),
+            if shows_result { 1. } else { 0. },
+            if active {
+                MotionDuration::Slow
+            } else {
+                MotionDuration::Instant
+            },
+            MotionEasing::Enter,
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
+        let placeholder_opacity = motion::transition(
+            ElementId::NamedChild(Arc::new(id.clone()), "placeholder-fade".into()),
+            if shows_result { 0. } else { 1. },
+            if shows_result {
+                MotionDuration::Fast
+            } else {
+                MotionDuration::Instant
+            },
+            if shows_result {
+                MotionEasing::Exit
+            } else {
+                MotionEasing::Enter
+            },
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
+        let content: AnyElement = match status {
+            GenerationStatus::Succeeded => result.map_or_else(
+                || placeholder_icon(&theme).into_any_element(),
+                |result| result.into_any_element(),
+            ),
+            GenerationStatus::Queued => {
+                if ambient {
+                    GenerativeArt::new(seed)
+                        .tone(ArtTone::Soft)
+                        .opacity(0.35)
+                        .into_any_element()
+                } else {
+                    placeholder_icon(&theme).into_any_element()
+                }
+            }
+            GenerationStatus::Running => {
+                if ambient {
+                    ShimmerText::new(rust_i18n::t!("media.generation.running").into_owned())
+                        .id(ElementId::NamedChild(
+                            Arc::new(id.clone()),
+                            "shimmer".into(),
+                        ))
+                        .duration(theme.style.motion.hold)
+                        .into_any_element()
+                } else {
+                    caption_text(
+                        &theme,
+                        size,
+                        cx,
+                        rust_i18n::t!("media.generation.running").into_owned(),
+                    )
+                }
+            }
+            GenerationStatus::Interrupted | GenerationStatus::ResultUnknown => {
+                Icon::new(crate::design::icons::status(StatusTone::Warning))
+                    .size(px(16.))
+                    .text_color(theme.colors.status.warning)
+                    .into_any_element()
+            }
+            GenerationStatus::Failed => Icon::new(crate::design::icons::status(StatusTone::Danger))
+                .size(px(16.))
+                .text_color(theme.colors.status.danger)
+                .into_any_element(),
+            GenerationStatus::Cancelled => placeholder_icon(&theme).into_any_element(),
+        };
+        let content = if shows_result {
+            div()
+                .size_full()
+                .opacity(result_opacity)
+                .child(content)
+                .into_any_element()
+        } else {
+            div()
+                .opacity(placeholder_opacity)
+                .child(content)
+                .into_any_element()
+        };
         let mut area = div()
             .id(id.clone())
             .relative()
@@ -384,53 +479,7 @@ impl RenderOnce for GenerationFrame {
             .flex()
             .items_center()
             .justify_center()
-            .child(match status {
-                GenerationStatus::Succeeded => result.map_or_else(
-                    || placeholder_icon(&theme).into_any_element(),
-                    |result| result.into_any_element(),
-                ),
-                GenerationStatus::Queued => {
-                    if ambient {
-                        GenerativeArt::new(seed)
-                            .tone(ArtTone::Soft)
-                            .opacity(0.35)
-                            .into_any_element()
-                    } else {
-                        placeholder_icon(&theme).into_any_element()
-                    }
-                }
-                GenerationStatus::Running => {
-                    if ambient {
-                        ShimmerText::new(rust_i18n::t!("media.generation.running").into_owned())
-                            .id(ElementId::NamedChild(
-                                std::sync::Arc::new(id.clone()),
-                                "shimmer".into(),
-                            ))
-                            .duration(theme.style.motion.hold)
-                            .into_any_element()
-                    } else {
-                        caption_text(
-                            &theme,
-                            size,
-                            cx,
-                            rust_i18n::t!("media.generation.running").into_owned(),
-                        )
-                    }
-                }
-                GenerationStatus::Interrupted | GenerationStatus::ResultUnknown => {
-                    Icon::new(crate::design::icons::status(StatusTone::Warning))
-                        .size(px(16.))
-                        .text_color(theme.colors.status.warning)
-                        .into_any_element()
-                }
-                GenerationStatus::Failed => {
-                    Icon::new(crate::design::icons::status(StatusTone::Danger))
-                        .size(px(16.))
-                        .text_color(theme.colors.status.danger)
-                        .into_any_element()
-                }
-                GenerationStatus::Cancelled => placeholder_icon(&theme).into_any_element(),
-            });
+            .child(content);
         if status == GenerationStatus::Running
             && let Some(value) = progress
         {
@@ -681,5 +730,13 @@ mod tests {
         assert_eq!(clamp_progress(Some(-1.)), Some(0.));
         assert_eq!(clamp_progress(Some(2.)), Some(1.));
         assert_eq!(clamp_progress(None), None);
+    }
+
+    #[test]
+    fn requested_aspect_is_preserved_and_invalid_aspect_is_square() {
+        assert_eq!(generation_aspect(16. / 9.), 16. / 9.);
+        assert_eq!(generation_aspect(0.), 1.);
+        assert_eq!(generation_aspect(-1.), 1.);
+        assert_eq!(generation_aspect(f32::NAN), 1.);
     }
 }

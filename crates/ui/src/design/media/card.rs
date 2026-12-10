@@ -2,9 +2,8 @@ extern crate gpui_kit as gpui;
 
 use std::rc::Rc;
 
-use gpui::component::{
-    Disableable as _, Icon, Selectable as _, Sizable as _, Size, Tooltip, v_flex,
-};
+use gpui::component::tooltip::Tooltip;
+use gpui::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -103,7 +102,9 @@ fn extent_copy(metadata: &MediaMetadata) -> Option<SharedString> {
 fn type_size_copy(item: &MediaItem) -> SharedString {
     let kind = type_label(item.asset_type());
     match secondary_copy(item.metadata_ref()) {
-        Some(size) => format!("{kind} · {size}").into(),
+        Some(size) => rust_i18n::t!("media.grid.type_size", type = kind, size = size)
+            .into_owned()
+            .into(),
         None => kind,
     }
 }
@@ -122,6 +123,7 @@ pub struct MediaCard {
     presentation: Option<ThumbnailPresentation>,
     focus: Option<FocusHandle>,
     size: Option<Size>,
+    raster_aspect: Option<f32>,
     on_open: Option<Rc<OpenHandler>>,
     on_change: Option<Rc<ChangeHandler>>,
 }
@@ -138,6 +140,7 @@ impl MediaCard {
             presentation: None,
             focus: None,
             size: None,
+            raster_aspect: None,
             on_open: None,
             on_change: None,
         }
@@ -165,6 +168,11 @@ impl MediaCard {
 
     pub fn focus(mut self, handle: FocusHandle) -> Self {
         self.focus = Some(handle);
+        self
+    }
+
+    pub(crate) fn raster_aspect(mut self, aspect: f32) -> Self {
+        self.raster_aspect = Some(aspect);
         self
     }
 
@@ -221,8 +229,11 @@ impl RenderOnce for MediaCard {
             theme.state_layer(theme.colors.surface.raised, theme::Interaction::Pressed);
         let selected_color =
             theme.state_layer(theme.colors.surface.raised, theme::Interaction::Selected);
+        let hover_border = theme.colors.border.default;
         let mut surface = div()
             .id(self.id.clone())
+            .w_full()
+            .min_w_0()
             .p(chrome.inset())
             .rounded(theme.style.radius.card)
             .bg(if selected {
@@ -232,7 +243,13 @@ impl RenderOnce for MediaCard {
             })
             .when(!disabled, |surface| {
                 surface
-                    .hover(move |style| style.bg(hover_color))
+                    .hover(move |style| {
+                        if selected {
+                            style.bg(hover_color)
+                        } else {
+                            style.bg(hover_color).border_color(hover_border)
+                        }
+                    })
                     .active(move |style| style.bg(pressed_color))
             })
             .border(chrome.stroke)
@@ -265,7 +282,7 @@ impl RenderOnce for MediaCard {
         )
         .asset_type(self.entry.asset_type())
         .fit(MediaFit::Cover)
-        .aspect(Some(density.aspect()))
+        .aspect(Some(self.raster_aspect.unwrap_or_else(|| density.aspect())))
         .focal(self.entry.focal_point());
         if self.entry.asset_type() != app::AssetType::Image {
             raster = raster.badge(super::frame::MediaBadge::Type(self.entry.asset_type()));
@@ -389,7 +406,8 @@ impl RenderOnce for MediaCard {
                         handler(event, window, cx);
                     }
                 } else if let Some(handler) = &on_change {
-                    handler(&!selected, window, cx);
+                    let next = if selection_mode { !selected } else { true };
+                    handler(&next, window, cx);
                 }
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -433,6 +451,8 @@ fn tooltip_copy(item: &MediaItem) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
 
     use gpui::test::TestWindowExt as _;
     use gpui::{Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div, px};
@@ -535,6 +555,28 @@ mod tests {
             window.press("enter", cx);
         });
         assert_eq!(disabled_opens.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn card_check_target_toggles_without_opening(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let opens = Rc::new(Cell::new(0));
+        let changes = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, cx| CardHost {
+            focus: cx.focus_handle(),
+            opens: opens.clone(),
+            changes: changes.clone(),
+            disabled: false,
+            selection_mode: true,
+        });
+        let check =
+            ElementId::NamedChild(Arc::new(ElementId::Name("card".into())), "select".into());
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(check, cx);
+        });
+        assert_eq!(changes.get(), 1);
+        assert_eq!(opens.get(), 0);
     }
 
     #[test]
