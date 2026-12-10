@@ -8,10 +8,16 @@ publish.workspace = true
 [lib]
 path = "src/project_model.rs"
 
-[dev-dependencies]
-roxmltree = "=0.21.2"
+[dependencies]
+blake3.workspace = true
+deunicode.workspace = true
+pinyin.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
 similar = "=2.7.0"
 toml.workspace = true
 yaml-rust2 = "0.11"

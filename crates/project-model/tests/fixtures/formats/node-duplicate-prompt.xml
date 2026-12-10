@@ -1,0 +1,5 @@
+<image-gen id="poster" name="海报">
+  <params provider="studio" model="image-preview" />
+  <prompt>one</prompt>
+  <prompt>two</prompt>
+</image-gen>

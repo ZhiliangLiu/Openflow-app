@@ -1,0 +1,5 @@
+<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <media id="front" src="media/imports/young.png" />
+  </variant>
+</entity>
