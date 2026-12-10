@@ -104,15 +104,17 @@ impl DialogActions {
             }
         });
         h_flex()
-            .w_full()
             .flex_none()
             .flex_wrap()
             .items_center()
             .gap(metrics.gap)
+            .px(theme.style.space.panel_padding)
             .py(theme.style.space.panel_padding)
+            .mx(-theme.style.space.panel_padding)
             .bg(theme.colors.surface.sunken)
             .border_t(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
+            .rounded_b(theme.style.radius.overlay)
             .when(leading.is_some(), |footer| footer.justify_between())
             .when(leading.is_none(), |footer| footer.justify_end())
             .when_some(leading, |footer, leading| footer.child(leading))
