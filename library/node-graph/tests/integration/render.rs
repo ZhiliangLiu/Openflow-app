@@ -367,6 +367,22 @@ fn run_dot_requests_frames_only_inside_one_visible_pulse(cx: &mut TestAppContext
     );
     let (_, events) = capture(|| frame(cx));
     assert_eq!(count(&events, "run dot frame requested"), 0);
+
+    let (_, events) = capture(|| {
+        set_presentation(
+            &host,
+            cx,
+            EdgePresentation::new()
+                .with_animated(true)
+                .with_highlighted_edges(Arc::new(HashSet::from([edge]))),
+        );
+        frame(cx);
+    });
+    assert_eq!(
+        count(&events, "run dot frame requested"),
+        0,
+        "a highlighted idle edge never animates a dot"
+    );
 }
 
 #[gpui_kit::test]

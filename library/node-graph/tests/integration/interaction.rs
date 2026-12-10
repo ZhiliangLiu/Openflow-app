@@ -19,6 +19,7 @@ use gpui_kit::px;
 use node_graph::EdgeId;
 use node_graph::EdgePresentation;
 use node_graph::EdgeStyle;
+use node_graph::GraphController;
 use node_graph::GraphEdge;
 use node_graph::GraphEvent;
 use node_graph::GraphNode;
@@ -939,11 +940,7 @@ fn drag_alt_while_still_release_and_escape_commit_correctly(cx: &mut TestAppCont
         Some(MouseButton::Left),
         Modifiers::default(),
     );
-    cx.simulate_mouse_move(
-        host_point(140.0, 80.0),
-        Some(MouseButton::Left),
-        alt(),
-    );
+    cx.simulate_mouse_move(host_point(140.0, 80.0), Some(MouseButton::Left), alt());
     cx.simulate_mouse_up(host_point(140.0, 80.0), MouseButton::Left, alt());
     let moved: Vec<Vec<(NodeId, Point)>> = events(&host, cx)
         .iter()
@@ -985,4 +982,90 @@ fn drag_alt_while_still_release_and_escape_commit_correctly(cx: &mut TestAppCont
             .any(|event| matches!(event, GraphEvent::NodesMoved(_))),
         "a lost button discards the drag"
     );
+}
+
+fn moved_events(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<Vec<(NodeId, Point)>> {
+    events(host, cx)
+        .iter()
+        .filter_map(|event| match event {
+            GraphEvent::NodesMoved(positions) => Some(positions.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn canvas_controller_nudges_and_space_pans(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.controller = Some(GraphController::new());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let controller = host.read_with(cx, |host, _| host.controller.clone().expect("controller"));
+    click(cx, 100.0, 50.0);
+    cx.run_until_parked();
+    clear_events(&host, cx);
+    cx.update(|window, cx| {
+        assert!(controller.nudge_selection(Point::new(1.0, 0.0), window, cx));
+        assert!(controller.nudge_selection(Point::new(10.0, 0.0), window, cx));
+    });
+    let moved = moved_events(&host, cx);
+    assert_eq!(moved.len(), 2, "one event per accepted key press");
+    assert_eq!(moved[0], vec![(NodeId::new("a"), Point::new(1.0, 0.0))]);
+    assert_eq!(moved[1], vec![(NodeId::new("a"), Point::new(11.0, 0.0))]);
+
+    clear_events(&host, cx);
+    cx.update(|window, _| controller.set_space_pan(true, window));
+    cx.run_until_parked();
+    drag(cx, (900.0, 700.0), (850.0, 650.0), 3);
+    assert!(
+        moved_events(&host, cx).is_empty(),
+        "space drags pan instead of moving nodes"
+    );
+    let viewport = last_viewport(&events(&host, cx)).expect("space pan");
+    assert_eq!(viewport.offset, Point::new(-50.0, -50.0));
+    cx.update(|window, _| controller.set_space_pan(false, window));
+    cx.run_until_parked();
+    clear_events(&host, cx);
+    click(cx, 900.0, 700.0);
+    assert!(
+        !events(&host, cx).iter().any(|event| matches!(
+            event,
+            GraphEvent::ViewportChanged(_) | GraphEvent::NodesMoved(_)
+        )),
+        "releasing space ends pan mode for the next press"
+    );
+}
+
+#[gpui_kit::test]
+fn cancelling_a_drag_with_escape_emits_no_move(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.controller = Some(GraphController::new());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let controller = host.read_with(cx, |host, _| host.controller.clone().expect("controller"));
+    cx.simulate_mouse_down(
+        host_point(100.0, 50.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        host_point(150.0, 90.0),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.update(|window, _| {
+        assert!(controller.cancel_gesture(window));
+    });
+    cx.simulate_mouse_up(
+        host_point(150.0, 90.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(moved_events(&host, cx).is_empty());
 }

@@ -13,7 +13,6 @@ src/agent/panel.rs theme_read 8
 src/agent/panel.rs type_size 14
 src/agent/transcript.rs format 1
 src/canvas/node_card.rs image 1
-src/canvas/nodes/basic.rs type_size 3
 src/canvas/panel.rs duration 1
 src/design.rs clickable 6
 src/design.rs cursor 1

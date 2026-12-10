@@ -26,11 +26,9 @@ use crate::canvas::nodes::NodeKind;
 use crate::canvas::projection::{
     COLOR_BLOCK_MAX_ZOOM, CanvasProjection, NodeMedia, ReferenceIndex, RunEdgeStarts,
 };
-use crate::design::media::cache::{
-    DecodeTier, ThumbnailCache, ThumbnailRequest,
-};
-use crate::design::media::frame::MediaFit;
 use crate::design::icons::{Concept, concept, node_kind};
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::frame::MediaFit;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, Celebration, CelebrationGate, EmptyState, EmptyStateVariant,
     FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface, SurfaceVariant,
@@ -87,6 +85,7 @@ pub struct CanvasPanel {
     highlight_cache: HighlightCache,
     hovered: Option<app::NodeId>,
     selected_edge: Option<app::EdgeId>,
+    space_blur: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,11 +116,14 @@ impl CanvasPanel {
         let theme = cx.global::<theme::AppTheme>();
         let node_padding = f32::from(theme.style.space.node_padding);
         let small = theme.style.size_metrics(gpui_kit::component::Size::XSmall);
-        let text = theme.style.size_metrics(theme.style.default_size);
+        let caption = theme
+            .style
+            .typography(TypographyRole::Caption, theme.style.default_size)
+            .line_height;
         let port_inset = node_padding
             + f32::from(small.button_height) * 1.5
             + f32::from(theme.style.space.control_gap) * 2.0
-            + f32::from(text.text);
+            + f32::from(caption);
         let mut projection = CanvasProjection::with_port_inset(counters.clone(), port_inset);
         if let Some(doc) = doc.as_deref() {
             projection.sync_full(doc, &graph, cx);
@@ -195,6 +197,7 @@ impl CanvasPanel {
             highlight_cache: HighlightCache::default(),
             hovered: None,
             selected_edge: None,
+            space_blur: None,
             _subscriptions: Vec::new(),
         };
         let mut panel = panel;
@@ -290,8 +293,7 @@ impl CanvasPanel {
         let running = self.projection.borrow().running_nodes();
         let now = cx.background_executor().now();
         let projection = self.projection.borrow();
-        self.run_edges
-            .update(running, projection.references(), now);
+        self.run_edges.update(running, projection.references(), now);
     }
 
     fn reset_media_cache(&mut self, cx: &mut Context<Self>) {
@@ -687,12 +689,7 @@ impl CanvasPanel {
         }
     }
 
-    fn remove_node(
-        &mut self,
-        node: &app::NodeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn remove_node(&mut self, node: &app::NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         let canvas = self.canvas_id;
         let Ok(view) = handle.canvas_view(&canvas) else {
@@ -702,11 +699,12 @@ impl CanvasPanel {
         let title = self
             .projection
             .borrow()
-            .title(node)
-            .map(|title| title.to_string())
+            .view_model(node)
+            .map(crate::canvas::node_card::display_title)
             .unwrap_or_default();
         let ids = vec![node.clone()];
-        let message = t!("node.action.deleted", name = title).into_owned();
+        let name = title.as_ref();
+        let message = t!("node.action.deleted", name = name).into_owned();
         let undo_label = t!("node.action.undo").into_owned();
         let changed_label = t!("node.action.undo_changed").into_owned();
         cx.spawn_in(window, async move |panel, cx| {
@@ -724,7 +722,7 @@ impl CanvasPanel {
             let undo_handle = handle.clone();
             let undo_canvas = canvas.clone();
             let undo_panel = panel.clone();
-            if let Err(error) = panel.update_in(cx, |_panel, window, cx| {
+            if let Err(error) = panel.update_in(cx, move |_panel, window, cx| {
                 crate::design::toast::Toast::success(message)
                     .action(undo_label, move |window, cx| {
                         let revision = undo_panel
@@ -991,8 +989,17 @@ impl CanvasPanel {
                 .and_then(|id| category_projection.borrow().category(&id))
         })
         .on_visible_nodes(move |visible, overscan, zoom, window, cx| {
-            let (visible_requests, overscan_requests) =
-                media_requests_from(&request_projection, visible, overscan, zoom, window);
+            let padding = f32::from(app_theme(cx).style.space.node_padding);
+            let cache_read = thumbnails.read(cx);
+            let (visible_requests, overscan_requests) = media_requests_from(
+                &request_projection,
+                visible,
+                overscan,
+                zoom,
+                padding,
+                cache_read,
+                window,
+            );
             let signature = media_signature_of(&visible_requests, &overscan_requests, zoom, window);
             if *media_signature.borrow() == Some(signature) {
                 return;
@@ -1098,12 +1105,24 @@ impl CanvasPanel {
                 cx.notify();
             }
             "space" => {
+                if !self.focus_handle.is_focused(window) {
+                    return;
+                }
                 if !keystroke.modifiers.modified() && !event.is_held {
+                    if self.space_blur.is_none() {
+                        self.space_blur =
+                            Some(cx.on_blur(&self.focus_handle, window, |this, window, _| {
+                                this.controller.set_space_pan(false, window);
+                            }));
+                    }
                     self.controller.set_space_pan(true, window);
                 }
             }
             "left" | "right" | "up" | "down" => {
-                if keystroke.modifiers.modified() || event.is_held {
+                if !self.focus_handle.is_focused(window)
+                    || keystroke.modifiers.modified()
+                    || event.is_held
+                {
                     return;
                 }
                 let step = if keystroke.modifiers.shift {
@@ -1990,6 +2009,8 @@ fn media_requests_from(
     visible: &[node_graph::NodeId],
     overscan: &[node_graph::NodeId],
     zoom: f32,
+    padding: f32,
+    cache: &ThumbnailCache,
     window: &Window,
 ) -> (Vec<ThumbnailRequest>, Vec<ThumbnailRequest>) {
     let scale = window.scale_factor();
@@ -1999,8 +2020,15 @@ fn media_requests_from(
             .filter_map(|id| {
                 let id = app::NodeId::parse(id.as_str()).ok()?;
                 let media: NodeMedia = projection.media(&id).cloned()?;
+                if !matches!(media.item.asset_type(), app::AssetType::Image) {
+                    return None;
+                }
+                let width_world = crate::canvas::node_card::media_world_width(&media, padding);
+                let aspect = crate::canvas::node_card::cached_image_aspect(
+                    cache, &media, zoom, padding, scale,
+                );
                 let (width, height) =
-                    crate::canvas::node_card::image_frame_size(media.aspect, zoom);
+                    crate::canvas::node_card::image_frame_size_for(aspect, zoom, width_world);
                 Some(ThumbnailRequest::new(
                     media.item.clone(),
                     size(px(width), px(height)),

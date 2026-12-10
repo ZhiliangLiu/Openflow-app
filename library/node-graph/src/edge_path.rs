@@ -21,6 +21,7 @@ pub(crate) fn port_anchor(node_position: Point, node_size: Size, port: &GraphPor
     } else {
         port.offset
     };
+    let offset = offset.clamp(0.0, along.max(0.0));
     match port.side {
         PortSide::Left => Point::new(node_position.x, node_position.y + offset),
         PortSide::Right => Point::new(node_position.x + node_size.width, node_position.y + offset),
@@ -224,10 +225,6 @@ fn rounded_chain(vertices: &[Point], limit: f32) -> Vec<Point> {
 }
 
 fn push_straight(points: &mut Vec<Point>, start: Point, end: Point) {
-    if point_distance(start, end) <= MIN_PIECE_LENGTH {
-        points.push(end);
-        return;
-    }
     let control_a = Point::new(
         start.x + (end.x - start.x) / 3.0,
         start.y + (end.y - start.y) / 3.0,

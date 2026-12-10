@@ -12,18 +12,22 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::canvas::nodes::{self, NodeKind, generation, media_nodes, scene_nodes, truman_map};
+use crate::canvas::nodes::{
+    self, NodeKind, basic, generation, media_nodes, scene_nodes, truman_map,
+};
 use crate::canvas::projection::{COLOR_BLOCK_SIZE, NodeMedia, NodeViewModel, ZoomTier};
+use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache as MediaCache, ThumbnailPresentation, ThumbnailRequest,
 };
-use crate::design::media::frame::{MediaFit, MediaFrame};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
+use crate::design::media::generation::GenerationStatus;
 use crate::design::status::StatusDot;
-use crate::design::icons::{Concept, concept};
 use crate::design::typography;
 use crate::design::{HoldToConfirmButton, IconButton, IconButtonVariant};
 
 const THUMBNAIL_CACHE_CAPACITY: usize = 64;
+const WORLD_UNITS_PER_REM: f32 = 16.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ThumbnailKey {
@@ -142,15 +146,6 @@ impl ThumbnailCache {
         self.entries.is_empty()
     }
 
-    fn schedule_flush(&self, cx: &mut Context<Self>) {
-        let weak = cx.weak_entity();
-        cx.defer(move |cx| {
-            if let Err(error) = weak.update(cx, |cache, _| cache.flush_visibility()) {
-                logging::warn!(reason = ?error, "thumbnail visibility flush failed");
-            }
-        });
-    }
-
     fn record_hit(&mut self, key: &ThumbnailKey) {
         if let Some(position) = self.order.iter().position(|candidate| candidate == key) {
             self.order.remove(position);
@@ -259,9 +254,13 @@ impl NodeCardRenderer {
         let kind = nodes::classify_node(&view.node_type);
         let (icon, category) = crate::design::icons::node_kind(kind);
         let color = theme.category(category);
-        window.with_element_namespace(view.id.as_str(), |window| match tier {
+        let namespace = ElementId::Name(view.id.as_str().to_owned().into());
+        window.with_element_namespace(namespace, |window| match tier {
             ZoomTier::ColorBlock => {
-                let (width, height) = (COLOR_BLOCK_SIZE.width * zoom, COLOR_BLOCK_SIZE.height * zoom);
+                let (width, height) = (
+                    COLOR_BLOCK_SIZE.width * zoom,
+                    COLOR_BLOCK_SIZE.height * zoom,
+                );
                 let radius = px(f32::from(theme.style.radius.sm) * zoom);
                 div()
                     .w(px(width))
@@ -271,7 +270,9 @@ impl NodeCardRenderer {
                     .into_any_element()
             }
             ZoomTier::SimplifiedCard => h_flex()
-                .id(ElementId::Name(format!("node-simplified-{}", view.id.as_str()).into()))
+                .id(ElementId::Name(
+                    format!("node-simplified-{}", view.id.as_str()).into(),
+                ))
                 .w(rems(SIMPLIFIED_CARD_WIDTH_REMS))
                 .min_w_0()
                 .overflow_hidden()
@@ -282,11 +283,7 @@ impl NodeCardRenderer {
                     div()
                         .relative()
                         .flex_shrink_0()
-                        .child(
-                            Icon::new(icon.clone())
-                                .xsmall()
-                                .text_color(color),
-                        )
+                        .child(Icon::new(icon.clone()).xsmall().text_color(color))
                         .when(!matches!(kind, NodeKind::Group), |stack| {
                             stack.child(
                                 div()
@@ -296,7 +293,12 @@ impl NodeCardRenderer {
                                     .p(px(1.0))
                                     .rounded(theme.style.radius.full)
                                     .bg(theme.colors.surface.node)
-                                    .child(StatusDot::new(view.status)),
+                                    .child(
+                                        div()
+                                            .size(px(6.0))
+                                            .rounded(theme.style.radius.full)
+                                            .bg(view.status.color(&theme)),
+                                    ),
                             )
                         }),
                 )
@@ -305,7 +307,7 @@ impl NodeCardRenderer {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(view.title.clone()),
+                        .child(display_title(view)),
                 )
                 .into_any_element(),
             ZoomTier::Full => self.full_card(view, kind, zoom, state, window, cx),
@@ -329,7 +331,7 @@ impl NodeCardRenderer {
             && window.last_input_was_keyboard();
         let reveal = state.hovered || keyboard_active;
         let id = view.id.as_str().to_owned();
-        let label = view.title.clone();
+        let label = display_title(view);
         let title_tooltip = label.clone();
         let theme_color = theme.category(category);
         let controls = if reveal {
@@ -337,6 +339,7 @@ impl NodeCardRenderer {
         } else {
             div().flex_none().into_any_element()
         };
+        let footer_height = footer_height(&theme);
         let radius = px(f32::from(theme.style.radius.md) * zoom);
         v_flex()
             .id(ElementId::Name(format!("node-card-{id}").into()))
@@ -380,9 +383,15 @@ impl NodeCardRenderer {
                     ),
             )
             .when(!is_group, |card| {
-                card.child(self.body(view, kind, zoom, window, cx))
+                card.child(self.body(view, kind, zoom, window, cx)).child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .min_w_0()
+                        .h(rems(footer_height / WORLD_UNITS_PER_REM))
+                        .child(controls),
+                )
             })
-            .when(!is_group, |card| card.child(controls))
             .into_any_element()
     }
 
@@ -395,8 +404,37 @@ impl NodeCardRenderer {
         cx: &mut App,
     ) -> AnyElement {
         if nodes::is_generation_node(&view.node_type) {
-            let actions = self.actions.clone();
-            return generation::body(view, zoom, window, cx, actions);
+            let media = view.media.as_ref();
+            let succeeded = matches!(view.generation, Some(GenerationStatus::Succeeded));
+            let aspect = media.map(|media| self.locked_aspect(media, zoom, window, cx));
+            let result = match (kind, media) {
+                (NodeKind::Image, Some(media)) if succeeded => {
+                    let padding = f32::from(cx.global::<AppTheme>().style.space.node_padding);
+                    let (width, height) = image_frame_size_for(
+                        aspect.flatten(),
+                        zoom,
+                        media_world_width(media, padding),
+                    );
+                    Some(self.media_frame(&view.id, media, width, height, window, cx))
+                }
+                _ => None,
+            };
+            let open = match (kind, media) {
+                (NodeKind::Image, Some(media))
+                    if succeeded && matches!(media.item.source(), MediaSource::ProjectFile(_)) =>
+                {
+                    Some(media.item.clone())
+                }
+                _ => None,
+            };
+            let context = generation::GenerationCanvasContext {
+                app: self.app.clone(),
+                actions: self.actions.clone(),
+                result,
+                open,
+                aspect: aspect.flatten(),
+            };
+            return generation::body(view, zoom, window, cx, context);
         }
         match kind {
             NodeKind::Image => self.image_body(view, zoom, window, cx),
@@ -424,43 +462,55 @@ impl NodeCardRenderer {
         let Some(media) = &view.media else {
             return basic::image_placeholder(view, cx);
         };
-        let metadata_aspect = {
-            let (width, height) = image_frame_size(media.aspect, zoom);
-            let request = ThumbnailRequest::new(
-                media.item.clone(),
-                size(px(width), px(height)),
-                window.scale_factor(),
-                MediaFit::Contain,
-                DecodeTier::Thumbnail,
-            );
-            self.thumbnails
-                .read(cx)
-                .presentation(&request)
-                .image_metadata()
-                .map(|metadata| {
-                    let (width, height) = metadata.dimensions();
-                    width as f32 / height.max(1) as f32
-                })
-        };
-        let aspect = metadata_aspect.or(media.aspect);
-        let (width, height) = image_frame_size(aspect, zoom);
+        let aspect = self.locked_aspect(media, zoom, window, cx);
+        let padding = f32::from(cx.global::<AppTheme>().style.space.node_padding);
+        let (width, height) = image_frame_size_for(aspect, zoom, media_world_width(media, padding));
         div()
             .w(px(width))
             .flex_shrink_0()
-            .child(
-                MediaFrame::new(
-                    ElementId::NamedChild(
-                        Arc::new(ElementId::Name(format!("node-media-{}", view.id.as_str()).into())),
-                        "frame".into(),
-                    ),
-                    media.item.source().clone(),
-                )
-                .asset_type(app::AssetType::Image)
-                .fit(MediaFit::Contain)
-                .aspect(Some(width / height))
-                .presentation(self.image_presentation(media, width, height, window, cx)),
-            )
+            .child(self.media_frame(&view.id, media, width, height, window, cx))
             .into_any_element()
+    }
+
+    fn locked_aspect(
+        &self,
+        media: &NodeMedia,
+        zoom: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<f32> {
+        let padding = f32::from(cx.global::<AppTheme>().style.space.node_padding);
+        cached_image_aspect(
+            self.thumbnails.read(cx),
+            media,
+            zoom,
+            padding,
+            window.scale_factor(),
+        )
+    }
+
+    fn media_frame(
+        &self,
+        id: &app::NodeId,
+        media: &NodeMedia,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> MediaFrame {
+        MediaFrame::new(
+            ElementId::NamedChild(
+                Arc::new(ElementId::Name(
+                    format!("node-media-{}", id.as_str()).into(),
+                )),
+                "frame".into(),
+            ),
+            media.item.source().clone(),
+        )
+        .asset_type(app::AssetType::Image)
+        .fit(MediaFit::Contain)
+        .aspect(Some(width / height))
+        .presentation(self.image_presentation(media, width, height, window, cx))
     }
 
     fn image_presentation(
@@ -488,7 +538,9 @@ impl NodeCardRenderer {
         let theme = cx.global::<AppTheme>().clone();
         let enabled = self.actions.is_some();
         let target = app::NodeId::parse(view.id.as_str()).ok();
-        let hold_label = t!("node.action.remove", name = view.title.as_ref()).into_owned();
+        let label = display_title(view);
+        let name = label.as_ref();
+        let hold_label = t!("node.action.remove", name = name).into_owned();
         let disabled_reason = if view.running {
             Some(t!("node.action.running_disabled").into_owned())
         } else if !view.deletable {
@@ -616,33 +668,82 @@ pub(crate) const CARD_WIDTH_REMS: f32 = 13.75;
 pub(crate) const SIMPLIFIED_CARD_WIDTH_REMS: f32 = 10.0;
 
 pub(crate) fn image_frame_size(aspect: Option<f32>, zoom: f32) -> (f32, f32) {
-    let aspect = aspect.filter(|value| value.is_finite() && *value > 0.0).unwrap_or(1.0);
-    let height = (IMAGE_WORLD_WIDTH / aspect).clamp(IMAGE_MIN_HEIGHT, IMAGE_MAX_HEIGHT);
-    (IMAGE_WORLD_WIDTH * zoom, height * zoom)
+    image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH)
+}
+
+pub(crate) fn image_frame_size_for(aspect: Option<f32>, zoom: f32, world_width: f32) -> (f32, f32) {
+    let world_width = world_width.clamp(1.0, IMAGE_WORLD_WIDTH);
+    let height = match aspect.filter(|value| value.is_finite() && *value > 0.0) {
+        Some(aspect) => (world_width / aspect).clamp(IMAGE_MIN_HEIGHT, IMAGE_MAX_HEIGHT),
+        None => IMAGE_MIN_HEIGHT,
+    };
+    (world_width * zoom, height * zoom)
+}
+
+pub(crate) fn image_request(
+    media: &NodeMedia,
+    zoom: f32,
+    padding: f32,
+    scale: f32,
+) -> ThumbnailRequest {
+    let (width, height) =
+        image_frame_size_for(media.aspect, zoom, media_world_width(media, padding));
+    ThumbnailRequest::new(
+        media.item.clone(),
+        size(px(width), px(height)),
+        scale,
+        MediaFit::Contain,
+        DecodeTier::Thumbnail,
+    )
+}
+
+pub(crate) fn cached_image_aspect(
+    cache: &MediaCache,
+    media: &NodeMedia,
+    zoom: f32,
+    padding: f32,
+    scale: f32,
+) -> Option<f32> {
+    cache
+        .presentation(&image_request(media, zoom, padding, scale))
+        .image_metadata()
+        .map(|metadata| {
+            let (width, height) = metadata.dimensions();
+            width as f32 / height.max(1) as f32
+        })
+        .or(media.aspect)
+}
+
+pub(crate) fn media_world_width(media: &NodeMedia, padding: f32) -> f32 {
+    media
+        .outer_width
+        .map(|outer| (outer - padding * 2.0).clamp(1.0, IMAGE_WORLD_WIDTH))
+        .unwrap_or(IMAGE_WORLD_WIDTH)
+}
+
+fn footer_height(theme: &AppTheme) -> f32 {
+    let metrics = theme.style.size_metrics(gpui_kit::component::Size::XSmall);
+    let caption = theme
+        .style
+        .typography(TypographyRole::Caption, theme.style.default_size)
+        .line_height;
+    f32::from(metrics.button_height) * 2.0
+        + f32::from(theme.style.space.control_gap) * 2.0
+        + f32::from(caption)
+}
+
+pub(crate) fn display_title(view: &NodeViewModel) -> SharedString {
+    if view.title_is_default {
+        let key = nodes::classify_node(&view.node_type).label_key();
+        SharedString::from(t!(key).into_owned())
+    } else {
+        view.title.clone()
+    }
 }
 
 pub(crate) fn local_text(role: TypographyRole, cx: &App) -> Div {
     let theme = cx.global::<AppTheme>();
-    typography(div(), role, theme.style.default_size, cx)
-        .text_color(theme.colors.text.muted)
-}
-
-fn resolve_thumbnail_path(project_root: Option<&Path>, image_key: &str) -> Option<PathBuf> {
-    if image_key.is_empty() {
-        return None;
-    }
-    if let Some(rest) = image_key.strip_prefix("file://") {
-        let path = rest.strip_prefix("localhost").unwrap_or(rest);
-        return Some(PathBuf::from(path));
-    }
-    if image_key.contains("://") {
-        return None;
-    }
-    let path = Path::new(image_key);
-    if path.is_absolute() {
-        return Some(path.to_path_buf());
-    }
-    project_root.map(|root| root.join(path))
+    typography(div(), role, theme.style.default_size, cx).text_color(theme.colors.text.muted)
 }
 
 fn decode_thumbnail(path: &Path, bucket: u32) -> Option<(Arc<RenderImage>, usize)> {
@@ -674,11 +775,7 @@ fn decode_thumbnail(path: &Path, bucket: u32) -> Option<(Arc<RenderImage>, usize
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
-
-    use super::{
-        ThumbnailCache, ThumbnailKey, image_frame_size, resolve_thumbnail_path,
-    };
+    use super::{ThumbnailCache, ThumbnailKey, image_frame_size};
     use gpui_kit::{RenderImage, SharedString};
 
     fn key(name: &str) -> ThumbnailKey {
@@ -738,34 +835,11 @@ mod tests {
         assert_eq!(extreme_wide, (220.0, 124.0));
         let extreme_tall = image_frame_size(Some(0.5), 1.0);
         assert_eq!(extreme_tall, (220.0, 293.0));
-        assert_eq!(image_frame_size(None, 1.0), (220.0, 220.0));
-        assert_eq!(image_frame_size(Some(0.0), 1.0), (220.0, 220.0));
-        assert_eq!(image_frame_size(Some(f32::NAN), 1.0), (220.0, 220.0));
+        assert_eq!(image_frame_size(None, 1.0), (220.0, 124.0));
+        assert_eq!(image_frame_size(Some(0.0), 1.0), (220.0, 124.0));
+        assert_eq!(image_frame_size(Some(f32::NAN), 1.0), (220.0, 124.0));
         let zoomed = image_frame_size(Some(16.0 / 9.0), 0.56);
         assert!((zoomed.0 - 220.0 * 0.56).abs() < 1e-4);
         assert!((zoomed.1 - 124.0 * 0.56).abs() < 1e-4);
-    }
-
-    #[test]
-    fn thumbnail_paths_resolve_against_the_project_root() {
-        let root = Path::new("/workspace/project");
-        assert_eq!(
-            resolve_thumbnail_path(Some(root), "assets/node/image.png"),
-            Some(PathBuf::from("/workspace/project/assets/node/image.png"))
-        );
-        assert_eq!(
-            resolve_thumbnail_path(Some(root), "/tmp/image.png"),
-            Some(PathBuf::from("/tmp/image.png"))
-        );
-        assert_eq!(
-            resolve_thumbnail_path(Some(root), "file://localhost/tmp/image.png"),
-            Some(PathBuf::from("/tmp/image.png"))
-        );
-        assert_eq!(
-            resolve_thumbnail_path(Some(root), "https://example.com/image.png"),
-            None
-        );
-        assert_eq!(resolve_thumbnail_path(None, "assets/image.png"), None);
-        assert_eq!(resolve_thumbnail_path(Some(root), ""), None);
     }
 }

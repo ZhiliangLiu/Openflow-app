@@ -19,8 +19,8 @@ use gpui_kit::quad;
 use gpui_kit::transparent_black;
 use theme::AppTheme;
 use theme::Category;
-use tracing::trace;
 use theme::Elevation;
+use tracing::trace;
 
 use crate::contracts::EdgeStyle;
 use crate::contracts::GridStyle;
@@ -31,8 +31,6 @@ use crate::contracts::Rect;
 use crate::contracts::Size;
 use crate::contracts::Viewport;
 use crate::edge_path::EdgeGeometry;
-use crate::interaction::ConnectionPreview;
-use crate::spatial::PortHit;
 use crate::viewport::AlignmentGuide;
 use crate::viewport::GuideAxis;
 use crate::viewport::screen_to_world;
@@ -289,19 +287,17 @@ pub(crate) fn port_drag_style(emphasis: PortEmphasis) -> (f32, f32, f32) {
 
 fn port_color(port: &PortPaint, theme: &AppTheme) -> Hsla {
     match port.emphasis {
+        PortEmphasis::Idle => theme.colors.canvas.port,
         PortEmphasis::Focused => theme.colors.canvas.edge_active,
-        PortEmphasis::Idle | PortEmphasis::Highlighted | PortEmphasis::Incompatible => port
-            .category
-            .map_or(theme.colors.canvas.port, |category| theme.category(category)),
+        PortEmphasis::Highlighted | PortEmphasis::Incompatible => {
+            port.category.map_or(theme.colors.canvas.port, |category| {
+                theme.category(category)
+            })
+        }
     }
 }
 
-pub(crate) fn paint_ports(
-    ports: &[PortPaint],
-    zoom: f32,
-    theme: &AppTheme,
-    window: &mut Window,
-) {
+pub(crate) fn paint_ports(ports: &[PortPaint], zoom: f32, theme: &AppTheme, window: &mut Window) {
     let diameter = port_diameter(zoom);
     let radius = diameter / 2.0;
     for port in ports {
@@ -313,8 +309,7 @@ pub(crate) fn paint_ports(
                 PixelSize::new(px(diameter), px(diameter)),
             );
             window.paint_quad(
-                fill(bounds, color.opacity(PORT_IDLE_OPACITY))
-                    .corner_radii(px(diameter / 2.0)),
+                fill(bounds, color.opacity(PORT_IDLE_OPACITY)).corner_radii(px(diameter / 2.0)),
             );
             continue;
         }
@@ -435,9 +430,7 @@ pub(crate) fn paint_node_frame(
             PixelSize::new(bounds.size.width, px(NODE_STRIP_HEIGHT_PX)),
         );
         window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
-            window.paint_quad(
-                fill(bounds, theme.category(category)).corner_radii(corners),
-            );
+            window.paint_quad(fill(bounds, theme.category(category)).corner_radii(corners));
         });
     }
     if style.selected {
@@ -539,20 +532,22 @@ fn batch_fill() -> PathBuilder {
 }
 
 pub(crate) fn paint_connection_preview(
-    from: &PortHit,
-    preview: &ConnectionPreview,
-    target: Option<&PortHit>,
+    start: (Point, PortSide, Option<Rect>),
+    end: (Point, PortSide, Option<Rect>),
     viewport: Viewport,
     origin: PixelPoint,
     theme: &AppTheme,
     window: &mut Window,
 ) -> bool {
-    let (end, end_side) = match target {
-        Some(hit) => (hit.position, hit.side),
-        None => (preview.end, opposite_side(from.side)),
-    };
-    let geometry =
-        EdgeGeometry::compute(EdgeStyle::Bezier, from.position, from.side, end, end_side);
+    let geometry = EdgeGeometry::compute_between(
+        EdgeStyle::Bezier,
+        start.0,
+        start.1,
+        end.0,
+        end.1,
+        start.2,
+        end.2,
+    );
     paint_edge(
         &geometry,
         viewport,
@@ -620,7 +615,7 @@ pub(crate) fn paint_marquee(
     ));
 }
 
-fn opposite_side(side: PortSide) -> PortSide {
+pub(crate) fn opposite_side(side: PortSide) -> PortSide {
     match side {
         PortSide::Top => PortSide::Bottom,
         PortSide::Right => PortSide::Left,

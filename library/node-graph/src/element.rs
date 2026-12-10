@@ -87,8 +87,7 @@ pub(crate) type NodeRenderer =
     Rc<dyn Fn(&NodeId, DetailLevel, f32, bool, bool, &mut Window, &mut App) -> AnyElement>;
 type NodeColorResolver = Rc<dyn Fn(&NodeId, &App) -> Hsla>;
 type NodeCategoryResolver = Rc<dyn Fn(&NodeId, &App) -> Option<Category>>;
-type VisibleNodesHandler =
-    Rc<dyn Fn(&[NodeId], &[NodeId], f32, &mut Window, &mut App)>;
+type VisibleNodesHandler = Rc<dyn Fn(&[NodeId], &[NodeId], f32, &mut Window, &mut App)>;
 
 const PADDING_TOLERANCE: f32 = 0.5;
 pub(crate) const FULL_DETAIL_MIN_ZOOM: f32 = 0.5;
@@ -347,6 +346,7 @@ struct CanvasState {
     key_subscription: Option<Subscription>,
     last_viewport: Option<Viewport>,
     consumed_run_starts: HashSet<EdgeId>,
+    window_active: bool,
 }
 
 impl Default for CanvasState {
@@ -365,6 +365,7 @@ impl Default for CanvasState {
             key_subscription: None,
             last_viewport: None,
             consumed_run_starts: HashSet::new(),
+            window_active: true,
         }
     }
 }
@@ -502,6 +503,64 @@ impl Element for GraphCanvas {
                         continue;
                     }
                 }
+                if let Some(connection) = &frame.preview.connection {
+                    let resolved = {
+                        let graph = inputs.graph.read(cx);
+                        graph.port(&connection.from).map(|from| {
+                            let direction = graph
+                                .node(&connection.from.node)
+                                .and_then(|node| {
+                                    node.ports
+                                        .iter()
+                                        .find(|port| port.id == connection.from.port)
+                                })
+                                .map(|port| port.direction);
+                            let from_rect = graph.node_rect(&connection.from.node);
+                            let target = connection.target.as_ref().and_then(|target| {
+                                graph
+                                    .port(target)
+                                    .map(|hit| (hit, graph.node_rect(&target.node)))
+                            });
+                            (from, direction, from_rect, target)
+                        })
+                    };
+                    if let Some((from, direction, from_rect, target)) = resolved {
+                        let target = target.filter(|_| connection.valid);
+                        let (start, end) = if matches!(direction, Some(PortDirection::Input)) {
+                            let start = match &target {
+                                Some((hit, rect)) => (hit.position, hit.side, *rect),
+                                None => (connection.end, crate::contracts::PortSide::Right, None),
+                            };
+                            (start, (from.position, from.side, from_rect))
+                        } else {
+                            let end = match &target {
+                                Some((hit, rect)) => (hit.position, hit.side, *rect),
+                                None => (connection.end, render::opposite_side(from.side), None),
+                            };
+                            ((from.position, from.side, from_rect), end)
+                        };
+                        if !render::paint_connection_preview(
+                            start,
+                            end,
+                            inputs.viewport,
+                            frame.bounds.origin,
+                            &frame.theme,
+                            window,
+                        ) && !frame.edge_skip_warned.replace(true)
+                        {
+                            warn!(count = 1, "edge path skipped");
+                        }
+                    }
+                }
+                if !frame.preview.guides.is_empty() {
+                    render::paint_guides(
+                        &frame.preview.guides,
+                        inputs.viewport,
+                        frame.bounds.origin,
+                        &frame.theme,
+                        window,
+                    );
+                }
                 if !render::paint_node_batches(
                     &frame.batched_frames,
                     &frame.batched_ports,
@@ -542,45 +601,6 @@ impl Element for GraphCanvas {
                     if node.selected && node.resizable {
                         paint_resize_handle(node.frame, &frame.theme, window);
                     }
-                }
-                if let Some(connection) = &frame.preview.connection {
-                    let resolved = {
-                        let graph = inputs.graph.read(cx);
-                        let from = graph.port(&connection.from);
-                        let target = connection
-                            .target
-                            .as_ref()
-                            .and_then(|target| graph.port(target));
-                        from.map(|from| (from, target))
-                    };
-                    if let Some((from, target)) = resolved {
-                        let target = if connection.valid {
-                            target.as_ref()
-                        } else {
-                            None
-                        };
-                        if !render::paint_connection_preview(
-                            &from,
-                            connection,
-                            target,
-                            inputs.viewport,
-                            frame.bounds.origin,
-                            &frame.theme,
-                            window,
-                        ) && !frame.edge_skip_warned.replace(true)
-                        {
-                            warn!(count = 1, "edge path skipped");
-                        }
-                    }
-                }
-                if !frame.preview.guides.is_empty() {
-                    render::paint_guides(
-                        &frame.preview.guides,
-                        inputs.viewport,
-                        frame.bounds.origin,
-                        &frame.theme,
-                        window,
-                    );
                 }
                 if let Some(marquee) = frame.preview.marquee {
                     render::paint_marquee(
@@ -686,13 +706,25 @@ impl GraphCanvas {
                 (**fallback).clone()
             }
         };
-        let cleared_hover = {
+        let (cleared_hover, cleared_edge_hover) = {
             let data = self.graph.read(cx);
-            state
+            let cleared_hover = state
                 .interaction
                 .borrow_mut()
-                .clear_hovered_if_missing(|id| data.node(id).is_some())
+                .clear_hovered_if_missing(|id| data.node(id).is_some());
+            let cleared_edge_hover = state
+                .interaction
+                .borrow_mut()
+                .clear_hovered_edge_if_missing(|id| data.edge(id).is_some());
+            (cleared_hover, cleared_edge_hover)
         };
+        if cleared_edge_hover {
+            window.refresh();
+        }
+        let window_active = window.is_window_active();
+        if std::mem::replace(&mut state.window_active, window_active) && !window_active {
+            crate::interaction::cancel_gesture(&state.interaction, window);
+        }
         if cleared_hover {
             let handler = self.on_event.clone();
             window.defer(cx, move |window, cx| {
@@ -734,6 +766,16 @@ impl GraphCanvas {
             let mut node_ids = data.nodes_in(overscan);
             let mut actual_ids = data.nodes_in(visible);
             let visible_node_count = actual_ids.len();
+            for id in preview.moved.keys() {
+                if !actual_ids.contains(id) {
+                    actual_ids.push(id.clone());
+                }
+            }
+            if let Some((id, _)) = &preview.resized
+                && !actual_ids.contains(id)
+            {
+                actual_ids.push(id.clone());
+            }
             data.draw_order(&mut actual_ids, &self.selection);
             let mut overscan_ids = node_ids
                 .iter()
@@ -748,22 +790,20 @@ impl GraphCanvas {
                 batched_frames = render::group_frames_by_color(batched.iter().filter_map(|id| {
                     let node = data.node(id)?;
                     let frame = node_bounds(bounds.origin, viewport, node.position, node.size);
-                    batched_ports.extend(node.ports.iter().map(|port| {
-                        PortPaint {
-                            position: port_screen(
-                                node.position,
-                                node.size,
-                                port,
-                                bounds.origin,
-                                viewport,
-                            ),
-                            port: PortRef {
-                                node: node.id.clone(),
-                                port: port.id.clone(),
-                            },
-                            category: port.category(),
-                            emphasis: PortEmphasis::Idle,
-                        }
+                    batched_ports.extend(node.ports.iter().map(|port| PortPaint {
+                        position: port_screen(
+                            node.position,
+                            node.size,
+                            port,
+                            bounds.origin,
+                            viewport,
+                        ),
+                        port: PortRef {
+                            node: node.id.clone(),
+                            port: port.id.clone(),
+                        },
+                        category: port.category(),
+                        emphasis: PortEmphasis::Idle,
                     }));
                     Some((color_of(id, cx), frame))
                 }));
@@ -798,6 +838,7 @@ impl GraphCanvas {
                         || self.selection.contains_node(&edge.to.node)
                         || preview.moved.contains_key(&edge.from.node)
                         || preview.moved.contains_key(&edge.to.node)
+                        || running.contains(&edge.id)
                         || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
                         || self.edge_presentation.highlighted_edges().contains(&edge.id)
                         || hovered_edge.as_ref() == Some(&edge.id);
@@ -834,9 +875,11 @@ impl GraphCanvas {
         let emphasis = theme.style.motion.emphasis;
         let starts = self.edge_presentation.run_starts().clone();
         let mut painted_edges = painted_edges;
-        state
-            .consumed_run_starts
-            .retain(|id| painted_edges.iter().any(|edge| &edge.id == id && edge.running));
+        state.consumed_run_starts.retain(|id| {
+            painted_edges
+                .iter()
+                .any(|edge| &edge.id == id && edge.running)
+        });
         for edge in painted_edges.iter_mut() {
             if !edge.running || state.consumed_run_starts.contains(&edge.id) {
                 continue;
@@ -910,15 +953,23 @@ impl GraphCanvas {
                 source_direction,
                 hovered || port_hovered(node, (position, size), pointer, bounds.origin, viewport),
             );
-            let category = node_category.as_ref().and_then(|resolver| resolver(&node.id, cx));
+            let category = node_category
+                .as_ref()
+                .and_then(|resolver| resolver(&node.id, cx));
             let level = match &detail_level {
                 Some(resolver) => resolver(viewport.zoom),
                 None => DetailLevel::Full,
             };
             let mut element = match &node_renderer {
-                Some(renderer) if !show_blocks => {
-                    renderer(&node.id, level, viewport.zoom, hovered, selected, window, cx)
-                }
+                Some(renderer) if !show_blocks => renderer(
+                    &node.id,
+                    level,
+                    viewport.zoom,
+                    hovered,
+                    selected,
+                    window,
+                    cx,
+                ),
                 Some(_) | None => div().size_full().into_any_element(),
             };
             let layout_size = size.filter(|_| preview_resized || !node.size_is_provisional);
@@ -1015,12 +1066,11 @@ impl GraphCanvas {
             state.key_subscription = Some(subscription);
         }
         if let Some(handler) = &self.on_visible_nodes {
-            let (visible_ids, overscan_ids) =
-                if viewport.zoom >= FULL_DETAIL_MIN_ZOOM {
-                    (actual_ids, overscan_ids)
-                } else {
-                    (Vec::new(), Vec::new())
-                };
+            let (visible_ids, overscan_ids) = if viewport.zoom >= FULL_DETAIL_MIN_ZOOM {
+                (actual_ids, overscan_ids)
+            } else {
+                (Vec::new(), Vec::new())
+            };
             handler(&visible_ids, &overscan_ids, viewport.zoom, window, cx);
         }
         trace!(
@@ -1029,6 +1079,8 @@ impl GraphCanvas {
             zoom = viewport.zoom,
             "node graph frame"
         );
+        let run_glow_color = theme.accent_glow();
+        let run_dot_color = theme.colors.accent.default;
         CanvasFrame {
             bounds,
             hitbox,
@@ -1047,8 +1099,8 @@ impl GraphCanvas {
             edge_visible: self.edge_presentation.visible(),
             inactive_edge_color,
             active_edge_color,
-            run_glow_color: theme.accent_glow(),
-            run_dot_color: theme.colors.accent.default,
+            run_glow_color,
+            run_dot_color,
             request_frame,
         }
     }
@@ -1072,7 +1124,11 @@ pub(crate) fn resolve_edge_colors(
     let active_color = presentation
         .active_color()
         .unwrap_or(theme.colors.canvas.edge_active);
-    let mut inactive_color = theme.colors.canvas.edge.opacity(render::INACTIVE_EDGE_OPACITY);
+    let mut inactive_color = theme
+        .colors
+        .canvas
+        .edge
+        .opacity(render::INACTIVE_EDGE_OPACITY);
     if focus_active {
         inactive_color.a *= render::DIMMED_EDGE_OPACITY;
     }
@@ -1210,8 +1266,12 @@ fn port_paints(
                     let compatible = connection.from.node != reference.node
                         && source_direction.is_some_and(|source| source != port.direction);
                     match connection.target.as_ref() {
-                        Some(target) if target == &reference && connection.valid => {
-                            PortEmphasis::Focused
+                        Some(target) if target == &reference => {
+                            if connection.valid {
+                                PortEmphasis::Focused
+                            } else {
+                                PortEmphasis::Incompatible
+                            }
                         }
                         Some(_) if !compatible => PortEmphasis::Incompatible,
                         _ if compatible => PortEmphasis::Highlighted,
@@ -1325,7 +1385,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            paints.iter().map(|paint| paint.port.clone()).collect::<Vec<_>>(),
+            paints
+                .iter()
+                .map(|paint| paint.port.clone())
+                .collect::<Vec<_>>(),
             vec![
                 PortRef {
                     node: NodeId::new("a"),

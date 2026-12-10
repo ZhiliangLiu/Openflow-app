@@ -218,10 +218,7 @@ impl Interaction {
     }
 }
 
-pub(crate) fn cancel_gesture(
-    interaction: &Rc<RefCell<Interaction>>,
-    window: &mut Window,
-) -> bool {
+pub(crate) fn cancel_gesture(interaction: &Rc<RefCell<Interaction>>, window: &mut Window) -> bool {
     let cancelled = reset_gesture(interaction);
     if cancelled {
         trace!("graph interaction cancelled");
@@ -249,10 +246,6 @@ pub(crate) fn set_space_pan(
         let mut state = interaction.borrow_mut();
         let changed = state.space_pan != held;
         state.space_pan = held;
-        if !held && matches!(state.state, GestureState::Panning(_)) {
-            state.state = GestureState::Idle;
-            state.preview = Preview::default();
-        }
         changed
     };
     if changed {
@@ -302,8 +295,12 @@ pub(crate) fn nudge_selection(
             .iter()
             .filter_map(|id| {
                 let node = graph.node(id)?;
-                node.draggable
-                    .then(|| (id.clone(), Point::new(node.position.x + delta.x, node.position.y + delta.y)))
+                node.draggable.then(|| {
+                    (
+                        id.clone(),
+                        Point::new(node.position.x + delta.x, node.position.y + delta.y),
+                    )
+                })
             })
             .collect::<Vec<_>>()
     };
@@ -324,7 +321,7 @@ pub(crate) fn register_listeners(
     let down_inputs = inputs.clone();
     let down_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-        if !phase.bubble() || !down_hitbox.is_hovered(window) {
+        if !phase.bubble() || !down_hitbox.is_hovered(window) || window.default_prevented() {
             return;
         }
         handle_mouse_down(&down_interaction, &down_inputs, event, window, cx);
@@ -347,7 +344,16 @@ pub(crate) fn register_listeners(
         if !phase.bubble() {
             return;
         }
-        let had_hover = exit_interaction.borrow_mut().hovered_node.take().is_some();
+        let (had_hover, had_edge_hover) = {
+            let mut interaction = exit_interaction.borrow_mut();
+            (
+                interaction.hovered_node.take().is_some(),
+                interaction.hovered_edge.take().is_some(),
+            )
+        };
+        if had_edge_hover {
+            window.refresh();
+        }
         if had_hover {
             emit(&exit_inputs, GraphEvent::NodeHovered(None), window, cx);
         }
@@ -414,6 +420,7 @@ fn handle_mouse_down(
     cx: &mut App,
 ) {
     let world = pointer_world(inputs, event.position);
+    interaction.borrow_mut().hovered_edge = None;
     if event.button == MouseButton::Left && interaction.borrow().space_pan {
         {
             let mut state = interaction.borrow_mut();
@@ -641,6 +648,17 @@ fn handle_mouse_up(
     cx: &mut App,
 ) {
     let gesture = interaction.borrow().state.clone();
+    if event.button != MouseButton::Left
+        && matches!(
+            &gesture,
+            GestureState::DraggingNodes(_)
+                | GestureState::ResizingNode(_)
+                | GestureState::Connecting(_)
+                | GestureState::Marquee(_)
+        )
+    {
+        return;
+    }
     let action = match &gesture {
         GestureState::Idle => return,
         GestureState::Pressed(pressed) => {
@@ -664,12 +682,29 @@ fn handle_mouse_up(
             }
         }
         (GestureState::DraggingNodes(dragging), ReleaseAction::DragNodes) => {
+            let world = pointer_world(inputs, event.position);
+            update_drag_at(
+                interaction,
+                inputs,
+                &dragging,
+                world,
+                event.modifiers.alt,
+                window,
+                cx,
+            );
             let preview = interaction.borrow().preview.moved.clone();
             let positions: Vec<(NodeId, Point)> = dragging
                 .nodes
                 .iter()
-                .filter_map(|(id, _)| preview.get(id).map(|position| (id.clone(), *position)))
+                .filter_map(|(id, start)| {
+                    let position = preview.get(id)?;
+                    (position != start).then(|| (id.clone(), *position))
+                })
                 .collect();
+            {
+                let mut state = interaction.borrow_mut();
+                state.preview = Preview::default();
+            }
             if !positions.is_empty() {
                 events.push(GraphEvent::NodesMoved(positions));
             }
@@ -1148,7 +1183,10 @@ pub(crate) fn resolve_port_with(
 fn hover_edge(inputs: &FrameInputs, world: Point, cx: &mut App) -> Option<EdgeId> {
     let graph = inputs.graph.read(cx);
     let zoom = inputs.viewport.zoom;
-    if graph.nearest_port(world, PORT_HIT_RADIUS_PX / zoom, None).is_some() {
+    if graph
+        .nearest_port(world, PORT_HIT_RADIUS_PX / zoom, None)
+        .is_some()
+    {
         return None;
     }
     if graph.node_at(world, &inputs.selection).is_some() {
@@ -1498,15 +1536,15 @@ mod tests {
             "dragging from an input is reported as Output to Input"
         );
         assert_eq!(
-            resolve_port_with(&graph, &from, near, 260.0, None)
-                .map(|resolved| resolved.target),
+            resolve_port_with(&graph, &from, near, 260.0, None).map(|resolved| resolved.target),
             Some(far.clone()),
             "the closer same-direction port is skipped"
         );
 
         let rejected = |_: &PortRef, _: &PortRef| false;
         let validator: ConnectionValidator = Rc::new(rejected);
-        let invalid = resolve_port_with(&graph, &from, output, 20.0, Some(&validator)).expect("hit");
+        let invalid =
+            resolve_port_with(&graph, &from, output, 20.0, Some(&validator)).expect("hit");
         assert_eq!(invalid.target, reference("out", "output"));
         assert!(!invalid.valid);
 
@@ -1534,7 +1572,10 @@ mod tests {
             None,
         )
         .expect("resolved");
-        assert_eq!(reverse.canonical, (reference("out", "output"), from.clone()));
+        assert_eq!(
+            reverse.canonical,
+            (reference("out", "output"), from.clone())
+        );
 
         let mut both = node("both", 0.0, PortDirection::Output, PortSide::Right);
         let mut input = GraphPort::default();
