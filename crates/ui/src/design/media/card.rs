@@ -119,7 +119,7 @@ type OpenHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type ChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
 type HoverHandler = dyn Fn(Option<f32>, &mut Window, &mut App);
 
-fn nearest_frame(
+pub(crate) fn nearest_frame(
     frames: &[(Duration, Arc<RenderImage>)],
     duration: Option<Duration>,
     fraction: f32,
@@ -136,7 +136,7 @@ fn nearest_frame(
         .map(|(_, image)| image.clone())
 }
 
-fn frame_presentation(image: &Arc<RenderImage>) -> ThumbnailPresentation {
+pub(crate) fn frame_presentation(image: &Arc<RenderImage>) -> ThumbnailPresentation {
     let size = image.size(0);
     ThumbnailPresentation::extracted(image.clone(), u32::from(size.width), u32::from(size.height))
 }

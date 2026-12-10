@@ -12,6 +12,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::canvas::nodes::media_nodes::{MediaNodeInteraction, PlayHandler, ScrubHandler};
 use crate::canvas::nodes::{
     self, NodeKind, basic, generation, media_nodes, scene_nodes, truman_map,
 };
@@ -23,13 +24,11 @@ use crate::design::media::cache::{
     DecodeTier, ThumbnailCache as MediaCache, ThumbnailPresentation, ThumbnailRequest,
 };
 use crate::design::media::extract::ExtractionService;
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::media::generation::GenerationStatus;
 use crate::design::media::video::VideoPlayer;
 use crate::design::status::StatusDot;
 use crate::design::typography;
-
-const WORLD_UNITS_PER_REM: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeCardAction {
@@ -39,6 +38,7 @@ pub enum NodeCardAction {
 }
 
 pub type NodeCardActionHandler = Rc<dyn Fn(NodeCardAction, &app::NodeId, &mut Window, &mut App)>;
+pub type ScrubNotify = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeCardState {
@@ -107,6 +107,9 @@ pub struct NodeCardRenderer {
     focus: FocusHandle,
     actions: Option<NodeCardActionHandler>,
     playback: Rc<RefCell<Option<NodePlayback>>>,
+    scrub: Rc<RefCell<Option<(app::NodeId, f32)>>>,
+    scrub_notify: Option<ScrubNotify>,
+    playback_action: Option<PlayHandler>,
     extractor: Entity<ExtractionService>,
 }
 
@@ -124,6 +127,9 @@ impl NodeCardRenderer {
             focus,
             actions: None,
             playback: Rc::new(RefCell::new(None)),
+            scrub: Rc::new(RefCell::new(None)),
+            scrub_notify: None,
+            playback_action: None,
             extractor,
         }
     }
@@ -143,6 +149,39 @@ impl NodeCardRenderer {
     pub fn with_actions(mut self, actions: NodeCardActionHandler) -> Self {
         self.actions = Some(actions);
         self
+    }
+
+    pub fn with_scrub_notify(mut self, notify: ScrubNotify) -> Self {
+        self.scrub_notify = Some(notify);
+        self
+    }
+
+    pub fn with_playback_action(mut self, action: PlayHandler) -> Self {
+        self.playback_action = Some(action);
+        self
+    }
+
+    fn hover_fraction(&self, node: &app::NodeId) -> Option<f32> {
+        self.scrub
+            .borrow()
+            .as_ref()
+            .filter(|(scrubbed, _)| scrubbed == node)
+            .map(|(_, fraction)| *fraction)
+    }
+
+    fn scrub_handler(&self, node: app::NodeId, item: MediaItem) -> ScrubHandler {
+        let scrub = self.scrub.clone();
+        let extractor = self.extractor.clone();
+        let notify = self.scrub_notify.clone();
+        Rc::new(move |fraction, window, cx| {
+            *scrub.borrow_mut() = fraction.map(|fraction| (node.clone(), fraction));
+            if fraction.is_some() {
+                extractor.update(cx, |service, cx| service.request_frames(item.clone(), cx));
+            }
+            if let Some(notify) = &notify {
+                notify(window, cx);
+            }
+        })
     }
 
     pub fn thumbnails(&self) -> &Entity<MediaCache> {
@@ -250,17 +289,14 @@ impl NodeCardRenderer {
         let label = display_title(view);
         let title_tooltip = label.clone();
         let theme_color = theme.category(category);
-        let controls = if reveal {
-            self.controls(view, is_group, cx)
-        } else {
-            div().flex_none().into_any_element()
-        };
-        let footer_height = footer_height(&theme);
+        let controls = reveal.then(|| self.controls(view, is_group, cx));
         let radius = px(f32::from(theme.style.radius.md) * zoom);
         v_flex()
             .id(ElementId::Name(format!("node-card-{id}").into()))
+            .relative()
             .w(rems(CARD_WIDTH_REMS))
             .min_w_0()
+            .pb(theme.style.space.node_padding)
             .rounded(radius)
             .gap(theme.style.space.control_gap)
             .child(
@@ -300,14 +336,26 @@ impl NodeCardRenderer {
                     ),
             )
             .when(!is_group, |card| {
-                card.child(self.body(view, kind, zoom, window, cx)).child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .min_w_0()
-                        .h(rems(footer_height / WORLD_UNITS_PER_REM))
-                        .child(controls),
-                )
+                card.child(self.body(view, kind, zoom, window, cx))
+                    .when_some(controls, |card, controls| {
+                        card.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .w_full()
+                                .min_w_0()
+                                .rounded(radius)
+                                .bg(theme.colors.surface.node)
+                                .border_t(theme.style.border.width)
+                                .border_color(theme.colors.border.subtle)
+                                .px(theme.style.space.node_padding)
+                                .pt(theme.style.space.control_gap)
+                                .pb(theme.style.space.node_padding)
+                                .child(controls),
+                        )
+                    })
             })
             .into_any_element()
     }
@@ -367,15 +415,26 @@ impl NodeCardRenderer {
                         self.playback_body(player, view, zoom)
                     }
                     Some(NodePlaybackPlayer::Audio(_)) | None => {
-                        let (poster, duration) =
-                            view.media.as_ref().map_or((None, None), |media| {
+                        let (poster, duration, frames) =
+                            view.media.as_ref().map_or((None, None, None), |media| {
                                 let extractor = self.extractor.read(cx);
                                 (
                                     extractor.poster(&media.item),
                                     extractor.duration(&media.item),
+                                    extractor.frames(&media.item),
                                 )
                             });
-                        media_nodes::body(view, zoom, poster, duration, None, cx)
+                        let on_scrub = view
+                            .media
+                            .as_ref()
+                            .map(|media| self.scrub_handler(view.id.clone(), media.item.clone()));
+                        let interaction = MediaNodeInteraction {
+                            frames,
+                            hover_fraction: self.hover_fraction(&view.id),
+                            on_scrub,
+                            on_play: None,
+                        };
+                        media_nodes::body(view, zoom, poster, duration, None, interaction, cx)
                     }
                 }
             }
@@ -398,7 +457,11 @@ impl NodeCardRenderer {
                                 extractor.duration(&media.item),
                             )
                         });
-                        media_nodes::body(view, zoom, None, duration, peaks, cx)
+                        let interaction = MediaNodeInteraction {
+                            on_play: self.playback_action.clone(),
+                            ..MediaNodeInteraction::default()
+                        };
+                        media_nodes::body(view, zoom, None, duration, peaks, interaction, cx)
                     }
                 }
             }
@@ -740,17 +803,6 @@ pub(crate) fn media_world_width(media: &NodeMedia, padding: f32) -> f32 {
         .outer_width
         .map(|outer| (outer - padding * 2.0).clamp(1.0, IMAGE_WORLD_WIDTH))
         .unwrap_or(IMAGE_WORLD_WIDTH)
-}
-
-fn footer_height(theme: &AppTheme) -> f32 {
-    let metrics = theme.style.size_metrics(gpui_kit::component::Size::XSmall);
-    let caption = theme
-        .style
-        .typography(TypographyRole::Caption, theme.style.default_size)
-        .line_height;
-    f32::from(metrics.button_height) * 2.0
-        + f32::from(theme.style.space.control_gap) * 2.0
-        + f32::from(caption)
 }
 
 pub(crate) fn display_title(view: &NodeViewModel) -> SharedString {
