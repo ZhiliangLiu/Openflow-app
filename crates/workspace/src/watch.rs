@@ -63,7 +63,7 @@ impl WorkspaceWatcher {
                 self.ended = true;
                 return None;
             };
-            match map_event(&self.root, event) {
+            match map_event(&self.root, self.identity, event) {
                 Ok(changes) => self.pending.extend(changes),
                 Err(()) => {
                     self.pending.clear();
@@ -141,7 +141,11 @@ fn root_is_current(path: &Path, identity: EntryIdentity) -> bool {
     }
 }
 
-fn map_event(root: &Path, event: Event) -> Result<Vec<WorkspaceChange>, ()> {
+fn map_event(
+    root: &Path,
+    identity: EntryIdentity,
+    event: Event,
+) -> Result<Vec<WorkspaceChange>, ()> {
     match event.kind {
         EventKind::Access(_) => return Ok(Vec::new()),
         EventKind::Any
@@ -164,7 +168,13 @@ fn map_event(root: &Path, event: Event) -> Result<Vec<WorkspaceChange>, ()> {
         if text.split('/').any(crate::operations::is_temporary_name) {
             continue;
         }
+        if text == crate::journal::JOURNAL_DIRECTORY || text.starts_with(".openflow/journal/") {
+            continue;
+        }
         let path = WorkspacePath::parse(text).map_err(|_| ())?;
+        if crate::journal::is_in_flight(identity, &path) {
+            continue;
+        }
         changes.push(WorkspaceChange::PathChanged(path));
     }
     Ok(changes)
@@ -175,6 +185,7 @@ mod tests {
     use super::*;
     use crate::platform::WorkspaceRoot;
     use notify::event::Flag;
+    use notify::event::ModifyKind;
 
     #[tokio::test]
     async fn native_rescan_flag_requires_rescan() {
@@ -222,6 +233,22 @@ mod tests {
             matches!(change, WorkspaceChange::PathChanged(_)),
             "{change:?}"
         );
+    }
+
+    #[test]
+    fn journal_records_are_not_reported_as_project_changes() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let identity = EntryIdentity {
+            device: 1,
+            inode: 2,
+        };
+        let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(
+            directory
+                .path()
+                .join(".openflow/journal/record/intent.json"),
+        );
+        let changes = map_event(directory.path(), identity, event).expect("map journal event");
+        assert!(changes.is_empty());
     }
 
     #[tokio::test]

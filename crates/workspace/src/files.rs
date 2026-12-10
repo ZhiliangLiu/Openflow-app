@@ -18,6 +18,7 @@ use crate::access::StructuralKey;
 use crate::access::StructuralPermit;
 use crate::access::WritePermit;
 use crate::error::WorkspaceError;
+use crate::journal::JournalFault;
 use crate::path::WorkspacePath;
 use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
@@ -36,7 +37,7 @@ impl FileRevision {
         &self.0
     }
 
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
         Self::from_digest(Sha256::digest(bytes))
     }
 
@@ -48,6 +49,13 @@ impl FileRevision {
             text.push(HEX[(byte & 0x0f) as usize] as char);
         }
         Self(text)
+    }
+
+    pub(crate) fn from_text(text: String) -> Result<Self, WorkspaceError> {
+        if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(WorkspaceError::Conflict);
+        }
+        Ok(Self(text))
     }
 }
 
@@ -132,6 +140,61 @@ impl DirectoryEntry {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectoryManifestEntry {
+    path: WorkspacePath,
+    entry_type: EntryType,
+    size: u64,
+    modified_millis: u64,
+    identity: String,
+}
+
+impl DirectoryManifestEntry {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn entry_type(&self) -> EntryType {
+        self.entry_type
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn modified_millis(&self) -> u64 {
+        self.modified_millis
+    }
+
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectoryManifest {
+    digest: String,
+    entries: Arc<[DirectoryManifestEntry]>,
+}
+
+impl DirectoryManifest {
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn entries(&self) -> &[DirectoryManifestEntry] {
+        &self.entries
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+fn is_machine_directory(name: &str) -> bool {
+    name == crate::journal::OPENFLOW_DIRECTORY || name == ".git"
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum WriteMode {
     Overwrite { expected: Option<FileRevision> },
@@ -171,6 +234,7 @@ impl WriteOptions {
 pub struct Workspace {
     root: WorkspaceRoot,
     coordinator: Arc<Coordinator>,
+    journal_fault: Option<JournalFault>,
 }
 
 struct PreparedRead {
@@ -197,7 +261,20 @@ struct ResolvedLock {
 impl Workspace {
     pub fn new(root: WorkspaceRoot) -> Self {
         let coordinator = root.coordinator().clone();
-        Self { root, coordinator }
+        Self {
+            root,
+            coordinator,
+            journal_fault: None,
+        }
+    }
+
+    pub fn with_journal_fault(mut self, fault: JournalFault) -> Self {
+        self.journal_fault = Some(fault);
+        self
+    }
+
+    pub(crate) fn journal_fault(&self) -> Option<JournalFault> {
+        self.journal_fault
     }
 
     pub(crate) fn root(&self) -> &WorkspaceRoot {
@@ -300,6 +377,19 @@ impl Workspace {
         .await
     }
 
+    pub async fn read_checked(
+        &self,
+        path: &WorkspacePath,
+        expected: &FileRevision,
+        cancel: &CancellationToken,
+    ) -> Result<FileContent, WorkspaceError> {
+        let content = self.read(path, cancel).await?;
+        if &content.revision != expected {
+            return Err(WorkspaceError::Conflict);
+        }
+        Ok(content)
+    }
+
     pub async fn list(&self, path: &WorkspacePath) -> Result<Vec<DirectoryEntry>, WorkspaceError> {
         let workspace = self.clone();
         let requested = path.clone();
@@ -340,6 +430,103 @@ impl Workspace {
             Ok(entries)
         })
         .await
+    }
+
+    pub async fn directory_manifest(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<DirectoryManifest, WorkspaceError> {
+        let workspace = self.clone();
+        let cancel = cancel.clone();
+        blocking("scan directory manifest", move || {
+            workspace.directory_manifest_blocking(&cancel)
+        })
+        .await
+    }
+
+    fn directory_manifest_blocking(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<DirectoryManifest, WorkspaceError> {
+        let mut entries = Vec::new();
+        let mut stack = vec![(WorkspacePath::root(), self.root().handle().try_clone()?)];
+        while let Some((directory_path, directory)) = stack.pop() {
+            for entry in directory.entries()? {
+                if cancel.is_cancelled() {
+                    return Err(WorkspaceError::Cancelled);
+                }
+                let entry =
+                    entry.map_err(|error| WorkspaceError::io("list directory", None, error))?;
+                let file_type = entry
+                    .file_type()
+                    .map_err(|error| WorkspaceError::io("read entry type", None, error))?;
+                if file_type.is_symlink() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if crate::operations::is_temporary_name(&name) {
+                    continue;
+                }
+                if directory_path.as_str().is_empty() && is_machine_directory(&name) {
+                    continue;
+                }
+                let Ok(path) = directory_path.join(&name) else {
+                    continue;
+                };
+                let info = match directory.inspect(&name) {
+                    Ok(Some(info)) => info,
+                    Ok(None)
+                    | Err(
+                        WorkspaceError::NotFound
+                        | WorkspaceError::Symlink
+                        | WorkspaceError::UnsupportedEntry,
+                    ) => continue,
+                    Err(error) => return Err(error),
+                };
+                let entry_type = match info.kind {
+                    EntryKind::File => EntryType::File,
+                    EntryKind::Directory => EntryType::Directory,
+                };
+                let modified_millis = info
+                    .modified
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+                    .unwrap_or(0);
+                let identity = format!("{:x}:{:x}", info.identity.device, info.identity.inode);
+                entries.push(DirectoryManifestEntry {
+                    path: path.clone(),
+                    entry_type,
+                    size: info.len,
+                    modified_millis,
+                    identity,
+                });
+                if info.kind == EntryKind::Directory {
+                    let child = directory.open_dir(&name)?;
+                    stack.push((path, child));
+                }
+            }
+        }
+        entries.sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
+        let mut hasher = Sha256::new();
+        for entry in &entries {
+            hasher.update(entry.path.as_str().as_bytes());
+            hasher.update([0]);
+            hasher.update([match entry.entry_type {
+                EntryType::File => b'f',
+                EntryType::Directory => b'd',
+            }]);
+            hasher.update(entry.size.to_le_bytes());
+            hasher.update(entry.modified_millis.to_le_bytes());
+            hasher.update(entry.identity.as_bytes());
+            hasher.update(b"\n");
+        }
+        let digest = FileRevision::from_digest(hasher.finalize());
+        Ok(DirectoryManifest {
+            digest: digest.0,
+            entries: entries.into(),
+        })
     }
 
     pub async fn stat(&self, path: &WorkspacePath) -> Result<Option<FileInfo>, WorkspaceError> {
@@ -867,7 +1054,7 @@ pub(crate) fn file_info(path: WorkspacePath, info: EntryInfo) -> FileInfo {
     }
 }
 
-fn hash_file(mut file: std::fs::File) -> Result<FileRevision, WorkspaceError> {
+pub(crate) fn hash_file(mut file: std::fs::File) -> Result<FileRevision, WorkspaceError> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; READ_CHUNK];
     loop {
