@@ -24,6 +24,7 @@ pub struct SemanticInspector {
     alias_input: Entity<InputState>,
     last_saved_name: String,
     last_saved_aliases: Vec<String>,
+    snapshot_version: Option<u64>,
     error: Option<SharedString>,
     saving: bool,
     _subscriptions: Vec<Subscription>,
@@ -61,8 +62,10 @@ impl SemanticInspector {
                 crate::state::AppStateEvent::ProjectChanged => {
                     this.clear(window, cx);
                 }
-                crate::state::AppStateEvent::SnapshotReplaced
-                | crate::state::AppStateEvent::ProjectsListChanged
+                crate::state::AppStateEvent::SnapshotReplaced => {
+                    this.sync_from_snapshot(window, cx);
+                }
+                crate::state::AppStateEvent::ProjectsListChanged
                 | crate::state::AppStateEvent::CanvasChanged { .. }
                 | crate::state::AppStateEvent::CanvasSaveStateChanged { .. }
                 | crate::state::AppStateEvent::DocumentChanged
@@ -73,13 +76,14 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::CapabilitiesChanged
                 | crate::state::AppStateEvent::LocalModelsChanged
                 | crate::state::AppStateEvent::SettingsChanged
-                | crate::state::AppStateEvent::UpdateChanged => {
-                    this.sync_from_snapshot(window, cx);
-                }
+                | crate::state::AppStateEvent::UpdateChanged => {}
             },
         );
         let observed = cx.observe_in(&app_state, window, |this, _, window, cx| {
-            this.sync_from_snapshot(window, cx);
+            let version = this.app_state.read(cx).semantic_snapshot_version();
+            if version != this.snapshot_version {
+                this.sync_from_snapshot(window, cx);
+            }
         });
         Self {
             app_state,
@@ -89,6 +93,7 @@ impl SemanticInspector {
             alias_input,
             last_saved_name: String::new(),
             last_saved_aliases: Vec::new(),
+            snapshot_version: None,
             error: None,
             saving: false,
             _subscriptions: vec![
@@ -163,10 +168,11 @@ impl SemanticInspector {
     }
 
     fn sync_from_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        self.snapshot_version = snapshot.as_ref().map(|snapshot| snapshot.version());
         let Some(address) = self.selected.clone() else {
             return;
         };
-        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let Some(snapshot) = snapshot else {
             return;
         };
@@ -242,7 +248,7 @@ impl SemanticInspector {
             expected,
             replacement,
             name,
-            Vec::new(),
+            self.last_saved_aliases.clone(),
             window,
             cx,
         );
@@ -292,6 +298,11 @@ impl SemanticInspector {
             window,
             cx,
         );
+        if self.saving {
+            self.alias_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
     }
 
     fn remove_alias(&mut self, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,10 +394,14 @@ impl SemanticInspector {
                 .await;
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
                 inspector.saving = false;
-                inspector.last_saved_name = name;
-                inspector.last_saved_aliases = aliases;
-                if let Err(error) = result {
-                    inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                match result {
+                    Ok(_) => {
+                        inspector.last_saved_name = name;
+                        inspector.last_saved_aliases = aliases;
+                    }
+                    Err(error) => {
+                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                    }
                 }
                 window.refresh();
                 cx.notify();
@@ -431,6 +446,8 @@ impl SemanticInspector {
             )
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
                     .items_center()
                     .gap_2()
                     .child(
@@ -439,9 +456,14 @@ impl SemanticInspector {
                             .child(entity_kind_label(row)),
                     )
                     .child(
-                        typography(div(), TypographyRole::Code, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .child(row.root().as_str().to_owned()),
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::Code,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(row.root().as_str().to_owned()),
                     ),
             )
             .into_any_element()
@@ -516,7 +538,7 @@ fn media_rows(
     snapshot: &app::SemanticSnapshot,
     address: &str,
     variant: &str,
-) -> Vec<(String, Option<String>)> {
+) -> Vec<(String, Option<String>, String)> {
     let Some(root) = snapshot.row(address) else {
         return Vec::new();
     };
@@ -533,6 +555,10 @@ fn media_rows(
             (
                 row.display_name().to_owned(),
                 row.media_source().map(str::to_owned),
+                row.members()
+                    .get(1)
+                    .map(|id| id.as_str().to_owned())
+                    .unwrap_or_default(),
             )
         })
         .collect()
@@ -607,8 +633,7 @@ impl Render for SemanticInspector {
         let alias_chips = self
             .last_saved_aliases
             .iter()
-            .enumerate()
-            .map(|(index, alias)| {
+            .map(|alias| {
                 let alias_name = alias.clone();
                 let remove = alias.clone();
                 h_flex()
@@ -625,7 +650,7 @@ impl Render for SemanticInspector {
                     )
                     .child(
                         icon_button(
-                            format!("semantic-alias-remove-{index}"),
+                            format!("semantic-alias-remove-{alias}"),
                             Icon::new(concept(Concept::Close)),
                             t!("workspace.inspector.remove_alias", name = alias),
                             !self.saving,
@@ -680,22 +705,19 @@ impl Render for SemanticInspector {
             v_flex()
                 .w_full()
                 .gap_1()
-                .children(media.into_iter().map(|(name, source)| {
-                    Row::new(SharedString::from(format!(
-                        "semantic-inspector-media-{}",
-                        name
-                    )))
-                    .with_size(Size::Small)
-                    .label(name)
-                    .leading(Icon::new(concept(Concept::Image)).small())
-                    .trailing(
-                        h_flex().max_w(px(120.)).min_w_0().child(
-                            typography(div().truncate(), TypographyRole::Caption, size, cx)
-                                .text_color(theme.colors.text.muted)
-                                .child(source.unwrap_or_default()),
-                        ),
-                    )
-                    .into_any_element()
+                .children(media.into_iter().map(|(name, source, id)| {
+                    Row::new(SharedString::from(format!("semantic-inspector-media-{id}")))
+                        .with_size(Size::Small)
+                        .label(name)
+                        .leading(Icon::new(concept(Concept::Image)).small())
+                        .trailing(
+                            h_flex().max_w(px(120.)).min_w_0().child(
+                                typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(source.unwrap_or_default()),
+                            ),
+                        )
+                        .into_any_element()
                 }))
                 .into_any_element()
         };
@@ -710,8 +732,9 @@ impl Render for SemanticInspector {
                     .or_else(|| diagnostic.field().map(str::to_owned));
                 InlineAlert::new(
                     SharedString::from(format!(
-                        "semantic-inspector-diagnostic-{}",
-                        diagnostic.code().as_str()
+                        "semantic-inspector-diagnostic-{}-{}",
+                        diagnostic.code().as_str(),
+                        diagnostic.range().start
                     )),
                     t!(
                         "workspace.inspector.diagnostic",

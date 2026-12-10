@@ -345,7 +345,16 @@ impl AppState {
     }
 
     pub fn local_project_state(&self) -> Option<app::ProjectLocalState> {
-        self.handle.local_project_state().ok()
+        match self.handle.local_project_state() {
+            Ok(state) => Some(state),
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "local project state unavailable"
+                );
+                None
+            }
+        }
     }
 
     fn refresh_semantic_snapshot(&mut self) {

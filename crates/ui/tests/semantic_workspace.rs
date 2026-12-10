@@ -9,7 +9,9 @@ use theme::{ThemePreference, ThemeRegistry};
 use ui::home::new_project::{CreationDraft, CreationIssue, CreationPresets};
 use ui::home::projects::project_card_summary;
 use ui::state::{AppState, UiPreferences};
-use ui::workspace::semantic_library::{SemanticLibrary, entries_from_snapshot, search_entries};
+use ui::workspace::semantic_library::{
+    LibraryEntry, LibraryEntryGroup, SemanticLibrary, entries_from_snapshot, search_entries,
+};
 use ui::workspace::workspace::workspace_key_bindings;
 use ui::workspace::{WorkspacePanel, WorkspaceRightTab, WorkspaceShell};
 
@@ -347,6 +349,28 @@ fn inspector_name_edit_is_undoable(cx: &mut TestAppContext) {
         .expect("undo request");
     wait_for_entity_text(&runtime, &handle, window, "name=\"客栈\"");
     runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn library_search_returns_at_most_fifty_matches() {
+    let entries = (0..60)
+        .map(|index| {
+            LibraryEntry::new(
+                format!("object{index}"),
+                format!("Object {index}"),
+                format!("object{index}"),
+                LibraryEntryGroup::Entity,
+            )
+        })
+        .collect::<Vec<_>>();
+    let matches = search_entries(&entries, "object");
+    assert_eq!(matches.len(), 50);
+    let fuzzy = search_entries(&entries, "ojc12");
+    assert_eq!(fuzzy.len(), 1);
+    assert_eq!(
+        entries.get(fuzzy[0]).map(|entry| entry.address()),
+        Some("object12")
+    );
 }
 
 #[gpui_kit::test]

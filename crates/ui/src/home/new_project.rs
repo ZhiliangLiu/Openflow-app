@@ -989,6 +989,11 @@ impl Render for NewProjectDialog {
         let prompt_empty = self.prompt.read(cx).value().trim().is_empty();
         let non_empty = status.as_ref().is_some_and(|status| !status.is_empty());
         let enabled = !self.submitting && !self.checking;
+        let name_invalid = !self.name.read(cx).value().is_empty()
+            && self
+                .draft(cx)
+                .validate()
+                .contains(&CreationIssue::NameRequired);
         let name_field = Field::new(t!("projects.new.name"))
             .required()
             .child(input_style(
@@ -998,9 +1003,7 @@ impl Render for NewProjectDialog {
                 size,
                 enabled,
                 self.name.read(cx).focus_handle(cx).is_focused(window),
-                self.draft(cx)
-                    .validate()
-                    .contains(&CreationIssue::NameRequired),
+                name_invalid,
                 cx,
             ));
         let description_field = Field::new(t!("projects.new.description")).child(input_style(
