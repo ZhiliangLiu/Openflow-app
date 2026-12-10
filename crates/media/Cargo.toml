@@ -11,3 +11,9 @@ path = "src/media.rs"
 [dependencies]
 logging.workspace = true
 types.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+
+[target.'cfg(target_os = "windows")'.dependencies]

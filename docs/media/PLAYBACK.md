@@ -319,7 +319,7 @@ Generate deterministic fixtures into temporary directories with explicit codecs,
 
 ## Dependencies for approval
 
-Versions below are recommended exact pins. The licence expressions come from versioned Cargo manifests distributed by crates.io. Use MIT or Apache-2.0 where offered. The workspace already resolves the listed Apple support crates, `windows` and `image`. Platform bindings belong in the respective `crates/media/Cargo.toml` target section, with a targeted `Cargo.lock` update. Windows feature names come from the versioned crate manifest. GStreamer uses system libraries; Openflow ships no GStreamer codec plugins, including GPL-linked plugins. There is no separate audio output crate.
+Versions below are recommended exact pins. The licence expressions come from versioned Cargo manifests distributed by crates.io. Use MIT or Apache-2.0 where offered. The workspace already resolves the listed Apple support crates, `windows` and `image`. Platform bindings belong in the respective `crates/media/Cargo.toml` target section, with a targeted `Cargo.lock` update. Windows feature names come from the versioned crate manifest. GStreamer uses system libraries; Openflow ships no GStreamer codec plugins, including GPL-linked plugins. There is no separate audio output crate. The Windows row is not approved and the Windows backend is deferred until a Windows validation environment exists; no Windows dependency is declared.
 
 | Target | Dependency and exact version | Licence and upstream | Purpose |
 | --- | --- | --- | --- |
