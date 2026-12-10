@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
+use project_model::Diagnostic;
 use project_model::ManifestEdit;
 use project_model::parse_manifest;
 use types::CancellationToken;
+use types::RunId;
 use uuid::Uuid;
 use workspace::FileRevision;
 use workspace::ProjectChange;
@@ -19,6 +23,11 @@ use crate::*;
 
 const MAXIMUM_UNDO_STEPS: usize = 256;
 const MAXIMUM_UNDO_BYTES: usize = 64 * 1024 * 1024;
+const MAXIMUM_REBASE_SCALARS: usize = 1_000_000;
+const MAXIMUM_REBASE_EDITS: usize = 4_000;
+const MAXIMUM_TRACE_CELLS: usize = 8_000_000;
+const CONFLICT_FRAGMENT_CHARACTERS: usize = 120;
+const RESERVED_ROOT_SEGMENTS: [&str; 4] = [".git", ".agent", ".openflow", "results"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -54,6 +63,30 @@ impl std::fmt::Display for TransactionId {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct AgentTurnKey {
+    run: RunId,
+    message: String,
+}
+
+impl AgentTurnKey {
+    pub fn new(run: RunId, message: impl Into<String>) -> Self {
+        Self {
+            run,
+            message: message.into(),
+        }
+    }
+
+    pub fn run(&self) -> &RunId {
+        &self.run
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ProjectEpoch {
@@ -72,6 +105,93 @@ impl ProjectEpoch {
 
     pub fn session(&self) -> u64 {
         self.session
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConflictRanges {
+    pub(crate) ranges: Vec<Range<usize>>,
+    pub(crate) fragment: String,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct AgentEditConflict {
+    path: WorkspacePath,
+    revision: Option<FileRevision>,
+    latest: Option<Arc<[u8]>>,
+    ranges: Vec<Range<usize>>,
+    fragment: String,
+}
+
+impl AgentEditConflict {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn revision(&self) -> Option<&FileRevision> {
+        self.revision.as_ref()
+    }
+
+    pub fn latest(&self) -> Option<&[u8]> {
+        self.latest.as_deref()
+    }
+
+    pub fn ranges(&self) -> &[Range<usize>] {
+        &self.ranges
+    }
+
+    pub fn fragment(&self) -> &str {
+        &self.fragment
+    }
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AgentEditError {
+    Error(AppError),
+    Conflict(AgentEditConflict),
+    Manifest(Vec<Diagnostic>),
+}
+
+impl AgentEditError {
+    pub fn into_app_error(self) -> AppError {
+        match self {
+            Self::Error(error) => error,
+            Self::Conflict(conflict) => {
+                let mut builder =
+                    AppError::builder(ErrorCode::from_static("project_model.revision_conflict"));
+                builder = builder.param("path", conflict.path.as_str().to_owned());
+                builder.build()
+            }
+            Self::Manifest(diagnostics) => {
+                let mut builder =
+                    AppError::builder(ErrorCode::from_static("project_model.invalid_manifest"));
+                for diagnostic in diagnostics {
+                    builder = builder.cause(ErrorCode::from_static(diagnostic.code().as_str()));
+                }
+                builder.build()
+            }
+        }
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        match self {
+            Self::Manifest(diagnostics) => diagnostics,
+            Self::Error(_) | Self::Conflict(_) => &[],
+        }
+    }
+}
+
+impl From<AppError> for AgentEditError {
+    fn from(error: AppError) -> Self {
+        Self::Error(error)
+    }
+}
+
+impl From<WorkspaceError> for AgentEditError {
+    fn from(error: WorkspaceError) -> Self {
+        Self::Error(error.into())
     }
 }
 
@@ -107,6 +227,39 @@ pub enum ProjectPatch {
         from: WorkspacePath,
         to: WorkspacePath,
         expected: FileRevision,
+    },
+    AgentReplace {
+        path: WorkspacePath,
+        observed: Arc<[u8]>,
+        revision: FileRevision,
+        entry: Option<WorkspaceEntryKey>,
+        bytes: Arc<[u8]>,
+    },
+    AgentCreate {
+        path: WorkspacePath,
+        bytes: Arc<[u8]>,
+    },
+    AgentDelete {
+        path: WorkspacePath,
+        observed: Arc<[u8]>,
+        revision: FileRevision,
+        entry: Option<WorkspaceEntryKey>,
+    },
+    AgentMove {
+        from: WorkspacePath,
+        to: WorkspacePath,
+        observed: Arc<[u8]>,
+        revision: FileRevision,
+        entry: Option<WorkspaceEntryKey>,
+        bytes: Arc<[u8]>,
+    },
+    TrustedResultMove {
+        from: WorkspacePath,
+        to: WorkspacePath,
+        observed: Arc<[u8]>,
+        revision: FileRevision,
+        entry: Option<WorkspaceEntryKey>,
+        bytes: Arc<[u8]>,
     },
 }
 
@@ -161,6 +314,78 @@ impl ProjectPatch {
 
     pub fn move_file(from: WorkspacePath, to: WorkspacePath, expected: FileRevision) -> Self {
         Self::MoveFile { from, to, expected }
+    }
+
+    pub fn agent_replace(
+        path: WorkspacePath,
+        observed: impl Into<Arc<[u8]>>,
+        revision: FileRevision,
+        entry: Option<WorkspaceEntryKey>,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Self {
+        Self::AgentReplace {
+            path,
+            observed: observed.into(),
+            revision,
+            entry,
+            bytes: bytes.into(),
+        }
+    }
+
+    pub fn agent_create(path: WorkspacePath, bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self::AgentCreate {
+            path,
+            bytes: bytes.into(),
+        }
+    }
+
+    pub fn agent_delete(
+        path: WorkspacePath,
+        observed: impl Into<Arc<[u8]>>,
+        revision: FileRevision,
+        entry: Option<WorkspaceEntryKey>,
+    ) -> Self {
+        Self::AgentDelete {
+            path,
+            observed: observed.into(),
+            revision,
+            entry,
+        }
+    }
+
+    pub fn agent_move(
+        from: WorkspacePath,
+        to: WorkspacePath,
+        observed: impl Into<Arc<[u8]>>,
+        revision: FileRevision,
+        entry: Option<WorkspaceEntryKey>,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Self {
+        Self::AgentMove {
+            from,
+            to,
+            observed: observed.into(),
+            revision,
+            entry,
+            bytes: bytes.into(),
+        }
+    }
+
+    pub(crate) fn trusted_result_move(
+        from: WorkspacePath,
+        to: WorkspacePath,
+        observed: impl Into<Arc<[u8]>>,
+        revision: FileRevision,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Self {
+        Self::TrustedResultMove {
+            from,
+            to,
+            observed: observed.into(),
+            revision,
+            entry: None,
+            bytes: bytes.into(),
+        }
     }
 }
 
@@ -251,19 +476,22 @@ pub(crate) struct StepFile {
 #[derive(Clone)]
 pub(crate) struct UndoStep {
     id: String,
-    files: Vec<StepFile>,
+    segments: Vec<Vec<StepFile>>,
 }
 
 impl UndoStep {
     fn byte_size(&self) -> usize {
-        self.files
+        self.segments
             .iter()
-            .map(|file| {
-                file.before.as_ref().map_or(0, |bytes| bytes.len())
-                    + file.after.as_ref().map_or(0, |bytes| bytes.len())
-            })
-            .sum()
+            .flatten()
+            .map(file_byte_size)
+            .sum::<usize>()
     }
+}
+
+fn file_byte_size(file: &StepFile) -> usize {
+    file.before.as_ref().map_or(0, |bytes| bytes.len())
+        + file.after.as_ref().map_or(0, |bytes| bytes.len())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +499,13 @@ pub(crate) enum HistoryOutcome {
     Record,
     Undo,
     Redo,
+    Agent,
+}
+
+#[derive(Default)]
+struct PendingTurn {
+    segments: Vec<Vec<StepFile>>,
+    bytes: usize,
 }
 
 #[derive(Default)]
@@ -279,19 +514,82 @@ pub(crate) struct UndoStack {
     redo: Vec<UndoStep>,
     undo_bytes: usize,
     redo_bytes: usize,
+    pending: HashMap<AgentTurnKey, PendingTurn>,
+    pending_bytes: usize,
+    sealed: HashSet<AgentTurnKey>,
 }
 
 impl UndoStack {
     pub(crate) fn record(&mut self, files: Vec<StepFile>) {
-        self.redo_bytes = 0;
-        self.redo.clear();
-        let step = UndoStep {
-            id: TransactionId::new().as_str().to_owned(),
-            files,
-        };
-        if step.files.is_empty() {
+        if files.is_empty() {
             return;
         }
+        self.redo_bytes = 0;
+        self.redo.clear();
+        self.push_undo(UndoStep {
+            id: TransactionId::new().as_str().to_owned(),
+            segments: vec![files],
+        });
+    }
+
+    pub(crate) fn append_agent_step(&mut self, turn: &AgentTurnKey, files: Vec<StepFile>) {
+        if files.is_empty() {
+            return;
+        }
+        if self.sealed.contains(turn) {
+            logging::warn!(count = files.len() as u64, "agent turn history is sealed");
+            return;
+        }
+        let size = files.iter().map(file_byte_size).sum::<usize>();
+        let entry = self.pending.entry(turn.clone()).or_default();
+        entry.bytes = entry.bytes.saturating_add(size);
+        entry.segments.push(files);
+        self.pending_bytes = self.pending_bytes.saturating_add(size);
+        self.trim_pending();
+    }
+
+    fn trim_pending(&mut self) {
+        while self.pending_bytes > MAXIMUM_UNDO_BYTES {
+            let Some(oldest) = self.pending.keys().next().cloned() else {
+                break;
+            };
+            if let Some(removed) = self.pending.remove(&oldest) {
+                self.pending_bytes = self.pending_bytes.saturating_sub(removed.bytes);
+                self.sealed.insert(oldest);
+                logging::debug!(
+                    bytes = u64::try_from(removed.bytes).unwrap_or(u64::MAX),
+                    "pending agent turn history exceeded the memory budget"
+                );
+            }
+        }
+    }
+
+    pub(crate) fn finish_agent_turn(&mut self, turn: &AgentTurnKey) -> bool {
+        if !self.sealed.insert(turn.clone()) {
+            return false;
+        }
+        let Some(pending) = self.pending.remove(turn) else {
+            return false;
+        };
+        self.pending_bytes = self.pending_bytes.saturating_sub(pending.bytes);
+        if pending.segments.is_empty() {
+            return false;
+        }
+        let step = UndoStep {
+            id: TransactionId::new().as_str().to_owned(),
+            segments: pending.segments,
+        };
+        if step.byte_size() > MAXIMUM_UNDO_BYTES {
+            logging::debug!("agent turn history exceeded the memory budget");
+            return false;
+        }
+        self.redo_bytes = 0;
+        self.redo.clear();
+        self.push_undo(step);
+        true
+    }
+
+    fn push_undo(&mut self, step: UndoStep) {
         let size = step.byte_size();
         if size > MAXIMUM_UNDO_BYTES {
             logging::debug!(
@@ -300,12 +598,21 @@ impl UndoStack {
             );
             return;
         }
-        self.undo_bytes = self.undo_bytes.saturating_add(size);
-        self.undo.push(step);
-        while self.undo.len() > MAXIMUM_UNDO_STEPS || self.undo_bytes > MAXIMUM_UNDO_BYTES {
+        let combined = self
+            .undo_bytes
+            .saturating_add(self.redo_bytes)
+            .saturating_add(self.pending_bytes);
+        while self.undo.len() >= MAXIMUM_UNDO_STEPS
+            || combined.saturating_add(size) > MAXIMUM_UNDO_BYTES
+        {
+            if self.undo.is_empty() {
+                break;
+            }
             let removed = self.undo.remove(0);
             self.undo_bytes = self.undo_bytes.saturating_sub(removed.byte_size());
         }
+        self.undo_bytes = self.undo_bytes.saturating_add(size);
+        self.undo.push(step);
     }
 
     pub(crate) fn peek_undo(&self) -> Option<&UndoStep> {
@@ -369,8 +676,9 @@ struct Mutation {
 }
 
 enum ApplyFailure {
-    Conflict(Vec<WorkspacePath>),
+    Conflict(AgentEditConflict),
     Error(AppError),
+    Manifest(Vec<Diagnostic>),
 }
 
 impl From<WorkspaceError> for ApplyFailure {
@@ -382,6 +690,14 @@ impl From<WorkspaceError> for ApplyFailure {
 impl From<AppError> for ApplyFailure {
     fn from(error: AppError) -> Self {
         Self::Error(error)
+    }
+}
+
+impl From<ConflictRanges> for ApplyFailure {
+    fn from(_ranges: ConflictRanges) -> Self {
+        Self::Error(
+            AppError::builder(ErrorCode::from_static("project_model.revision_conflict")).build(),
+        )
     }
 }
 
@@ -435,7 +751,25 @@ impl WorkingSet {
     }
 
     fn conflict(&self, path: &WorkspacePath) -> ApplyFailure {
-        ApplyFailure::Conflict(vec![path.clone()])
+        self.conflict_with(path, Vec::new())
+    }
+
+    fn conflict_with(&self, path: &WorkspacePath, ranges: Vec<Range<usize>>) -> ApplyFailure {
+        let (revision, latest, fragment) = match self.files.get(path.as_str()) {
+            Some(file) => (
+                file.revision(),
+                file.current.clone(),
+                bounded_fragment(file.current.as_deref().unwrap_or_default()),
+            ),
+            None => (None, None, String::new()),
+        };
+        ApplyFailure::Conflict(AgentEditConflict {
+            path: path.clone(),
+            revision,
+            latest,
+            ranges,
+            fragment,
+        })
     }
 
     fn require_revision(
@@ -455,6 +789,85 @@ impl WorkingSet {
             return Err(self.conflict(path));
         }
         Ok(())
+    }
+
+    fn validate_agent_path(path: &WorkspacePath) -> Result<(), ApplyFailure> {
+        let text = path.as_str();
+        if text.is_empty() {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.protected_path",
+            )));
+        }
+        let Some(first) = text.split('/').next() else {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.protected_path",
+            )));
+        };
+        let lowered = first.to_ascii_lowercase();
+        if RESERVED_ROOT_SEGMENTS
+            .iter()
+            .any(|reserved| lowered == *reserved)
+        {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.protected_path",
+            )));
+        }
+        Ok(())
+    }
+
+    fn require_agent_identity(
+        &self,
+        path: &WorkspacePath,
+        entry: &Option<WorkspaceEntryKey>,
+        observed: &[u8],
+    ) -> Result<Arc<[u8]>, ApplyFailure> {
+        let file = self.file(path)?;
+        let Some(current) = file.current.as_ref() else {
+            return Err(self.conflict(path));
+        };
+        if let Some(expected) = entry
+            && file.entry.as_ref() != Some(expected)
+        {
+            return Err(self.conflict(path));
+        }
+        if current.as_ref() == observed {
+            return Ok(Arc::clone(current));
+        }
+        Ok(Arc::clone(current))
+    }
+
+    fn rebase(
+        &self,
+        path: &WorkspacePath,
+        base: &[u8],
+        proposed: &[u8],
+        current: &[u8],
+    ) -> Result<Vec<u8>, ApplyFailure> {
+        match checked_replace(base, proposed, current) {
+            Ok(bytes) => Ok(bytes),
+            Err(conflict) => {
+                Err(self.conflict_with_fragment(path, conflict.ranges, conflict.fragment))
+            }
+        }
+    }
+
+    fn conflict_with_fragment(
+        &self,
+        path: &WorkspacePath,
+        ranges: Vec<Range<usize>>,
+        fragment: String,
+    ) -> ApplyFailure {
+        let (revision, latest) = match self.files.get(path.as_str()) {
+            Some(file) => (file.revision(), file.current.clone()),
+            None => (None, None),
+        };
+        ApplyFailure::Conflict(AgentEditConflict {
+            path: path.clone(),
+            revision,
+            latest,
+            ranges,
+            fragment,
+        })
     }
 
     async fn apply(
@@ -496,7 +909,10 @@ impl WorkingSet {
                 if end > current.len() || range.start > end {
                     return Err(self.conflict(path));
                 }
-                if &current[range.clone()] != expected_text.as_bytes() {
+                let Some(slice) = current.get(range.clone()) else {
+                    return Err(self.conflict(path));
+                };
+                if slice != expected_text.as_bytes() {
                     return Err(self.conflict(path));
                 }
                 let mut updated =
@@ -577,11 +993,125 @@ impl WorkingSet {
                 self.file_mut(to)?.current = Some(bytes);
                 Ok(())
             }
+            ProjectPatch::AgentReplace {
+                path,
+                observed,
+                revision: _revision,
+                entry,
+                bytes,
+            } => {
+                Self::validate_agent_path(path)?;
+                self.load(path).await?;
+                let current = self.require_agent_identity(path, entry, observed)?;
+                let rebased = if current.as_ref() == observed.as_ref() {
+                    bytes.to_vec()
+                } else {
+                    let expected_revision = self.file(path)?.revision();
+                    if expected_revision.is_none() {
+                        return Err(self.conflict(path));
+                    }
+                    self.rebase(path, observed, bytes, &current)?
+                };
+                self.file_mut(path)?.current = Some(Arc::from(rebased));
+                Ok(())
+            }
+            ProjectPatch::AgentCreate { path, bytes } => {
+                Self::validate_agent_path(path)?;
+                if path.as_str() == crate::semantic::MANIFEST_PATH_TEXT {
+                    return Err(ApplyFailure::Error(app_error(
+                        "project_model.manifest.read_only_field",
+                    )));
+                }
+                self.load(path).await?;
+                self.require_absent(path)?;
+                self.file_mut(path)?.current = Some(Arc::clone(bytes));
+                Ok(())
+            }
+            ProjectPatch::AgentDelete {
+                path,
+                observed,
+                revision,
+                entry,
+            } => {
+                Self::validate_agent_path(path)?;
+                if path.as_str() == crate::semantic::MANIFEST_PATH_TEXT {
+                    return Err(ApplyFailure::Error(app_error(
+                        "project_model.manifest.read_only_field",
+                    )));
+                }
+                self.load(path).await?;
+                let current = self.require_agent_identity(path, entry, observed)?;
+                if current.as_ref() != observed.as_ref() {
+                    return Err(self.conflict(path));
+                }
+                let expected_revision = self.file(path)?.revision();
+                if expected_revision.as_ref() != Some(revision) {
+                    return Err(self.conflict(path));
+                }
+                self.file_mut(path)?.current = None;
+                Ok(())
+            }
+            ProjectPatch::TrustedResultMove {
+                from,
+                to,
+                observed,
+                revision,
+                entry,
+                bytes,
+            } => {
+                self.load(from).await?;
+                self.load(to).await?;
+                let current = self.require_agent_identity(from, entry, observed)?;
+                if current.as_ref() != observed.as_ref() {
+                    return Err(self.conflict(from));
+                }
+                let expected_revision = self.file(from)?.revision();
+                if expected_revision.as_ref() != Some(revision) {
+                    return Err(self.conflict(from));
+                }
+                self.require_absent(to)?;
+                self.file_mut(from)?.current = None;
+                self.file_mut(to)?.current = Some(Arc::clone(bytes));
+                Ok(())
+            }
+            ProjectPatch::AgentMove {
+                from,
+                to,
+                observed,
+                revision,
+                entry,
+                bytes,
+            } => {
+                Self::validate_agent_path(from)?;
+                Self::validate_agent_path(to)?;
+                if from.as_str() == crate::semantic::MANIFEST_PATH_TEXT
+                    || to.as_str() == crate::semantic::MANIFEST_PATH_TEXT
+                {
+                    return Err(ApplyFailure::Error(app_error(
+                        "project_model.manifest.read_only_field",
+                    )));
+                }
+                self.load(from).await?;
+                self.load(to).await?;
+                let current = self.require_agent_identity(from, entry, observed)?;
+                if current.as_ref() != observed.as_ref() {
+                    return Err(self.conflict(from));
+                }
+                let expected_revision = self.file(from)?.revision();
+                if expected_revision.as_ref() != Some(revision) {
+                    return Err(self.conflict(from));
+                }
+                self.require_absent(to)?;
+                self.file_mut(from)?.current = None;
+                self.file_mut(to)?.current = Some(Arc::clone(bytes));
+                Ok(())
+            }
         }
     }
 
     fn validate_manifest(&self, expected: &ProjectManifest) -> Result<(), ApplyFailure> {
-        let Some(file) = self.files.get(crate::semantic::MANIFEST_PATH_TEXT) else {
+        let manifest_path = crate::semantic::MANIFEST_PATH_TEXT;
+        let Some(file) = self.files.get(manifest_path) else {
             return Ok(());
         };
         let Some(bytes) = &file.current else {
@@ -614,6 +1144,50 @@ impl WorkingSet {
         Ok(())
     }
 
+    fn validate_agent_manifest(&self, expected: &ProjectManifest) -> Result<(), ApplyFailure> {
+        let manifest_path = crate::semantic::MANIFEST_PATH_TEXT;
+        let Some(file) = self.files.get(manifest_path) else {
+            return Ok(());
+        };
+        let unchanged = match (&file.original, &file.current) {
+            (None, None) => true,
+            (Some(before), Some(after)) => before.as_ref() == after.as_ref(),
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if unchanged {
+            return Ok(());
+        }
+        let Some(before_bytes) = file.original.as_ref() else {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.manifest.read_only_field",
+            )));
+        };
+        let Some(after_bytes) = file.current.as_ref() else {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.manifest.read_only_field",
+            )));
+        };
+        let before = std::str::from_utf8(before_bytes)
+            .map_err(|_| ApplyFailure::Error(app_error("project_model.invalid_manifest")))?;
+        let after = std::str::from_utf8(after_bytes)
+            .map_err(|_| ApplyFailure::Error(app_error("project_model.invalid_manifest")))?;
+        let revision = FileRevision::from_bytes(after_bytes);
+        if let Err(diagnostics) =
+            project_model::check_manifest_agent_write(before, after, revision.as_str())
+        {
+            return Err(ApplyFailure::Manifest(diagnostics));
+        }
+        let (manifest, _) = parse_manifest(after, revision.as_str()).into_parts();
+        if let Some(manifest) = manifest
+            && manifest.id() != expected.id()
+        {
+            return Err(ApplyFailure::Error(app_error(
+                "project_model.manifest.identity_changed",
+            )));
+        }
+        Ok(())
+    }
+
     fn mutations(&self) -> Vec<Mutation> {
         let mut mutations = Vec::new();
         for (path, file) in &self.files {
@@ -637,6 +1211,417 @@ impl WorkingSet {
         }
         mutations
     }
+
+    fn step_files(&self, published: &[Option<FileRevision>]) -> Vec<StepFile> {
+        let mutations = self.mutations();
+        mutations
+            .into_iter()
+            .zip(published.iter())
+            .filter_map(|(mutation, revision)| {
+                let file = self.files.get(mutation.path.as_str())?;
+                Some(StepFile {
+                    path: mutation.path,
+                    before: file.original.clone(),
+                    before_revision: file.original_revision.clone(),
+                    after: file.current.clone(),
+                    after_revision: revision.clone(),
+                })
+            })
+            .collect()
+    }
+
+    async fn stage_history_file(
+        &mut self,
+        file: &StepFile,
+        redo: bool,
+    ) -> Result<(), ApplyFailure> {
+        self.load(&file.path).await?;
+        let desired = if redo {
+            file.after.as_ref()
+        } else {
+            file.before.as_ref()
+        };
+        let base = if redo {
+            file.before.as_ref()
+        } else {
+            file.after.as_ref()
+        };
+        let staged = self.file(&file.path)?.current.clone();
+        match (staged.as_ref(), base, desired) {
+            (None, None, Some(bytes)) => {
+                self.file_mut(&file.path)?.current = Some(Arc::clone(bytes));
+                Ok(())
+            }
+            (Some(staged), Some(base), Some(desired)) => {
+                if staged.as_ref() == desired.as_ref() {
+                    return Ok(());
+                }
+                let rebased = self.rebase(&file.path, base, desired, staged)?;
+                self.file_mut(&file.path)?.current = Some(Arc::from(rebased));
+                Ok(())
+            }
+            (Some(staged), Some(base), None) => {
+                if staged.as_ref() == base.as_ref() {
+                    self.file_mut(&file.path)?.current = None;
+                    Ok(())
+                } else {
+                    Err(self.conflict(&file.path))
+                }
+            }
+            (None, Some(_), _) => Err(self.conflict(&file.path)),
+            (None, None, None) => Ok(()),
+            (Some(_), None, None) => {
+                self.file_mut(&file.path)?.current = None;
+                Ok(())
+            }
+            (Some(_), None, Some(_)) => Err(self.conflict(&file.path)),
+        }
+    }
+}
+
+fn bounded_fragment(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.chars()
+        .take(CONFLICT_FRAGMENT_CHARACTERS)
+        .collect::<String>()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScalarEdit {
+    start: usize,
+    end: usize,
+    replacement: Vec<char>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScalarOp {
+    Equal,
+    Insert,
+    Delete,
+}
+
+pub(crate) fn checked_replace(
+    base: &[u8],
+    proposed: &[u8],
+    current: &[u8],
+) -> Result<Vec<u8>, ConflictRanges> {
+    if current == base {
+        return Ok(proposed.to_vec());
+    }
+    if proposed == base || proposed == current {
+        return Ok(current.to_vec());
+    }
+    let base_text = std::str::from_utf8(base).map_err(|_| ConflictRanges {
+        ranges: std::iter::once(0..base.len()).collect(),
+        fragment: bounded_fragment(base),
+    })?;
+    let proposed_text = std::str::from_utf8(proposed).map_err(|_| ConflictRanges {
+        ranges: std::iter::once(0..current.len()).collect(),
+        fragment: bounded_fragment(current),
+    })?;
+    let current_text = std::str::from_utf8(current).map_err(|_| ConflictRanges {
+        ranges: std::iter::once(0..current.len()).collect(),
+        fragment: bounded_fragment(current),
+    })?;
+    let base_characters: Vec<char> = base_text.chars().collect();
+    let proposed_characters: Vec<char> = proposed_text.chars().collect();
+    let current_characters: Vec<char> = current_text.chars().collect();
+    let proposed_edits =
+        diff_scalars(&base_characters, &proposed_characters).ok_or_else(|| ConflictRanges {
+            ranges: std::iter::once(0..base.len()).collect(),
+            fragment: bounded_fragment(current),
+        })?;
+    let current_edits =
+        diff_scalars(&base_characters, &current_characters).ok_or_else(|| ConflictRanges {
+            ranges: std::iter::once(0..base.len()).collect(),
+            fragment: bounded_fragment(current),
+        })?;
+    let merged = merge_scalar_edits(
+        &proposed_edits,
+        &current_edits,
+        &base_characters,
+        &current_characters,
+    )?;
+    let mut result = String::new();
+    let mut cursor = 0usize;
+    for edit in merged {
+        if edit.start < cursor || edit.end > base_characters.len() {
+            return Err(ConflictRanges {
+                ranges: std::iter::once(0..base.len()).collect(),
+                fragment: bounded_fragment(current),
+            });
+        }
+        result.extend(base_characters[cursor..edit.start].iter());
+        result.extend(edit.replacement.iter());
+        cursor = edit.end;
+    }
+    result.extend(base_characters[cursor..].iter());
+    Ok(result.into_bytes())
+}
+
+fn merge_scalar_edits(
+    proposed: &[ScalarEdit],
+    current: &[ScalarEdit],
+    base: &[char],
+    current_characters: &[char],
+) -> Result<Vec<ScalarEdit>, ConflictRanges> {
+    let mut merged: Vec<ScalarEdit> = Vec::with_capacity(proposed.len() + current.len());
+    let mut proposed_index = 0usize;
+    let mut current_index = 0usize;
+    while proposed_index < proposed.len() || current_index < current.len() {
+        match (proposed.get(proposed_index), current.get(current_index)) {
+            (Some(left), Some(right)) if left == right => {
+                merged.push(left.clone());
+                proposed_index += 1;
+                current_index += 1;
+            }
+            (Some(left), Some(right)) => {
+                if overlaps(left, right) || same_insertion_point(left, right) {
+                    let start = left.start.min(right.start);
+                    let end = left.end.max(right.end);
+                    return Err(ConflictRanges {
+                        ranges: vec![
+                            byte_range_for_scalar(base, left.start, left.end),
+                            byte_range_for_scalar(base, right.start, right.end),
+                        ],
+                        fragment: conflict_fragment(
+                            current_characters,
+                            map_base_scalar(start, current),
+                            map_base_scalar(end, current),
+                        ),
+                    });
+                }
+                if before(left, right) {
+                    merged.push(left.clone());
+                    proposed_index += 1;
+                } else {
+                    merged.push(right.clone());
+                    current_index += 1;
+                }
+            }
+            (Some(left), None) => {
+                merged.push(left.clone());
+                proposed_index += 1;
+            }
+            (None, Some(right)) => {
+                merged.push(right.clone());
+                current_index += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    merged.sort_by_key(|edit| (edit.start, edit.end));
+    Ok(merged)
+}
+
+fn overlaps(left: &ScalarEdit, right: &ScalarEdit) -> bool {
+    let left_insertion = left.start == left.end;
+    let right_insertion = right.start == right.end;
+    if left_insertion && right_insertion {
+        return false;
+    }
+    if left_insertion {
+        return right.start < left.start && left.start < right.end;
+    }
+    if right_insertion {
+        return left.start < right.start && right.start < left.end;
+    }
+    left.start < right.end && right.start < left.end
+}
+
+fn same_insertion_point(left: &ScalarEdit, right: &ScalarEdit) -> bool {
+    left.start == left.end && right.start == right.end && left.start == right.start
+}
+
+fn before(left: &ScalarEdit, right: &ScalarEdit) -> bool {
+    (left.end, left.start) <= (right.start, right.end)
+}
+
+fn byte_range_for_scalar(base: &[char], start: usize, end: usize) -> Range<usize> {
+    let start_byte = base
+        .iter()
+        .take(start)
+        .map(|character| character.len_utf8())
+        .sum();
+    let end_byte = base
+        .iter()
+        .take(end)
+        .map(|character| character.len_utf8())
+        .sum();
+    start_byte..end_byte
+}
+
+fn map_base_scalar(index: usize, edits: &[ScalarEdit]) -> usize {
+    let mut mapped = index as isize;
+    for edit in edits {
+        if edit.end <= index {
+            mapped += edit.replacement.len() as isize - (edit.end - edit.start) as isize;
+        } else if edit.start <= index && index < edit.end {
+            mapped += edit.replacement.len() as isize - (edit.end - edit.start) as isize;
+            break;
+        } else {
+            break;
+        }
+    }
+    usize::try_from(mapped).unwrap_or(0)
+}
+
+fn conflict_fragment(characters: &[char], start: usize, end: usize) -> String {
+    let start = start.min(characters.len());
+    let end = end.min(characters.len()).max(start);
+    let context_start = start.saturating_sub(CONFLICT_FRAGMENT_CHARACTERS / 2);
+    let context_end = end
+        .saturating_add(CONFLICT_FRAGMENT_CHARACTERS / 2)
+        .min(characters.len());
+    characters[context_start..context_end].iter().collect()
+}
+
+fn diff_scalars(base: &[char], other: &[char]) -> Option<Vec<ScalarEdit>> {
+    if base.is_empty() {
+        return Some(vec![ScalarEdit {
+            start: 0,
+            end: 0,
+            replacement: other.to_vec(),
+        }]);
+    }
+    if other.is_empty() {
+        return Some(vec![ScalarEdit {
+            start: 0,
+            end: base.len(),
+            replacement: Vec::new(),
+        }]);
+    }
+    if base.len().saturating_add(other.len()) > MAXIMUM_REBASE_SCALARS {
+        return None;
+    }
+    let maximum = base.len().checked_add(other.len())?;
+    let offset = maximum as isize;
+    let mut frontier = vec![0isize; maximum.saturating_mul(2).saturating_add(1)];
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let mut distance = None;
+    'outer: for step in 0..=maximum {
+        if step > MAXIMUM_REBASE_EDITS {
+            return None;
+        }
+        if trace.len().saturating_add(1).saturating_mul(frontier.len()) > MAXIMUM_TRACE_CELLS {
+            return None;
+        }
+        trace.push(frontier.clone());
+        let step_isize = step as isize;
+        let mut diagonal = -step_isize;
+        while diagonal <= step_isize {
+            let index = usize::try_from(diagonal + offset).ok()?;
+            let mut x = if diagonal == -step_isize
+                || (diagonal != step_isize && frontier.get(index - 1)? < frontier.get(index + 1)?)
+            {
+                *frontier.get(index + 1)?
+            } else {
+                frontier.get(index - 1)?.saturating_add(1)
+            };
+            let mut y = x - diagonal;
+            while x < base.len() as isize
+                && y < other.len() as isize
+                && base.get(usize::try_from(x).ok()?) == other.get(usize::try_from(y).ok()?)
+            {
+                x += 1;
+                y += 1;
+            }
+            frontier[index] = x;
+            if x >= base.len() as isize && y >= other.len() as isize {
+                distance = Some(step);
+                break 'outer;
+            }
+            diagonal += 2;
+        }
+    }
+    let distance = distance?;
+    let mut operations: Vec<ScalarOp> = Vec::new();
+    let mut x = base.len() as isize;
+    let mut y = other.len() as isize;
+    for step in (1..=distance).rev() {
+        let step_isize = step as isize;
+        let previous = trace.get(step)?;
+        let diagonal = x - y;
+        let previous_diagonal = if diagonal == -step_isize
+            || (diagonal != step_isize
+                && previous.get(usize::try_from(diagonal - 1 + offset).ok()?)?
+                    < previous.get(usize::try_from(diagonal + 1 + offset).ok()?)?)
+        {
+            diagonal + 1
+        } else {
+            diagonal - 1
+        };
+        let previous_x = *previous.get(usize::try_from(previous_diagonal + offset).ok()?)?;
+        let previous_y = previous_x - previous_diagonal;
+        while x > previous_x && y > previous_y {
+            operations.push(ScalarOp::Equal);
+            x -= 1;
+            y -= 1;
+        }
+        if x == previous_x {
+            operations.push(ScalarOp::Insert);
+        } else {
+            operations.push(ScalarOp::Delete);
+        }
+        x = previous_x;
+        y = previous_y;
+    }
+    while x > 0 && y > 0 {
+        operations.push(ScalarOp::Equal);
+        x -= 1;
+        y -= 1;
+    }
+    operations.reverse();
+    let mut edits: Vec<ScalarEdit> = Vec::new();
+    let mut base_index = 0usize;
+    let mut other_index = 0usize;
+    let mut pending = false;
+    let mut start = 0usize;
+    let mut end = 0usize;
+    let mut replacement: Vec<char> = Vec::new();
+    for operation in operations {
+        match operation {
+            ScalarOp::Equal => {
+                if pending {
+                    edits.push(ScalarEdit {
+                        start,
+                        end,
+                        replacement: std::mem::take(&mut replacement),
+                    });
+                    pending = false;
+                }
+                base_index += 1;
+                other_index += 1;
+            }
+            ScalarOp::Insert => {
+                if !pending {
+                    start = base_index;
+                    end = base_index;
+                    pending = true;
+                }
+                if let Some(character) = other.get(other_index) {
+                    replacement.push(*character);
+                }
+                other_index += 1;
+            }
+            ScalarOp::Delete => {
+                if !pending {
+                    start = base_index;
+                    pending = true;
+                }
+                base_index += 1;
+                end = base_index;
+            }
+        }
+    }
+    if pending {
+        edits.push(ScalarEdit {
+            start,
+            end,
+            replacement,
+        });
+    }
+    Some(edits)
 }
 
 impl AppHandle {
@@ -659,6 +1644,34 @@ impl AppHandle {
     pub async fn redo_project(&self) -> Result<Option<TransactionReceipt>, AppError> {
         let handle = self.clone();
         self.on_runtime(async move { handle.history_inner(true).await })
+            .await
+    }
+
+    pub async fn commit_agent_edit(
+        &self,
+        turn: AgentTurnKey,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<(TransactionReceipt, Arc<crate::semantic::SemanticSnapshot>), AgentEditError> {
+        let handle = self.clone();
+        match self
+            .on_runtime(async move { Ok(handle.commit_agent_edit_inner(turn, edit, cancel).await) })
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Err(AgentEditError::Error(error)),
+        }
+    }
+
+    pub async fn finish_agent_turn(
+        &self,
+        epoch: &ProjectEpoch,
+        turn: &AgentTurnKey,
+    ) -> Result<(), AppError> {
+        let handle = self.clone();
+        let epoch = epoch.clone();
+        let turn = turn.clone();
+        self.on_runtime(async move { handle.finish_agent_turn_inner(&epoch, &turn).await })
             .await
     }
 
@@ -699,7 +1712,7 @@ impl AppHandle {
             .map_err(|failure| {
                 self.failure_error(semantic.epoch().project(), &transaction, failure)
             })?;
-        let files = self.step_files(&working, &published);
+        let files = working.step_files(&published);
         let paths = files
             .iter()
             .map(|file| file.path.clone())
@@ -721,6 +1734,220 @@ impl AppHandle {
         })
     }
 
+    async fn commit_agent_edit_inner(
+        &self,
+        turn: AgentTurnKey,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<(TransactionReceipt, Arc<crate::semantic::SemanticSnapshot>), AgentEditError> {
+        let epoch = edit
+            .epoch()
+            .cloned()
+            .ok_or_else(|| AgentEditError::Error(app_error("app.semantic_transaction_invalid")))?;
+        let (project_id, workspace, semantic) = self
+            .transaction_target(Some(&epoch))
+            .map_err(AgentEditError::Error)?;
+        let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, Some(&epoch))
+            .map_err(AgentEditError::Error)?;
+        if semantic.identity_changed() {
+            return Err(AgentEditError::Error(app_error(
+                "project_model.manifest.identity_changed",
+            )));
+        }
+        let transaction = TransactionId::new();
+        let expected_manifest = semantic.manifest();
+        let mut working = self
+            .prepare_agent_working(&workspace, &edit, &cancel)
+            .await?;
+        working
+            .validate_agent_manifest(&expected_manifest)
+            .map_err(|failure| {
+                self.agent_failure_error(Some(semantic.epoch().project()), &transaction, failure)
+            })?;
+        if working.mutations().is_empty() {
+            let receipt = self.empty_receipt(&semantic, transaction);
+            return Ok((receipt, semantic.snapshot()));
+        }
+        if !semantic.agent_turn_checkpointed(&turn) {
+            checkpoint_before_agent_edit(&workspace, &epoch)
+                .await
+                .map_err(AgentEditError::Error)?;
+            semantic.mark_agent_turn_checkpointed(&turn);
+            working = self
+                .prepare_agent_working(&workspace, &edit, &cancel)
+                .await?;
+            working
+                .validate_agent_manifest(&expected_manifest)
+                .map_err(|failure| {
+                    self.agent_failure_error(
+                        Some(semantic.epoch().project()),
+                        &transaction,
+                        failure,
+                    )
+                })?;
+        }
+        let mutations = working.mutations();
+        if mutations.is_empty() {
+            let receipt = self.empty_receipt(&semantic, transaction);
+            return Ok((receipt, semantic.snapshot()));
+        }
+        let published = self
+            .publish_mutations(&working.workspace, &mutations, &cancel)
+            .await
+            .map_err(|failure| {
+                self.agent_failure_error(Some(semantic.epoch().project()), &transaction, failure)
+            })?;
+        let files = working.step_files(&published);
+        let paths = files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        let outcome = semantic
+            .complete_snapshot_update(
+                transaction.as_str().to_owned(),
+                &files,
+                HistoryOutcome::Agent,
+            )
+            .map_err(AgentEditError::Error)?;
+        semantic.append_agent_step(&turn, &files);
+        self.record_repair_evidence(&semantic, &files);
+        self.after_agent_transaction(project_id, &semantic, &files, &outcome, paths)
+            .await
+            .map_err(AgentEditError::Error)?;
+        let receipt = TransactionReceipt {
+            transaction,
+            version: outcome.history_version,
+            snapshot_version: outcome.snapshot.version(),
+            paths: files.iter().map(|file| file.path.clone()).collect(),
+            can_undo: outcome.can_undo,
+            can_redo: outcome.can_redo,
+        };
+        Ok((receipt, outcome.snapshot))
+    }
+
+    async fn prepare_agent_working(
+        &self,
+        workspace: &Workspace,
+        edit: &ProjectTransaction,
+        cancel: &CancellationToken,
+    ) -> Result<WorkingSet, AgentEditError> {
+        let mut working = WorkingSet::new(workspace.clone());
+        for patch in edit.patches() {
+            working.apply(patch, cancel).await.map_err(|failure| {
+                self.agent_failure_error(None, &TransactionId::new(), failure)
+            })?;
+        }
+        Ok(working)
+    }
+
+    async fn finish_agent_turn_inner(
+        &self,
+        epoch: &ProjectEpoch,
+        turn: &AgentTurnKey,
+    ) -> Result<(), AppError> {
+        let (_, _, semantic) = self.transaction_target(Some(epoch))?;
+        let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, Some(epoch))?;
+        if semantic.finish_agent_turn(turn) {
+            let version = semantic.history_version();
+            let mut state = self.state();
+            state.emit(AppEvent::ProjectHistoryChanged {
+                project: semantic.epoch().project().clone(),
+                version,
+                can_undo: semantic.can_undo(),
+                can_redo: semantic.can_redo(),
+            });
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "planned publication threads the validated project state"
+    )]
+    pub(crate) async fn publish_planned_patches(
+        &self,
+        project_id: u64,
+        workspace: &Workspace,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        patches: Vec<ProjectPatch>,
+        cancel: &CancellationToken,
+        history: HistoryOutcome,
+        turn: Option<&AgentTurnKey>,
+    ) -> Result<(TransactionReceipt, Arc<crate::semantic::SemanticSnapshot>), AgentEditError> {
+        let transaction = TransactionId::new();
+        let expected_manifest = semantic.manifest();
+        let mut working = WorkingSet::new(workspace.clone());
+        for patch in &patches {
+            working
+                .apply(patch, cancel)
+                .await
+                .map_err(|failure| self.agent_failure_error(None, &transaction, failure))?;
+        }
+        if let Some(turn) = turn {
+            if !semantic.agent_turn_checkpointed(turn) {
+                checkpoint_before_agent_edit(workspace, semantic.epoch())
+                    .await
+                    .map_err(AgentEditError::Error)?;
+                semantic.mark_agent_turn_checkpointed(turn);
+                working = WorkingSet::new(workspace.clone());
+                for patch in &patches {
+                    working
+                        .apply(patch, cancel)
+                        .await
+                        .map_err(|failure| self.agent_failure_error(None, &transaction, failure))?;
+                }
+            }
+            working
+                .validate_agent_manifest(&expected_manifest)
+                .map_err(|failure| self.agent_failure_error(None, &transaction, failure))?;
+        } else {
+            working
+                .validate_manifest(&expected_manifest)
+                .map_err(|failure| self.agent_failure_error(None, &transaction, failure))?;
+        }
+        let mutations = working.mutations();
+        if mutations.is_empty() {
+            let receipt = self.empty_receipt(semantic, transaction);
+            return Ok((receipt, semantic.snapshot()));
+        }
+        let published = self
+            .publish_mutations(workspace, &mutations, cancel)
+            .await
+            .map_err(|failure| self.agent_failure_error(None, &transaction, failure))?;
+        let files = working.step_files(&published);
+        let paths = files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect::<Vec<_>>();
+        let outcome = semantic
+            .complete_snapshot_update(transaction.as_str().to_owned(), &files, history)
+            .map_err(AgentEditError::Error)?;
+        if history == HistoryOutcome::Agent
+            && let Some(turn) = turn
+        {
+            semantic.append_agent_step(turn, &files);
+            self.record_repair_evidence(semantic, &files);
+            self.after_agent_transaction(project_id, semantic, &files, &outcome, paths.clone())
+                .await
+                .map_err(AgentEditError::Error)?;
+        } else {
+            self.after_transaction(project_id, semantic, &files, &outcome, paths.clone())
+                .await
+                .map_err(AgentEditError::Error)?;
+        }
+        let receipt = TransactionReceipt {
+            transaction,
+            version: outcome.history_version,
+            snapshot_version: outcome.snapshot.version(),
+            paths,
+            can_undo: outcome.can_undo,
+            can_redo: outcome.can_redo,
+        };
+        Ok((receipt, outcome.snapshot))
+    }
+
     async fn history_inner(&self, redo: bool) -> Result<Option<TransactionReceipt>, AppError> {
         let (project_id, workspace, semantic) = self.transaction_target(None)?;
         let _lane = semantic.lane.lock().await;
@@ -736,40 +1963,33 @@ impl AppHandle {
             return Ok(None);
         };
         let transaction = TransactionId::parse(step.id.clone());
-        let replay = if redo {
-            step.files.clone()
+        let segments: Vec<Vec<StepFile>> = if redo {
+            step.segments.clone()
         } else {
-            undo_files(&step.files)
+            step.segments.iter().rev().cloned().collect()
         };
-        let mutations = replay
-            .iter()
-            .map(|file| Mutation {
-                path: file.path.clone(),
-                bytes: file.after.clone(),
-                expected: file.before_revision.clone(),
-                entry: None,
-            })
-            .collect::<Vec<_>>();
-        let published = match self
-            .publish_mutations(&workspace, &mutations, &CancellationToken::new())
-            .await
-        {
-            Ok(published) => published,
-            Err(failure) => {
-                return Err(self.failure_error(semantic.epoch().project(), &transaction, failure));
+        let mut working = WorkingSet::new(workspace);
+        for segment in &segments {
+            for file in segment {
+                working
+                    .stage_history_file(file, redo)
+                    .await
+                    .map_err(|failure| {
+                        self.failure_error(semantic.epoch().project(), &transaction, failure)
+                    })?;
             }
-        };
-        let files = replay
-            .iter()
-            .zip(published.iter())
-            .map(|(file, outcome)| StepFile {
-                path: file.path.clone(),
-                before: file.before.clone(),
-                before_revision: file.before_revision.clone(),
-                after: file.after.clone(),
-                after_revision: outcome.clone(),
-            })
-            .collect::<Vec<_>>();
+        }
+        let mutations = working.mutations();
+        if mutations.is_empty() {
+            return Ok(None);
+        }
+        let published = self
+            .publish_mutations(&working.workspace, &mutations, &CancellationToken::new())
+            .await
+            .map_err(|failure| {
+                self.failure_error(semantic.epoch().project(), &transaction, failure)
+            })?;
+        let files = working.step_files(&published);
         let outcome = if redo {
             HistoryOutcome::Redo
         } else {
@@ -793,7 +2013,7 @@ impl AppHandle {
         }))
     }
 
-    fn transaction_target(
+    pub(crate) fn transaction_target(
         &self,
         epoch: Option<&ProjectEpoch>,
     ) -> Result<(u64, Workspace, Arc<crate::semantic::SemanticProject>), AppError> {
@@ -816,7 +2036,7 @@ impl AppHandle {
         Ok((project.id, project.workspace.clone(), semantic))
     }
 
-    fn validate_epoch(
+    pub(crate) fn validate_epoch(
         &self,
         semantic: &Arc<crate::semantic::SemanticProject>,
         epoch: Option<&ProjectEpoch>,
@@ -939,28 +2159,6 @@ impl AppHandle {
         Ok(outcomes)
     }
 
-    fn step_files(
-        &self,
-        working: &WorkingSet,
-        published: &[Option<FileRevision>],
-    ) -> Vec<StepFile> {
-        let mutations = working.mutations();
-        mutations
-            .into_iter()
-            .zip(published.iter())
-            .filter_map(|(mutation, revision)| {
-                let file = working.files.get(mutation.path.as_str())?;
-                Some(StepFile {
-                    path: mutation.path,
-                    before: file.original.clone(),
-                    before_revision: file.original_revision.clone(),
-                    after: file.current.clone(),
-                    after_revision: revision.clone(),
-                })
-            })
-            .collect()
-    }
-
     fn failure_error(
         &self,
         project: &ProjectId,
@@ -968,21 +2166,40 @@ impl AppHandle {
         failure: ApplyFailure,
     ) -> AppError {
         match failure {
-            ApplyFailure::Conflict(paths) => {
+            ApplyFailure::Conflict(conflict) => {
                 let mut state = self.state();
                 state.emit(AppEvent::ProjectEditConflict {
                     project: project.clone(),
                     transaction: transaction.as_str().to_owned(),
-                    paths: paths.clone(),
+                    paths: vec![conflict.path.clone()],
                 });
                 let mut builder =
                     AppError::builder(ErrorCode::from_static("project_model.revision_conflict"));
-                if let Some(path) = paths.first() {
-                    builder = builder.param("path", path.as_str().to_owned());
-                }
+                builder = builder.param("path", conflict.path.as_str().to_owned());
                 builder.build()
             }
             ApplyFailure::Error(error) => error,
+            ApplyFailure::Manifest(diagnostics) => {
+                let mut builder =
+                    AppError::builder(ErrorCode::from_static("project_model.invalid_manifest"));
+                for diagnostic in diagnostics {
+                    builder = builder.cause(ErrorCode::from_static(diagnostic.code().as_str()));
+                }
+                builder.build()
+            }
+        }
+    }
+
+    fn agent_failure_error(
+        &self,
+        _project: Option<&ProjectId>,
+        _transaction: &TransactionId,
+        failure: ApplyFailure,
+    ) -> AgentEditError {
+        match failure {
+            ApplyFailure::Conflict(conflict) => AgentEditError::Conflict(conflict),
+            ApplyFailure::Error(error) => AgentEditError::Error(error),
+            ApplyFailure::Manifest(diagnostics) => AgentEditError::Manifest(diagnostics),
         }
     }
 
@@ -1032,50 +2249,146 @@ impl AppHandle {
                 state.emit(AppEvent::ProjectChanged(Some(summary)));
             }
         }
+        self.refresh_registration(project_id, semantic, files).await;
+        Ok(())
+    }
+
+    async fn after_agent_transaction(
+        &self,
+        project_id: u64,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        files: &[StepFile],
+        outcome: &crate::semantic::SnapshotOutcome,
+        paths: Vec<WorkspacePath>,
+    ) -> Result<(), AppError> {
+        {
+            let mut state = self.state();
+            state.emit(AppEvent::SemanticSnapshotChanged {
+                project: semantic.epoch().project().clone(),
+                version: outcome.snapshot.version(),
+                snapshot: Arc::clone(&outcome.snapshot),
+                paths,
+                symbols: outcome.symbols.clone(),
+            });
+            let changed_summary = if let Some(project) = state
+                .project
+                .as_mut()
+                .filter(|project| project.id == project_id)
+            {
+                let (_, name) = semantic.manifest_summary();
+                if project.summary.name() != name {
+                    project.summary = ProjectSummary::new(
+                        project.summary.directory().to_path_buf(),
+                        name,
+                        Some(semantic.epoch().project().as_str().to_owned()),
+                    );
+                    Some(project.summary.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(summary) = changed_summary {
+                state.emit(AppEvent::ProjectChanged(Some(summary)));
+            }
+        }
+        self.refresh_registration(project_id, semantic, files).await;
+        Ok(())
+    }
+
+    fn record_repair_evidence(
+        &self,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        files: &[StepFile],
+    ) {
+        for file in files {
+            let (Some(before), Some(after)) = (&file.before, &file.after) else {
+                continue;
+            };
+            if before.as_ref() == after.as_ref() {
+                continue;
+            }
+            if crate::semantic::source_kind(&file.path).is_none() {
+                continue;
+            }
+            let (Some(before_revision), Some(after_revision)) =
+                (&file.before_revision, &file.after_revision)
+            else {
+                continue;
+            };
+            semantic.record_repair_evidence(
+                &file.path,
+                crate::semantic::RepairEvidence {
+                    before: Arc::clone(before),
+                    before_revision: before_revision.clone(),
+                    after: Arc::clone(after),
+                    after_revision: after_revision.clone(),
+                },
+            );
+        }
+    }
+
+    async fn refresh_registration(
+        &self,
+        project_id: u64,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        files: &[StepFile],
+    ) {
         let manifest_changed = files
             .iter()
             .any(|file| file.path.as_str() == crate::semantic::MANIFEST_PATH_TEXT);
-        if manifest_changed {
-            let (_, name) = semantic.manifest_summary();
-            let directory = {
-                let state = self.state();
-                state
-                    .project
-                    .as_ref()
-                    .filter(|project| project.id == project_id)
-                    .map(|project| project.root.path().to_path_buf())
-            };
-            if let (Some(registry), Some(directory)) = (&self.0.registry, directory)
-                && let Err(error) = registry.rename(&directory, &name).await
-            {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "project registration name refresh failed"
-                );
-            }
+        if !manifest_changed {
+            return;
         }
-        Ok(())
+        let (_, name) = semantic.manifest_summary();
+        let directory = {
+            let state = self.state();
+            state
+                .project
+                .as_ref()
+                .filter(|project| project.id == project_id)
+                .map(|project| project.root.path().to_path_buf())
+        };
+        if let (Some(registry), Some(directory)) = (&self.0.registry, directory)
+            && let Err(error) = registry.rename(&directory, &name).await
+        {
+            logging::warn!(
+                error.code = %error.code(),
+                "project registration name refresh failed"
+            );
+        }
     }
 }
 
-fn undo_files(files: &[StepFile]) -> Vec<StepFile> {
-    files
-        .iter()
-        .map(|file| StepFile {
-            path: file.path.clone(),
-            before: file.after.clone(),
-            before_revision: file.after_revision.clone(),
-            after: file.before.clone(),
-            after_revision: file.before_revision.clone(),
-        })
-        .collect()
+async fn checkpoint_before_agent_edit(
+    _workspace: &Workspace,
+    _epoch: &ProjectEpoch,
+) -> Result<(), AppError> {
+    Ok(())
+}
+
+pub(crate) async fn rekey_generation_ownership(
+    _workspace: &Workspace,
+    _epoch: &ProjectEpoch,
+    _from: &SymbolId,
+    _to: &SymbolId,
+) -> Result<(), AppError> {
+    Ok(())
 }
 
 fn map_write_error(error: WorkspaceError, paths: &[WorkspacePath]) -> ApplyFailure {
     match error {
-        WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
-            ApplyFailure::Conflict(paths.to_vec())
-        }
+        WorkspaceError::Conflict | WorkspaceError::AlreadyExists => match paths.first() {
+            Some(path) => ApplyFailure::Conflict(AgentEditConflict {
+                path: path.clone(),
+                revision: None,
+                latest: None,
+                ranges: Vec::new(),
+                fragment: String::new(),
+            }),
+            None => ApplyFailure::Error(app_error("app.semantic_transaction_invalid")),
+        },
         error => ApplyFailure::Error(error.into()),
     }
 }
@@ -1088,24 +2401,105 @@ fn map_write_error_one(error: WorkspaceError, path: &WorkspacePath) -> ApplyFail
 mod tests {
     use super::*;
 
-    fn step_file(bytes: Arc<[u8]>) -> StepFile {
-        StepFile {
-            path: WorkspacePath::parse("docs/large.md").expect("path"),
-            before: Some(Arc::clone(&bytes)),
-            before_revision: None,
-            after: Some(bytes),
-            after_revision: None,
+    fn apply(edits: &[ScalarEdit], base: &[char]) -> String {
+        let mut result = String::new();
+        let mut cursor = 0usize;
+        for edit in edits {
+            result.extend(base[cursor..edit.start].iter());
+            result.extend(edit.replacement.iter());
+            cursor = edit.end;
         }
+        result.extend(base[cursor..].iter());
+        result
+    }
+
+    #[test]
+    fn scalar_diff_reconstructs_the_target() {
+        for (base, other) in [
+            ("alpha\nbeta\ngamma\n", "alpha\nbeta two\ngamma\n"),
+            ("one two three", "one 2 three"),
+            ("abcdef", "axcdef"),
+            ("", "created"),
+            ("removed", ""),
+            ("same", "same"),
+            ("a\nb\nc\nd\ne", "a\nb\nX\nY\ne"),
+        ] {
+            let base_characters: Vec<char> = base.chars().collect();
+            let other_characters: Vec<char> = other.chars().collect();
+            let edits = diff_scalars(&base_characters, &other_characters).expect("diff");
+            assert_eq!(apply(&edits, &base_characters), other);
+        }
+    }
+
+    #[test]
+    fn checked_replace_merges_disjoint_fields_and_rejects_overlaps() {
+        let base = b"<entity name=\"Hero\" mood=\"calm\" />";
+        let proposed = b"<entity name=\"Hero\" mood=\"bold\" />";
+        let current = b"<entity name=\"Chosen\" mood=\"calm\" />";
+        let merged = checked_replace(base, proposed, current).expect("merge");
+        assert_eq!(
+            std::str::from_utf8(&merged).expect("utf8"),
+            "<entity name=\"Chosen\" mood=\"bold\" />"
+        );
+        let overlap = checked_replace(
+            b"<entity name=\"Hero\" />",
+            b"<entity name=\"Other\" />",
+            b"<entity name=\"Hero two\" />",
+        );
+        assert!(overlap.is_err());
+    }
+
+    #[test]
+    fn checked_replace_treats_already_applied_edits_as_noops() {
+        let base = b"alpha\nbeta\n";
+        let proposed = b"alpha\nBETA\n";
+        assert_eq!(
+            checked_replace(base, proposed, proposed).expect("noop"),
+            proposed.to_vec()
+        );
+        assert_eq!(
+            checked_replace(base, base, b"alpha\ngamma\n").expect("noop"),
+            b"alpha\ngamma\n".to_vec()
+        );
     }
 
     #[test]
     fn undo_does_not_store_steps_over_the_memory_budget() {
         let oversized: Arc<[u8]> = Arc::from(vec![0_u8; MAXIMUM_UNDO_BYTES / 2 + 1]);
+        let step = |bytes: Arc<[u8]>| StepFile {
+            path: WorkspacePath::parse("docs/large.md").expect("path"),
+            before: Some(Arc::clone(&bytes)),
+            before_revision: None,
+            after: Some(bytes),
+            after_revision: None,
+        };
         let mut stack = UndoStack::default();
-        stack.record(vec![step_file(oversized)]);
+        stack.record(vec![step(oversized)]);
         assert!(!stack.can_undo());
         let small: Arc<[u8]> = Arc::from(vec![0_u8; 16]);
-        stack.record(vec![step_file(small)]);
+        stack.record(vec![step(small)]);
         assert!(stack.can_undo());
+    }
+
+    #[test]
+    fn agent_turns_group_into_one_step_and_seal_after_finish() {
+        let turn = AgentTurnKey::new(RunId::new(), "message");
+        let file = |byte: u8| StepFile {
+            path: WorkspacePath::parse("entities/a.xml").expect("path"),
+            before: Some(Arc::from(vec![byte])),
+            before_revision: None,
+            after: Some(Arc::from(vec![byte + 1])),
+            after_revision: None,
+        };
+        let mut stack = UndoStack::default();
+        stack.append_agent_step(&turn, vec![file(1)]);
+        stack.append_agent_step(&turn, vec![file(3)]);
+        assert!(!stack.can_undo());
+        assert!(stack.finish_agent_turn(&turn));
+        assert!(stack.can_undo());
+        assert!(!stack.finish_agent_turn(&turn));
+        stack.append_agent_step(&turn, vec![file(5)]);
+        let step = stack.peek_undo().expect("step");
+        assert_eq!(step.segments.len(), 2);
     }
 }

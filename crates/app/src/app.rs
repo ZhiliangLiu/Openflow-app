@@ -33,10 +33,11 @@ pub mod test_support;
 
 pub use contracts::*;
 pub use project_transaction::{
-    ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionId, TransactionReceipt,
+    AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch,
+    ProjectTransaction, TransactionId, TransactionReceipt,
 };
 pub use runtime::AppHandle;
-pub use semantic::{ProjectLocalState, SemanticSnapshot};
+pub use semantic::{ManifestOverview, ProjectLocalState, SemanticRenameRequest, SemanticSnapshot};
 pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;
