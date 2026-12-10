@@ -667,43 +667,68 @@ impl TestAppHarness {
     }
 
     pub fn seed_snapshot_tasks(&self) {
+        let project_source = {
+            let state = self.handle.state();
+            state
+                .project
+                .as_ref()
+                .map(|project| TaskSource::project(project.id, project.summary.name.clone()))
+        };
+        let result_asset = AssetPath::parse("images/snapshot.png").ok();
+        let source = project_source
+            .or_else(|| {
+                result_asset
+                    .clone()
+                    .map(|path| TaskSource::default().with_asset(path))
+            })
+            .unwrap_or_default();
+        let completed_result = result_asset
+            .map(|path| TaskResult::media(vec![TaskResultMedia::asset(path, AssetType::Image)]));
         let snapshots = vec![
             snapshot_task(
                 TaskState::Running,
-                "Download text provider",
+                "",
                 TaskType::ProviderSetup,
-                "providers.downloading",
+                Some("providers.downloading"),
                 Some(0.35),
+                source.clone(),
+                None,
             ),
             snapshot_task(
                 TaskState::Running,
-                "Check provider status",
+                "",
                 TaskType::ProviderSetup,
-                "providers.polling",
+                Some("providers.polling"),
                 Some(0.7),
+                source.clone(),
+                None,
             ),
             snapshot_task(
                 TaskState::Queued,
-                "Connect provider",
+                "",
                 TaskType::ProviderSetup,
-                "providers.submitting",
+                Some("providers.submitting"),
+                None,
+                source.clone(),
                 None,
             ),
             snapshot_task(
                 TaskState::Succeeded,
-                "Import asset pack",
+                "",
                 TaskType::AssetImport,
-                "app.asset_import",
+                None,
                 Some(1.0),
+                source.clone(),
+                completed_result,
             ),
             snapshot_task(
-                TaskState::Failed(AppError::new(ErrorCode::from_static(
-                    "providers.request_failed",
-                ))),
-                "Search project text",
+                TaskState::Failed(AppError::new(ErrorCode::from_static("workspace.io"))),
+                "",
                 TaskType::TextSearch,
-                "app.text_search",
+                None,
                 Some(0.45),
+                source,
+                None,
             ),
         ];
         self.handle.state().tasks.seed_snapshot_tasks(snapshots);
@@ -729,11 +754,16 @@ fn snapshot_task(
     state: TaskState,
     name: &'static str,
     task_type: TaskType,
-    stage: &'static str,
+    stage: Option<&'static str>,
     fraction: Option<f64>,
+    source: TaskSource,
+    result: Option<TaskResult>,
 ) -> TaskSnapshot {
     let id = TaskId::new();
-    let mut progress = TaskProgress::new(id.clone()).with_stage(StageCode::from_static(stage));
+    let mut progress = TaskProgress::new(id.clone());
+    if let Some(stage) = stage {
+        progress = progress.with_stage(StageCode::from_static(stage));
+    }
     if let Some(fraction) = fraction {
         progress = progress.with_fraction(fraction);
     }
@@ -746,9 +776,10 @@ fn snapshot_task(
             | TaskState::Interrupted
             | TaskState::ResultUnknown(_)
     );
-    let mut display = TaskDisplay::new(name.to_owned(), task_type, TaskSource::default());
+    let mut display = TaskDisplay::new(name.to_owned(), task_type, source);
     display.retryable = retryable;
     display.finished_at = finished.then(Instant::now);
+    display.result = result;
     TaskSnapshot {
         id,
         display: Box::new(display),

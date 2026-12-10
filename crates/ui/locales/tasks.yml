@@ -59,6 +59,9 @@ tasks.source.asset_library:
 tasks.state.queued:
   en: 'Queued'
   zh-CN: '排队中'
+tasks.state.queued_position:
+  en: 'Queued · position %{position}'
+  zh-CN: '排队中 · 第 %{position} 位'
 tasks.state.running:
   en: 'Running'
   zh-CN: '运行中'
