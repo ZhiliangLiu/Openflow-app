@@ -102,9 +102,22 @@ impl RenderOnce for Field {
                     .flex_col()
                     .gap_1p5()
                     .child(labels)
-                    .children(self.children),
+                    .children(self.children.into_iter().map(hug_checkbox)),
             )
             .when(has_details, |field| field.child(details))
+    }
+}
+
+fn hug_checkbox(mut child: AnyElement) -> AnyElement {
+    if child.downcast_mut::<ViewElement<Checkbox>>().is_some() {
+        div()
+            .w_full()
+            .flex()
+            .items_start()
+            .child(child)
+            .into_any_element()
+    } else {
+        child
     }
 }
 
