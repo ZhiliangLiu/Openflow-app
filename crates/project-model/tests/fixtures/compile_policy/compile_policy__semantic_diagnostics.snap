@@ -1,0 +1,8 @@
+---
+source: crates/project-model/tests/compile_policy.rs
+expression: lines
+---
+project_model.ref.root_missing "error" 102..109
+project_model.ref.member_missing "error" 121..125
+project_model.ref.selector_forbidden "error" 140..145
+project_model.ref.selector_forbidden "error" 171..175

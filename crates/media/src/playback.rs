@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::contracts::MediaFactsBackend;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -21,9 +23,15 @@ use self::windows as platform;
 mod platform {
     use std::sync::Arc;
 
+    use crate::contracts::MediaFactsBackend;
+
     use super::{PlaybackBackend, PlaybackError, PlaybackEventSink};
 
     pub fn backend(_sink: PlaybackEventSink) -> Result<Arc<dyn PlaybackBackend>, PlaybackError> {
+        Err(PlaybackError::BackendUnavailable)
+    }
+
+    pub fn facts_backend() -> Result<Arc<dyn MediaFactsBackend>, PlaybackError> {
         Err(PlaybackError::BackendUnavailable)
     }
 }
@@ -261,6 +269,10 @@ pub fn native_backend(sink: PlaybackEventSink) -> Result<Arc<dyn PlaybackBackend
     platform::backend(sink)
 }
 
+pub fn native_facts_backend() -> Result<Arc<dyn MediaFactsBackend>, PlaybackError> {
+    platform::facts_backend()
+}
+
 #[derive(Default)]
 pub struct PlaybackArbiter {
     live: Option<SessionId>,
@@ -325,7 +337,7 @@ impl PlaybackArbiter {
 
 const FAKE_FRAME_PERIOD: Duration = Duration::from_millis(40);
 const FAKE_EXTRACTION_WAITING: usize = 16;
-const MAX_EXTRACTION_FRAME: u32 = 1024;
+pub(crate) const MAX_EXTRACTION_FRAME: u32 = 1024;
 const MAX_SCRUB_FRAMES: u16 = 10;
 const MAX_WAVEFORM_BINS: u16 = 2048;
 

@@ -1,0 +1,49 @@
+---
+source: crates/project-model/tests/compile_policy.rs
+expression: output
+---
+character image
+  fragments=林霄: 黑发微乱，穿青色布衣。|slot:0
+  slots=reference-image:whole:media:imports/young.png
+  parameters=
+  diagnostics=
+character video
+  fragments=林霄: 黑发微乱，穿青色布衣。|slot:0
+  slots=reference-image:whole:media:imports/young.png
+  parameters=
+  diagnostics=
+character audio
+  fragments=林霄|slot:0
+  slots=voice-reference:whole:media:imports/young.wav
+  parameters=voice=voice-reference
+  diagnostics=
+character text
+  fragments=林霄: 黑发微乱，穿青色布衣。|slot:0
+  slots=reference-image:whole:media:imports/young.png
+  parameters=
+  diagnostics=
+location image
+  fragments=客栈: 雨夜里透出暖黄灯光的木质客栈。|slot:0
+  slots=reference-image:whole:media:imports/inn.png
+  parameters=
+  diagnostics=
+style image
+  fragments=style: 淡墨渲染，留白|slot:0
+  slots=style-reference:whole:media:imports/ink.png
+  parameters=
+  diagnostics=
+voice audio
+  fragments=低沉的男声|slot:0
+  slots=voice-reference:whole:media:imports/voice.wav
+  parameters=voice=voice-reference
+  diagnostics=
+section text
+  fragments=body:script/s02
+  slots=
+  parameters=
+  diagnostics=
+marker video
+  fragments=
+  slots=
+  parameters=
+  diagnostics=missing_output error

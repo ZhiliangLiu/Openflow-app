@@ -1,0 +1,18 @@
+---
+source: crates/project-model/tests/compile_policy.rs
+expression: output
+---
+image: ready prompt=客栈: 雨夜里透出暖黄灯光的木质客栈。[slot 0] 的雨夜定场。[language en] slots=0:reference-image:media:imports/inn.png params=aspect-ratio=16:9,fps=24,language=en,model=image-preview,provider=studio,resolution=1080p diagnostics=
+video: ready prompt=延续 
+
+老年 循声回头。
+，老年: 须发花白。 缓缓转身，[slot 1] 收尾。[language en] slots=0:first-frame:media:outputs/shot02-1.png,1:reference-video:media:imports/young.mp4#last params=aspect-ratio=16:9,duration=5,fps=24,language=en,model=video-preview,provider=studio,resolution=1080p diagnostics=no_variant_media info
+audio: ready prompt=低沉的男声[slot 0][language en] slots=0:voice-reference:media:imports/voice.wav params=aspect-ratio=16:9,fps=24,language=en,mode=tts,model=voice-preview,provider=studio,resolution=1080p,voice=voice-reference diagnostics=
+text: ready prompt=按 ## 客栈初遇
+
+林霄 推开木门。
+
+## 转身
+
+老年 循声回头。
+ 写出镜头说明。林霄: 黑发微乱，穿青色布衣。; 老年: 须发花白。 slots= params=aspect-ratio=16:9,doc-glossary=true,fps=24,language=en,model=script-preview,provider=studio,resolution=1080p,vision=true diagnostics=

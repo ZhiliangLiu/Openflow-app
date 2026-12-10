@@ -83,6 +83,17 @@ pub(crate) fn generate(
             yield failed(&task_id, error);
             return;
         }
+        let schema = match client.registry.model_schema(&selection.provider_id, &selection.model) {
+            Ok(schema) => schema,
+            Err(_) => {
+                yield failed(&task_id, ProviderError::unsupported("selected media model has no parameter schema"));
+                return;
+            }
+        };
+        if !schema.validate_generation_request(&request).is_empty() {
+            yield failed(&task_id, ProviderError::invalid_config("media request parameters are invalid"));
+            return;
+        }
         let mut checkpoint = MediaCheckpoint::prepared(
             descriptor.id.clone(),
             adapter.adapter_identity().to_owned(),
@@ -456,6 +467,15 @@ pub(crate) async fn price(
             "media provider is not registered",
         ));
     };
+    let schema = client
+        .registry
+        .model_schema(&request.provider_id, &request.model)
+        .map_err(|_| ProviderError::unsupported("selected media model has no parameter schema"))?;
+    if request.kind.is_some_and(|kind| kind != schema.media_type) {
+        return Err(ProviderError::unsupported(
+            "selected media model does not match the price request type",
+        ));
+    }
     let adapter = provider.adapter.clone();
     let context = PluginContext::new(None, cancel);
     adapter.price(request, context).await
