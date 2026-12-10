@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
@@ -923,20 +923,8 @@ impl WorkspaceShell {
             .tabs
             .active_target()
             .is_some_and(|target| self.target_modified(target, cx));
-        if modified {
-            self.save_badge_settle = None;
-            cx.notify();
-            return;
-        }
         let now = cx.background_executor().now();
-        let Some(saved_at) = self.active_saved_at(cx) else {
-            self.save_badge_settle = None;
-            return;
-        };
-        let Some(delay) = saved_at
-            .checked_add(crate::motion::SAVED_INDICATOR_HOLD)
-            .and_then(|deadline| deadline.checked_duration_since(now))
-        else {
+        let Some(delay) = save_badge_settle_delay(modified, self.active_saved_at(cx), now) else {
             self.save_badge_settle = None;
             return;
         };
@@ -1506,6 +1494,18 @@ fn save_status_tone(state: CanvasSaveBadgeState, highlight: bool) -> StatusTone 
     }
 }
 
+fn save_badge_settle_delay(
+    modified: bool,
+    saved_at: Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    if modified {
+        return None;
+    }
+    let elapsed = now.saturating_duration_since(saved_at?);
+    crate::motion::SAVED_INDICATOR_HOLD.checked_sub(elapsed)
+}
+
 fn saved_status_active(saved_at: Option<Instant>, now: Instant) -> bool {
     saved_at.is_some_and(|saved_at| {
         now.saturating_duration_since(saved_at) < crate::motion::SAVED_INDICATOR_HOLD
@@ -1839,6 +1839,28 @@ mod tests {
             saved_at + Duration::from_secs(10)
         ));
         assert!(!super::saved_status_active(None, saved_at));
+    }
+
+    #[test]
+    fn save_badge_settle_ignores_edits_and_expired_saves() {
+        let saved_at = Instant::now();
+        assert_eq!(
+            super::save_badge_settle_delay(false, Some(saved_at), saved_at),
+            Some(crate::motion::SAVED_INDICATOR_HOLD)
+        );
+        assert_eq!(
+            super::save_badge_settle_delay(true, Some(saved_at), saved_at),
+            None
+        );
+        assert_eq!(super::save_badge_settle_delay(false, None, saved_at), None);
+        assert_eq!(
+            super::save_badge_settle_delay(
+                false,
+                Some(saved_at),
+                saved_at + crate::motion::SAVED_INDICATOR_HOLD
+            ),
+            None
+        );
     }
 
     #[test]
