@@ -309,9 +309,7 @@ fn fit_scale(native: Size<f32>, viewport: Size<f32>) -> Option<f32> {
     {
         return None;
     }
-    let fit = (viewport.width / native.width)
-        .min(viewport.height / native.height)
-        .min(1.);
+    let fit = (viewport.width / native.width).min(viewport.height / native.height);
     (fit.is_finite() && fit > 0.).then_some(fit)
 }
 

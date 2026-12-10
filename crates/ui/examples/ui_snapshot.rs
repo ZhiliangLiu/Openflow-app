@@ -1853,7 +1853,8 @@ fn capture_media_overlay(
     let handle = harness.handle();
     let media_directory = harness.data_directory().join("assets");
     let items = snapshot_playback_items(&media_directory);
-    let pair = if overlay == SnapshotOverlay::MediaViewerCompare {
+    let comparing = overlay == SnapshotOverlay::MediaViewerCompare;
+    let pair = if comparing {
         Some(compare_media_items()?)
     } else {
         None
@@ -1888,7 +1889,12 @@ fn capture_media_overlay(
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         settle(cx, ROUTE_SETTLE_DELAY);
         cx.update_window(window_handle, |_, window, cx| {
-            if window.try_find("media-viewer-info").is_some() {
+            if comparing && window.try_find("media-viewer-mode-slider").is_some() {
+                window.click("media-viewer-mode-slider", cx);
+            }
+            if window.try_find("media-viewer-info-pane").is_none()
+                && window.try_find("media-viewer-info").is_some()
+            {
                 window.click("media-viewer-info", cx);
             }
         })
