@@ -5,23 +5,23 @@ use std::sync::{Arc, Weak};
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent::{AgentError, ExecutionHost, ToolError, ToolOutput, WorkspaceFileEdit};
-#[cfg(target_os = "macos")]
 use agent::{
-    ExecutionEnvironment, ExecutionRequest, ToolContext, WorkspaceDirectoryEntry,
-    WorkspaceFileMetadata, WorkspaceFiles, WorkspaceId,
+    AgentError, ExecutionEnvironment, ExecutionHost, ExecutionRequest, ToolContext, ToolError,
+    ToolOutput, WorkspaceFileEdit, WorkspaceFiles, WorkspaceId,
 };
+#[cfg(target_os = "macos")]
+use agent::{WorkspaceDirectoryEntry, WorkspaceFileMetadata};
 use canvas::CanvasDocument;
 use project_model::{Diagnostic, Severity};
 use serde_json::{Value, json};
 use types::{CancellationToken, RunId};
 use workspace::{
     EntryType, FileRevision, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath,
+    WorkspaceRoot,
 };
 #[cfg(target_os = "macos")]
-use workspace::{PrivateTemporaryRoot, WorkspaceRoot, WriteMode, WriteOptions};
+use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
 
-#[cfg(target_os = "macos")]
 use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
 use crate::project_transaction::{
@@ -97,12 +97,9 @@ impl AppHandle {
             .map(|(workspace, _)| workspace)
             .map_err(|error| agent_tool_error(&error))?;
         let transaction = ProjectTransaction::new(epoch).with_patches(patches);
-        match self
-            .commit_agent_edit(turn, transaction, cancel.clone())
-            .await
-        {
+        match self.commit_agent_edit(turn, transaction, cancel).await {
             Ok((receipt, snapshot)) => {
-                self.agent_batch_output(&workspace, &receipt, &snapshot, &cancel)
+                self.agent_batch_output(&workspace, &receipt, &snapshot)
                     .await
             }
             Err(AgentEditError::Conflict(conflict)) => Ok(agent_conflict_output(&conflict)),
@@ -122,11 +119,11 @@ impl AppHandle {
         workspace: &Workspace,
         receipt: &crate::project_transaction::TransactionReceipt,
         snapshot: &Arc<crate::semantic::SemanticSnapshot>,
-        cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
         if receipt.paths().is_empty() {
             return Ok(agent_unchanged_output(snapshot));
         }
+        let cancel = CancellationToken::new();
         let changed: BTreeSet<String> = receipt
             .paths()
             .iter()
@@ -135,7 +132,7 @@ impl AppHandle {
         let mut files = Vec::with_capacity(receipt.paths().len());
         let mut text = Vec::new();
         for path in receipt.paths() {
-            let content = match workspace.read(path, cancel).await {
+            let content = match workspace.read(path, &cancel).await {
                 Ok(content) => Some(content),
                 Err(WorkspaceError::NotFound) => None,
                 Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
@@ -167,7 +164,7 @@ impl AppHandle {
         let mut diagnostic_bytes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
         for entry in selected {
             if !diagnostic_bytes.contains_key(&entry.path) {
-                let bytes = read_agent_file(workspace, &entry.path, cancel).await?;
+                let bytes = read_agent_file(workspace, &entry.path, &cancel).await?;
                 diagnostic_bytes.insert(entry.path.clone(), bytes);
             }
         }
@@ -572,22 +569,16 @@ async fn read_agent_file(
     }
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn build_execution_host(
     handle: Weak<Shared>,
     runs: Arc<RunRegistry>,
     temporaries: Arc<ExecutionTemporaries>,
 ) -> Option<Arc<dyn ExecutionHost>> {
-    Some(Arc::new(MacExecutionHost::new(handle, runs, temporaries)))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn build_execution_host(
-    _handle: Weak<Shared>,
-    _runs: Arc<RunRegistry>,
-    _temporaries: Arc<ExecutionTemporaries>,
-) -> Option<Arc<dyn ExecutionHost>> {
-    None
+    Some(Arc::new(ProjectExecutionHost::new(
+        handle,
+        runs,
+        temporaries,
+    )))
 }
 
 pub(crate) async fn refresh_open_canvases_after_command(handle: &AppHandle, project_id: u64) {
@@ -603,15 +594,17 @@ pub(crate) async fn refresh_open_canvases_after_command(handle: &AppHandle, proj
     }
 }
 
-#[cfg(target_os = "macos")]
-struct MacExecutionHost {
+struct ProjectExecutionHost {
     handle: Weak<Shared>,
     runs: Arc<RunRegistry>,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "sandbox execution is macOS only")
+    )]
     temporaries: Arc<ExecutionTemporaries>,
 }
 
-#[cfg(target_os = "macos")]
-impl MacExecutionHost {
+impl ProjectExecutionHost {
     fn new(
         handle: Weak<Shared>,
         runs: Arc<RunRegistry>,
@@ -674,58 +667,13 @@ impl MacExecutionHost {
     }
 }
 
-#[cfg(target_os = "macos")]
-impl ExecutionHost for MacExecutionHost {
+impl ExecutionHost for ProjectExecutionHost {
     fn environment<'a>(
         &'a self,
         request: ExecutionRequest,
         cancel: CancellationToken,
     ) -> PortFuture<'a, Result<ExecutionEnvironment, AgentError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            self.runs
-                .record_execution(request.run_id.clone(), request.scope);
-            let (handle, root, _, workspace, open_canvases) =
-                self.resolve_project(&request.workspace)?;
-            let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
-            for path in &open_canvases {
-                protected_relative.insert(path.as_str().to_ascii_lowercase());
-            }
-            let mut protected_paths = vec![root.path().join(".agent")];
-            if project_is_semantic(&handle) {
-                for reserved in [".git", ".openflow", "results"] {
-                    protected_paths.push(root.path().join(reserved));
-                }
-                protected_paths.push(root.path().join(crate::semantic::MANIFEST_PATH_TEXT));
-            }
-            for relative in protected_relative {
-                protected_paths.push(root.path().join(relative));
-            }
-            for path in open_canvases {
-                protected_paths.push(root.path().join(path.as_str()));
-            }
-            protected_paths.sort();
-            protected_paths.dedup();
-            let data_root = WorkspaceRoot::open(&handle.0.data_directory)
-                .await
-                .map_err(|_| AgentError::SandboxUnavailable)?;
-            let temp_root = PrivateTemporaryRoot::open(&data_root)
-                .await
-                .map_err(|_| AgentError::SandboxUnavailable)?;
-            let temp_dir = temp_root
-                .create_directory("agent-exec")
-                .await
-                .map_err(|_| AgentError::SandboxUnavailable)?;
-            let temp_path = temp_dir.path().to_path_buf();
-            self.temporaries.insert(request.run_id, temp_dir);
-            Ok(ExecutionEnvironment::new(
-                root.path().to_path_buf(),
-                protected_paths,
-                temp_path,
-            ))
-        })
+        Box::pin(self.sandbox_environment(request, cancel))
     }
 
     fn files<'a>(
@@ -733,24 +681,14 @@ impl ExecutionHost for MacExecutionHost {
         workspace_id: WorkspaceId,
         cancel: CancellationToken,
     ) -> PortFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            let (handle, root, case_insensitive_root, workspace, open_canvases) =
-                self.resolve_project(&workspace_id)?;
-            let mut protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
-            for path in open_canvases {
-                protected_canvases.insert(path.as_str().to_ascii_lowercase());
-            }
-            Ok(Arc::new(AppWorkspaceFiles {
-                root,
-                case_insensitive_root,
-                workspace,
-                protected_canvases,
-                semantic: project_is_semantic(&handle),
-            }) as Arc<dyn WorkspaceFiles>)
-        })
+        Box::pin(self.workspace_files(workspace_id, cancel))
+    }
+
+    fn supports_managed_patch(&self) -> bool {
+        self.handle
+            .upgrade()
+            .map(AppHandle)
+            .is_some_and(|handle| project_is_semantic(&handle))
     }
 
     fn read_managed<'a>(
@@ -816,17 +754,118 @@ impl ExecutionHost for MacExecutionHost {
             if context.session.workspace() != &request.workspace {
                 return Err(ToolError::Failed("agent.workspace_mismatch".to_owned()));
             }
-            if let Some(binding) = self.runs.get(&request.run_id)
-                && binding.scope != request.scope
-            {
+            let binding = self
+                .runs
+                .get(&request.run_id)
+                .ok_or_else(|| ToolError::Failed("agent.run_not_active".to_owned()))?;
+            if binding.scope != request.scope {
                 return Err(ToolError::Failed("agent.scope_mismatch".to_owned()));
+            }
+            if context.plan_active() {
+                return Err(ToolError::Failed("agent.plan_mode_read_only".to_owned()));
             }
             let message = context.turn_id().unwrap_or(call_id.as_str()).to_owned();
             let turn = AgentTurnKey::new(request.run_id.clone(), message);
             handle
                 .apply_agent_file_batch(epoch, turn, changes, context.cancel.clone())
                 .await
+                .map(Some)
         })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl ProjectExecutionHost {
+    async fn sandbox_environment(
+        &self,
+        request: ExecutionRequest,
+        cancel: CancellationToken,
+    ) -> Result<ExecutionEnvironment, AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        self.runs
+            .record_execution(request.run_id.clone(), request.scope);
+        let (handle, root, _, workspace, open_canvases) =
+            self.resolve_project(&request.workspace)?;
+        let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
+        for path in &open_canvases {
+            protected_relative.insert(path.as_str().to_ascii_lowercase());
+        }
+        let mut protected_paths = vec![root.path().join(".agent")];
+        if project_is_semantic(&handle) {
+            for reserved in [".git", ".openflow", "results"] {
+                protected_paths.push(root.path().join(reserved));
+            }
+            protected_paths.push(root.path().join(crate::semantic::MANIFEST_PATH_TEXT));
+        }
+        for relative in protected_relative {
+            protected_paths.push(root.path().join(relative));
+        }
+        for path in open_canvases {
+            protected_paths.push(root.path().join(path.as_str()));
+        }
+        protected_paths.sort();
+        protected_paths.dedup();
+        let data_root = WorkspaceRoot::open(&handle.0.data_directory)
+            .await
+            .map_err(|_| AgentError::SandboxUnavailable)?;
+        let temp_root = PrivateTemporaryRoot::open(&data_root)
+            .await
+            .map_err(|_| AgentError::SandboxUnavailable)?;
+        let temp_dir = temp_root
+            .create_directory("agent-exec")
+            .await
+            .map_err(|_| AgentError::SandboxUnavailable)?;
+        let temp_path = temp_dir.path().to_path_buf();
+        self.temporaries.insert(request.run_id, temp_dir);
+        Ok(ExecutionEnvironment::new(
+            root.path().to_path_buf(),
+            protected_paths,
+            temp_path,
+        ))
+    }
+
+    async fn workspace_files(
+        &self,
+        workspace_id: WorkspaceId,
+        cancel: CancellationToken,
+    ) -> Result<Arc<dyn WorkspaceFiles>, AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let (handle, root, case_insensitive_root, workspace, open_canvases) =
+            self.resolve_project(&workspace_id)?;
+        let mut protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
+        for path in open_canvases {
+            protected_canvases.insert(path.as_str().to_ascii_lowercase());
+        }
+        Ok(Arc::new(AppWorkspaceFiles {
+            root,
+            case_insensitive_root,
+            workspace,
+            protected_canvases,
+            semantic: project_is_semantic(&handle),
+        }) as Arc<dyn WorkspaceFiles>)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl ProjectExecutionHost {
+    async fn sandbox_environment(
+        &self,
+        _request: ExecutionRequest,
+        _cancel: CancellationToken,
+    ) -> Result<ExecutionEnvironment, AgentError> {
+        Err(AgentError::SandboxUnavailable)
+    }
+
+    async fn workspace_files(
+        &self,
+        _workspace_id: WorkspaceId,
+        _cancel: CancellationToken,
+    ) -> Result<Arc<dyn WorkspaceFiles>, AgentError> {
+        Err(AgentError::SandboxUnavailable)
     }
 }
 
@@ -914,7 +953,6 @@ fn is_managed_protected_path(relative: &str) -> bool {
     })
 }
 
-#[cfg(target_os = "macos")]
 fn project_is_semantic(handle: &AppHandle) -> bool {
     let state = handle.state();
     state
@@ -1291,6 +1329,7 @@ fn system_time_ms(time: SystemTime) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use agent::ToolScope;
     use types::RunId;
 
     use super::*;
@@ -1454,6 +1493,61 @@ mod tests {
             std::fs::read(directory.join("entities/hero.xml")).expect("read"),
             updated
         );
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn managed_patch_host_is_available_on_every_platform() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        std::fs::create_dir_all(&data).expect("data directory");
+        std::fs::create_dir_all(&installation).expect("installation directory");
+        let config = AppConfig::new(
+            data,
+            installation,
+            LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = App::start(config, PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        let directory = temp.path().join("managed-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(
+                NewSemanticProject::new(directory.clone(), "Managed")
+                    .with_creative_defaults(CreativeDefaults::default()),
+            )
+            .await
+            .expect("create project");
+        let epoch = handle.project_epoch().expect("epoch");
+        let hero = b"<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>".to_vec();
+        create_file(&handle, &epoch, "entities/hero.xml", &hero).await;
+        let host = build_execution_host(
+            Arc::downgrade(&handle.0),
+            Arc::new(RunRegistry::default()),
+            Arc::new(ExecutionTemporaries::new()),
+        )
+        .expect("managed host");
+        assert!(host.supports_managed_patch());
+        let workspace_id = WorkspaceId::parse(&format!(
+            "project-{}",
+            handle.state().project().expect("project").id
+        ))
+        .expect("workspace id");
+        let snapshots = host
+            .read_managed(
+                ExecutionRequest::new(workspace_id, RunId::new(), ToolScope::Main),
+                vec!["entities/hero.xml".to_owned()],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("read managed")
+            .expect("managed snapshots");
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].bytes(), hero.as_slice());
         app.shutdown().await.expect("shutdown");
     }
 }
