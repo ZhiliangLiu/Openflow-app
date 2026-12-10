@@ -1445,30 +1445,6 @@ impl FileDelta {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct RunDigest {
-    pub(crate) node: SymbolId,
-    pub(crate) digest: String,
-}
-
-impl RunDigest {
-    pub fn new(node: SymbolId, digest: impl Into<String>) -> Self {
-        Self {
-            node,
-            digest: digest.into(),
-        }
-    }
-
-    pub fn node(&self) -> &SymbolId {
-        &self.node
-    }
-
-    pub fn digest(&self) -> &str {
-        &self.digest
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum NodeCompileState {
     Pending,
     Invalid,
@@ -1575,8 +1551,6 @@ pub struct SemanticUpdate {
     pub(crate) files: Vec<FileDelta>,
     pub(crate) directories: BTreeMap<String, String>,
     pub(crate) facts: Vec<crate::compiler::MediaFactResult>,
-    pub(crate) run_digests: Vec<RunDigest>,
-    pub(crate) removed_run_digests: Vec<SymbolId>,
     pub(crate) freshness_inputs: Vec<FreshnessInput>,
     pub(crate) removed_freshness_inputs: Vec<SymbolId>,
     pub(crate) defaults: Option<CreativeDefaults>,
@@ -1608,16 +1582,6 @@ impl SemanticUpdate {
 
     pub fn with_media_facts(mut self, facts: crate::compiler::MediaFactResult) -> Self {
         self.facts.push(facts);
-        self
-    }
-
-    pub fn with_run_digest(mut self, digest: RunDigest) -> Self {
-        self.run_digests.push(digest);
-        self
-    }
-
-    pub fn without_run_digest(mut self, node: SymbolId) -> Self {
-        self.removed_run_digests.push(node);
         self
     }
 

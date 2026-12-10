@@ -1040,8 +1040,22 @@ fn freshness_tracks_outputs_and_upstream_nodes() {
         Some(project_model::Freshness::Stale)
     );
     let update = SemanticUpdate::new()
-        .with_run_digest(project_model::RunDigest::new(symbol("a"), "digest-a"))
-        .with_run_digest(project_model::RunDigest::new(symbol("c"), "digest-c"));
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready("digest-a"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-a"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready("digest-c"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-c"),
+        );
     let snapshot = update_snapshot(Some(&snapshot), update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -1401,9 +1415,7 @@ fn two_node_cycles_are_invalid_instead_of_recursing() {
         .with_file(file_delta(
             "results/b.json",
             r#"{"version":2,"node":"b","src":"media/outputs/b-1.mp4"}"#,
-        ))
-        .with_run_digest(project_model::RunDigest::new(symbol("a"), "digest-a"))
-        .with_run_digest(project_model::RunDigest::new(symbol("b"), "digest-b"));
+        ));
     let snapshot = update_snapshot(None, update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -1662,8 +1674,22 @@ fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
             "results/c.json",
             r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
         ))
-        .with_run_digest(project_model::RunDigest::new(symbol("a"), "digest-a"))
-        .with_run_digest(project_model::RunDigest::new(symbol("c"), "digest-c"));
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("a"),
+                NodeCompileState::ready("digest-a"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-a"),
+        )
+        .with_freshness_input(
+            FreshnessInput::new(
+                symbol("c"),
+                NodeCompileState::ready("digest-c"),
+                OutputVerification::Verified,
+            )
+            .with_run_fingerprint("digest-c"),
+        );
     let snapshot = update_snapshot(None, update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),
@@ -1672,7 +1698,7 @@ fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
     let changed = first.replace("旧文本", "新文本");
     let update = SemanticUpdate::new()
         .with_file(file_delta("nodes/a.xml", &changed))
-        .without_run_digest(symbol("a"));
+        .without_freshness_input(symbol("a"));
     let snapshot = update_snapshot(Some(&snapshot), update);
     assert_eq!(
         snapshot.freshness(&symbol("a")),

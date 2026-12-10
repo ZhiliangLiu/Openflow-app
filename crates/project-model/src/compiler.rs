@@ -1,9 +1,9 @@
 use crate::contracts::{
-    Diagnostic, DiagnosticCode, FileDelta, FreshnessInput, MANIFEST_FILE_NAME,
-    MAX_PROMPT_CHARACTERS, MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType,
-    NodeCompileState, OutputVerification, ProjectManifest, RelatedLocation, SemanticSnapshot,
-    SemanticUpdate, Severity, SourceFile, SourceLocation, StoredFile, SymbolCategory,
-    SymbolDetails, SymbolId, SymbolRow, Target, Usage, UsageOrigin, media_address, selector_text,
+    Diagnostic, DiagnosticCode, FileDelta, MANIFEST_FILE_NAME, MAX_PROMPT_CHARACTERS,
+    MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, ProjectManifest,
+    RelatedLocation, SemanticSnapshot, SemanticUpdate, Severity, SourceFile, SourceLocation,
+    StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, Target, Usage, UsageOrigin,
+    media_address, selector_text,
 };
 use crate::graph::DependencyGraph;
 use crate::language::SearchForms;
@@ -1359,8 +1359,6 @@ pub fn update_snapshot(
         files,
         directories: _,
         facts,
-        run_digests,
-        removed_run_digests,
         freshness_inputs,
         removed_freshness_inputs,
         defaults,
@@ -1385,18 +1383,6 @@ pub fn update_snapshot(
         for result in facts {
             entries.insert(result.path.clone(), result.entry.clone());
         }
-    }
-    for digest in run_digests {
-        let input = FreshnessInput::new(
-            digest.node.clone(),
-            NodeCompileState::ready(digest.digest.clone()),
-            OutputVerification::Verified,
-        )
-        .with_run_fingerprint(digest.digest.clone());
-        snapshot.freshness_inputs.insert(digest.node.clone(), input);
-    }
-    for node in removed_run_digests {
-        snapshot.freshness_inputs.remove(&node);
     }
     for input in freshness_inputs {
         snapshot.freshness_inputs.insert(input.node.clone(), input);
