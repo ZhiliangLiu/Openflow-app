@@ -16,17 +16,20 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::AppTheme;
 
-use crate::agent::panel::AgentPanel;
+use crate::agent::panel::{AgentPanel, LocateMention};
 use crate::canvas::panel::CanvasPanel;
 use crate::canvas::save_status::{
     CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
 };
 use crate::design::icons::{Concept, concept};
+use crate::design::media::frame::{MediaItem, MediaSource};
+use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, OverlayPanel, SplitPanel, StatusDot, StatusTone,
     TaskCenterPopover, action_button, icon_button, tab_style,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
+use crate::home::asset_viewer::open_image_viewer;
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route, control_size};
@@ -120,6 +123,7 @@ pub struct WorkspaceShell {
     viewport_width: Pixels,
     canvas: Option<Entity<CanvasPanel>>,
     canvas_path: Option<app::WorkspacePath>,
+    pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
     document: Option<Entity<DocumentPanel>>,
     agent: Entity<AgentPanel>,
     left: Entity<LeftSidebarPanel>,
@@ -169,6 +173,7 @@ impl WorkspaceShell {
             viewport_width: window.viewport_size().width,
             canvas: None,
             canvas_path: None,
+            pending_canvas_focus: None,
             document: None,
             agent,
             left,
@@ -239,6 +244,14 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(search_subscription);
+        let agent_subscription = cx.subscribe_in(
+            &shell.agent,
+            window,
+            |this, _, event: &LocateMention, window, cx| {
+                this.locate_mention(event.mention().clone(), window, cx);
+            },
+        );
+        shell._subscriptions.push(agent_subscription);
         shell
             ._subscriptions
             .push(cx.observe_window_bounds(window, |this, window, cx| {
@@ -261,6 +274,7 @@ impl WorkspaceShell {
         if self.app_state.read(cx).project().is_none() {
             self.canvas = None;
             self.canvas_path = None;
+            self.pending_canvas_focus = None;
             self.document = None;
             self.tabs = TabStripModel::new();
             self.sync_file_tree_tab(cx);
@@ -483,7 +497,7 @@ impl WorkspaceShell {
         match &target {
             WorkspaceTabTarget::Canvas(path) => {
                 self.mode = CenterMode::Canvas;
-                self.open_canvas(path.clone(), cx);
+                self.open_canvas(path.clone(), window, cx);
             }
             WorkspaceTabTarget::Document(path) => {
                 self.mode = CenterMode::Document;
@@ -534,31 +548,144 @@ impl WorkspaceShell {
         }
     }
 
-    fn open_canvas(&mut self, path: app::WorkspacePath, cx: &mut Context<Self>) {
+    fn locate_mention(
+        &mut self,
+        mention: app::AgentMention,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match mention_target(&mention.source) {
+            Some(MentionTarget::Canvas(path, node)) => {
+                self.locate_canvas_node(path, node, window, cx)
+            }
+            Some(MentionTarget::Asset(path)) => self.locate_asset(path, window, cx),
+            None => {}
+        }
+    }
+
+    fn locate_canvas_node(
+        &mut self,
+        path: app::WorkspacePath,
+        node: app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.canvas_path.as_ref() == Some(&path) && self.mode == CenterMode::Canvas;
+        if current {
+            if let Some(canvas) = &self.canvas {
+                canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+            }
+            return;
+        }
+        self.pending_canvas_focus = Some((path.clone(), node));
+        self.open_target(WorkspaceTabTarget::Canvas(path), false, window, cx);
+    }
+
+    fn locate_asset(&mut self, path: app::AssetPath, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |_this, cx| {
+            let source = match handle.asset_file_source(&path).await {
+                Ok(source) => source,
+                Err(error) => {
+                    if let Err(report) = cx.update(|_, cx| {
+                        ErrorCenter::report("assets.locate", error, cx);
+                    }) {
+                        logging::warn!(reason = ?report, "asset locate error window unavailable");
+                    }
+                    return;
+                }
+            };
+            if source.mime_type().starts_with("image/") {
+                let label = path
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(path.as_str())
+                    .to_owned();
+                let item = MediaItem::new(
+                    ElementId::Name(format!("agent-asset-{}", path.as_str()).into()),
+                    label,
+                    app::AssetType::Image,
+                    MediaSource::Asset(path.clone()),
+                );
+                let result = cx.update(|window, cx| {
+                    open_image_viewer(handle.clone(), vec![item], 0, None, window, cx)
+                });
+                match result {
+                    Ok(ViewerOpenResult::Opened) => {}
+                    Ok(ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive) => {}
+                    Ok(ViewerOpenResult::HostUnavailable) => {
+                        logging::warn!("asset mention viewer host unavailable");
+                    }
+                    Err(error) => {
+                        logging::warn!(reason = ?error, "asset mention viewer update failed");
+                    }
+                }
+                return;
+            }
+            if let Err(error) = handle
+                .reveal_storage_path(source.absolute_path().to_path_buf())
+                .await
+            {
+                if let Err(report) = cx.update(|_, cx| {
+                    ErrorCenter::report("assets.locate", error, cx);
+                }) {
+                    logging::warn!(reason = ?report, "asset locate error window unavailable");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_canvas(
+        &mut self,
+        path: app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(canvas) = &self.canvas {
             let id = canvas.read(cx).canvas_id();
             if let Ok(view) = self.app_state.read(cx).handle().canvas_view(&id)
                 && view.path() == &path
             {
+                if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
+                    if pending_path == path {
+                        canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+                    } else {
+                        self.pending_canvas_focus = Some((pending_path, node));
+                    }
+                }
                 return;
             }
         }
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(view) = handle.open_canvas(&path).await else {
                 return;
             };
             let id = *view.id();
             let counters = crate::perf::counters();
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |workspace, cx| {
-                    workspace.canvas =
-                        Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
-                    workspace.canvas_path = Some(path.clone());
-                    cx.notify();
-                });
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if let Err(error) = this.update_in(cx, |workspace, window, cx| {
+                workspace.canvas =
+                    Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
+                workspace.canvas_path = Some(path.clone());
+                if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
+                    if pending_path == path {
+                        if let Some(canvas) = &workspace.canvas {
+                            canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+                        }
+                    } else {
+                        workspace.pending_canvas_focus = Some((pending_path, node));
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "workspace canvas update failed");
             }
         })
         .detach();
@@ -604,7 +731,7 @@ impl WorkspaceShell {
         match &target {
             WorkspaceTabTarget::Canvas(path) => {
                 self.mode = CenterMode::Canvas;
-                self.open_canvas(path.clone(), cx);
+                self.open_canvas(path.clone(), window, cx);
             }
             WorkspaceTabTarget::Document(path) => {
                 self.mode = CenterMode::Document;
@@ -1338,6 +1465,27 @@ fn rich_text_editor_focused(contexts: &[KeyContext]) -> bool {
     })
 }
 
+enum MentionTarget {
+    Canvas(app::WorkspacePath, app::NodeId),
+    Asset(app::AssetPath),
+}
+
+fn mention_target(source: &app::MentionSource) -> Option<MentionTarget> {
+    match source {
+        app::MentionSource::Canvas {
+            canvas_id, node_id, ..
+        } => {
+            let path = app::WorkspacePath::parse(canvas_id).ok()?;
+            let node = app::NodeId::parse(node_id).ok()?;
+            Some(MentionTarget::Canvas(path, node))
+        }
+        app::MentionSource::Asset { path } => {
+            let path = app::AssetPath::parse(path).ok()?;
+            Some(MentionTarget::Asset(path))
+        }
+    }
+}
+
 fn save_status_tone(state: CanvasSaveBadgeState, highlight: bool) -> StatusTone {
     match state {
         CanvasSaveBadgeState::Saved if highlight => StatusTone::Success,
@@ -1625,6 +1773,44 @@ mod tests {
     use crate::design::StatusTone;
     use crate::state::{AppState, UiPreferences};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn mention_sources_resolve_to_their_navigation_targets() {
+        let canvas = super::mention_target(&app::MentionSource::Canvas {
+            canvas_id: "scenes/Main.json".to_owned(),
+            canvas_name: "Main".to_owned(),
+            node_id: "node-1".to_owned(),
+            node_name: "Text".to_owned(),
+            output_id: None,
+            output_name: None,
+        });
+        match canvas {
+            Some(super::MentionTarget::Canvas(path, node)) => {
+                assert_eq!(path.as_str(), "scenes/Main.json");
+                assert_eq!(node.as_str(), "node-1");
+            }
+            Some(super::MentionTarget::Asset(_)) | None => {
+                panic!("canvas mention must target a node")
+            }
+        }
+        let asset = super::mention_target(&app::MentionSource::Asset {
+            path: "images/cover.png".to_owned(),
+        });
+        match asset {
+            Some(super::MentionTarget::Asset(path)) => {
+                assert_eq!(path.as_str(), "images/cover.png");
+            }
+            Some(super::MentionTarget::Canvas(_, _)) | None => {
+                panic!("asset mention must target a path")
+            }
+        }
+        assert!(
+            super::mention_target(&app::MentionSource::Asset {
+                path: String::new(),
+            })
+            .is_some()
+        );
+    }
 
     #[test]
     fn saved_status_flashes_only_within_the_hold_window() {

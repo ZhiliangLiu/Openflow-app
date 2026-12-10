@@ -321,11 +321,22 @@ impl CanvasPanel {
         &mut self,
         node_id: &app::NodeId,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        let nodes = [node_graph::NodeId::new(node_id.as_str())];
-        self.controller
-            .fit_with_max_zoom(Some(&nodes), 0.4, 1.4, window);
+        let node = node_graph::NodeId::new(node_id.as_str());
+        let panel = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let result = panel.update(cx, |panel, cx| {
+                let nodes = vec![node.clone()];
+                panel.controller.select_nodes(nodes.clone(), window, cx);
+                panel
+                    .controller
+                    .fit_with_max_zoom(Some(&nodes), 0.4, 1.4, window);
+            });
+            if let Err(error) = result {
+                logging::warn!(reason = ?error, "canvas node focus target closed");
+            }
+        });
     }
 
     pub fn canvas_id(&self) -> app::CanvasId {
