@@ -910,9 +910,10 @@ impl ProjectAgentContext for AppProjectAgentContext {
             annotate_media_cards(&handle, &mut cards).await;
             let images = frozen_images(&handle, &message).await;
             let epoch = format!(
-                "{}:{}:{}",
+                "{}:{}:{}:{}",
                 semantic.epoch().project().as_str(),
                 semantic.epoch().session(),
+                session.session_id().as_str(),
                 snapshot.version()
             );
             Ok(Some(

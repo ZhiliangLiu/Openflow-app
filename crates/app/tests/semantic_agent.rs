@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use app::{
     AgentMessage, AgentTurnKey, AppHandle, CreativeDefaults, FileRevision, ModelSelection,
-    NewSemanticProject, ProjectPatch, ProjectTransaction, RunOptions, RunOutcome, SessionDelivery,
-    SessionMessageRole, UserMessage, WorkspacePath,
+    NewSemanticProject, ProjectLocation, ProjectPatch, ProjectTransaction, RunOptions, RunOutcome,
+    SessionDelivery, SessionMessageRole, UserMessage, WorkspacePath,
 };
 #[cfg(target_os = "macos")]
 use app::{ApprovalDecision, TaskState};
@@ -962,6 +962,57 @@ async fn project_description_and_cards_are_bounded_and_project_scoped() {
 }
 
 #[tokio::test]
+async fn frozen_context_epoch_tracks_the_verified_project_session() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = create_semantic_project(&handle, &temp, "reopen").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                workspace_path("entities/hero.xml"),
+                entity("hero", "Hero").into_bytes(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed entity");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let context = handle.agent_project_context();
+    let first = context
+        .freeze(
+            session.clone(),
+            UserMessage::new("Look at @{hero}"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("freeze")
+        .expect("semantic context");
+    let first_epoch = first.epoch().to_owned();
+    handle.close_project().await.expect("close project");
+    handle
+        .open_semantic_project(ProjectLocation::new(directory))
+        .await
+        .expect("reopen project");
+    let reopened = handle
+        .open_agent_session(Some(session.file().clone()))
+        .await
+        .expect("reopen session");
+    let second = context
+        .freeze(
+            reopened,
+            UserMessage::new("Look at @{hero}"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("freeze")
+        .expect("semantic context");
+    assert_ne!(first_epoch, second.epoch());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn project_description_and_cards_freeze_at_send() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(vec![sse_text_response("done")]);
@@ -1234,6 +1285,90 @@ async fn replay_add_node_ref_copy_and_repair_root_id() {
             .expect("tasks")
             .next()
             .is_none()
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn ambiguous_hand_id_repair_returns_relink_candidates() {
+    let temp = tempfile::tempdir().expect("temp");
+    let lantern = "<entity id=\"lantern\" kind=\"character\" name=\"Lantern\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>";
+    let renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
+    let old_revision = revision(lantern.as_bytes());
+    let new_revision = revision(renamed.as_bytes());
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-read",
+            "read",
+            json!({"path": "entities/lantern-c.xml"}),
+        ),
+        sse_tool_call_response(
+            "call-hand-id",
+            "write",
+            json!({
+                "path": "entities/lantern-c.xml",
+                "content": renamed.clone(),
+                "expectedRevision": old_revision.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-repair",
+            "semantic_rename",
+            json!({
+                "repairLast": {
+                    "path": "entities/lantern-c.xml",
+                    "revision": new_revision.as_str()
+                }
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "relink").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/lantern-a.xml"),
+                    lantern.as_bytes().to_vec(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/lantern-b.xml"),
+                    lantern.as_bytes().to_vec(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/lantern-c.xml"),
+                    lantern.as_bytes().to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    run_agent(&handle, selection).await;
+    assert_eq!(server.count(), 4);
+    let recorded = server.recorded_requests();
+    assert!(recorded[3].contains("relink"));
+    assert!(recorded[3].contains("oldId"));
+    assert!(recorded[3].contains("newId"));
+    assert!(recorded[3].contains("entities/lantern-a.xml"));
+    assert!(recorded[3].contains("entities/lantern-b.xml"));
+    assert!(recorded[3].contains("candidates"));
+    assert_eq!(
+        std::fs::read_to_string(directory.join("entities/lantern-a.xml")).expect("a"),
+        lantern
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.join("entities/lantern-b.xml")).expect("b"),
+        lantern
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.join("entities/lantern-c.xml")).expect("c"),
+        renamed
     );
     app.shutdown().await.expect("shutdown");
 }
