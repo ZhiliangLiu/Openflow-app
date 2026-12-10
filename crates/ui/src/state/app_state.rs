@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn result_unknown_and_failed_tasks_are_terminal_but_running_tasks_are_not() {
+    fn finished_pruning_skips_running_and_result_unknown_tasks() {
         assert!(!is_finished(&TaskState::Queued));
         assert!(!is_finished(&TaskState::Running));
         assert!(is_finished(&TaskState::Succeeded));

@@ -618,7 +618,6 @@ fn task_type_icon(task_type: TaskType) -> ConceptIcon {
         TaskType::Quote => Concept::Generate,
         TaskType::ProviderSetup => Concept::Model,
         TaskType::Update => Concept::Settings,
-        TaskType::Connector => Concept::Connector,
         TaskType::Other => return ConceptIcon::Inbox,
         _ => return ConceptIcon::Inbox,
     };
@@ -640,7 +639,6 @@ fn task_type_label(task_type: TaskType) -> String {
         TaskType::Quote => "tasks.type.quote",
         TaskType::ProviderSetup => "tasks.type.provider_setup",
         TaskType::Update => "tasks.type.update",
-        TaskType::Connector => "tasks.type.connector",
         TaskType::Other => "tasks.type.other",
         _ => "tasks.type.other",
     };
