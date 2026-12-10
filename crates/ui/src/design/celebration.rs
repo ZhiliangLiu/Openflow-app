@@ -5,10 +5,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::motion::{Easing, ReducedMotion, Transition, transition};
 use gpui_kit::prelude::FluentBuilder;
-#[expect(
-    clippy::disallowed_types,
-    reason = "The celebration glow animates an accent-coloured drop shadow, and no AppTheme shadow helper accepts a runtime opacity."
-)]
 use gpui_kit::{
     AnyElement, App, Bounds, BoxShadow, Corners, ElementId, Global, Hsla, IntoElement,
     ParentElement, Pixels, Point, RenderOnce, Size, Styled as _, Window, canvas, div, fill, point,

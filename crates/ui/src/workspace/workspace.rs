@@ -1513,7 +1513,9 @@ fn save_badge_settle_delay(
         return None;
     }
     let elapsed = now.saturating_duration_since(saved_at?);
-    crate::motion::SAVED_INDICATOR_HOLD.checked_sub(elapsed)
+    crate::motion::SAVED_INDICATOR_HOLD
+        .checked_sub(elapsed)
+        .filter(|remaining| !remaining.is_zero())
 }
 
 fn saved_status_active(saved_at: Option<Instant>, now: Instant) -> bool {
