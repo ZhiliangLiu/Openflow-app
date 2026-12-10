@@ -83,9 +83,9 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Top bar breadcrumbs at 13 (project name 500, file name 400); "历史" (History) and "分享" (Share) are Ghost icon + text buttons; "运行" (Run) is the only Primary | Kit `Breadcrumb`, Kit `Button` |
 | Save status shows in only one place, the top bar (status dot + text), and the status bar does not repeat it; when saving → saved the status dot color transitions and returns to neutral after 2 s | StatusDot, status color transition |
 | Document tabs are the solid rounded variant with close buttons, showing a dot when unsaved | `tab_style` migrated to the Kit Tab projection |
-| 左栏标签包含文件、大纲、素材、技能和库。库独立记忆宽度，类别筛选、拼音搜索和虚拟缩略图网格共用一个滚动区，顶部快速创建行支持图片导入。 | AppSplit、SearchField、MediaFrame |
+| Left panel tabs: Files, Outline, Assets, Skills, Library. The Library tab remembers its own width; the category filter, pinyin search and the virtualized thumbnail grid share one scroll area, and the quick-create row at the top supports image import. | AppSplit, SearchField, MediaFrame |
 | Status bar separators unify to ` · `, zoom percentage shows only in the zoom bar; "N 个任务运行中" (N tasks running) becomes the task entry, opening the task Popover on click | Status bar, TaskCenter |
-| 右栏 Inspector／助手可切换；语义编辑保持停靠。960×700 下 Inspector 打开时左栏自动折叠，保留中心和 320 宽的 Inspector；`Cmd/Ctrl+B` 以覆盖层打开库，开始拖动时覆盖层收起。版本历史与回收站为可键盘操作的独立入口。 | AppSplit、Tab、Diff、[语义交互流程](../migration/modules/project-model.md#用户体验与交互流程) |
+| The right panel switches between Inspector and assistant; semantic editing stays docked. At 960×700, opening Inspector collapses the left panel automatically and keeps the main area and the 320-wide Inspector; `Cmd/Ctrl+B` opens the Library as an overlay, which collapses when dragging starts. Version history and trash are separate keyboard-operable entries. | AppSplit, Tab, Diff, [User experience and interaction flow](../migration/modules/project-model.md#用户体验与交互流程) |
 | When the document editor has focus, `Cmd/Ctrl+B` only bolds and does not toggle the left panel (`workspace/workspace.rs:36` conflicts with `library/rich-text/src/editor.rs:509`) | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
 
 ### Canvas (the canvas area in `workspace`)
@@ -104,7 +104,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | The generation node result area is a GenerationFrame with all seven states; a glow-tier celebration when a result the user is viewing completes; particle tier for the first project and first generation | GenerationFrame, Celebration |
 | Empty canvas is an E3 empty state: generated graphic, "从一句话开始" (Start with a sentence) input, three starter templates | EmptyState `.art()`, GenerativeArt |
 | Thumbnail decoding takes the size step from display size × scale factor, replacing the fixed 160 step | MediaFrame, [Media Presentation · Sizes](MEDIA.md#sizes) |
-| 运行状态显示在生成 ref 卡。RunBar 展示级联影响、费用与自动／逐层采纳；卡片预览候选、缺失位置及回收期限。拖库卡放置挂载，拖连线选结构角色，B2 可一并新建实体与挂载。 | MultiStateButton、Popover、MediaFrame |
+| Run status shows on the generation ref card. The RunBar shows cascade impact, cost and automatic / per-layer adoption; cards preview candidate takes, missing targets and recycle deadlines. Dragging a Library card places a mount, dragging a connection selects the structural role, and B2 can create the entity and its mount together. | MultiStateButton, Popover, MediaFrame |
 
 ### Documents (the document area in `workspace`)
 
@@ -113,7 +113,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Header and bottom bar use SectionHeader and status bar rules | SectionHeader |
 | The body is a centered 720 reading column, wide content may reach 960; the document toolbar is 40 high, fixed at the top | [Page Layout · Editor](LAYOUT.md#e-editor) |
 | The external modification notice becomes an InlineAlert (Warning) at the top of the document area with "重新载入" (Reload) | InlineAlert |
-| 语义文档 Chip 从同一快照完成补全、hover、跳转与诊断。冲突保留本地和磁盘版本供核对，解除时验证当前修订。 | Chip、InlineAlert、Diff |
+| The semantic document Chip gets completion, hover, jump and diagnostics from the same snapshot. Conflicts keep the local and disk versions for comparison, and resolving validates the current revision. | Chip, InlineAlert, Diff |
 | Canvas ↔ document split switching uses content swap | Content swap pattern |
 
 ### `assets` Asset Library
