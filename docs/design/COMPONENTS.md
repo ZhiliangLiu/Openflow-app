@@ -269,7 +269,7 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | --- | --- |
 | Purpose | 2–4 mutually exclusive options; view switching |
 | API | See the example above; `SegmentedItem::text(value, label)`, `SegmentedItem::icon(value, icon, label)` |
-| Tokens | Track `surface.sunken` + 1 px `border.hairline()`; selected item `surface.raised` + `Elevation::Control` + `text.primary` 500; unselected `text.secondary`; `radius.md` / `radius.sm`; `size_metrics(size).tab_height` |
+| Tokens | Track `surface.sunken` + 1 px `border.hairline()`; selected item `surface.raised` tinted by `state.selected` + `Elevation::Control` + `text.primary` 500; unselected `text.secondary`; `radius.md` / `radius.sm`; `size_metrics(size).tab_height` |
 | Motion | Equal-width items use `spring_move` for the selected block position; unequal widths switch immediately |
 | Replaces | `settings.rs:115` `segmented`, `home/home.rs:1240` activity segmented, `workspace/workspace.rs:924` mode segmented, `home/projects.rs:648` view switch |
 

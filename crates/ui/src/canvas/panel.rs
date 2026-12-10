@@ -1008,7 +1008,7 @@ impl CanvasPanel {
                     .child(
                         IconButton::new(
                             "canvas-tool-arrange",
-                            Icon::new(IconName::LayoutGrid),
+                            Icon::new(concept(Concept::AutoArrange)),
                             t!("canvas.toolbar.arrange"),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.arrange(cx))),
@@ -1016,7 +1016,7 @@ impl CanvasPanel {
                     .child(
                         IconButton::new(
                             "canvas-tool-snap",
-                            Icon::new(IconName::LayoutDashboard),
+                            Icon::new(concept(Concept::SnapToGrid)),
                             t!("canvas.toolbar.snap"),
                         )
                         .selected(snap)

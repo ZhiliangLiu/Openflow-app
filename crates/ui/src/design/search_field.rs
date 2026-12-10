@@ -2,12 +2,12 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::{
     App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, Role, SharedString, Styled, Window, div,
+    RenderOnce, Role, SharedString, Styled as _, Window, div,
 };
 use theme::AppTheme;
 
 use super::icons::{Concept, concept};
-use super::scaled;
+use super::{input_style, scaled};
 
 #[derive(IntoElement)]
 pub struct SearchField {
@@ -63,7 +63,7 @@ impl Disableable for SearchField {
 }
 
 impl RenderOnce for SearchField {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(size);
@@ -77,6 +77,7 @@ impl RenderOnce for SearchField {
             }
         };
         let icon_size = scaled(metrics.icon, cx);
+        let focused = state.read(cx).focus_handle(cx).is_focused(window);
         div()
             .w_full()
             .min_w_0()
@@ -100,9 +101,9 @@ impl RenderOnce for SearchField {
                 cx.stop_propagation();
             })
             .child(
-                Styled::h(Input::new(&state).with_size(size), height)
+                input_style(Input::new(&state), size, !self.disabled, focused, false, cx)
+                    .h(height)
                     .role(Role::SearchInput)
-                    .disabled(self.disabled)
                     .cleanable(self.clearable)
                     .prefix(
                         Icon::new(concept(Concept::Search))

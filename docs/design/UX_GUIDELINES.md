@@ -190,7 +190,7 @@ State priority: disabled > pressed > hover > default; selected is a persistent s
 | Input, Select, Textarea | Stroke becomes `border.strong` | — | 2 px `border.focus` stroke (replacing the original stroke, no outset) | Select chevron flips when open | `state.hover` background, `text.muted` text, no stroke | Spinner at the tail |
 | List row, nav item, table row | `state.hover` | `state.pressed` | 2 px inset focus ring | `state.selected` + `accent.text` (navigation, tree) or background only (table) | `text.muted`, no hover | — |
 | Interactive card | Stroke `border.strong` + `Elevation::Node`; the hidden "…" appears | `state.pressed` overlay, shadow removed | Outset focus ring, radius +2 | 2 px `accent.default` stroke | Does not appear | Shimmer on the cover |
-| SegmentedControl | Unselected item `state.hover` | `state.pressed` | Outset focus ring on the selected item | `surface.raised` + Control shadow + `text.primary` 500; indicator slides | Entire control Kit-disabled | — |
+| SegmentedControl | Unselected item `state.hover` | `state.pressed` | Outset focus ring on the selected item | `surface.raised` tinted by `state.selected` + Control shadow + `text.primary` 500; indicator slides | Entire control Kit-disabled | — |
 | Underline Tab | `text.primary` | — | Inset focus ring | 2 px `accent.default` underline + 500 | `text.muted` | — |
 | Menu item | `state.hover` | `state.pressed` | Keyboard highlight matches hover | Check mark | `text.muted`, no hover | — |
 | Switch / Checkbox / Radio | Track or box stroke `border.strong` | — | Outset focus ring | On state `accent.default`; thumb and check use `spring_control` | Kit disabled | — |

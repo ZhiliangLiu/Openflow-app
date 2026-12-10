@@ -52,6 +52,8 @@ pub enum Concept {
     About,
     Sidebar,
     Focus,
+    AutoArrange,
+    SnapToGrid,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -101,6 +103,8 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::About => IconName::Info,
         Concept::Sidebar => IconName::PanelLeft,
         Concept::Focus => IconName::Focus,
+        Concept::AutoArrange => IconName::LayoutGrid,
+        Concept::SnapToGrid => IconName::Magnet,
     }
 }
 
@@ -223,6 +227,8 @@ mod tests {
         assert_eq!(concept(Concept::About), IconName::Info);
         assert_eq!(concept(Concept::Sidebar), IconName::PanelLeft);
         assert_eq!(concept(Concept::Focus), IconName::Focus);
+        assert_eq!(concept(Concept::AutoArrange), IconName::LayoutGrid);
+        assert_eq!(concept(Concept::SnapToGrid), IconName::Magnet);
     }
 
     #[test]
