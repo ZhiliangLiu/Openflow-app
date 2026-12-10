@@ -318,6 +318,12 @@ impl AppState {
         self.canvas_saves.get(canvas)
     }
 
+    pub fn canvas_save_failure(&self) -> bool {
+        self.canvas_saves
+            .values()
+            .any(|state| state.save_error().is_some())
+    }
+
     pub fn local_model_status(&self) -> &LocalModelSummary {
         &self.local_model
     }

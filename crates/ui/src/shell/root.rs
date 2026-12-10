@@ -19,8 +19,8 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::{Toast, ToastLayer};
 use crate::design::{
-    AppDialog, AppSidebar, DialogActions, DialogVariant, IconButton, NavItem, NavSection,
-    TaskCenterPopover, typography,
+    AppDialog, AppSidebar, DialogActions, DialogVariant, IconButton, InlineAlert, NavItem,
+    NavSection, StatusTone, TaskCenterPopover, typography,
 };
 use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
@@ -35,8 +35,8 @@ use crate::shell::menu_and_window::{
 };
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{
-    AppState, AppStateEvent, ErrorCenter, ErrorRecoveryAction, ErrorSurfaced, UiPreferences,
-    WindowGeometryState,
+    AppState, AppStateEvent, ErrorCenter, ErrorChannel, ErrorRecoveryAction, ErrorSurfaced,
+    UiPreferences, WindowGeometryState,
 };
 use crate::workspace::workspace::WorkspaceShell;
 
@@ -341,9 +341,14 @@ impl AppShell {
                     }
                 }
                 AppStateEvent::TasksUpdated => cx.notify(),
+                AppStateEvent::CanvasSaveStateChanged { .. } => {
+                    if !this.app_state.read(cx).canvas_save_failure() {
+                        this.errors
+                            .update(cx, |errors, cx| errors.dismiss_scope("canvas.save", cx));
+                    }
+                }
                 AppStateEvent::SnapshotReplaced
                 | AppStateEvent::CanvasChanged { .. }
-                | AppStateEvent::CanvasSaveStateChanged { .. }
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::NodeRunBatchUpdated { .. }
                 | AppStateEvent::PendingInteractionsUpdated
@@ -752,6 +757,10 @@ impl AppShell {
             });
             return;
         }
+        match item.channel() {
+            ErrorChannel::Banner | ErrorChannel::InlineAlert => return,
+            ErrorChannel::Toast => {}
+        }
         let title = if item.count > 1 {
             t!(
                 "shell.error.repeated",
@@ -821,6 +830,49 @@ impl AppShell {
             });
         }
         toast.push(window, cx);
+    }
+
+    fn error_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shell = cx.weak_entity();
+        self.errors
+            .read(cx)
+            .items()
+            .iter()
+            .filter(|item| !item.blocking)
+            .filter(|item| item.channel() != ErrorChannel::Toast)
+            .map(|item| {
+                let localized = crate::i18n::localize_error(&item.error);
+                let key = item.key;
+                let dismissible = item.channel() == ErrorChannel::InlineAlert;
+                let tone = match item.channel() {
+                    ErrorChannel::Banner => StatusTone::Danger,
+                    ErrorChannel::InlineAlert | ErrorChannel::Toast => StatusTone::Warning,
+                };
+                let title = if item.count > 1 {
+                    t!(
+                        "shell.error.repeated",
+                        message = localized.message,
+                        count = item.count
+                    )
+                    .into_owned()
+                } else {
+                    localized.message
+                };
+                let shell = shell.clone();
+                InlineAlert::new(("error-banner", key), title)
+                    .tone(tone)
+                    .when_some(localized.external_quote, |alert, quote| alert.detail(quote))
+                    .dismissible(dismissible)
+                    .on_close(move |_, _, cx| {
+                        if let Some(shell) = shell.upgrade() {
+                            let errors = shell.read(cx).errors.clone();
+                            errors.update(cx, |errors, cx| errors.dismiss_key(key, cx));
+                            shell.update(cx, |_, cx| cx.notify());
+                        }
+                    })
+                    .into_any_element()
+            })
+            .collect()
     }
 
     fn route_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
@@ -1170,6 +1222,7 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let route_view = self.route_view(window, cx);
+        let error_banners = self.error_banners(cx);
         let shows_sidebar = self.route.shows_home_sidebar();
         let overlay_sidebar = shows_sidebar && self.window_narrow && !self.sidebar_collapsed;
         let content = v_flex()
@@ -1188,6 +1241,7 @@ impl Render for AppShell {
                     }
                 }),
             )
+            .children(error_banners)
             .child(route_view.cached(StyleRefinement::default().size_full()));
         let mut shell = h_flex()
             .items_stretch()

@@ -323,6 +323,14 @@ impl ErrorCenter {
         }
     }
 
+    pub fn dismiss_scope(&mut self, scope: &str, cx: &mut gpui_kit::Context<Self>) {
+        let before = self.items.len();
+        self.items.retain(|item| item.scope != scope);
+        if self.items.len() != before {
+            cx.notify();
+        }
+    }
+
     pub fn dismiss(&mut self, index: usize, cx: &mut gpui_kit::Context<Self>) {
         if index < self.items.len() {
             self.items.remove(index);
@@ -532,6 +540,27 @@ mod tests {
             let items = center.read(cx).items();
             assert_eq!(items.len(), MAX_ITEMS);
             assert!(items.iter().all(|item| item.blocking));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn dismissing_the_save_scope_keeps_other_errors(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let center = cx.new(ErrorCenter::new);
+            center.update(cx, |center, cx| {
+                center.push_with(SAVE_SCOPE.to_owned(), sample("app.io"), None, None, cx);
+                center.push_with(
+                    "workspace.reveal".to_owned(),
+                    sample("app.io"),
+                    None,
+                    None,
+                    cx,
+                );
+                center.dismiss_scope(SAVE_SCOPE, cx);
+            });
+            let items = center.read(cx).items();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].scope, "workspace.reveal");
         });
     }
 }
