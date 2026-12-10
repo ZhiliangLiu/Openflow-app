@@ -17,7 +17,7 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery` and `design-gallery-tactile`.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style.
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
@@ -51,7 +51,9 @@ Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`. C
       settings-developer-unlocked.png
       settings-logs-seeded.png
       design-gallery.png
+      design-gallery-2.png
       design-gallery-tactile.png
+      design-gallery-tactile-2.png
       ...
       overlay-new-project.png
       overlay-command-palette.png
@@ -102,9 +104,11 @@ Overlays that need injected failures or user data are not captured: canvas save-
 
 ### Design Gallery
 
-`design-gallery` and `design-gallery-tactile` render the shared components in `crates/ui/src/design` in every variant, size and state at the Precision and Tactile styles. They are captured as routes, in a separate window that is `6000` logical pixels tall so every section fits, and honour `--size` for the width:
+`design-gallery` and `design-gallery-tactile` render the shared components in `crates/ui/src/design` in every variant, size and state at the Precision and Tactile styles. Each style has two pages, captured as routes in a separate window that honours `--size` for the width: `design-gallery` and `design-gallery-2` for Precision, `design-gallery-tactile` and `design-gallery-tactile-2` for Tactile. The plain slugs also accept the whole style and expand to both pages.
 
-- Actions, icon buttons and badges, inputs and choices, status, forms, disclosure and progress, surfaces, collections, layout, empty states, expressiveness and brand, generative art and media frames.
+- Page one covers actions, icon buttons and badges, inputs and choices, status, and forms.
+- Page two covers disclosure and progress, surfaces, collections, layout, empty states, expressiveness and brand, generative art and media frames.
+- The page heights are `2200` and `3600` logical pixels so the sheets stay below the headless renderer's texture limit and stay readable.
 - The generative art sheet covers seeds `0..20` for the Vivid, Soft and Muted tones.
 - The media frame sheet covers the ready state, every placeholder state, all badges, Cover, filmstrip and viewer variants.
 - The celebration tiers are seeded at a fixed frame offset so the captures are deterministic.

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::snapshot_media_items;
-use ui::design::gallery::{GALLERY_HEIGHT, GalleryView, TaskCenterPreview};
+use ui::design::gallery::{GalleryPage, GalleryView, TaskCenterPreview};
 use ui::design::media::frame::MediaItem;
 use ui::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use ui::i18n::LocalePreference;
@@ -202,16 +202,29 @@ const ROUTE_SPECS: &[RouteSpec] = &[
 struct GallerySpec {
     slug: &'static str,
     style: StyleTheme,
+    page: GalleryPage,
 }
 
 const GALLERY_SPECS: &[GallerySpec] = &[
     GallerySpec {
         slug: "design-gallery",
         style: StyleTheme::Precision,
+        page: GalleryPage::One,
+    },
+    GallerySpec {
+        slug: "design-gallery-2",
+        style: StyleTheme::Precision,
+        page: GalleryPage::Two,
     },
     GallerySpec {
         slug: "design-gallery-tactile",
         style: StyleTheme::Tactile,
+        page: GalleryPage::One,
+    },
+    GallerySpec {
+        slug: "design-gallery-tactile-2",
+        style: StyleTheme::Tactile,
+        page: GalleryPage::Two,
     },
 ];
 
@@ -356,6 +369,12 @@ fn parse_route_token(token: &str) -> Result<Vec<RouteSpec>, String> {
     Err(format!("unknown route: {token}"))
 }
 
+fn push_gallery(selection: &mut RouteSelection, gallery: GallerySpec) {
+    if !selection.galleries.contains(&gallery) {
+        selection.galleries.push(gallery);
+    }
+}
+
 fn parse_routes(value: &str) -> Result<RouteSelection, String> {
     let mut selection = RouteSelection::default();
     for item in value.split(',') {
@@ -374,13 +393,32 @@ fn parse_routes(value: &str) -> Result<RouteSelection, String> {
             _ => {}
         }
         let normalized = normalize_token(trimmed);
+        match normalized.as_str() {
+            "design-gallery" => {
+                for gallery in GALLERY_SPECS
+                    .iter()
+                    .filter(|gallery| gallery.style == StyleTheme::Precision)
+                {
+                    push_gallery(&mut selection, *gallery);
+                }
+                continue;
+            }
+            "design-gallery-tactile" => {
+                for gallery in GALLERY_SPECS
+                    .iter()
+                    .filter(|gallery| gallery.style == StyleTheme::Tactile)
+                {
+                    push_gallery(&mut selection, *gallery);
+                }
+                continue;
+            }
+            _ => {}
+        }
         if let Some(gallery) = GALLERY_SPECS
             .iter()
             .find(|gallery| gallery.slug == normalized.as_str())
         {
-            if !selection.galleries.contains(gallery) {
-                selection.galleries.push(*gallery);
-            }
+            push_gallery(&mut selection, *gallery);
             continue;
         }
         for route in parse_route_token(trimmed)? {
@@ -1027,7 +1065,10 @@ fn capture_overlay(
         }
         return Ok(());
     }
-    if matches!(overlay, SnapshotOverlay::MediaViewer | SnapshotOverlay::MediaViewerCompare) {
+    if matches!(
+        overlay,
+        SnapshotOverlay::MediaViewer | SnapshotOverlay::MediaViewerCompare
+    ) {
         if let Err(error) =
             capture_media_overlay(window_handle, shell, harness, options, mode, overlay, cx)
         {
@@ -1091,7 +1132,11 @@ fn capture_all_snapshots(
     let gallery = if options.galleries.is_empty() {
         None
     } else {
-        Some(open_gallery_window(handle.clone(), options.window_size, cx)?)
+        Some(open_gallery_window(
+            handle.clone(),
+            options.window_size,
+            cx,
+        )?)
     };
     if let Some((gallery_handle, _)) = &gallery {
         pump_frames(*gallery_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
@@ -1251,11 +1296,11 @@ fn open_gallery_window(
             "Openflow design gallery",
             WindowSize {
                 width: window_size.width,
-                height: GALLERY_HEIGHT,
+                height: GalleryPage::One.height(),
             },
         );
         let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| GalleryView::new(handle, window, cx))
+            cx.new(|cx| GalleryView::new(handle, GalleryPage::One, window, cx))
         })
         .map_err(|error| format!("failed to open gallery window: {error}"))?;
         window_handle
@@ -1306,11 +1351,21 @@ fn capture_gallery(
         preferences.update(cx, |preferences, cx| {
             preferences.set_theme_style(spec.style, cx);
         });
-        view.update(cx, |view, cx| view.seed_celebration(cx));
+        view.update(cx, |view, cx| {
+            view.set_page(spec.page, cx);
+            view.seed_celebration(cx);
+        });
         cx.refresh_windows();
     });
-    cx.update_window(window_handle, |_, window, _| window.activate_window())
-        .map_err(|error| format!("failed to activate gallery window: {error}"))?;
+    cx.update_window(window_handle, |_, window, _| {
+        window.resize(size(
+            px(options.window_size.width as f32),
+            px(spec.page.height() as f32),
+        ));
+        window.refresh();
+        window.activate_window();
+    })
+    .map_err(|error| format!("failed to resize gallery window: {error}"))?;
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
@@ -1416,18 +1471,23 @@ fn capture_media_overlay(
             }
         })
         .map_err(|error| {
-            format!("window unavailable for {} info pane: {error}", overlay.slug())
+            format!(
+                "window unavailable for {} info pane: {error}",
+                overlay.slug()
+            )
         })?;
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         save_capture(window_handle, &output_path, overlay.slug(), cx)
     })();
-    cx.update_window(window_handle, |_, window, cx| MediaViewer::close(window, cx))
-        .map_err(|error| {
-            format!(
-                "window unavailable while closing {}: {error}",
-                overlay.slug()
-            )
-        })?;
+    cx.update_window(window_handle, |_, window, cx| {
+        MediaViewer::close(window, cx)
+    })
+    .map_err(|error| {
+        format!(
+            "window unavailable while closing {}: {error}",
+            overlay.slug()
+        )
+    })?;
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     capture
 }
@@ -1569,9 +1629,27 @@ mod tests {
                 options
                     .galleries
                     .iter()
+                    .map(|gallery| gallery.slug)
+                    .collect::<Vec<_>>(),
+                vec![
+                    "design-gallery",
+                    "design-gallery-2",
+                    "design-gallery-tactile",
+                    "design-gallery-tactile-2",
+                ]
+            );
+            assert_eq!(
+                options
+                    .galleries
+                    .iter()
                     .map(|gallery| gallery.style)
                     .collect::<Vec<_>>(),
-                vec![StyleTheme::Precision, StyleTheme::Tactile]
+                vec![
+                    StyleTheme::Precision,
+                    StyleTheme::Precision,
+                    StyleTheme::Tactile,
+                    StyleTheme::Tactile,
+                ]
             );
         }
     }
