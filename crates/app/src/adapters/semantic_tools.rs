@@ -11,8 +11,8 @@ use canvas::{
     TrumanMapContent, ViewPatch, Viewport,
 };
 use project_model::{
-    Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SymbolCategory, SymbolRow, Target,
-    generate_id, normalize_search_text, parse_id, parse_target, resolve,
+    Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SymbolCategory, SymbolId, SymbolRow,
+    Target, generate_id, normalize_search_text, parse_id, parse_target, resolve,
 };
 use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
@@ -33,6 +33,7 @@ const MAX_CACHED_RESULTS: usize = 64;
 const DEFAULT_QUERY_LIMIT: usize = 20;
 const MAXIMUM_QUERY_LIMIT: usize = 50;
 const MAX_DIAGNOSTICS: usize = 20;
+const MAX_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
 const RESERVED_WRITE_SEGMENTS: [&str; 4] = [".git", ".agent", ".openflow", "results"];
 
@@ -54,6 +55,7 @@ pub(crate) struct SemanticToolRun {
     run_id: RunId,
     epoch: ProjectEpoch,
     read_only: bool,
+    default_canvas: Option<String>,
     bases: StateMutex<BTreeMap<String, ObservedBase>>,
     results: StateMutex<BTreeMap<String, CachedResult>>,
 }
@@ -65,6 +67,7 @@ impl SemanticToolRun {
         run_id: RunId,
         epoch: ProjectEpoch,
         read_only: bool,
+        default_canvas: Option<String>,
     ) -> Self {
         Self {
             handle,
@@ -72,6 +75,7 @@ impl SemanticToolRun {
             run_id,
             epoch,
             read_only,
+            default_canvas,
             bases: StateMutex::new(BTreeMap::new()),
             results: StateMutex::new(BTreeMap::new()),
         }
@@ -149,9 +153,12 @@ impl SemanticToolRun {
         cancel: &CancellationToken,
     ) -> Result<ObservedBase, ToolError> {
         let content = workspace
-            .read(path, cancel)
+            .read_limited(path, MAX_CACHED_BASE_BYTES as u64, cancel)
             .await
-            .map_err(workspace_tool_error)?;
+            .map_err(|error| match error {
+                WorkspaceError::FileTooLarge => ToolError::Failed("app.file_too_large".to_owned()),
+                other => workspace_tool_error(other),
+            })?;
         self.cache_content(path, content)
     }
 
@@ -195,6 +202,11 @@ impl SemanticToolRun {
         let workspace = self.workspace()?;
         self.observe(&workspace, path, cancel).await?;
         Ok(())
+    }
+
+    fn forget(&self, path: &WorkspacePath) {
+        let mut bases = self.bases.lock().unwrap_or_else(|error| error.into_inner());
+        bases.remove(path.as_str());
     }
 
     fn deduplicated(
@@ -653,9 +665,15 @@ impl Tool for SemanticWriteTool {
                     let workspace = self.run.workspace()?;
                     match workspace.stat(&path).await {
                         Ok(Some(_)) => {
-                            return Ok(ToolOutput::failure(
-                                "semantic_edit.create_collision: the path already exists",
-                            ));
+                            let current = match workspace
+                                .read_limited(&path, MAX_CACHED_BASE_BYTES as u64, &context.cancel)
+                                .await
+                            {
+                                Ok(content) => Some(content),
+                                Err(WorkspaceError::Cancelled) => return Err(ToolError::Cancelled),
+                                Err(_) => None,
+                            };
+                            return Ok(create_collision_output(&path, current));
                         }
                         Ok(None) | Err(WorkspaceError::NotFound) => WorkspaceFileEdit::Create {
                             path: path.as_str().to_owned(),
@@ -685,7 +703,14 @@ impl Tool for SemanticWriteTool {
                     context.cancel.clone(),
                 )
                 .await?;
-            self.run.refresh_observed(&path, &context.cancel).await?;
+            if self
+                .run
+                .refresh_observed(&path, &context.cancel)
+                .await
+                .is_err()
+            {
+                self.run.forget(&path);
+            }
             let output = augment_repair_token(&handle, output, &path);
             self.run.deduplicated(&call, output)
         })
@@ -752,7 +777,7 @@ impl Tool for SemanticEditTool {
             let observed = self.run.cached(&path, revision)?;
             let text = std::str::from_utf8(&observed.bytes)
                 .map_err(|_| ToolError::Failed("app.invalid_utf8".to_owned()))?;
-            match text.matches(old_text).count() {
+            match overlapping_match_count(text, old_text) {
                 0 => {
                     return Ok(ToolOutput::failure(
                         "app.edit_target_not_found: read the file again and retry",
@@ -782,7 +807,14 @@ impl Tool for SemanticEditTool {
                     context.cancel.clone(),
                 )
                 .await?;
-            self.run.refresh_observed(&path, &context.cancel).await?;
+            if self
+                .run
+                .refresh_observed(&path, &context.cancel)
+                .await
+                .is_err()
+            {
+                self.run.forget(&path);
+            }
             let output = augment_repair_token(&handle, output, &path);
             self.run.deduplicated(&call, output)
         })
@@ -846,16 +878,26 @@ impl Tool for SemanticRenameTool {
             {
                 Ok((receipt, snapshot)) => {
                     let details = mutation_details(&handle, &snapshot, &receipt, &[]);
-                    let output = ToolOutput::text(format!(
+                    let omitted = details
+                        .get("diagnosticsOmitted")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let mut summary = format!(
                         "renamed in transaction {} at snapshot {}",
                         receipt.transaction().as_str(),
                         snapshot.version()
-                    ))
-                    .with_details(details);
+                    );
+                    if omitted > 0 {
+                        summary.push_str(&format!(
+                            "\n{omitted} more diagnostics; run semantic_query with diagnosticsPath to list them"
+                        ));
+                    }
+                    let output = ToolOutput::text(summary).with_details(details);
                     self.run.deduplicated(&call, output)
                 }
                 Err(AgentEditError::Conflict(conflict)) => {
                     let details = json!({
+                        "status": "conflict",
                         "code": "project_model.revision_conflict",
                         "path": conflict.path().as_str(),
                         "revision": conflict.revision().map(|revision| revision.as_str().to_owned()),
@@ -872,6 +914,7 @@ impl Tool for SemanticRenameTool {
                 }
                 Err(AgentEditError::Manifest(diagnostics)) => {
                     let details = json!({
+                        "status": "failed",
                         "code": "project_model.invalid_manifest",
                         "diagnostics": diagnostics.iter().map(|diagnostic| json!({
                             "code": diagnostic.code().as_str(),
@@ -936,10 +979,15 @@ fn parse_rename_request(
                 .ok_or_else(|| ToolError::InvalidArguments("to".to_owned()))?;
             let to = parse_id(to).map_err(|_| ToolError::InvalidArguments("to".to_owned()))?;
             let from = match arguments.get("canvas").and_then(Value::as_str) {
-                Some(canvas) => RenameSubject::Canvas(
-                    parse_id(canvas)
-                        .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))?,
-                ),
+                Some(canvas) => {
+                    if arguments.get("from").is_some() {
+                        return Err(ToolError::InvalidArguments("canvas".to_owned()));
+                    }
+                    RenameSubject::Canvas(
+                        parse_id(canvas)
+                            .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))?,
+                    )
+                }
                 None => {
                     let from = arguments
                         .get("from")
@@ -1047,15 +1095,15 @@ impl Tool for SemanticQueryTool {
             self.run.verify_active(&context, false)?;
             let arguments = QueryArguments::parse(&call.arguments)?;
             let snapshot = self.run.snapshot()?;
-            let offset = query_offset(&arguments, &snapshot)?;
+            let offset = query_offset(&arguments, &snapshot, &self.run.epoch)?;
             let value = if let Some(path) = &arguments.diagnostics_path {
-                diagnostics_query(&snapshot, path, &arguments, offset)?
+                diagnostics_query(&snapshot, &self.run.epoch, path, &arguments, offset)?
             } else if let Some(target) = &arguments.target {
                 target_query(&snapshot, target)?
             } else if let Some(name) = &arguments.suggest_id_for {
                 suggest_query(&snapshot, name, &arguments)?
             } else {
-                symbol_query(&snapshot, &arguments, offset)?
+                symbol_query(&snapshot, &self.run.epoch, &arguments, offset)?
             };
             let output = ToolOutput::text(value.to_string()).with_details(value);
             self.run.deduplicated(&call, output)
@@ -1094,7 +1142,7 @@ impl Tool for SemanticCanvasQueryTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let path = resolve_semantic_canvas(&self.run, &call.arguments).await?;
+            let path = resolve_semantic_canvas(&self.run, &call.arguments, &context.cancel).await?;
             let workspace = self.run.workspace()?;
             let observed = self.run.observe(&workspace, &path, &context.cancel).await?;
             let document = CanvasDocumentV2::parse(&observed.bytes)
@@ -1242,7 +1290,7 @@ impl Tool for SemanticCanvasTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
-            let path = resolve_semantic_canvas(&self.run, &call.arguments).await?;
+            let path = resolve_semantic_canvas(&self.run, &call.arguments, &context.cancel).await?;
             match self.operation {
                 SemanticCanvasOperation::SetViewport => {
                     set_canvas_viewport(&self.run, &path, &call.arguments).await
@@ -1276,6 +1324,9 @@ async fn apply_canvas_patch(
         SemanticCanvasOperation::AddNode => {
             let id = canvas_node_id(arguments)?;
             let data = canvas_node_data(arguments)?;
+            if let CanvasNodeData::Reference(view) = &data {
+                validate_reference_mount(run, view.target())?;
+            }
             let position = canvas_point(arguments)?;
             let index = session.document().nodes().len();
             patch.push(ViewPatch::AddNode {
@@ -1286,6 +1337,9 @@ async fn apply_canvas_patch(
         SemanticCanvasOperation::UpdateNode => {
             let id = canvas_node_id(arguments)?;
             let data = canvas_node_data(arguments)?;
+            if let CanvasNodeData::Reference(view) = &data {
+                validate_reference_mount(run, view.target())?;
+            }
             patch.push(ViewPatch::SetData { node: id, data });
         }
         SemanticCanvasOperation::DeleteNodes => {
@@ -1334,7 +1388,9 @@ async fn apply_canvas_patch(
     let output = handle
         .apply_agent_file_batch(run.epoch.clone(), turn, vec![edit], context.cancel.clone())
         .await?;
-    run.refresh_observed(path, &context.cancel).await?;
+    if run.refresh_observed(path, &context.cancel).await.is_err() {
+        run.forget(path);
+    }
     Ok(output)
 }
 
@@ -1366,6 +1422,7 @@ async fn set_canvas_viewport(
 async fn resolve_semantic_canvas(
     run: &SemanticToolRun,
     arguments: &Value,
+    cancel: &CancellationToken,
 ) -> Result<WorkspacePath, ToolError> {
     let requested = arguments.get("canvasId").and_then(Value::as_str);
     let workspace = run.workspace()?;
@@ -1376,6 +1433,9 @@ async fn resolve_semantic_canvas(
     ];
     let mut inspected = 0usize;
     while let Some(directory) = queue.pop() {
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
         let entries = match workspace.list(&directory).await {
             Ok(entries) => entries,
             Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
@@ -1399,11 +1459,7 @@ async fn resolve_semantic_canvas(
                 continue;
             }
             let Ok(content) = workspace
-                .read_limited(
-                    entry.path(),
-                    MAX_READ_BYTES as u64,
-                    &CancellationToken::new(),
-                )
+                .read_limited(entry.path(), MAX_CACHED_BASE_BYTES as u64, cancel)
                 .await
             else {
                 continue;
@@ -1422,8 +1478,17 @@ async fn resolve_semantic_canvas(
         {
             return Ok(path.clone());
         }
-        return WorkspacePath::parse(requested)
-            .map_err(|_| ToolError::InvalidArguments("canvasId".to_owned()));
+        let path = WorkspacePath::parse(requested)
+            .map_err(|_| ToolError::InvalidArguments("canvasId".to_owned()))?;
+        if path.as_str().starts_with("canvases/") {
+            return Ok(path);
+        }
+        return Err(ToolError::InvalidArguments("canvasId".to_owned()));
+    }
+    if let Some(default) = &run.default_canvas
+        && let Some((path, _)) = canvases.iter().find(|(path, _)| path.as_str() == default)
+    {
+        return Ok(path.clone());
     }
     let handle = run.app_handle()?;
     let local = handle
@@ -1440,6 +1505,15 @@ async fn resolve_semantic_canvas(
         return Ok(path.clone());
     }
     Err(ToolError::Failed("app.not_found".to_owned()))
+}
+
+fn validate_reference_mount(run: &SemanticToolRun, target: &str) -> Result<(), ToolError> {
+    let target =
+        parse_target(target).map_err(|_| ToolError::InvalidArguments("data.target".to_owned()))?;
+    let snapshot = run.snapshot()?;
+    resolve(snapshot.core(), &target)
+        .map(|_| ())
+        .map_err(|diagnostic| ToolError::Failed(diagnostic.code().as_str().to_owned()))
 }
 
 fn canvas_node_type_name(node_type: CanvasNodeType) -> &'static str {
@@ -1582,6 +1656,7 @@ fn string_field(object: &Map<String, Value>, field: &str) -> Option<String> {
 
 fn symbol_query(
     snapshot: &SemanticSnapshot,
+    epoch: &ProjectEpoch,
     arguments: &QueryArguments,
     offset: usize,
 ) -> Result<Value, ToolError> {
@@ -1600,8 +1675,14 @@ fn symbol_query(
     } else {
         collect_rows(snapshot, category)
     };
+    let valid_roots = snapshot
+        .core()
+        .root_symbols()
+        .map(|row| row.root().clone())
+        .collect::<BTreeSet<_>>();
     let matched = rows
         .into_iter()
+        .filter(|row| valid_roots.contains(row.root()))
         .filter(|row| category.is_none_or(|category| row.category() == category))
         .filter(|row| needle.is_empty() || row_matches(row, &needle))
         .collect::<Vec<_>>();
@@ -1613,7 +1694,7 @@ fn symbol_query(
         .map(|row| symbol_value(snapshot, row))
         .collect::<Vec<_>>();
     let next = offset.saturating_add(items.len()) < total;
-    let cursor = next.then(|| query_cursor(snapshot, arguments, offset + items.len()));
+    let cursor = next.then(|| query_cursor(snapshot, epoch, arguments, offset + items.len()));
     Ok(json!({
         "project": snapshot.project_id(),
         "snapshotVersion": snapshot.version(),
@@ -1666,18 +1747,32 @@ fn row_matches_forms(forms: &SearchForms, needle: &str) -> bool {
 }
 
 fn symbol_value(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Value {
-    let members = snapshot
+    let mut children = snapshot
         .symbols()
         .filter(|candidate| {
             candidate.root() == row.root()
                 && candidate.members().len() == row.members().len() + 1
                 && candidate.members().starts_with(row.members())
         })
+        .collect::<Vec<_>>();
+    children.sort_by(|left, right| {
+        let left_default = left.members().last().is_some_and(SymbolId::is_base_variant);
+        let right_default = right
+            .members()
+            .last()
+            .is_some_and(SymbolId::is_base_variant);
+        right_default
+            .cmp(&left_default)
+            .then_with(|| left.address().cmp(right.address()))
+    });
+    let members = children
+        .into_iter()
         .map(|member| {
             json!({
                 "id": member.root().as_str(),
                 "name": member.display_name(),
                 "address": member.address(),
+                "canonicalAddress": member.address(),
                 "category": member.category().as_str(),
             })
         })
@@ -1688,6 +1783,7 @@ fn symbol_value(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Value {
         "aliases": row.aliases(),
         "category": row.category().as_str(),
         "address": row.address(),
+        "canonicalAddress": row.address(),
         "file": row.file(),
         "revision": row.revision(),
         "summary": row.summary(),
@@ -1721,25 +1817,36 @@ fn target_query(snapshot: &SemanticSnapshot, target: &str) -> Result<Value, Tool
             "project": snapshot.project_id(),
             "snapshotVersion": snapshot.version(),
             "target": target.as_str(),
-            "item": resolved_value(&resolved),
+            "item": resolved_value(snapshot, &resolved),
             "diagnostics": [],
         })),
-        Err(diagnostic) => Ok(json!({
-            "project": snapshot.project_id(),
-            "snapshotVersion": snapshot.version(),
-            "target": target.as_str(),
-            "item": Value::Null,
-            "diagnostics": [diagnostic_value(snapshot, "", &diagnostic)],
-        })),
+        Err(diagnostic) => {
+            let path = diagnostic
+                .related()
+                .iter()
+                .find_map(|related| related.path())
+                .unwrap_or("");
+            Ok(json!({
+                "project": snapshot.project_id(),
+                "snapshotVersion": snapshot.version(),
+                "target": target.as_str(),
+                "item": Value::Null,
+                "diagnostics": [diagnostic_value(snapshot, path, &diagnostic)],
+            }))
+        }
     }
 }
 
-fn resolved_value(resolved: &ResolvedTarget) -> Value {
+fn resolved_value(snapshot: &SemanticSnapshot, resolved: &ResolvedTarget) -> Value {
+    let root = resolved.target().root();
+    let row = root.and_then(|root| snapshot.row(root.as_str()));
     json!({
-        "id": resolved.address(),
+        "id": root.map_or_else(|| resolved.address().to_owned(), |root| root.as_str().to_owned()),
         "name": resolved.display_name(),
+        "aliases": row.map(|row| row.aliases().to_vec()).unwrap_or_default(),
         "category": resolved.category().as_str(),
         "address": resolved.target().as_str(),
+        "canonicalAddress": resolved.address(),
         "summary": resolved.summary(),
         "description": resolved.description(),
         "selectors": symbol_selectors(resolved.category()),
@@ -1770,12 +1877,20 @@ fn suggest_query(
 
 fn diagnostics_query(
     snapshot: &SemanticSnapshot,
+    epoch: &ProjectEpoch,
     path: &str,
     arguments: &QueryArguments,
     offset: usize,
 ) -> Result<Value, ToolError> {
-    let diagnostics = snapshot
-        .diagnostics(path)
+    let mut source = snapshot.diagnostics(path).to_vec();
+    source.sort_by(|left, right| {
+        left.range()
+            .start
+            .cmp(&right.range().start)
+            .then_with(|| left.range().end.cmp(&right.range().end))
+            .then_with(|| left.code().as_str().cmp(right.code().as_str()))
+    });
+    let diagnostics = source
         .iter()
         .map(|diagnostic| diagnostic_value(snapshot, path, diagnostic))
         .collect::<Vec<_>>();
@@ -1786,7 +1901,7 @@ fn diagnostics_query(
         .take(arguments.limit)
         .collect::<Vec<_>>();
     let next = offset.saturating_add(items.len()) < total;
-    let cursor = next.then(|| query_cursor(snapshot, arguments, offset + items.len()));
+    let cursor = next.then(|| query_cursor(snapshot, epoch, arguments, offset + items.len()));
     Ok(json!({
         "project": snapshot.project_id(),
         "snapshotVersion": snapshot.version(),
@@ -1797,9 +1912,15 @@ fn diagnostics_query(
     }))
 }
 
-fn query_cursor(snapshot: &SemanticSnapshot, arguments: &QueryArguments, offset: usize) -> String {
+fn query_cursor(
+    snapshot: &SemanticSnapshot,
+    epoch: &ProjectEpoch,
+    arguments: &QueryArguments,
+    offset: usize,
+) -> String {
     json!([
         snapshot.project_id(),
+        epoch.session(),
         snapshot.version(),
         arguments.signature(),
         offset,
@@ -1810,6 +1931,7 @@ fn query_cursor(snapshot: &SemanticSnapshot, arguments: &QueryArguments, offset:
 fn query_offset(
     arguments: &QueryArguments,
     snapshot: &SemanticSnapshot,
+    epoch: &ProjectEpoch,
 ) -> Result<usize, ToolError> {
     let Some(cursor) = &arguments.cursor else {
         return Ok(0);
@@ -1820,14 +1942,15 @@ fn query_offset(
         .as_array()
         .ok_or_else(|| ToolError::Failed("app.stale_cursor".to_owned()))?;
     let signature = arguments.signature();
-    if items.len() != 4
+    if items.len() != 5
         || items[0].as_str() != Some(snapshot.project_id())
-        || items[1].as_u64() != Some(snapshot.version())
-        || items[2].as_str() != Some(signature.as_str())
+        || items[1].as_u64() != Some(epoch.session())
+        || items[2].as_u64() != Some(snapshot.version())
+        || items[3].as_str() != Some(signature.as_str())
     {
         return Err(ToolError::Failed("app.stale_cursor".to_owned()));
     }
-    items[3]
+    items[4]
         .as_u64()
         .and_then(|value| usize::try_from(value).ok())
         .ok_or_else(|| ToolError::Failed("app.stale_cursor".to_owned()))
@@ -1906,6 +2029,11 @@ fn converted_diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value
                     "message": diagnostic.message(),
                     "severity": diagnostic.severity(),
                     "range": diagnostic.byte_range().map(|(start, end)| json!([start, end])),
+                    "fix": diagnostic.fix().map(|fix| json!({
+                        "start": fix.start(),
+                        "end": fix.end(),
+                        "replacement": fix.replacement(),
+                    })),
                     "summary": diagnostic.summary_line(),
                     "pending": diagnostic.pending(),
                 })
@@ -1921,6 +2049,7 @@ fn mutation_details(
     changed: &[WorkspacePath],
 ) -> Value {
     let mut details = json!({
+        "status": "committed",
         "transaction": receipt.transaction().as_str(),
         "version": receipt.version(),
         "snapshotVersion": snapshot.version(),
@@ -1934,8 +2063,8 @@ fn mutation_details(
             "diagnostics".to_owned(),
             converted_diagnostics_value(&diagnostics),
         );
-        object.insert("omittedDiagnostics".to_owned(), Value::from(omitted));
-        if let Some(token) = repair_token(handle, snapshot, receipt, changed) {
+        object.insert("diagnosticsOmitted".to_owned(), Value::from(omitted));
+        if let Some(token) = repair_token(handle, receipt, changed) {
             object.insert("repairLast".to_owned(), token);
         }
     }
@@ -2019,12 +2148,10 @@ fn dependent_diagnostics(
 
 fn repair_token(
     handle: &AppHandle,
-    snapshot: &SemanticSnapshot,
     receipt: &crate::TransactionReceipt,
     changed: &[WorkspacePath],
 ) -> Option<Value> {
     let semantic = handle.semantic_project().ok()?;
-    let _ = snapshot;
     for path in changed.iter().chain(receipt.paths().iter()) {
         let Some(evidence) = semantic.repair_evidence(path) else {
             continue;
@@ -2099,19 +2226,35 @@ fn slice_lines(text: &str, offset: usize, limit: Option<usize>) -> String {
         .unwrap_or(lines.len());
     let mut result = String::new();
     for line in &lines[offset..end] {
-        if result.len() + line.len() > MAX_READ_BYTES {
+        if result.len() >= MAX_READ_BYTES {
             break;
         }
-        result.push_str(line);
-    }
-    if result.len() > MAX_READ_BYTES {
-        let mut safe = MAX_READ_BYTES;
-        while safe > 0 && !result.is_char_boundary(safe) {
-            safe -= 1;
+        let remaining = MAX_READ_BYTES.saturating_sub(result.len());
+        let mut end = line.len().min(remaining);
+        while end > 0 && !line.is_char_boundary(end) {
+            end -= 1;
         }
-        result.truncate(safe);
+        result.push_str(&line[..end]);
+        if end < line.len() {
+            break;
+        }
     }
     result
+}
+
+fn overlapping_match_count(text: &str, needle: &str) -> usize {
+    let mut count = 0;
+    let mut start = 0;
+    while start < text.len() {
+        let Some(found) = text[start..].find(needle) else {
+            break;
+        };
+        count += 1;
+        let position = start.saturating_add(found);
+        let advance = text[position..].chars().next().map_or(1, char::len_utf8);
+        start = position.saturating_add(advance);
+    }
+    count
 }
 
 fn required_path(arguments: &Value) -> Result<WorkspacePath, ToolError> {
@@ -2138,18 +2281,72 @@ fn deny_private_read(path: &WorkspacePath) -> Result<(), ToolError> {
 }
 
 fn deny_reserved_write(path: &WorkspacePath) -> Result<(), ToolError> {
-    if path.as_str().is_empty() {
+    let text = path.as_str();
+    if text.is_empty() {
         return Err(ToolError::InvalidArguments("path".to_owned()));
     }
-    let reserved = path.as_str().split('/').any(|segment| {
+    let segments = text.split('/').collect::<Vec<_>>();
+    let root_reserved = segments.first().is_some_and(|segment| {
         RESERVED_WRITE_SEGMENTS
             .iter()
             .any(|reserved| segment.eq_ignore_ascii_case(reserved))
     });
-    if reserved {
+    let private = segments.iter().any(|segment| {
+        PRIVATE_SEGMENTS
+            .iter()
+            .any(|private| segment.eq_ignore_ascii_case(private))
+    });
+    if root_reserved || private {
         return Err(ToolError::Denied("protected_path".to_owned()));
     }
     Ok(())
+}
+
+fn create_collision_output(path: &WorkspacePath, content: Option<FileContent>) -> ToolOutput {
+    let (revision, fragment, truncated) = match content {
+        Some(content) => {
+            let (bytes, revision) = content.into_parts();
+            let (fragment, truncated) = bounded_fragment(&bytes);
+            (Some(revision.as_str().to_owned()), fragment, truncated)
+        }
+        None => (None, String::new(), false),
+    };
+    let mut summary = format!(
+        "Revision conflict for {}: the path already exists.",
+        path.as_str()
+    );
+    if let Some(revision) = &revision {
+        summary.push_str(&format!(" Current revision {revision}."));
+    }
+    summary.push_str(" Read the file before replacing it.");
+    if !fragment.is_empty() {
+        summary.push_str("\nCurrent content:\n");
+        summary.push_str(&fragment);
+    }
+    ToolOutput::failure(summary).with_details(json!({
+        "status": "conflict",
+        "code": "project_model.revision_conflict",
+        "path": path.as_str(),
+        "revision": revision,
+        "ranges": [],
+        "fragment": {
+            "text": fragment,
+            "truncated": truncated,
+        },
+        "readHint": format!("Read {} again before retrying.", path.as_str()),
+    }))
+}
+
+fn bounded_fragment(bytes: &[u8]) -> (String, bool) {
+    let text = String::from_utf8_lossy(bytes);
+    if text.len() <= MAX_CONFLICT_FRAGMENT_BYTES {
+        return (text.into_owned(), false);
+    }
+    let mut end = MAX_CONFLICT_FRAGMENT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
 }
 
 fn workspace_tool_error(error: WorkspaceError) -> ToolError {

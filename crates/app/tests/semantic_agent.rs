@@ -3,6 +3,8 @@ mod common;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,6 +14,8 @@ use app::{
     NewSemanticProject, ProjectPatch, ProjectTransaction, RunOptions, RunOutcome, SessionDelivery,
     SessionMessageRole, UserMessage, WorkspacePath,
 };
+#[cfg(target_os = "macos")]
+use app::{ApprovalDecision, TaskState};
 use providers::Protocol;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -406,10 +410,103 @@ async fn run_agent(handle: &AppHandle, selection: ModelSelection) -> (app::RunId
     (output.run_id().clone(), message_id)
 }
 
+#[cfg(target_os = "macos")]
+async fn run_agent_with_approvals(
+    handle: &AppHandle,
+    selection: ModelSelection,
+) -> (app::RunId, String) {
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let request = AgentMessage::new(
+        session.clone(),
+        UserMessage::new("Use the semantic tools"),
+        RunOptions::new(selection),
+    );
+    let task = handle
+        .send_agent_message(request)
+        .await
+        .expect("send message");
+    let watcher = {
+        let handle = handle.clone();
+        let task_id = task.id().clone();
+        tokio::spawn(async move {
+            loop {
+                let (snapshot, _) = handle.subscribe();
+                if let Some(pending) = snapshot.pending_approvals().first() {
+                    handle
+                        .answer_approval(pending.id().clone(), ApprovalDecision::Approve)
+                        .expect("approve");
+                }
+                let finished = handle.task(&task_id).is_none_or(|item| {
+                    !matches!(item.state(), TaskState::Queued | TaskState::Running)
+                });
+                if finished {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    let output = task.result().await.expect("task result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    watcher.await.expect("approval watcher");
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("snapshot");
+    let message_id = snapshot
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    (output.run_id().clone(), message_id)
+}
+
 fn entity(id: &str, name: &str) -> String {
     format!(
         "<entity id=\"{id}\" kind=\"character\" name=\"{name}\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>"
     )
+}
+
+fn project_data_from_request(body: &str) -> (Value, Vec<Value>) {
+    let value: Value = serde_json::from_str(body).expect("request json");
+    let mut overview = Value::Null;
+    let mut cards = Vec::new();
+    visit_project_data(&value, &mut overview, &mut cards);
+    (overview, cards)
+}
+
+fn visit_project_data(value: &Value, overview: &mut Value, cards: &mut Vec<Value>) {
+    match value {
+        Value::String(text) => {
+            if let Some(start) = text.find("<overview>")
+                && let Some(end) = text.find("</overview>")
+                && let Some(parsed) = serde_json::from_str::<Value>(&text[start + 10..end]).ok()
+            {
+                *overview = parsed;
+            }
+            if let Some(start) = text.find("<cards>")
+                && let Some(end) = text.find("</cards>")
+                && let Ok(Value::Array(parsed)) =
+                    serde_json::from_str::<Value>(&text[start + 7..end])
+            {
+                *cards = parsed;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                visit_project_data(item, overview, cards);
+            }
+        }
+        Value::Object(object) => {
+            for item in object.values() {
+                visit_project_data(item, overview, cards);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }
 
 #[tokio::test]
@@ -488,6 +585,51 @@ async fn write_edit_and_patch_preserve_source_bytes() {
     app.shutdown().await.expect("shutdown");
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn semantic_patch_preserves_bytes_and_rejects_mixed_patches_atomically() {
+    let temp = tempfile::tempdir().expect("temp");
+    let original = "\u{feff}<entity id=\"hero\" kind=\"character\" name=\"Hero\">\r\n  <variant id=\"default\" name=\"Base\"><desc>A &amp; B</desc></variant>\r\n</entity>".to_owned();
+    let expected = original.replacen("A &amp; B", "A &amp; C", 1);
+    let script = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero}\n";
+    let valid_patch = "*** Begin Patch\n*** Update File: entities/hero.xml\n@@\n-  <variant id=\"default\" name=\"Base\"><desc>A &amp; B</desc></variant>\n+  <variant id=\"default\" name=\"Base\"><desc>A &amp; C</desc></variant>\n*** End Patch";
+    let invalid_patch = "*** Begin Patch\n*** Update File: entities/hero.xml\n@@\n-  <variant id=\"default\" name=\"Base\"><desc>A &amp; C</desc></variant>\n+  <variant id=\"default\" name=\"Base\"><desc>Changed</desc></variant>\n*** Update File: docs/script.md\n@@\n-missing context line\n+replacement\n*** End Patch";
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-patch", "apply_patch", json!({"patch": valid_patch})),
+        sse_tool_call_response("call-mixed", "apply_patch", json!({"patch": invalid_patch})),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "patch").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/hero.xml"),
+                    original.as_bytes().to_vec(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("docs/script.md"),
+                    script.as_bytes().to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    run_agent_with_approvals(&handle, selection).await;
+    let bytes = std::fs::read(directory.join("entities/hero.xml")).expect("entity");
+    assert_eq!(bytes, expected.into_bytes());
+    assert_eq!(
+        std::fs::read_to_string(directory.join("docs/script.md")).expect("script"),
+        script
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
 #[tokio::test]
 async fn file_tools_protect_paths_and_manifest_fields() {
     let temp = tempfile::tempdir().expect("temp");
@@ -497,6 +639,13 @@ async fn file_tools_protect_paths_and_manifest_fields() {
     let manifest_revision = revision(&manifest_bytes);
     let manifest_text = String::from_utf8(manifest_bytes).expect("manifest utf8");
     let tampered = manifest_text.replacen("id = \"", "id = \"0", 1);
+    let unknown_key = manifest_text.replacen(
+        "[creative_defaults]",
+        "unknown_key = true\n\n[creative_defaults]",
+        1,
+    );
+    let unknown_key_revision = revision(unknown_key.as_bytes());
+    let git_config = std::fs::read(directory.join(".git/config")).expect("git config");
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
             "call-agent",
@@ -516,6 +665,34 @@ async fn file_tools_protect_paths_and_manifest_fields() {
                 "expectedRevision": null
             }),
         ),
+        sse_tool_call_response(
+            "call-git",
+            "write",
+            json!({
+                "path": ".git/config",
+                "content": "secret",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-openflow",
+            "write",
+            json!({
+                "path": ".openflow/cache/state.json",
+                "content": "secret",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-case",
+            "write",
+            json!({
+                "path": ".AGENT/secret.txt",
+                "content": "secret",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response("call-read-git", "read", json!({"path": ".git/config"})),
         sse_tool_call_response("call-read", "read", json!({"path": "openflow.toml"})),
         sse_tool_call_response(
             "call-manifest",
@@ -526,18 +703,76 @@ async fn file_tools_protect_paths_and_manifest_fields() {
                 "expectedRevision": manifest_revision.as_str()
             }),
         ),
+        sse_tool_call_response(
+            "call-manifest-editable",
+            "write",
+            json!({
+                "path": "openflow.toml",
+                "content": unknown_key,
+                "expectedRevision": manifest_revision.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-manifest-fixed",
+            "write",
+            json!({
+                "path": "openflow.toml",
+                "content": manifest_text,
+                "expectedRevision": unknown_key_revision.as_str()
+            }),
+        ),
         sse_text_response("done"),
     ]);
     let selection = configure_provider(&handle, &server.base_url).await;
     run_agent(&handle, selection).await;
     assert!(!directory.join(".agent/secret.txt").exists());
     assert!(!directory.join("results/cover.xml").exists());
+    assert!(!directory.join(".openflow/cache/state.json").exists());
+    assert!(!directory.join(".AGENT").exists());
+    assert_eq!(
+        std::fs::read(directory.join(".git/config")).expect("git config"),
+        git_config
+    );
     let recorded = server.recorded_requests();
     assert!(recorded[1].contains("protected_path"));
     assert!(recorded[2].contains("protected_path"));
-    assert!(recorded[4].contains("invalid_manifest"));
-    let unchanged = std::fs::read(directory.join("openflow.toml")).expect("manifest");
-    assert_eq!(unchanged, manifest_text.into_bytes());
+    assert!(recorded[3].contains("protected_path"));
+    assert!(recorded[4].contains("protected_path"));
+    assert!(recorded[5].contains("protected_path"));
+    assert!(recorded[6].contains("protected_path"));
+    assert!(recorded[7].contains("openflow.toml"));
+    assert!(recorded[8].contains("invalid_manifest"));
+    assert!(recorded[9].contains("manifest.unknown_key"));
+    assert_eq!(
+        std::fs::read_to_string(directory.join("openflow.toml")).expect("manifest"),
+        manifest_text
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn semantic_file_tools_reject_symlink_aliases() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-symlink",
+            "write",
+            json!({
+                "path": "alias-openflow/escape.txt",
+                "content": "secret",
+                "expectedRevision": null
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "symlink").await;
+    symlink(".openflow", directory.join("alias-openflow")).expect("symlink");
+    run_agent(&handle, selection).await;
+    assert!(!directory.join(".openflow/escape.txt").exists());
+    assert!(!directory.join("alias-openflow/escape.txt").exists());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -550,25 +785,36 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
             "semantic_rename",
             json!({"from": "hero", "to": "hero2"}),
         ),
+        sse_tool_call_response(
+            "call-member",
+            "semantic_rename",
+            json!({"from": "hero2/calm", "to": "serene"}),
+        ),
         sse_text_response("done"),
     ]);
     let (mut app, handle) = common::start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
     let directory = create_semantic_project(&handle, &temp, "rename").await;
     let epoch = handle.project_epoch().expect("epoch");
-    let hero = entity("hero", "Hero");
-    let doc = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero} and @{hero/default}\n";
+    let hero = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant><variant id=\"calm\" name=\"Calm\"><desc /></variant><variant id=\"calmish\" name=\"Calmish\"><desc /></variant></entity>";
+    let doc = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero} and @{hero/calm} and @{hero/calmish}\n";
+    let canvas = "{\n  \"openflowCanvas\": true,\n  \"version\": 2,\n  \"id\": \"extra\",\n  \"name\": \"Extra\",\n  \"nodes\": [\n    {\n      \"id\": \"ref1\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 10, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calm}\", \"view\": {\"activeVariant\": \"calm\"}}\n    },\n    {\n      \"id\": \"ref2\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 40, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calmish}\", \"view\": {\"activeVariant\": \"calm\"}}\n    }\n  ]\n}\n";
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch.clone())
                 .with_patch(ProjectPatch::write(
                     workspace_path("entities/hero.xml"),
-                    hero.clone().into_bytes(),
+                    hero.as_bytes().to_vec(),
                     None,
                 ))
                 .with_patch(ProjectPatch::write(
                     workspace_path("docs/script.md"),
                     doc.as_bytes().to_vec(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("canvases/extra.json"),
+                    canvas.as_bytes().to_vec(),
                     None,
                 )),
             CancellationToken::new(),
@@ -580,12 +826,22 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     assert!(directory.join("entities/hero2.xml").exists());
     let renamed = std::fs::read_to_string(directory.join("docs/script.md")).expect("doc");
     assert!(renamed.contains("@{hero2}"));
-    assert!(server.recorded_requests()[1].contains("transaction"));
+    assert!(renamed.contains("@{hero2/serene}"));
+    assert!(renamed.contains("@{hero2/calmish}"));
+    let renamed_canvas =
+        std::fs::read_to_string(directory.join("canvases/extra.json")).expect("canvas");
+    assert!(renamed_canvas.contains("@{hero2/serene}"));
+    assert!(renamed_canvas.contains("@{hero2/calmish}"));
+    assert!(renamed_canvas.contains("\"activeVariant\": \"serene\""));
+    assert!(renamed_canvas.contains("\"activeVariant\": \"calm\""));
+    let recorded = server.recorded_requests();
+    assert!(recorded[1].contains("transaction"));
+    assert!(recorded[2].contains("transaction"));
     app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
-async fn project_description_and_cards_freeze_at_send() {
+async fn project_description_and_cards_are_bounded_and_project_scoped() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let directory = create_semantic_project(&handle, &temp, "freeze").await;
@@ -650,6 +906,132 @@ async fn project_description_and_cards_freeze_at_send() {
         .expect("freeze")
         .expect("semantic context");
     assert_eq!(second.cards().len(), 1);
+    let crowded = (0..25)
+        .map(|index| format!("@{{missing{index}}}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let bounded = context
+        .freeze(
+            session.clone(),
+            UserMessage::new(crowded),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("freeze")
+        .expect("semantic context");
+    assert!(bounded.cards().len() <= 20);
+    let bounded_total = bounded
+        .cards()
+        .iter()
+        .filter_map(|card| card["description"].as_str())
+        .map(str::len)
+        .sum::<usize>();
+    assert!(bounded_total <= 2_000);
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+    let source = temp.path().join("frame.png");
+    std::fs::write(&source, png).expect("png");
+    let attachment = handle.import_attachment(source).await.expect("attachment");
+    assert!(attachment.path().starts_with(".openflow/attachments/"));
+    let with_image = context
+        .freeze(
+            session.clone(),
+            UserMessage::new("Look at this").with_attachments(vec![attachment]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("freeze")
+        .expect("semantic context");
+    assert_eq!(with_image.images().len(), 1);
+    let image = with_image.images().first().expect("image");
+    assert!(image.path.contains(".openflow/attachments/"));
+    assert_eq!(
+        std::fs::read(directory.join(&image.path)).expect("stored image"),
+        png
+    );
+    assert!(!directory.join(".agent/attachments").exists());
+    create_semantic_project(&handle, &temp, "other").await;
+    let cross_project = context
+        .freeze(
+            session,
+            UserMessage::new("Look at @{hero}"),
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(cross_project.is_err());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn project_description_and_cards_freeze_at_send() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![sse_text_response("done")]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "Frozen Send").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let hero = entity("hero", "Frozen Hero");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/hero.xml"),
+                    hero.into_bytes(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("docs/script.md"),
+                    b"---\nid: script\nkind: script\nname: Script\n---\n\n@{hero}\n".to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let prompt = "Use @{hero}, @{hero/default}, @{hero#name}, @{media:imports/missing.png}, `@{hidden}` and\n```\n@{fenced}\n```\n";
+    let request = AgentMessage::new(
+        session,
+        UserMessage::new(prompt),
+        RunOptions::new(selection),
+    );
+    let task = handle
+        .send_agent_message(request)
+        .await
+        .expect("send message");
+    let output = task.result().await.expect("task result");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    let requests = server.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("Semantic project references"));
+    let (overview, cards) = project_data_from_request(&requests[0]);
+    assert_eq!(overview["name"], Value::from("Frozen Send"));
+    let description = overview["description"].as_str().unwrap_or_default();
+    assert!(description.len() <= 512);
+    assert!(cards.len() <= 20);
+    let text_total = cards
+        .iter()
+        .filter_map(|card| card["description"].as_str())
+        .map(str::len)
+        .sum::<usize>();
+    assert!(text_total <= 2_000);
+    let addresses = cards
+        .iter()
+        .filter_map(|card| card["address"].as_str())
+        .collect::<Vec<_>>();
+    assert!(addresses.contains(&"@{hero}"));
+    assert!(addresses.contains(&"@{hero#name}"));
+    assert_eq!(
+        addresses
+            .iter()
+            .filter(|address| **address == "@{hero}")
+            .count(),
+        1
+    );
+    assert!(!addresses.contains(&"@{hidden}"));
+    assert!(!addresses.contains(&"@{fenced}"));
+    let serialized = serde_json::to_string(&cards).expect("cards json");
+    assert!(serialized.contains("media_missing"));
+    assert!(directory.join("entities/hero.xml").is_file());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -731,6 +1113,128 @@ async fn undo_groups_published_writes_by_user_turn() {
     handle.redo_project().await.expect("redo").expect("step");
     let restored = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity");
     assert!(restored.contains("Heroine"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn replay_add_node_ref_copy_and_repair_root_id() {
+    let temp = tempfile::tempdir().expect("temp");
+    let lantern = "<entity id=\"lantern\" kind=\"character\" name=\"Lantern\"><variant id=\"default\" name=\"Base\"><desc /></variant><variant id=\"lit\" name=\"Lit\"><desc>Warm light</desc></variant></entity>";
+    let cover = "<text-gen id=\"cover\" name=\"Cover\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>@{lantern/lit} in the night.</prompt>\n</text-gen>";
+    let cover_copy = cover.replace("id=\"cover\"", "id=\"cover2\"");
+    let lantern_renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
+    let cover_revision = revision(cover.as_bytes());
+    let lantern_revision = revision(lantern.as_bytes());
+    let lantern_renamed_revision = revision(lantern_renamed.as_bytes());
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-cover",
+            "write",
+            json!({
+                "path": "nodes/cover.xml",
+                "content": cover,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-copy",
+            "write",
+            json!({
+                "path": "nodes/cover-copy.xml",
+                "content": cover,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-fix-copy",
+            "write",
+            json!({
+                "path": "nodes/cover-copy.xml",
+                "content": cover_copy,
+                "expectedRevision": cover_revision.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-copy-diagnostics",
+            "semantic_query",
+            json!({"diagnosticsPath": "nodes/cover-copy.xml"}),
+        ),
+        sse_tool_call_response(
+            "call-read-lantern",
+            "read",
+            json!({"path": "entities/lantern.xml"}),
+        ),
+        sse_tool_call_response(
+            "call-hand-id",
+            "write",
+            json!({
+                "path": "entities/lantern.xml",
+                "content": lantern_renamed,
+                "expectedRevision": lantern_revision.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-repair",
+            "semantic_rename",
+            json!({
+                "repairLast": {
+                    "path": "entities/lantern.xml",
+                    "revision": lantern_renamed_revision.as_str()
+                }
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "replay").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/lantern.xml"),
+                    lantern.as_bytes().to_vec(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("docs/script.md"),
+                    b"---\nid: script\nkind: script\nname: Script\n---\n\n@{lantern/lit}\n"
+                        .to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    run_agent(&handle, selection).await;
+    assert_eq!(server.count(), 8);
+    let recorded = server.recorded_requests();
+    assert!(recorded[2].contains("duplicate_id"));
+    assert!(recorded[4].contains("nodes/cover-copy.xml"));
+    assert!(recorded[6].contains("repairLast entities/lantern.xml"));
+    assert!(recorded[7].contains("renamed in transaction"));
+    let cover_text = std::fs::read_to_string(directory.join("nodes/cover.xml")).expect("cover");
+    assert!(cover_text.contains("@{lantern2/lit}"));
+    let copy_text = std::fs::read_to_string(directory.join("nodes/cover-copy.xml")).expect("copy");
+    assert!(copy_text.contains("id=\"cover2\""));
+    assert!(copy_text.contains("@{lantern2/lit}"));
+    let doc = std::fs::read_to_string(directory.join("docs/script.md")).expect("doc");
+    assert!(doc.contains("@{lantern2/lit}"));
+    assert!(!directory.join("entities/lantern.xml").exists());
+    assert!(directory.join("entities/lantern2.xml").exists());
+    assert!(
+        std::fs::read_dir(directory.join("results"))
+            .expect("results")
+            .next()
+            .is_none()
+    );
+    assert!(
+        std::fs::read_dir(directory.join(".openflow/tasks"))
+            .expect("tasks")
+            .next()
+            .is_none()
+    );
     app.shutdown().await.expect("shutdown");
 }
 
