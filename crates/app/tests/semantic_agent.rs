@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::{
-    AgentMessage, AppHandle, CreativeDefaults, FileRevision, ModelSelection, NewSemanticProject,
-    ProjectPatch, ProjectTransaction, RunOptions, RunOutcome, SessionDelivery, UserMessage,
-    WorkspacePath,
+    AgentMessage, AgentTurnKey, AppHandle, CreativeDefaults, FileRevision, ModelSelection,
+    NewSemanticProject, ProjectPatch, ProjectTransaction, RunOptions, RunOutcome, SessionDelivery,
+    SessionMessageRole, UserMessage, WorkspacePath,
 };
 use providers::Protocol;
 use serde_json::{Value, json};
@@ -371,14 +371,14 @@ fn revision(bytes: &[u8]) -> FileRevision {
     FileRevision::from_bytes(bytes)
 }
 
-async fn run_agent(handle: &AppHandle, selection: ModelSelection) {
+async fn run_agent(handle: &AppHandle, selection: ModelSelection) -> (app::RunId, String) {
     let session = handle.open_agent_session(None).await.expect("open session");
     let (_, mut events) = handle
         .subscribe_agent_session(&session)
         .await
         .expect("subscribe session");
     let request = AgentMessage::new(
-        session,
+        session.clone(),
         UserMessage::new("Use the semantic tools"),
         RunOptions::new(selection),
     );
@@ -391,6 +391,19 @@ async fn run_agent(handle: &AppHandle, selection: ModelSelection) {
     while let Ok(Some(SessionDelivery::Event { .. })) =
         tokio::time::timeout(Duration::from_millis(100), events.next()).await
     {}
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("snapshot");
+    let message_id = snapshot
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    (output.run_id().clone(), message_id)
 }
 
 fn entity(id: &str, name: &str) -> String {
@@ -478,6 +491,12 @@ async fn write_edit_and_patch_preserve_source_bytes() {
 #[tokio::test]
 async fn file_tools_protect_paths_and_manifest_fields() {
     let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = create_semantic_project(&handle, &temp, "paths").await;
+    let manifest_bytes = std::fs::read(directory.join("openflow.toml")).expect("read manifest");
+    let manifest_revision = revision(&manifest_bytes);
+    let manifest_text = String::from_utf8(manifest_bytes).expect("manifest utf8");
+    let tampered = manifest_text.replacen("id = \"", "id = \"0", 1);
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
             "call-agent",
@@ -497,17 +516,28 @@ async fn file_tools_protect_paths_and_manifest_fields() {
                 "expectedRevision": null
             }),
         ),
+        sse_tool_call_response("call-read", "read", json!({"path": "openflow.toml"})),
+        sse_tool_call_response(
+            "call-manifest",
+            "write",
+            json!({
+                "path": "openflow.toml",
+                "content": tampered,
+                "expectedRevision": manifest_revision.as_str()
+            }),
+        ),
         sse_text_response("done"),
     ]);
-    let (mut app, handle) = common::start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
-    let directory = create_semantic_project(&handle, &temp, "paths").await;
     run_agent(&handle, selection).await;
     assert!(!directory.join(".agent/secret.txt").exists());
     assert!(!directory.join("results/cover.xml").exists());
     let recorded = server.recorded_requests();
     assert!(recorded[1].contains("protected_path"));
     assert!(recorded[2].contains("protected_path"));
+    assert!(recorded[4].contains("invalid_manifest"));
+    let unchanged = std::fs::read(directory.join("openflow.toml")).expect("manifest");
+    assert_eq!(unchanged, manifest_text.into_bytes());
     app.shutdown().await.expect("shutdown");
 }
 
@@ -655,5 +685,116 @@ async fn semantic_edit_rejects_unknown_revision_and_keeps_bytes() {
     let bytes = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("read");
     assert_eq!(bytes, entity("hero", "Hero"));
     assert!(server.recorded_requests()[2].contains("semantic_edit.read_required"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn undo_groups_published_writes_by_user_turn() {
+    let temp = tempfile::tempdir().expect("temp");
+    let original = entity("hero", "Hero");
+    let observed = revision(original.as_bytes());
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "entities/hero.xml",
+                "content": original,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-edit",
+            "edit",
+            json!({
+                "path": "entities/hero.xml",
+                "oldText": "name=\"Hero\"",
+                "newText": "name=\"Heroine\"",
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "undo").await;
+    let (run_id, message_id) = run_agent(&handle, selection).await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .finish_agent_turn(&epoch, &AgentTurnKey::new(run_id, message_id))
+        .await
+        .expect("finish turn");
+    let changed = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity");
+    assert!(changed.contains("Heroine"));
+    handle.undo_project().await.expect("undo").expect("step");
+    assert!(!directory.join("entities/hero.xml").exists());
+    handle.redo_project().await.expect("redo").expect("step");
+    let restored = std::fs::read_to_string(directory.join("entities/hero.xml")).expect("entity");
+    assert!(restored.contains("Heroine"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn hand_root_id_change_repairs_through_semantic_rename() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = create_semantic_project(&handle, &temp, "repair").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let lantern = entity("lantern", "Lantern");
+    let doc =
+        "---\nid: script\nkind: script\nname: Script\n---\n\n@{lantern} and @{lantern#name}\n";
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(
+                    workspace_path("entities/lantern.xml"),
+                    lantern.clone().into_bytes(),
+                    None,
+                ))
+                .with_patch(ProjectPatch::write(
+                    workspace_path("docs/script.md"),
+                    doc.as_bytes().to_vec(),
+                    None,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed files");
+    let observed = revision(lantern.as_bytes());
+    let renamed = lantern.replace("id=\"lantern\"", "id=\"lantern2\"");
+    let renamed_revision = revision(renamed.as_bytes());
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-read", "read", json!({"path": "entities/lantern.xml"})),
+        sse_tool_call_response(
+            "call-write",
+            "write",
+            json!({
+                "path": "entities/lantern.xml",
+                "content": renamed,
+                "expectedRevision": observed.as_str()
+            }),
+        ),
+        sse_tool_call_response(
+            "call-repair",
+            "semantic_rename",
+            json!({
+                "repairLast": {
+                    "path": "entities/lantern.xml",
+                    "revision": renamed_revision.as_str()
+                }
+            }),
+        ),
+        sse_text_response("done"),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    run_agent(&handle, selection).await;
+    assert!(!directory.join("entities/lantern.xml").exists());
+    assert!(directory.join("entities/lantern2.xml").exists());
+    let repaired = std::fs::read_to_string(directory.join("docs/script.md")).expect("doc");
+    assert!(repaired.contains("@{lantern2}"));
+    assert!(repaired.contains("@{lantern2#name}"));
+    let recorded = server.recorded_requests();
+    assert!(recorded[2].contains("repairLast"));
+    assert!(recorded[3].contains("transaction"));
     app.shutdown().await.expect("shutdown");
 }
