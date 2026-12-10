@@ -244,7 +244,7 @@ def freeze():
     paths = sorted([ROOT / "cases.json", *ROOT.joinpath("fixtures").rglob("*"), *ROOT.joinpath("sheets").glob("*.txt")])
     digest = hashlib.sha256()
     for path in paths:
-        if path.is_file():
+        if path.is_file() and not path.name.startswith("."):
             digest.update(path.relative_to(ROOT).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
     return dict(model=MODEL, opencode=subprocess.check_output(["opencode", "--version"], text=True).strip(),
                 date=str(datetime.date.today()), trials=TRIALS, retries=RETRIES, plugin=PLUGIN, fixtures_sha256=digest.hexdigest())

@@ -1,6 +1,7 @@
 #[path = "parse.rs"]
 mod parse;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::Write;
@@ -15,7 +16,7 @@ use similar::{ChangeTag, TextDiff};
 
 const FORMATS: [&str; 3] = ["xml", "md", "toml"];
 const TRIALS: usize = 3;
-type EvalResult<T> = Result<T, Box<dyn Error>>;
+type EvaluationResult<T> = Result<T, Box<dyn Error>>;
 type Files = BTreeMap<String, Value>;
 
 #[derive(Deserialize)]
@@ -80,11 +81,11 @@ struct Scores {
     completed_cases: BTreeSet<usize>,
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> EvalResult<T> {
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> EvaluationResult<T> {
     Ok(serde_json::from_str(&read_to_string(path)?)?)
 }
 
-fn fixture_files(directory: &Path, prefix: &str, files: &mut Files) -> EvalResult<()> {
+fn fixture_files(directory: &Path, prefix: &str, files: &mut Files) -> EvaluationResult<()> {
     for entry in read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -99,7 +100,7 @@ fn fixture_files(directory: &Path, prefix: &str, files: &mut Files) -> EvalResul
     Ok(())
 }
 
-fn fixtures(root: &Path, format: &str) -> EvalResult<Files> {
+fn fixtures(root: &Path, format: &str) -> EvaluationResult<Files> {
     let mut files = Files::new();
     fixture_files(&root.join("fixtures").join("common"), "", &mut files)?;
     fixture_files(&root.join("fixtures").join(format), "", &mut files)?;
@@ -137,7 +138,8 @@ fn semantic_location(source: &str, field: &str) -> Option<(usize, usize)> {
             .is_some_and(|rest| rest.starts_with(['=', ':', ' ']))
             || text
                 .strip_prefix('<')
-                .is_some_and(|rest| rest.starts_with(field))
+                .and_then(|rest| rest.strip_prefix(field))
+                .is_some_and(|rest| rest.starts_with([' ', '>', '/']))
         {
             return Some((line + 1, indent + 1));
         }
@@ -155,7 +157,8 @@ fn difference(expected: &Value, actual: &Value, path: &mut String) -> Option<Str
     if let (Some(expected), Some(actual)) = (expected.as_object(), actual.as_object()) {
         for key in expected.keys().chain(actual.keys()) {
             let previous = path.len();
-            write!(path, "/{key}").ok()?;
+            path.push('/');
+            path.push_str(key);
             match (expected.get(key), actual.get(key)) {
                 (Some(expected), Some(actual)) => {
                     if let Some(message) = difference(expected, actual, path) {
@@ -178,7 +181,8 @@ fn difference(expected: &Value, actual: &Value, path: &mut String) -> Option<Str
         }
         for (index, (expected, actual)) in expected.iter().zip(actual).enumerate() {
             let previous = path.len();
-            write!(path, "/{index}").ok()?;
+            path.push('/');
+            path.push_str(&index.to_string());
             if let Some(message) = difference(expected, actual, path) {
                 return Some(message);
             }
@@ -295,7 +299,7 @@ fn read_answer(text: &str) -> Option<Value> {
     serde_json::from_str(text).ok()
 }
 
-pub fn verify_fixtures(root: &Path) -> EvalResult<()> {
+pub fn verify_fixtures(root: &Path) -> EvaluationResult<()> {
     let baseline: Value = read_json(&root.join("fixtures/baseline.json"))?;
     let cases: Vec<Case> = read_json(&root.join("cases.json"))?;
     if cases.iter().filter(|case| case.changes.is_some()).count() != 24
@@ -321,7 +325,12 @@ pub fn verify_fixtures(root: &Path) -> EvalResult<()> {
     Ok(())
 }
 
-pub fn diagnostic(root: &Path, format: &str, id: &str, snapshot: &Path) -> EvalResult<String> {
+pub fn diagnostic(
+    root: &Path,
+    format: &str,
+    id: &str,
+    snapshot: &Path,
+) -> EvaluationResult<String> {
     let cases: Vec<Case> = read_json(&root.join("cases.json"))?;
     let case = cases.iter().find(|case| case.id == id).ok_or("未知题目")?;
     let mut expected: Value = read_json(&root.join("fixtures/baseline.json"))?;
@@ -360,7 +369,7 @@ fn append_scores(
     baseline: &Value,
     trials: RangeInclusive<usize>,
     report: &mut String,
-) -> EvalResult<Vec<(&'static str, Scores)>> {
+) -> EvaluationResult<Vec<(&'static str, Scores)>> {
     report.push_str("| 格式 | 已评分 | 排除 | 配额中止 | 未完成 | 首轮解析失败 | 首轮语义错误 | 至多一次修复后成功 | 阅读正确 | 首轮补丁行/编辑题 | 输出 token/已评分题 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     let mut totals = Vec::new();
     let mut details = String::new();
@@ -382,21 +391,19 @@ fn append_scores(
                     continue;
                 }
                 let record: Record = read_json(&record_path)?;
-                match record.status {
-                    Status::Completed => {}
-                    Status::Excluded | Status::Allowance => {
-                        match record.status {
-                            Status::Excluded => scores.excluded += 1,
-                            Status::Allowance => scores.allowance += 1,
-                            Status::Completed => {}
-                        }
-                        writeln!(
-                            details,
-                            "- `{name}` · 运行器：{}",
-                            record.reason.as_deref().unwrap_or("原因未记录")
-                        )?;
-                        continue;
-                    }
+                let unscored = match record.status {
+                    Status::Completed => None,
+                    Status::Excluded => Some(&mut scores.excluded),
+                    Status::Allowance => Some(&mut scores.allowance),
+                };
+                if let Some(counter) = unscored {
+                    *counter += 1;
+                    writeln!(
+                        details,
+                        "- `{name}` · 运行器：{}",
+                        record.reason.as_deref().unwrap_or("原因未记录")
+                    )?;
+                    continue;
                 }
                 scores.completed_cases.insert(case_index);
                 let directory = run.join(record.first);
@@ -475,7 +482,7 @@ fn append_scores(
     Ok(totals)
 }
 
-pub fn report(root: &Path) -> EvalResult<String> {
+pub fn report(root: &Path) -> EvaluationResult<String> {
     verify_fixtures(root)?;
     let cases: Vec<Case> = read_json(&root.join("cases.json"))?;
     let baseline: Value = read_json(&root.join("fixtures/baseline.json"))?;
@@ -535,7 +542,7 @@ pub fn report(root: &Path) -> EvalResult<String> {
                     .zip(ranking(right))
                     .map(|(left, right)| left.total_cmp(&right))
                     .find(|ordering| !ordering.is_eq())
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
             })
             .ok_or("缺少候选格式")?;
         let xml = totals.first().ok_or("缺少 XML 结果")?;

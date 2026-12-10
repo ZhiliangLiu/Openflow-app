@@ -17,7 +17,6 @@ fn recorded_runs_reproduce_results() -> Result<(), Box<dyn Error>> {
         .split_once("<!-- format-eval:end -->")
         .ok_or("缺少评测结果结束标记")?;
     let generated = score::report(&root)?;
-    println!("{generated}");
     assert_eq!(committed, generated);
     Ok(())
 }
