@@ -495,6 +495,228 @@ async fn restoring_a_version_returns_media_from_the_trash() {
 }
 
 #[tokio::test]
+async fn media_trash_moves_undo_without_storing_the_media_bytes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "trash-undo").await;
+    let media = vec![7_u8; 33 * 1024 * 1024];
+    let media_path = path("media/imports/large.bin");
+    write_new(&handle, "media/imports/large.bin", media.clone()).await;
+    let moved = handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                media_path.clone(),
+                FileRevision::from_bytes(&media),
+                TrashReason::Replaced,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash media");
+    assert_eq!(moved.entries().len(), 1);
+    assert_eq!(
+        moved.entries()[0].blake3(),
+        blake3::hash(&media).to_hex().as_str()
+    );
+    assert!(!directory.join("media/imports/large.bin").exists());
+    let undone = handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert!(
+        undone
+            .paths()
+            .iter()
+            .any(|path| path.as_str() == "media/imports/large.bin")
+    );
+    assert_eq!(
+        std::fs::metadata(directory.join("media/imports/large.bin"))
+            .expect("restored media")
+            .len(),
+        media.len() as u64
+    );
+    assert!(trash_page(&handle).await.is_empty());
+    handle
+        .redo_project()
+        .await
+        .expect("redo")
+        .expect("redo step");
+    assert!(!directory.join("media/imports/large.bin").exists());
+    assert_eq!(trash_page(&handle).await.entries().len(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn trash_moves_without_undo_never_enter_the_undo_stack() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_semantic_project(&handle, &temp, "trash-without-undo").await;
+    let media = b"candidate".to_vec();
+    let media_path = path("media/outputs/candidate.png");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch)
+                .with_patch(ProjectPatch::write(media_path.clone(), media.clone(), None))
+                .without_undo(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write media");
+    let moved = handle
+        .trash_media(
+            MediaTrashRequest::new()
+                .with_candidate(MediaTrashCandidate::new(
+                    media_path,
+                    FileRevision::from_bytes(&media),
+                    TrashReason::CandidateNotAdopted,
+                ))
+                .without_undo(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash media");
+    assert_eq!(moved.entries().len(), 1);
+    assert!(handle.undo_project().await.expect("undo").is_none());
+    assert_eq!(trash_page(&handle).await.entries().len(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn stale_purge_approval_is_rejected_and_purged_undo_reports_media_purged() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_semantic_project(&handle, &temp, "trash-purge").await;
+    let first = b"first".to_vec();
+    write_new(&handle, "media/imports/first.png", first.clone()).await;
+    handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                path("media/imports/first.png"),
+                FileRevision::from_bytes(&first),
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash first");
+    let stale_page = trash_page(&handle).await;
+    let project = handle.project_epoch().expect("epoch").project().clone();
+    let stale = app::TrashPurgeApproval::everything(project.clone(), &stale_page);
+    let second = b"second".to_vec();
+    write_new(&handle, "media/imports/second.png", second.clone()).await;
+    handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                path("media/imports/second.png"),
+                FileRevision::from_bytes(&second),
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash second");
+    let error = handle
+        .purge_project_trash(stale)
+        .expect("stale purge handle")
+        .result()
+        .await
+        .expect_err("stale approval");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    let fresh_page = trash_page(&handle).await;
+    handle
+        .purge_project_trash(app::TrashPurgeApproval::everything(project, &fresh_page))
+        .expect("purge handle")
+        .result()
+        .await
+        .expect("purge");
+    assert!(trash_page(&handle).await.is_empty());
+    let error = handle.undo_project().await.expect_err("purged undo");
+    assert_eq!(error.code().as_str(), "project_model.media_purged");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn an_external_git_lock_surfaces_as_git_unavailable() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "git-lock").await;
+    write_new(&handle, "docs/dirty.md", b"dirty".to_vec()).await;
+    std::fs::write(directory.join(".git/index.lock"), b"lock").expect("git lock");
+    let error = handle
+        .checkpoint_project("Locked".to_owned())
+        .expect("checkpoint handle")
+        .result()
+        .await
+        .expect_err("locked checkpoint");
+    assert_eq!(error.code().as_str(), "project_model.git_unavailable");
+    std::fs::remove_file(directory.join(".git/index.lock")).expect("remove lock");
+    let summary = checkpoint(&handle, "Unlocked").await;
+    assert_eq!(summary.message(), "Checkpoint: Unlocked");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn switching_projects_checkpoints_the_project_that_closes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, first_directory) = create_semantic_project(&handle, &temp, "switch-first").await;
+    write_new(&handle, "docs/first.md", b"first".to_vec()).await;
+    create_semantic_project(&handle, &temp, "switch-second").await;
+    handle
+        .open_semantic_project(app::ProjectLocation::new(first_directory))
+        .await
+        .expect("reopen first project");
+    let page = history(&handle).await;
+    assert_eq!(page.entries()[0].commit().message(), "Auto: on close");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn unicode_media_paths_in_head_protect_the_file_from_the_trash() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "unicode-media").await;
+    let media = b"cover image".to_vec();
+    let media_path = path("media/imports/封面.png");
+    write_new(&handle, "media/imports/封面.png", media.clone()).await;
+    write_new(
+        &handle,
+        "entities/hero.xml",
+        "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><media id=\"cover\" src=\"media/imports/封面.png\" /></variant></entity>".as_bytes().to_vec(),
+    )
+    .await;
+    checkpoint(&handle, "unicode media").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let entity_revision = source_revision(&directory, "entities/hero.xml");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::delete(
+                path("entities/hero.xml"),
+                entity_revision,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("delete entity");
+    let retained = handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                media_path.clone(),
+                FileRevision::from_bytes(&media),
+                TrashReason::SourceDeleted,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("head protection");
+    assert_eq!(retained.retained(), std::slice::from_ref(&media_path));
+    assert!(directory.join("media/imports/封面.png").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn machine_edits_publish_without_entering_the_undo_stack() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

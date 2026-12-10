@@ -23,7 +23,7 @@ use crate::*;
 const TRASH_ENTRY_VERSION: u32 = 1;
 const TRASH_RETENTION_DAYS: i64 = 7;
 const TRASH_ENTRY_LIMIT: u64 = 1024 * 1024;
-const TRASH_DIRECTORY: &str = ".openflow/trash";
+pub(crate) const TRASH_DIRECTORY: &str = ".openflow/trash";
 const TRASH_FILES_DIRECTORY: &str = ".openflow/trash/files";
 const TRASH_ENTRIES_DIRECTORY: &str = ".openflow/trash/entries";
 
@@ -76,7 +76,7 @@ impl std::fmt::Display for TrashId {
 pub struct TrashEntry {
     id: TrashId,
     original_path: WorkspacePath,
-    hash: String,
+    blake3: String,
     size: u64,
     reason: TrashReason,
     removed_at: DateTime<Utc>,
@@ -93,8 +93,8 @@ impl TrashEntry {
         &self.original_path
     }
 
-    pub fn hash(&self) -> &str {
-        &self.hash
+    pub fn blake3(&self) -> &str {
+        &self.blake3
     }
 
     pub fn size(&self) -> u64 {
@@ -351,7 +351,7 @@ pub(crate) struct StoredTrashEntry {
 struct TrashEntryRecord {
     version: u32,
     original_path: String,
-    hash: String,
+    blake3: String,
     size: u64,
     reason: TrashReason,
     removed_at: String,
@@ -368,7 +368,7 @@ impl TrashEntry {
         TrashEntryRecord {
             version: TRASH_ENTRY_VERSION,
             original_path: self.original_path.as_str().to_owned(),
-            hash: self.hash.clone(),
+            blake3: self.blake3.clone(),
             size: self.size,
             reason: self.reason,
             removed_at: self.removed_at.to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -384,7 +384,7 @@ fn entry_from_record(id: TrashId, record: TrashEntryRecord) -> Option<TrashEntry
         return None;
     }
     let original_path = WorkspacePath::parse(&record.original_path).ok()?;
-    if record.hash.len() != 64 || !record.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if record.blake3.len() != 64 || !record.blake3.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let removed_at = DateTime::parse_from_rfc3339(&record.removed_at)
@@ -393,7 +393,7 @@ fn entry_from_record(id: TrashId, record: TrashEntryRecord) -> Option<TrashEntry
     Some(TrashEntry {
         id,
         original_path,
-        hash: record.hash,
+        blake3: record.blake3,
         size: record.size,
         reason: record.reason,
         removed_at,
@@ -505,7 +505,7 @@ fn page_digest(entries: &[TrashEntry]) -> String {
     for entry in sorted {
         text.push_str(entry.id().as_str());
         text.push('\u{0}');
-        text.push_str(entry.hash());
+        text.push_str(entry.blake3());
         text.push('\u{0}');
         text.push_str(&entry.size().to_string());
         text.push('\n');
@@ -614,8 +614,13 @@ impl AppHandle {
         let mut retained = Vec::new();
         let mut patches = Vec::new();
         for candidate in request.candidates() {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let path = candidate.path();
-            if !path.as_str().starts_with("media/") {
+            if !path.as_str().starts_with("media/imports/")
+                && !path.as_str().starts_with("media/outputs/")
+            {
                 return Err(app_error("app.invalid_trash_entry"));
             }
             if is_referenced(path, &references, &active_inputs) {
@@ -639,7 +644,7 @@ impl AppHandle {
             let entry = TrashEntry {
                 id: id.clone(),
                 original_path: path.clone(),
-                hash: revision.as_str().to_owned(),
+                blake3: blake3::hash(&bytes).to_hex().to_string(),
                 size: bytes.len() as u64,
                 reason: candidate.reason(),
                 removed_at: Utc::now(),
@@ -658,9 +663,12 @@ impl AppHandle {
         if patches.is_empty() {
             return Ok(TrashMoveReport { entries, retained });
         }
-        let transaction = ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
-        self.commit_locked(transaction, CancellationToken::new())
-            .await?;
+        let mut transaction =
+            ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
+        if !request.records_history() {
+            transaction = transaction.without_undo();
+        }
+        self.commit_locked(transaction, cancel).await?;
         logging::info!(count = entries.len() as u64, "media moved to project trash");
         self.emit_trash_changed(&semantic);
         Ok(TrashMoveReport { entries, retained })
@@ -690,13 +698,18 @@ impl AppHandle {
         let (workspace, semantic) = self.semantic_workspace()?;
         let cancel = CancellationToken::new();
         let _lane = semantic.lane.lock().await;
+        if journal_pending(&workspace).await? {
+            return Err(app_error("app.media_reference_pending"));
+        }
         let stored = stored_trash_entries(&workspace, &cancel)
             .await?
             .into_iter()
             .find(|stored| stored.entry.id() == &entry)
             .ok_or_else(|| app_error("project_model.media_purged"))?;
         let (bytes, revision) = read_trash_file(&workspace, &stored, &cancel).await?;
-        if revision.as_str() != stored.entry.hash() || bytes.len() as u64 != stored.entry.size() {
+        if blake3::hash(&bytes).to_hex().as_str() != stored.entry.blake3()
+            || bytes.len() as u64 != stored.entry.size()
+        {
             return Err(app_error("project_model.media_purged"));
         }
         let original = stored.entry.original_path().clone();
@@ -710,9 +723,7 @@ impl AppHandle {
                 stored.entry_path.clone(),
                 stored.entry_revision.clone(),
             ));
-        let receipt = self
-            .commit_locked(transaction, CancellationToken::new())
-            .await?;
+        let receipt = self.commit_locked(transaction, cancel).await?;
         self.emit_trash_changed(&semantic);
         Ok(receipt)
     }
@@ -758,6 +769,9 @@ impl AppHandle {
         let mut retained = Vec::new();
         let mut bytes = 0u64;
         for id in selected {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == id) else {
                 continue;
             };
@@ -812,6 +826,9 @@ impl AppHandle {
         let mut retained = Vec::new();
         let mut bytes = 0u64;
         for id in expired {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == &id) else {
                 continue;
             };
