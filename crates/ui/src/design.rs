@@ -35,7 +35,9 @@ pub(crate) mod toast;
 
 pub use action_state::{ActionState, MultiStateButton};
 pub use brand::{BrandBackdrop, CoverArt};
-pub use celebration::{Celebration, CelebrationGate};
+pub use celebration::{
+    Celebration, CelebrationGate, FIRST_GENERATION, FIRST_PROJECT, celebrate_first_generation,
+};
 pub use choice::{ChoiceCard, ColorSwatch, ThemePreview};
 pub use count_badge::CountBadge;
 pub use dialog::{AppDialog, DialogActions, DialogSize, DialogVariant};

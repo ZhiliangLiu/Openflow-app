@@ -51,6 +51,7 @@ pub struct UiPreferences {
     developer_unlocked: bool,
     tips_dismissed: bool,
     first_project_celebrated: bool,
+    first_generation_celebrated: bool,
     projects_view: String,
     pending: BTreeMap<Vec<String>, Value>,
     scheduled: bool,
@@ -95,6 +96,7 @@ impl UiPreferences {
             developer_unlocked: false,
             tips_dismissed: false,
             first_project_celebrated: false,
+            first_generation_celebrated: false,
             projects_view: "grid".to_owned(),
             pending: BTreeMap::new(),
             scheduled: false,
@@ -227,6 +229,10 @@ impl UiPreferences {
             .unwrap_or(false);
         self.first_project_celebrated = ui
             .and_then(|value| value.get("first_project_celebrated"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.first_generation_celebrated = ui
+            .and_then(|value| value.get("first_generation_celebrated"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         self.developer_unlocked = ui
@@ -506,6 +512,27 @@ impl UiPreferences {
                 "settings".to_owned(),
                 "ui".to_owned(),
                 "first_project_celebrated".to_owned(),
+            ],
+            Value::Bool(celebrated),
+            cx,
+        );
+    }
+
+    pub fn first_generation_celebrated(&self) -> bool {
+        self.first_generation_celebrated
+    }
+
+    pub fn set_first_generation_celebrated(
+        &mut self,
+        celebrated: bool,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.first_generation_celebrated = celebrated;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "first_generation_celebrated".to_owned(),
             ],
             Value::Bool(celebrated),
             cx,

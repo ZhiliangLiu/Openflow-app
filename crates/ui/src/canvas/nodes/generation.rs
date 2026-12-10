@@ -10,11 +10,12 @@ use crate::canvas::node_card::{
 };
 use crate::canvas::node_card::{NodeCardAction, NodeCardActionHandler};
 use crate::canvas::projection::NodeViewModel;
-use crate::design::media::frame::{MediaFrame, MediaItem};
+use crate::design::media::frame::{MediaFrame, MediaItem, MediaSource};
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::toast::Toast;
 use crate::design::typography;
+use crate::design::{Celebration, CelebrationGate, FIRST_GENERATION};
 use crate::state::ErrorCenter;
 
 pub(crate) struct GenerationCanvasContext {
@@ -28,7 +29,7 @@ pub(crate) struct GenerationCanvasContext {
 pub(crate) fn body(
     view: &NodeViewModel,
     zoom: f32,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
     context: GenerationCanvasContext,
 ) -> AnyElement {
@@ -87,6 +88,16 @@ pub(crate) fn body(
             open_item(&app, &item, window, cx);
         });
     }
+    let mut element = frame.into_any_element();
+    if status == GenerationStatus::Succeeded {
+        if let Some(glow) = glow_id(view) {
+            let _ = CelebrationGate::trigger(glow.clone(), window, cx);
+            element = Celebration::glow(glow).child(element).into_any_element();
+        }
+        element = Celebration::burst(FIRST_GENERATION, point(px(width * 0.5), px(height * 0.5)))
+            .child(element)
+            .into_any_element();
+    }
     let mut content = v_flex()
         .w_full()
         .min_w_0()
@@ -98,11 +109,21 @@ pub(crate) fn body(
                 .child(view.summary.clone()),
         );
     }
-    content = content.child(frame);
+    content = content.child(element);
     if let Some(key) = caption_key(view) {
         content = content.child(caption_label(&theme, cx, key));
     }
     content.into_any_element()
+}
+
+pub(crate) fn glow_id(view: &NodeViewModel) -> Option<ElementId> {
+    let media = view.media.as_ref()?;
+    let MediaSource::ProjectFile(path) = media.item.source() else {
+        return None;
+    };
+    Some(ElementId::Name(
+        format!("generation-glow-{}-{}", view.id.as_str(), path.as_str()).into(),
+    ))
 }
 
 fn caption_label(theme: &AppTheme, cx: &App, key: &'static str) -> AnyElement {

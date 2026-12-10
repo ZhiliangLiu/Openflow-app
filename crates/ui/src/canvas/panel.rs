@@ -22,17 +22,19 @@ use rust_i18n::t;
 use theme::TypographyRole;
 
 use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer};
-use crate::canvas::nodes::NodeKind;
+use crate::canvas::nodes::{NodeKind, is_generation_node};
 use crate::canvas::projection::{
     COLOR_BLOCK_MAX_ZOOM, CanvasProjection, NodeMedia, ReferenceIndex, RunEdgeStarts,
 };
 use crate::design::icons::{Concept, concept, node_kind};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::MediaFit;
+use crate::design::media::generation::GenerationStatus;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, Celebration, CelebrationGate, EmptyState, EmptyStateVariant,
-    FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface, SurfaceVariant,
-    ToolbarSeparator, action_button, input_style, typography,
+    FIRST_PROJECT, FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface,
+    SurfaceVariant, ToolbarSeparator, action_button, celebrate_first_generation, input_style,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -240,6 +242,14 @@ impl CanvasPanel {
                 }
             }
             AppStateEvent::NodeRunBatchUpdated { canvas, nodes } if *canvas == self.canvas_id => {
+                let previous = nodes
+                    .iter()
+                    .filter_map(|node| {
+                        let projection = self.projection.borrow();
+                        let view = projection.view_model(node)?;
+                        Some((node.clone(), view.generation))
+                    })
+                    .collect::<Vec<_>>();
                 if let Ok(states) = self
                     .app_state
                     .read(cx)
@@ -252,6 +262,7 @@ impl CanvasPanel {
                         .collect::<Vec<_>>();
                     if self.projection.borrow_mut().apply_run_states(&updates) {
                         self.refresh_run_edges(cx);
+                        self.celebrate_completed_generation(&previous, nodes, cx);
                         cx.notify();
                     }
                 }
@@ -374,11 +385,63 @@ impl CanvasPanel {
         if self.app_state.read(cx).projects().len() != 1 {
             return;
         }
-        if CelebrationGate::trigger("canvas-first-project", window, cx) {
+        if CelebrationGate::trigger(FIRST_PROJECT, window, cx) {
             self.celebrated = true;
             self.prefs
                 .update(cx, |prefs, cx| prefs.set_first_project_celebrated(true, cx));
             cx.notify();
+        }
+    }
+
+    fn celebrate_completed_generation(
+        &self,
+        previous: &[(app::NodeId, Option<GenerationStatus>)],
+        nodes: &[app::NodeId],
+        cx: &mut Context<Self>,
+    ) {
+        let completed = nodes.iter().any(|node| {
+            let projection = self.projection.borrow();
+            let Some(view) = projection.view_model(node) else {
+                return false;
+            };
+            if view.generation != Some(GenerationStatus::Succeeded)
+                || !is_generation_node(&view.node_type)
+            {
+                return false;
+            }
+            let before = previous
+                .iter()
+                .find(|(id, _)| id == node)
+                .and_then(|(_, status)| *status);
+            before != Some(GenerationStatus::Succeeded)
+        });
+        if !completed {
+            return;
+        }
+        let Some(window) = cx.active_window() else {
+            return;
+        };
+        let prefs = self.prefs.clone();
+        if prefs.read(cx).first_generation_celebrated() {
+            return;
+        }
+        let result = window.update(cx, |_, window, cx| {
+            if !window.is_window_active() {
+                return;
+            }
+            let now = cx.background_executor().now();
+            if !cx.has_global::<CelebrationGate>() {
+                cx.set_global(CelebrationGate::new());
+            }
+            let celebrated = prefs.read(cx).first_generation_celebrated();
+            if celebrate_first_generation(celebrated, cx.global_mut::<CelebrationGate>(), now) {
+                prefs.update(cx, |prefs, cx| {
+                    prefs.set_first_generation_celebrated(true, cx)
+                });
+            }
+        });
+        if let Err(error) = result {
+            logging::warn!(reason = ?error, "generation celebration window unavailable");
         }
     }
 
@@ -1524,7 +1587,7 @@ impl Render for CanvasPanel {
                         .items_center()
                         .justify_center()
                         .child(
-                            Celebration::burst("canvas-first-project", point(px(120.0), px(80.0)))
+                            Celebration::burst(FIRST_PROJECT, point(px(120.0), px(80.0)))
                                 .child(self.empty_canvas(window, cx)),
                         ),
                 )
