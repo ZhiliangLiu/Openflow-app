@@ -25,6 +25,13 @@ async fn documents_round_trip_encodings_and_conflicts() {
         .await
         .expect("save");
     assert_eq!(saved.text().as_ref(), "hello openflow");
+    assert!(
+        handle
+            .document_save_state(view.id())
+            .expect("save state")
+            .saved_at()
+            .is_some()
+    );
     assert_eq!(
         std::fs::read(&utf8).expect("read"),
         b"hello openflow".to_vec()

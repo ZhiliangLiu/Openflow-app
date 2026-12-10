@@ -52,6 +52,7 @@ pub struct AppState {
     approvals: Vec<PendingApproval>,
     questions: Vec<PendingQuestion>,
     canvas_saves: HashMap<CanvasId, CanvasSaveState>,
+    document_saves: HashMap<app::DocumentId, app::DocumentSaveState>,
     local_model: LocalModelSummary,
     asr_ready: bool,
     resync_count: u64,
@@ -77,6 +78,11 @@ impl AppState {
                 .canvases()
                 .iter()
                 .map(|save| (*save.canvas(), save.clone()))
+                .collect(),
+            document_saves: snapshot
+                .documents()
+                .iter()
+                .map(|save| (*save.document(), save.clone()))
                 .collect(),
             local_model: LocalModelSummary::Disabled,
             asr_ready: false,
@@ -245,9 +251,15 @@ impl AppState {
                 cx.emit(AppStateEvent::UpdateChanged);
                 true
             }
-            AppEvent::DocumentSaved { .. }
-            | AppEvent::DocumentSaveFailed { .. }
-            | AppEvent::DocumentReloaded { .. } => {
+            AppEvent::DocumentSaved { document, .. }
+            | AppEvent::DocumentSaveFailed { document, .. } => {
+                self.refresh_document_save(document);
+                cx.emit(AppStateEvent::DocumentChanged);
+                false
+            }
+            AppEvent::DocumentReloaded { previous, document } => {
+                self.document_saves.remove(&previous);
+                self.refresh_document_save(document);
                 cx.emit(AppStateEvent::DocumentChanged);
                 false
             }
@@ -278,6 +290,21 @@ impl AppState {
                     "canvas save state unavailable"
                 );
                 false
+            }
+        }
+    }
+
+    fn refresh_document_save(&mut self, document: app::DocumentId) {
+        match self.handle.document_save_state(&document) {
+            Ok(save) => {
+                self.document_saves.insert(document, save);
+            }
+            Err(error) => {
+                self.document_saves.remove(&document);
+                logging::debug!(
+                    error.code = %error.code(),
+                    "document save state unavailable"
+                );
             }
         }
     }
@@ -316,6 +343,13 @@ impl AppState {
 
     pub fn canvas_save_state(&self, canvas: &CanvasId) -> Option<&CanvasSaveState> {
         self.canvas_saves.get(canvas)
+    }
+
+    pub fn document_save_state(
+        &self,
+        document: &app::DocumentId,
+    ) -> Option<&app::DocumentSaveState> {
+        self.document_saves.get(document)
     }
 
     pub fn canvas_save_failure(&self) -> bool {
@@ -358,6 +392,12 @@ impl AppState {
             .canvases()
             .iter()
             .map(|save| (*save.canvas(), save.clone()))
+            .collect();
+        self.document_saves = self
+            .snapshot
+            .documents()
+            .iter()
+            .map(|save| (*save.document(), save.clone()))
             .collect();
         self.queue.clear();
         self.start_pump(events, cx);

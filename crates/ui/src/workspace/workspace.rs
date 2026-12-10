@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Side, h_flex, v_flex};
@@ -105,6 +107,7 @@ struct SaveBadge {
     state: CanvasSaveBadgeState,
     label: SharedString,
     tooltip: SharedString,
+    highlight: bool,
 }
 
 pub struct WorkspaceShell {
@@ -131,6 +134,7 @@ pub struct WorkspaceShell {
     show_search: bool,
     run_task: Option<app::TaskHandle<app::CanvasRunOutput>>,
     error: Option<app::AppError>,
+    save_badge_settle: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -179,6 +183,7 @@ impl WorkspaceShell {
             show_search: false,
             run_task: None,
             error: None,
+            save_badge_settle: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
@@ -189,6 +194,14 @@ impl WorkspaceShell {
                     | AppStateEvent::CanvasSaveStateChanged { .. }
             ) {
                 this.refresh_project(cx);
+            }
+            if matches!(
+                event,
+                AppStateEvent::SnapshotReplaced
+                    | AppStateEvent::CanvasSaveStateChanged { .. }
+                    | AppStateEvent::DocumentChanged
+            ) {
+                this.arm_save_badge_settle(cx);
             }
         });
         shell._subscriptions.push(state_subscription);
@@ -478,6 +491,7 @@ impl WorkspaceShell {
             }
         }
         cx.notify();
+        self.arm_save_badge_settle(cx);
     }
 
     pub(crate) fn snapshot_open_file_dialog(
@@ -566,7 +580,8 @@ impl WorkspaceShell {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let document = cx.new(|cx| DocumentPanel::open(path, app_state, prefs, window, cx));
-        let subscription = cx.subscribe(&document, |_, _, _: &DocumentDirtyChanged, cx| {
+        let subscription = cx.subscribe(&document, |this, _, _: &DocumentDirtyChanged, cx| {
+            this.arm_save_badge_settle(cx);
             cx.notify();
         });
         self._subscriptions.push(subscription);
@@ -597,6 +612,7 @@ impl WorkspaceShell {
             }
         }
         cx.notify();
+        self.arm_save_badge_settle(cx);
     }
 
     fn close_tab(
@@ -704,6 +720,8 @@ impl WorkspaceShell {
             if !document.is_loaded() {
                 return None;
             }
+            let highlight = !document.is_dirty()
+                && saved_status_active(self.document_saved_at(cx), cx.background_executor().now());
             let (state, label) = if document.is_dirty() {
                 (
                     CanvasSaveBadgeState::Unsaved,
@@ -717,11 +735,14 @@ impl WorkspaceShell {
                 state,
                 label: SharedString::from(label.clone()),
                 tooltip: SharedString::from(label),
+                highlight,
             });
         }
         let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
         let state = self.app_state.read(cx).canvas_save_state(&canvas)?;
         let badge = canvas_save_badge_state(state);
+        let highlight = badge == CanvasSaveBadgeState::Saved
+            && saved_status_active(state.saved_at(), cx.background_executor().now());
         let label = match badge {
             CanvasSaveBadgeState::Saved => t!("workspace.status.saved"),
             CanvasSaveBadgeState::Unsaved => t!("workspace.status.unsaved"),
@@ -744,12 +765,56 @@ impl WorkspaceShell {
             state: badge,
             label: SharedString::from(label),
             tooltip: SharedString::from(tooltip),
+            highlight,
         })
+    }
+
+    fn document_saved_at(&self, cx: &App) -> Option<Instant> {
+        let document = self.document.as_ref()?.read(cx);
+        let id = document.document_id()?;
+        self.app_state
+            .read(cx)
+            .document_save_state(&id)
+            .and_then(|state| state.saved_at())
+    }
+
+    fn active_saved_at(&self, cx: &App) -> Option<Instant> {
+        match self.tabs.active_target()? {
+            WorkspaceTabTarget::Canvas(_) => {
+                let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
+                self.app_state
+                    .read(cx)
+                    .canvas_save_state(&canvas)
+                    .and_then(|state| state.saved_at())
+            }
+            WorkspaceTabTarget::Document(_) => self.document_saved_at(cx),
+        }
+    }
+
+    fn arm_save_badge_settle(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(saved_at) = self.active_saved_at(cx) else {
+            self.save_badge_settle = None;
+            return;
+        };
+        let Some(delay) = saved_at
+            .checked_add(crate::motion::SAVED_INDICATOR_HOLD)
+            .and_then(|deadline| deadline.checked_duration_since(now))
+        else {
+            self.save_badge_settle = None;
+            return;
+        };
+        self.save_badge_settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |_, cx| cx.notify());
+            }
+        }));
     }
 
     fn render_save_badge(&self, badge: &SaveBadge, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
-        let tone = save_status_tone(badge.state);
+        let tone = save_status_tone(badge.state, badge.highlight);
         let dot_color = tone.color(theme);
         let interactive_variant = match badge.state {
             CanvasSaveBadgeState::Conflict => Some(ButtonVariant::Warning),
@@ -1273,13 +1338,20 @@ fn rich_text_editor_focused(contexts: &[KeyContext]) -> bool {
     })
 }
 
-fn save_status_tone(state: CanvasSaveBadgeState) -> StatusTone {
+fn save_status_tone(state: CanvasSaveBadgeState, highlight: bool) -> StatusTone {
     match state {
+        CanvasSaveBadgeState::Saved if highlight => StatusTone::Success,
         CanvasSaveBadgeState::Saved => StatusTone::Neutral,
         CanvasSaveBadgeState::Unsaved | CanvasSaveBadgeState::Conflict => StatusTone::Warning,
         CanvasSaveBadgeState::Saving => StatusTone::Info,
         CanvasSaveBadgeState::Failed => StatusTone::Danger,
     }
+}
+
+fn saved_status_active(saved_at: Option<Instant>, now: Instant) -> bool {
+    saved_at.is_some_and(|saved_at| {
+        now.saturating_duration_since(saved_at) < crate::motion::SAVED_INDICATOR_HOLD
+    })
 }
 
 fn document_type_key(path: &str) -> &'static str {
@@ -1549,7 +1621,53 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{WorkspaceRegion, WorkspaceShell};
+    use crate::canvas::save_status::CanvasSaveBadgeState;
+    use crate::design::StatusTone;
     use crate::state::{AppState, UiPreferences};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn saved_status_flashes_only_within_the_hold_window() {
+        let saved_at = Instant::now();
+        assert!(super::saved_status_active(Some(saved_at), saved_at));
+        assert!(super::saved_status_active(
+            Some(saved_at),
+            saved_at + Duration::from_millis(1999)
+        ));
+        assert!(!super::saved_status_active(
+            Some(saved_at),
+            saved_at + Duration::from_secs(2)
+        ));
+        assert!(!super::saved_status_active(
+            Some(saved_at),
+            saved_at + Duration::from_secs(10)
+        ));
+        assert!(!super::saved_status_active(None, saved_at));
+    }
+
+    #[test]
+    fn saved_status_highlights_only_a_saved_badge() {
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Saved, true),
+            StatusTone::Success
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Saved, false),
+            StatusTone::Neutral
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Unsaved, true),
+            StatusTone::Warning
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Saving, true),
+            StatusTone::Info
+        );
+        assert_eq!(
+            super::save_status_tone(CanvasSaveBadgeState::Failed, true),
+            StatusTone::Danger
+        );
+    }
 
     #[test]
     fn region_cycling_visits_every_visible_workspace_region() {
