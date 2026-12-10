@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 pub use crate::editor::RichTextEditor;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5,6 +7,7 @@ pub use crate::editor::RichTextEditor;
 pub enum EditorEvent {
     Changed,
     LinkActivated(String),
+    ReferenceActivated(String),
     ImageRequested(String),
     PasteRequested {
         text: Option<String>,
@@ -18,6 +21,158 @@ pub enum EditError {
     UnsupportedStructure,
     InvalidEdit,
     ReadOnly,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReferenceCategory {
+    #[default]
+    Unknown,
+    Entity,
+    Variant,
+    Document,
+    Section,
+    Generation,
+    Media,
+    Selector,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReferenceDisposition {
+    #[default]
+    Valid,
+    Pending,
+    Broken,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReferenceDisplay {
+    pub name: String,
+    pub category: ReferenceCategory,
+    pub disposition: ReferenceDisposition,
+    pub accessibility_label: String,
+    pub interactive: bool,
+}
+
+impl ReferenceDisplay {
+    pub fn new(name: impl Into<String>) -> ReferenceDisplay {
+        ReferenceDisplay {
+            name: name.into(),
+            ..ReferenceDisplay::default()
+        }
+    }
+
+    pub fn category(mut self, category: ReferenceCategory) -> ReferenceDisplay {
+        self.category = category;
+        self
+    }
+
+    pub fn disposition(mut self, disposition: ReferenceDisposition) -> ReferenceDisplay {
+        self.disposition = disposition;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<String>) -> ReferenceDisplay {
+        self.accessibility_label = label.into();
+        self
+    }
+
+    pub fn interactive(mut self, interactive: bool) -> ReferenceDisplay {
+        self.interactive = interactive;
+        self
+    }
+
+    pub(crate) fn accessible_name(&self) -> String {
+        if self.accessibility_label.is_empty() {
+            self.name.clone()
+        } else {
+            self.accessibility_label.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReferenceSpan {
+    pub source: String,
+    pub display: ReferenceDisplay,
+}
+
+impl ReferenceSpan {
+    pub fn new(source: impl Into<String>, display: ReferenceDisplay) -> ReferenceSpan {
+        ReferenceSpan {
+            source: source.into(),
+            display,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReferenceCatalog {
+    entries: HashMap<String, ReferenceDisplay>,
+}
+
+impl ReferenceCatalog {
+    pub fn new() -> ReferenceCatalog {
+        ReferenceCatalog::default()
+    }
+
+    pub fn from_spans(spans: impl IntoIterator<Item = ReferenceSpan>) -> ReferenceCatalog {
+        let mut catalog = ReferenceCatalog::new();
+        for span in spans {
+            catalog.insert(span);
+        }
+        catalog
+    }
+
+    pub fn insert(&mut self, span: ReferenceSpan) {
+        self.entries.insert(span.source, span.display);
+    }
+
+    pub fn display(&self, source: &str) -> Option<&ReferenceDisplay> {
+        self.entries.get(source)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SearchMode {
+    #[default]
+    Displayed,
+    Source,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SearchOptions {
+    pub text: String,
+    pub case_sensitive: bool,
+    pub mode: SearchMode,
+}
+
+impl SearchOptions {
+    pub fn new(text: impl Into<String>) -> SearchOptions {
+        SearchOptions {
+            text: text.into(),
+            ..SearchOptions::default()
+        }
+    }
+
+    pub fn case_sensitive(mut self, case_sensitive: bool) -> SearchOptions {
+        self.case_sensitive = case_sensitive;
+        self
+    }
+
+    pub fn mode(mut self, mode: SearchMode) -> SearchOptions {
+        self.mode = mode;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +236,9 @@ pub enum EditorCommand {
     ToggleList(ListStyle),
     SetAlignment(Option<TextAlignment>),
     ToggleTask,
+    ToggleSourceMode,
+    ToggleReferenceSource,
+    CopySource,
     Undo,
     Redo,
     InsertText(String),
@@ -90,11 +248,13 @@ pub enum EditorCommand {
     Table(TableCommand),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SearchSummary {
     pub matches: usize,
     pub current: Option<usize>,
+    pub replaced: usize,
+    pub skipped: usize,
 }
 
 impl std::fmt::Display for EditError {

@@ -4,7 +4,7 @@ use gpui_kit::{
     Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, px, size,
 };
 
-use crate::document::{Position, Selection, leaf_key};
+use crate::document::{LeafProjection, Position, Selection, leaf_key};
 use crate::editing::EditOperation;
 use crate::editor::RichTextEditor;
 
@@ -45,15 +45,35 @@ fn utf8_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
 impl RichTextEditor {
     fn input_text(&self) -> Option<String> {
         let head = self.session().selection().head;
-        self.session()
-            .display_leaf(head.block, head.leaf)
-            .map(|leaf| leaf.into_owned().text)
+        self.session().coordinate_text(head.block, head.leaf)
+    }
+
+    fn input_projection(&self) -> Option<LeafProjection> {
+        let head = self.session().selection().head;
+        self.session().projection(head.block, head.leaf)
+    }
+
+    fn composition_coordinate_start(
+        &self,
+        text: &str,
+        projection: &LeafProjection,
+    ) -> Option<usize> {
+        let composition = self.session().composition()?;
+        let source = projection.coordinate_offset_for_source(composition.replaced.start);
+        Some(utf16_offset(text, source))
     }
 
     fn composition_range(&self, text: &str) -> Option<Range<usize>> {
-        let composition = self.session().composition()?;
-        let start = utf16_offset(text, composition.replaced.start);
-        Some(start..start + composition.text.encode_utf16().count())
+        let projection = self.input_projection()?;
+        let start = self.composition_coordinate_start(text, &projection)?;
+        Some(start..start + self.session().composition()?.text.encode_utf16().count())
+    }
+
+    fn source_range_from_display(&self, range: &Range<usize>) -> Option<Range<usize>> {
+        let text = self.input_text()?;
+        let projection = self.input_projection()?;
+        let range = utf16_to_utf8(&text, range);
+        Some(projection.source_range_for_coordinate(&range))
     }
 
     fn apply_input(
@@ -90,8 +110,9 @@ impl EntityInputHandler for RichTextEditor {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         let text = self.input_text()?;
+        let projection = self.input_projection()?;
         if let Some(composition) = self.session().composition() {
-            let base = utf16_offset(&text, composition.replaced.start);
+            let base = self.composition_coordinate_start(&text, &projection)?;
             let (start, end) = match &composition.selected {
                 Some(selected) => (
                     base + utf16_offset(&composition.text, selected.start),
@@ -111,14 +132,17 @@ impl EntityInputHandler for RichTextEditor {
         if selection.anchor.block == selection.head.block
             && selection.anchor.leaf == selection.head.leaf
         {
-            let start = selection.anchor.offset.min(selection.head.offset);
-            let end = selection.anchor.offset.max(selection.head.offset);
+            let start = projection
+                .coordinate_offset_for_source(selection.anchor.offset.min(selection.head.offset));
+            let end = projection
+                .coordinate_offset_for_source(selection.anchor.offset.max(selection.head.offset));
             Some(UTF16Selection {
                 range: utf16_offset(&text, start)..utf16_offset(&text, end),
                 reversed: selection.head.offset < selection.anchor.offset,
             })
         } else {
-            let offset = utf16_offset(&text, selection.head.offset);
+            let offset = projection.coordinate_offset_for_source(selection.head.offset);
+            let offset = utf16_offset(&text, offset);
             Some(UTF16Selection {
                 range: offset..offset,
                 reversed: false,
@@ -168,10 +192,7 @@ impl EntityInputHandler for RichTextEditor {
         }
         let head = self.session().selection().head;
         let range = match range {
-            Some(range) => match self.input_text() {
-                Some(display) => Some(utf16_to_utf8(&display, &range)),
-                None => return,
-            },
+            Some(range) => self.source_range_from_display(&range),
             None => None,
         };
         let operation = if text == "\n" {
@@ -199,22 +220,23 @@ impl EntityInputHandler for RichTextEditor {
     ) {
         if self.session().composition().is_none()
             && let Some(range) = range
-            && let Some(display) = self.input_text()
         {
-            let range = utf16_to_utf8(&display, &range);
+            let source = self.source_range_from_display(&range);
             let head = self.session().selection().head;
-            let selection = Selection {
-                anchor: Position {
-                    offset: range.start,
-                    ..head
-                },
-                head: Position {
-                    offset: range.end,
-                    ..head
-                },
-            };
-            let change = self.session_mut().set_selection(selection);
-            self.after_change(change, window, cx);
+            if let Some(range) = source {
+                let selection = Selection {
+                    anchor: Position {
+                        offset: range.start,
+                        ..head
+                    },
+                    head: Position {
+                        offset: range.end,
+                        ..head
+                    },
+                };
+                let change = self.session_mut().set_selection(selection);
+                self.after_change(change, window, cx);
+            }
         }
         let selected = new_selected_range.map(|range| utf16_to_utf8(new_text, &range));
         match self.session_mut().compose(new_text, selected) {

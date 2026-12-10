@@ -318,7 +318,7 @@ fn find_and_replace_all_update_edited_source(cx: &mut TestAppContext) {
             editor.replace_all("hello", "hi", false, cx)
         })
     });
-    assert_eq!(replaced, Ok(2));
+    assert_eq!(replaced.map(|summary| summary.replaced), Ok(2));
     assert_eq!(edited_source(test_cx, &host), Some("hi hi\n".to_string()));
 }
 
