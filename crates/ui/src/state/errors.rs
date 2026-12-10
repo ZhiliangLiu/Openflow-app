@@ -46,6 +46,140 @@ pub struct ErrorBannerItem {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorClass {
+    Offline,
+    ProviderAuth,
+    RateLimit,
+    Server,
+    FilePermission,
+    MissingFile,
+    DiskSpace,
+    ExternalModification,
+    Program,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorChannel {
+    InlineAlert,
+    Banner,
+    Toast,
+}
+
+const SAVE_SCOPE: &str = "canvas.save";
+const MAX_ITEMS: usize = 20;
+
+const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
+    ("providers.network", ErrorClass::Offline),
+    ("providers.not_submitted", ErrorClass::Offline),
+    ("connectors.connection_failed", ErrorClass::Offline),
+    ("connectors.search_unavailable", ErrorClass::Offline),
+    ("providers.unauthorized", ErrorClass::ProviderAuth),
+    ("connectors.mcp_auth_required", ErrorClass::ProviderAuth),
+    (
+        "connectors.search_authentication_failed",
+        ErrorClass::ProviderAuth,
+    ),
+    ("providers.rate_limited", ErrorClass::RateLimit),
+    ("providers.insufficient_balance", ErrorClass::RateLimit),
+    ("connectors.search_rate_limited", ErrorClass::RateLimit),
+    ("connectors.search_quota_exceeded", ErrorClass::RateLimit),
+    ("providers.server_error", ErrorClass::Server),
+    ("providers.bad_response", ErrorClass::Server),
+    ("providers.task_failed", ErrorClass::Server),
+    ("connectors.timeout", ErrorClass::Server),
+    ("connectors.protocol_error", ErrorClass::Server),
+    ("connectors.remote_error", ErrorClass::Server),
+    ("connectors.a2a_remote_failed", ErrorClass::Server),
+    ("workspace.permission_denied", ErrorClass::FilePermission),
+    ("workspace.protected", ErrorClass::FilePermission),
+    ("connectors.permission_denied", ErrorClass::FilePermission),
+    ("app.not_found", ErrorClass::MissingFile),
+    ("workspace.not_found", ErrorClass::MissingFile),
+    ("canvas.node_not_found", ErrorClass::MissingFile),
+    ("app.conflict", ErrorClass::ExternalModification),
+    ("app.stale_edit", ErrorClass::ExternalModification),
+    ("app.replace_mismatch", ErrorClass::ExternalModification),
+    (
+        "workspace.revision_conflict",
+        ErrorClass::ExternalModification,
+    ),
+    ("canvas.stale_arrangement", ErrorClass::ExternalModification),
+    ("agent.attachment_invalid", ErrorClass::Program),
+    ("agent.attachment_read_failed", ErrorClass::Program),
+    ("app.asset_move_into_self", ErrorClass::Program),
+    ("app.asset_unsupported_type", ErrorClass::Program),
+    ("app.credential_store_unavailable", ErrorClass::Program),
+    ("app.document_too_large", ErrorClass::Program),
+    ("app.invalid_path", ErrorClass::Program),
+    ("app.invalid_search_query", ErrorClass::Program),
+    ("app.invalid_url", ErrorClass::Program),
+    ("app.io", ErrorClass::Program),
+    ("app.last_canvas", ErrorClass::Program),
+    ("app.last_session", ErrorClass::Program),
+    ("app.legacy_provider_invalid", ErrorClass::Program),
+    ("app.logging_unavailable", ErrorClass::Program),
+    ("app.no_project", ErrorClass::Program),
+    ("app.node_type_unavailable", ErrorClass::Program),
+    ("app.port_unavailable", ErrorClass::Program),
+    ("app.project_is_open", ErrorClass::Program),
+    ("app.project_not_registered", ErrorClass::Program),
+    ("app.settings_unavailable", ErrorClass::Program),
+    ("app.stale_cursor", ErrorClass::Program),
+    ("app.update_failed", ErrorClass::Program),
+    ("app.update_not_available", ErrorClass::Program),
+    ("app.update_source_invalid", ErrorClass::Program),
+    ("app.update_source_unavailable", ErrorClass::Program),
+    ("canvas.dangling_edge", ErrorClass::Program),
+    ("canvas.invalid_document", ErrorClass::Program),
+    ("canvas.not_canvas", ErrorClass::Program),
+    ("connectors.cancelled", ErrorClass::Program),
+    ("connectors.invalid", ErrorClass::Program),
+    ("connectors.invalid_config", ErrorClass::Program),
+    ("connectors.saved", ErrorClass::Program),
+    ("providers.cancelled", ErrorClass::Program),
+    ("providers.invalid_config", ErrorClass::Program),
+    ("providers.request_too_large", ErrorClass::Program),
+    ("providers.result_unknown", ErrorClass::Program),
+    ("providers.unsupported", ErrorClass::Program),
+    ("workspace.cancelled", ErrorClass::Program),
+    ("workspace.file_too_large", ErrorClass::Program),
+    ("workspace.invalid_path", ErrorClass::Program),
+    ("workspace.io", ErrorClass::Program),
+];
+
+impl ErrorClass {
+    pub fn classify(scope: &str, error: &AppError) -> Self {
+        let code = error.code().as_str();
+        let Some((_, class)) = CLASSIFIED_CODES.iter().find(|(known, _)| *known == code) else {
+            return if scope == SAVE_SCOPE {
+                Self::DiskSpace
+            } else {
+                Self::Program
+            };
+        };
+        if scope == SAVE_SCOPE && *class == Self::Program {
+            Self::DiskSpace
+        } else {
+            *class
+        }
+    }
+
+    pub fn channel(self) -> ErrorChannel {
+        match self {
+            Self::DiskSpace => ErrorChannel::Banner,
+            Self::Program => ErrorChannel::Toast,
+            Self::Offline
+            | Self::ProviderAuth
+            | Self::RateLimit
+            | Self::Server
+            | Self::FilePermission
+            | Self::MissingFile
+            | Self::ExternalModification => ErrorChannel::InlineAlert,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ErrorSurfaced {
     pub key: u64,
 }
@@ -157,8 +291,13 @@ impl ErrorCenter {
                 first_seen: now,
             },
         );
-        if self.items.len() > 20 {
-            self.items.truncate(20);
+        if self.items.len() > MAX_ITEMS {
+            match self.items.iter().rposition(|item| !item.blocking) {
+                Some(index) => {
+                    self.items.remove(index);
+                }
+                None => self.items.truncate(MAX_ITEMS),
+            }
         }
         cx.emit(ErrorSurfaced { key });
         cx.notify();
@@ -184,6 +323,14 @@ impl ErrorCenter {
         }
     }
 
+    pub fn dismiss_scope(&mut self, scope: &str, cx: &mut gpui_kit::Context<Self>) {
+        let before = self.items.len();
+        self.items.retain(|item| item.scope != scope);
+        if self.items.len() != before {
+            cx.notify();
+        }
+    }
+
     pub fn dismiss(&mut self, index: usize, cx: &mut gpui_kit::Context<Self>) {
         if index < self.items.len() {
             self.items.remove(index);
@@ -204,4 +351,216 @@ fn is_blocking(code: &str) -> bool {
     )
 }
 
+impl ErrorBannerItem {
+    pub fn class(&self) -> ErrorClass {
+        ErrorClass::classify(&self.scope, &self.error)
+    }
+
+    pub fn channel(&self) -> ErrorChannel {
+        self.class().channel()
+    }
+
+    pub fn dismissible(&self) -> bool {
+        self.channel() != ErrorChannel::Banner
+    }
+}
+
 impl gpui_kit::EventEmitter<ErrorSurfaced> for ErrorCenter {}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use app::ErrorCode;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::*;
+
+    fn sample(code: &'static str) -> AppError {
+        AppError::builder(ErrorCode::from_static(code)).build()
+    }
+
+    fn localized_error_codes() -> Vec<&'static str> {
+        include_str!("../../locales/errors.yml")
+            .lines()
+            .filter_map(|line| line.strip_prefix("error."))
+            .filter_map(|line| line.strip_suffix(':'))
+            .filter(|code| code.split('.').count() == 2 && *code != "unknown")
+            .collect()
+    }
+
+    #[test]
+    fn every_localized_error_code_is_classified() {
+        let unclassified = localized_error_codes()
+            .into_iter()
+            .filter(|code| !CLASSIFIED_CODES.iter().any(|(known, _)| known == code))
+            .collect::<Vec<_>>();
+        assert!(
+            unclassified.is_empty(),
+            "unclassified error codes: {unclassified:?}"
+        );
+    }
+
+    #[test]
+    fn classification_table_lists_each_code_once() {
+        for (index, (code, _)) in CLASSIFIED_CODES.iter().enumerate() {
+            assert!(
+                !CLASSIFIED_CODES[..index]
+                    .iter()
+                    .any(|(known, _)| known == code),
+                "duplicate classification for {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn classes_match_the_documented_error_categories() {
+        assert_eq!(
+            ErrorClass::classify("agent.panel", &sample("providers.network")),
+            ErrorClass::Offline
+        );
+        assert_eq!(
+            ErrorClass::classify("agent.panel", &sample("providers.unauthorized")),
+            ErrorClass::ProviderAuth
+        );
+        assert_eq!(
+            ErrorClass::classify("agent.panel", &sample("providers.rate_limited")),
+            ErrorClass::RateLimit
+        );
+        assert_eq!(
+            ErrorClass::classify("agent.panel", &sample("providers.server_error")),
+            ErrorClass::Server
+        );
+        assert_eq!(
+            ErrorClass::classify("assets.list", &sample("workspace.permission_denied")),
+            ErrorClass::FilePermission
+        );
+        assert_eq!(
+            ErrorClass::classify("projects.open", &sample("app.not_found")),
+            ErrorClass::MissingFile
+        );
+        assert_eq!(
+            ErrorClass::classify("assets.import", &sample("app.io")),
+            ErrorClass::Program
+        );
+        assert_eq!(
+            ErrorClass::classify("document.panel", &sample("app.conflict")),
+            ErrorClass::ExternalModification
+        );
+        assert_eq!(
+            ErrorClass::classify("tasks.cancel", &sample("agent.run_failed")),
+            ErrorClass::Program
+        );
+    }
+
+    #[test]
+    fn channels_follow_the_class() {
+        assert_eq!(ErrorClass::Offline.channel(), ErrorChannel::InlineAlert);
+        assert_eq!(
+            ErrorClass::ProviderAuth.channel(),
+            ErrorChannel::InlineAlert
+        );
+        assert_eq!(ErrorClass::RateLimit.channel(), ErrorChannel::InlineAlert);
+        assert_eq!(ErrorClass::Server.channel(), ErrorChannel::InlineAlert);
+        assert_eq!(
+            ErrorClass::FilePermission.channel(),
+            ErrorChannel::InlineAlert
+        );
+        assert_eq!(ErrorClass::MissingFile.channel(), ErrorChannel::InlineAlert);
+        assert_eq!(ErrorClass::DiskSpace.channel(), ErrorChannel::Banner);
+        assert_eq!(
+            ErrorClass::ExternalModification.channel(),
+            ErrorChannel::InlineAlert
+        );
+        assert_eq!(ErrorClass::Program.channel(), ErrorChannel::Toast);
+    }
+
+    #[test]
+    fn save_failures_use_a_persistent_banner() {
+        for code in ["app.io", "workspace.io", "app.worker_failed"] {
+            assert_eq!(
+                ErrorClass::classify(SAVE_SCOPE, &sample(code)),
+                ErrorClass::DiskSpace
+            );
+        }
+        let item = ErrorBannerItem {
+            key: 1,
+            scope: SAVE_SCOPE.to_owned(),
+            error: sample("app.io"),
+            count: 1,
+            action: None,
+            handler: None,
+            blocking: false,
+            first_seen: Instant::now(),
+        };
+        assert_eq!(item.channel(), ErrorChannel::Banner);
+        assert!(!item.dismissible());
+        assert_eq!(
+            ErrorClass::classify(SAVE_SCOPE, &sample("app.conflict")),
+            ErrorClass::ExternalModification
+        );
+    }
+
+    #[test]
+    fn modal_blockers_stay_limited_to_workspace_startup_errors() {
+        assert!(is_blocking("workspace.settings_corrupt"));
+        assert!(is_blocking("workspace.project_in_use"));
+        assert!(!is_blocking("app.io"));
+        assert!(!is_blocking("app.conflict"));
+        assert!(!is_blocking("agent.run_failed"));
+    }
+
+    #[gpui_kit::test]
+    fn error_center_caps_all_items_including_blocking_ones(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let center = cx.new(ErrorCenter::new);
+            for index in 0..25 {
+                center.update(cx, |center, cx| {
+                    center.push_with(
+                        format!("scope.{index}"),
+                        sample("app.worker_failed"),
+                        None,
+                        None,
+                        cx,
+                    );
+                });
+            }
+            assert_eq!(center.read(cx).items().len(), MAX_ITEMS);
+            for index in 0..25 {
+                center.update(cx, |center, cx| {
+                    center.push_with(
+                        format!("blocking.{index}"),
+                        sample("workspace.settings_corrupt"),
+                        None,
+                        None,
+                        cx,
+                    );
+                });
+            }
+            let items = center.read(cx).items();
+            assert_eq!(items.len(), MAX_ITEMS);
+            assert!(items.iter().all(|item| item.blocking));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn dismissing_the_save_scope_keeps_other_errors(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let center = cx.new(ErrorCenter::new);
+            center.update(cx, |center, cx| {
+                center.push_with(SAVE_SCOPE.to_owned(), sample("app.io"), None, None, cx);
+                center.push_with(
+                    "workspace.reveal".to_owned(),
+                    sample("app.io"),
+                    None,
+                    None,
+                    cx,
+                );
+                center.dismiss_scope(SAVE_SCOPE, cx);
+            });
+            let items = center.read(cx).items();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].scope, "workspace.reveal");
+        });
+    }
+}

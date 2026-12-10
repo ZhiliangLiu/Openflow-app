@@ -4,26 +4,23 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::Icon;
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Sizable, Size, WindowExt};
+use gpui_kit::component::{Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Elevation};
+use theme::AppTheme;
 
+use crate::design::dialog::AppDialogWindowExt;
+use crate::design::icons::{Concept, concept};
 use crate::design::{
-    action_button, button_state, closable_dialog, danger_menu_item, dialog_footer, dialog_style,
-    dialog_width, icon_button, input_style, list_row, menu_item, tab_style,
+    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Row, SearchField,
+    SectionHeader, action_button, icon_button, input_style, tab_style,
 };
-use crate::workspace::confirm_workspace_action;
-
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -33,6 +30,8 @@ pub enum FileTreeEvent {
     OpenDocument(app::WorkspacePath),
     InsertSkill(String),
 }
+
+actions!(openflow_workspace_file_tree, [RenameEntry, DeleteEntry]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LeftTab {
@@ -107,6 +106,9 @@ impl LeftSidebarPanel {
             InputEvent::Focus | InputEvent::Blur => cx.notify(),
             InputEvent::PressEnter { .. } => {}
         });
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let focus_in = cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify());
+        let focus_out = cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify());
         let mut panel = Self {
             app_state: app_state.clone(),
             filter,
@@ -118,11 +120,11 @@ impl LeftSidebarPanel {
             filter_query: String::new(),
             filter_task: None,
             generation: 0,
-            focus_handle: cx.focus_handle().tab_stop(true),
+            focus_handle,
             scroll: UniformListScrollHandle::new(),
             tab: LeftTab::Files,
             skills: Vec::new(),
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![subscription, focus_in, focus_out],
         };
         let subscription = cx.subscribe(
             &app_state,
@@ -445,49 +447,42 @@ impl LeftSidebarPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(leaf_name(source)));
-        let title = t!("file_tree.rename.title", name = leaf_name(source)).into_owned();
+        let name = leaf_name(source);
+        let stem_len = split_extension(name).0.len();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).default_value(name);
+            state.set_selected_range(0..stem_len, cx);
+            state
+        });
+        let title = t!("file_tree.rename.title", name = name).into_owned();
         let panel = cx.entity();
         let source = source.to_owned();
-        window.open_dialog(cx, move |dialog, window, builder_cx| {
+        let focus_input = input.clone();
+        window.open_app_dialog(cx, move |_, cx| {
             let input = input.clone();
             let panel = panel.clone();
             let source = source.clone();
-            let size = control_size(builder_cx);
-            closable_dialog(
-                dialog_style(dialog, dialog_width(px(420.), window), builder_cx)
-                    .title(title.clone())
-                    .child(
-                        input_style(Input::new(&input), size, true, false, false, builder_cx)
-                            .bordered(true),
-                    )
-                    .footer(
-                        dialog_footer(DialogFooter::new(), builder_cx)
-                            .child(div().flex_shrink_0().child(DialogClose::new().trigger(
-                                |button| {
-                                    button_state(button, true, false, builder_cx)
-                                        .outline()
-                                        .with_size(size)
-                                        .label(t!("shell.action.cancel"))
-                                },
-                            )))
-                            .child(
-                                action_button("file-tree-rename-save", true, builder_cx)
-                                    .primary()
-                                    .label(t!("doc.action.save"))
-                                    .on_click(move |_, window, cx| {
-                                        let name = input.read(cx).value().trim().to_owned();
-                                        if name.is_empty() {
-                                            return;
-                                        }
-                                        panel.update(cx, |this, cx| {
-                                            this.rename_entry(&source, &name, cx);
-                                        });
-                                        window.close_dialog(cx);
-                                    }),
-                            ),
-                    ),
-            )
+            let size = cx.global::<AppTheme>().style.default_size;
+            AppDialog::new("file-tree-rename")
+                .size(DialogSize::Small)
+                .title(title.clone())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("doc.action.save")),
+                )
+                .child(input_style(Input::new(&input), size, true, true, false, cx))
+                .on_confirm(move |_, _, cx| {
+                    let name = input.read(cx).value().trim().to_owned();
+                    if name.is_empty() {
+                        return false;
+                    }
+                    panel.update(cx, |this, cx| this.rename_entry(&source, &name, cx));
+                    true
+                })
+        });
+        window.on_next_frame(move |window, cx| {
+            focus_input.read(cx).focus_handle(cx).focus(window, cx);
         });
     }
 
@@ -546,26 +541,28 @@ impl LeftSidebarPanel {
         cx: &mut Context<Self>,
     ) {
         let name = leaf_name(path).to_owned();
-        let title = t!("file_tree.delete.title", name = name).into_owned();
         let panel = cx.entity();
         let target = path.to_owned();
-        window.open_alert_dialog(cx, move |alert, window, cx| {
+        window.open_app_dialog(cx, move |_, _cx| {
             let panel = panel.clone();
             let target = target.clone();
-            confirm_workspace_action(
-                alert,
-                title.clone().into(),
-                t!("file_tree.delete.confirm").into(),
-                true,
-                window,
-                cx,
-            )
-            .on_ok(move |_, _, cx| {
-                panel.update(cx, |this, cx| {
-                    this.delete_entry(&target, is_directory, cx);
-                });
-                true
-            })
+            let title = t!("file_tree.delete.title", name = name.clone()).into_owned();
+            AppDialog::new("file-tree-delete")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(title)
+                .subtitle(t!("file_tree.delete.body"))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("file_tree.delete.confirm")),
+                )
+                .on_confirm(move |_, _, cx| {
+                    panel.update(cx, |this, cx| {
+                        this.delete_entry(&target, is_directory, cx);
+                    });
+                    true
+                })
         });
     }
 
@@ -627,22 +624,14 @@ impl LeftSidebarPanel {
         let selected = self.selected.as_ref().or(self.active_tab.as_ref()).cloned();
         let scroll = self.scroll.clone();
         let panel = cx.entity();
-        let muted = cx.theme().muted_foreground;
+        let region_focused = self.focus_handle.contains_focused(window, cx);
         let empty_message = t!("file_tree.filter.empty").to_string();
         let new_file_directory = self.creation_directory();
         let new_folder_directory = new_file_directory.clone();
         let new_file_label = t!("file_tree.action.new_file");
         let new_folder_label = t!("file_tree.action.new_folder");
         let refresh_label = t!("file_tree.action.refresh");
-        let theme = cx.global::<AppTheme>();
-        let row_height = theme
-            .style
-            .size_metrics(theme.style.default_size)
-            .list_row_height;
-        let row_height = row_height * (cx.theme().font_size / theme.style.font.size_md);
-        let list_height = row_height * row_count.max(2) as f32
-            + cx.theme().font_size / 2.
-            + theme.style.border.width * 2.;
+        let theme = cx.global::<AppTheme>().clone();
         v_flex()
             .flex_1()
             .min_h_0()
@@ -652,21 +641,15 @@ impl LeftSidebarPanel {
                     .items_center()
                     .gap_1()
                     .child(
-                        input_style(
-                            Input::new(&self.filter),
-                            Size::XSmall,
-                            true,
-                            self.filter.read(cx).focus_handle(cx).is_focused(window),
-                            false,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_0(),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SearchField::new(&self.filter).with_size(Size::XSmall)),
                     )
                     .child(
                         icon_button(
                             "file-tree-new-file",
-                            IconName::FilePlus,
+                            Icon::new(IconName::FilePlus),
                             new_file_label,
                             true,
                             cx,
@@ -679,7 +662,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-new-folder",
-                            IconName::FolderPlus,
+                            Icon::new(IconName::FolderPlus),
                             new_folder_label,
                             true,
                             cx,
@@ -692,7 +675,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-refresh",
-                            IconName::RefreshCw,
+                            concept(Concept::Retry),
                             refresh_label,
                             true,
                             cx,
@@ -705,22 +688,31 @@ impl LeftSidebarPanel {
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .max_h(list_height)
                     .p_1()
                     .rounded(theme.style.radius.md)
                     .border(theme.style.border.width)
                     .border_color(theme.colors.border.default)
                     .track_focus(&self.focus_handle)
                     .id("file-tree")
+                    .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
+                        if let Some(row) = this.selected_row() {
+                            this.start_rename(&row.path, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| {
+                        if let Some(row) = this.selected_row() {
+                            this.confirm_delete(&row.path, row.is_directory, window, cx);
+                        }
+                    }))
                     .on_key_down(cx.listener(|this, event, _window, cx| {
                         this.handle_key(event, cx);
                     }))
                     .when(row_count == 0, |state| {
-                        state
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .child(Label::new(empty_message).text_xs().text_color(muted))
+                        state.size_full().items_center().justify_center().child(
+                            Label::new(empty_message)
+                                .text_xs()
+                                .text_color(theme.colors.text.muted),
+                        )
                     })
                     .when(row_count > 0, |state| {
                         state.child(
@@ -728,7 +720,13 @@ impl LeftSidebarPanel {
                                 range
                                     .filter_map(|index| {
                                         rows.get(index).map(|row| {
-                                            file_row(row, selected.as_deref(), panel.clone(), cx)
+                                            file_row(
+                                                row,
+                                                selected.as_deref(),
+                                                region_focused,
+                                                panel.clone(),
+                                                cx,
+                                            )
                                         })
                                     })
                                     .collect::<Vec<AnyElement>>()
@@ -755,14 +753,27 @@ impl Render for LeftSidebarPanel {
         ];
         let content = match self.tab {
             LeftTab::Files => self.files_tab(window, cx),
-            LeftTab::Outline => Label::new(t!("file_tree.outline.empty"))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .into_any_element(),
-            LeftTab::Assets => Label::new(t!("file_tree.assets.empty"))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .into_any_element(),
+            LeftTab::Outline => {
+                let muted = cx.global::<AppTheme>().colors.text.muted;
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_2()
+                    .child(SectionHeader::new(t!("file_tree.outline.title")))
+                    .child(
+                        Label::new(t!("file_tree.outline.empty"))
+                            .text_xs()
+                            .text_color(muted),
+                    )
+                    .into_any_element()
+            }
+            LeftTab::Assets => {
+                let muted = cx.global::<AppTheme>().colors.text.muted;
+                Label::new(t!("file_tree.assets.empty"))
+                    .text_xs()
+                    .text_color(muted)
+                    .into_any_element()
+            }
             LeftTab::Skills => {
                 let mut list = v_flex().flex_1().min_h_0().gap_1();
                 for skill in &self.skills {
@@ -800,7 +811,7 @@ impl Render for LeftSidebarPanel {
                 list.into_any_element()
             }
         };
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let index = tabs
             .iter()
             .position(|(tab, _)| *tab == self.tab)
@@ -812,10 +823,6 @@ impl Render for LeftSidebarPanel {
             .pb_2()
             .gap_2()
             .bg(theme.colors.surface.panel)
-            .rounded(theme.style.radius.panel)
-            .border(theme.style.border.panel_outline)
-            .border_color(theme.colors.border.subtle)
-            .shadow(theme.shadow(Elevation::Panel))
             .child(
                 TabBar::new("file-tree-tabs")
                     .underline()
@@ -838,85 +845,73 @@ impl Render for LeftSidebarPanel {
 fn file_row(
     row: &TreeRow,
     selected: Option<&str>,
+    region_focused: bool,
     panel: Entity<LeftSidebarPanel>,
     cx: &mut App,
 ) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
+    let theme = cx.global::<AppTheme>().clone();
     let is_selected = selected == Some(row.path.as_str());
     let click_panel = panel.clone();
     let click_path = row.path.clone();
     let menu_panel = panel;
     let menu_path = row.path.clone();
     let menu_is_directory = row.is_directory;
-    let theme = cx.global::<AppTheme>();
-    let foreground = if is_selected {
-        theme.colors.accent.text
-    } else {
-        theme.colors.text.primary
-    };
-    list_row(
-        SharedString::from(format!("file-tree-row-{}", row.path)),
-        true,
-        is_selected,
-        cx,
-    )
-    .accessibility_label(row.name.clone())
-    .w_full()
-    .flex_shrink_0()
-    .justify_start()
-    .gap_1()
-    .pl(rems(0.5 + 0.875 * row.depth as f32))
-    .child(
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_1()
-            .child(h_flex().w_4().flex_shrink_0().justify_center().when(
-                row.is_directory,
-                |element| {
-                    element.child(
-                        Icon::new(if row.expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .xsmall()
-                        .text_color(muted),
-                    )
-                },
-            ))
-            .child(
-                Icon::new(entry_icon(row))
-                    .small()
-                    .flex_shrink_0()
-                    .text_color(muted),
-            )
-            .child(
-                Label::new(row.name.clone())
-                    .text_sm()
-                    .text_color(foreground)
-                    .truncate()
-                    .flex_1()
-                    .min_w_0(),
-            ),
-    )
-    .on_click(move |_, window, cx| {
-        click_panel.update(cx, |this, cx| {
-            this.focus_handle.focus(window, cx);
-            this.activate_row(&click_path, cx);
-        });
-    })
-    .context_menu(move |menu, _, cx| {
-        file_row_menu(
-            menu,
-            menu_panel.clone(),
-            menu_path.clone(),
-            menu_is_directory,
-            cx,
+    let chevron = row.is_directory.then(|| {
+        Icon::new(if row.expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        })
+        .xsmall()
+        .text_color(theme.colors.text.muted)
+    });
+    let content = Row::new(SharedString::from(format!("file-tree-row-{}", row.path)))
+        .with_size(Size::Small)
+        .depth(row.depth)
+        .label(row.name.clone())
+        .leading(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .w_4()
+                        .flex_shrink_0()
+                        .justify_center()
+                        .children(chevron),
+                )
+                .child(
+                    Icon::new(entry_icon(row))
+                        .small()
+                        .flex_shrink_0()
+                        .text_color(theme.colors.text.muted),
+                ),
         )
-    })
-    .into_any_element()
+        .selected(is_selected)
+        .region_focused(region_focused)
+        .on_click(move |_, window, cx| {
+            click_panel.update(cx, |this, cx| {
+                this.focus_handle.focus(window, cx);
+                this.activate_row(&click_path, cx);
+            });
+        });
+    div()
+        .id(SharedString::from(format!(
+            "file-tree-row-menu-{}",
+            row.path
+        )))
+        .flex_shrink_0()
+        .w_full()
+        .child(content)
+        .context_menu(move |menu, _, _| {
+            file_row_menu(
+                menu,
+                menu_panel.clone(),
+                menu_path.clone(),
+                menu_is_directory,
+            )
+        })
+        .into_any_element()
 }
 
 fn file_row_menu(
@@ -924,88 +919,67 @@ fn file_row_menu(
     panel: Entity<LeftSidebarPanel>,
     path: String,
     is_directory: bool,
-    cx: &App,
 ) -> PopupMenu {
     let directory = directory_of(&path, is_directory);
     let new_file = {
         let panel = panel.clone();
         let directory = directory.clone();
-        action_item(
-            t!("file_tree.action.new_file"),
-            IconName::FilePlus,
-            false,
-            cx,
-            move |_, cx| {
+        AppMenuItem::new(t!("file_tree.action.new_file"))
+            .icon(IconName::FilePlus)
+            .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.create_entry(&directory, false, cx));
-            },
-        )
+            })
     };
     let new_folder = {
         let panel = panel.clone();
         let directory = directory.clone();
-        action_item(
-            t!("file_tree.action.new_folder"),
-            IconName::FolderPlus,
-            false,
-            cx,
-            move |_, cx| {
+        AppMenuItem::new(t!("file_tree.action.new_folder"))
+            .icon(IconName::FolderPlus)
+            .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.create_entry(&directory, true, cx));
-            },
-        )
+            })
     };
     let rename = {
         let panel = panel.clone();
         let path = path.clone();
-        action_item(
-            t!("file_tree.action.rename"),
-            IconName::Pencil,
-            false,
-            cx,
-            move |window, cx| {
+        AppMenuItem::new(t!("file_tree.action.rename"))
+            .icon(IconName::SquarePen)
+            .action(Box::new(RenameEntry))
+            .on_select(move |_, window, cx| {
                 panel.update(cx, |this, cx| this.start_rename(&path, window, cx));
-            },
-        )
+            })
     };
     let delete = {
         let panel = panel.clone();
         let path = path.clone();
-        action_item(
-            t!("file_tree.action.delete"),
-            IconName::Trash,
-            true,
-            cx,
-            move |window, cx| {
+        AppMenuItem::new(t!("file_tree.action.delete"))
+            .icon(concept(Concept::Delete))
+            .danger()
+            .action(Box::new(DeleteEntry))
+            .on_select(move |_, window, cx| {
                 panel.update(cx, |this, cx| {
                     this.confirm_delete(&path, is_directory, window, cx);
                 });
-            },
-        )
+            })
     };
     let reveal = {
         let panel = panel.clone();
-        action_item(
-            t!("file_tree.action.reveal"),
-            IconName::FolderOpen,
-            false,
-            cx,
-            move |_, cx| {
+        AppMenuItem::new(t!("file_tree.action.reveal"))
+            .icon(concept(Concept::Reveal))
+            .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.reveal_entry(&path, cx));
-            },
-        )
+            })
     };
     let refresh = {
         let panel = panel.clone();
-        action_item(
-            t!("file_tree.action.refresh"),
-            IconName::RefreshCw,
-            false,
-            cx,
-            move |_, cx| {
+        AppMenuItem::new(t!("file_tree.action.refresh"))
+            .icon(concept(Concept::Retry))
+            .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.refresh(false, cx));
-            },
-        )
+            })
     };
-    menu.item(new_file)
+    AppMenu::new()
+        .item(new_file)
         .item(new_folder)
         .separator()
         .item(rename)
@@ -1013,35 +987,20 @@ fn file_row_menu(
         .separator()
         .item(reveal)
         .item(refresh)
-}
-
-fn action_item(
-    label: impl Into<SharedString>,
-    icon: IconName,
-    danger: bool,
-    cx: &App,
-    action: impl Fn(&mut Window, &mut App) + 'static,
-) -> PopupMenuItem {
-    let item = if danger {
-        danger_menu_item(label, true, cx)
-    } else {
-        menu_item(label, true, cx)
-    };
-    item.icon(Icon::new(icon))
-        .on_click(move |_, window, cx| action(window, cx))
+        .build(menu)
 }
 
 fn entry_icon(row: &TreeRow) -> IconName {
     if row.is_directory {
-        if row.expanded {
-            IconName::FolderOpen
+        concept(if row.expanded {
+            Concept::FolderOpen
         } else {
-            IconName::Folder
-        }
+            Concept::Folder
+        })
     } else if row.is_canvas {
-        IconName::Workflow
+        concept(Concept::Canvas)
     } else if is_document_path(&row.path) {
-        IconName::FileText
+        concept(Concept::Document)
     } else {
         IconName::File
     }
@@ -1233,19 +1192,22 @@ fn is_under(path: &str, ancestor: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-pub struct OutlineView;
-
-impl Render for OutlineView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
+    use std::rc::Rc;
+
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window,
+        div,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
 
     use super::{TreeEntry, flatten_visible_rows, replace_path_prefix, sort_entries, unique_name};
+    use crate::design::dialog::AppDialogWindowExt;
+    use crate::design::{AppDialog, DialogActions, DialogVariant};
 
     fn cache(
         root: Vec<(&str, bool)>,
@@ -1371,5 +1333,52 @@ mod tests {
             replace_path_prefix("other/a.md", "docs", "notes"),
             "other/a.md"
         );
+    }
+
+    struct DialogHost;
+
+    impl Render for DialogHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_the_delete_dialog_does_not_delete(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let deleted = Rc::new(std::cell::Cell::new(false));
+        let confirm_deleted = deleted.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                let confirm_deleted = confirm_deleted.clone();
+                AppDialog::new("file-tree-delete-test")
+                    .variant(DialogVariant::Destructive)
+                    .title("Delete file?")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Delete file"))
+                    .on_confirm(move |_, _, _| {
+                        confirm_deleted.set(true);
+                        true
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        assert!(!deleted.get());
     }
 }

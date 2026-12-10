@@ -3,7 +3,7 @@ workspace.titlebar.history:
   en: 'History'
   zh-CN: '历史'
 workspace.titlebar.share:
-  en: 'Export…'
+  en: 'Share'
   zh-CN: '分享'
 workspace.titlebar.run:
   en: 'Run'

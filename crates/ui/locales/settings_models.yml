@@ -11,6 +11,39 @@ models.text.add_provider:
 models.text.edit_provider:
   en: 'Edit provider…'
   zh-CN: '编辑供应商…'
+models.text.edit_provider_title:
+  en: 'Edit provider'
+  zh-CN: '编辑供应商'
+models.text.add_provider_title:
+  en: 'Add provider'
+  zh-CN: '添加供应商'
+models.text.providers_title:
+  en: 'Providers'
+  zh-CN: '供应商'
+models.text.provider_menu:
+  en: 'Provider actions'
+  zh-CN: '供应商操作'
+models.text.select_model:
+  en: 'Select a model to see its details.'
+  zh-CN: '选择模型以查看详情。'
+models.text.models_field:
+  en: 'Models'
+  zh-CN: '模型'
+models.text.models_field_hint:
+  en: 'Fetch the provider model list, or add models by hand.'
+  zh-CN: '获取供应商的模型列表，或手动添加模型。'
+models.text.discovery_empty:
+  en: 'No models were returned.'
+  zh-CN: '没有获取到模型。'
+models.text.inherit:
+  en: 'Inherit'
+  zh-CN: '继承'
+models.text.inherit_hint:
+  en: 'Empty inherits the model catalog value.'
+  zh-CN: '留空则继承模型目录中的值。'
+models.text.tokens_unit:
+  en: 'tokens'
+  zh-CN: 'token'
 models.text.edit_model:
   en: 'Edit model…'
   zh-CN: '编辑模型…'
@@ -212,6 +245,27 @@ models.media.type.audio:
 models.media.configure_title:
   en: 'Configure provider'
   zh-CN: '配置供应商'
+models.media.configure_title_named:
+  en: 'Configure %{provider}'
+  zh-CN: '配置 %{provider}'
+models.media.balance_value:
+  en: '%{amount} %{unit}'
+  zh-CN: '%{amount} %{unit}'
+models.media.currency_symbol:
+  en: '$'
+  zh-CN: '$'
+models.media.legacy_delete_action:
+  en: 'Delete file'
+  zh-CN: '删除文件'
+models.media.legacy_delete_title:
+  en: 'Delete legacy provider "%{file}"?'
+  zh-CN: '确定删除旧版供应商“%{file}”？'
+models.media.legacy_delete_body:
+  en: 'This removes the provider file from disk.'
+  zh-CN: '将从磁盘删除该供应商文件。'
+models.media.legacy_confirm_mismatch:
+  en: 'Type the file name exactly to delete it.'
+  zh-CN: '请输入完整文件名以确认删除。'
 models.media.api_key_hint:
   en: 'The app uses this key to connect to %{provider}.'
   zh-CN: '应用将使用此密钥连接 %{provider}。'

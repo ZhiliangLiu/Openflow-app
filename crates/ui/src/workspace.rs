@@ -10,12 +10,17 @@ pub mod workspace;
 pub use tabs::{CenterMode, TabStripModel, WorkspaceTabTarget};
 pub use workspace::WorkspaceShell;
 
+#[cfg(test)]
 use gpui_kit::component::dialog::AlertDialog;
+#[cfg(test)]
 use gpui_kit::{App, SharedString, Window, px};
+#[cfg(test)]
 use rust_i18n::t;
 
+#[cfg(test)]
 use crate::design::{alert_dialog_style, confirm_footer, dialog_width};
 
+#[cfg(test)]
 pub(crate) fn confirm_workspace_action(
     alert: AlertDialog,
     title: SharedString,

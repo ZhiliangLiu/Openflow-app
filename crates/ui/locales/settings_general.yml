@@ -36,7 +36,7 @@ settings.section.about:
   en: 'About'
   zh-CN: '关于'
 settings.appearance.mode:
-  en: 'Mode'
+  en: 'Appearance mode'
   zh-CN: '外观模式'
 settings.appearance.style:
   en: 'Style'
@@ -54,8 +54,8 @@ settings.appearance.preview:
   en: 'Live preview'
   zh-CN: '实时预览'
 settings.appearance.reset:
-  en: 'Reset appearance'
-  zh-CN: '恢复界面默认设置'
+  en: 'Reset to default'
+  zh-CN: '恢复默认'
 settings.general.language:
   en: 'Language'
   zh-CN: '语言'
@@ -90,8 +90,8 @@ settings.personalization.delete_memory_title:
   en: 'Delete local memory?'
   zh-CN: '删除本地记忆？'
 settings.personalization.delete_memory_body:
-  en: 'This permanently deletes local memory shared across all workspaces. Openflow instructions will be kept.'
-  zh-CN: '将删除所有工作区共用的本地记忆，此操作无法撤销。Openflow 说明会保留。'
+  en: 'This permanently deletes shared local memory and discards any unsaved memory edits. Your Openflow instructions are kept.'
+  zh-CN: '此操作会永久删除共用的本地记忆，并放弃未保存的记忆修改。Openflow 说明会保留。'
 settings.developer.gate_title:
   en: 'Enter developer options'
   zh-CN: '确认进入开发者选项'
@@ -105,11 +105,11 @@ settings.about.data_dir:
   en: 'Data directory'
   zh-CN: '数据目录'
 settings.about.reveal:
-  en: 'Show data directory'
-  zh-CN: '在访达中显示数据目录'
+  en: 'Show in Finder'
+  zh-CN: '在访达中显示'
 settings.developer.gate_confirm:
-  en: 'I understand'
-  zh-CN: '我已了解'
+  en: 'Enable developer options'
+  zh-CN: '启用开发者选项'
 settings.developer.system_prompt:
   en: 'Agent system prompt'
   zh-CN: 'Agent 系统提示词'
@@ -213,11 +213,11 @@ settings.personalization.save_memory:
   en: 'Save memory'
   zh-CN: '保存本地记忆'
 settings.personalization.delete_memory_action:
-  en: 'Delete memory'
-  zh-CN: '删除本地记忆'
+  en: 'Delete local memory…'
+  zh-CN: '删除本地记忆…'
 settings.personalization.delete_memory_confirm:
-  en: 'Delete'
-  zh-CN: '删除'
+  en: 'Delete local memory'
+  zh-CN: '删除本地记忆'
 settings.developer.gate_body:
   en: 'Developer options change how agents behave and can break the app. Continue only if you know what you are doing.'
   zh-CN: '开发者选项会改变 Agent 的行为，也可能导致应用异常。请在明确后果后再继续。'
@@ -251,3 +251,105 @@ settings.personalization.reload_confirm:
 settings.appearance.accent_placeholder:
   en: '#rrggbb'
   zh-CN: '#rrggbb'
+settings.general.preferences:
+  en: 'Preferences'
+  zh-CN: '偏好设置'
+settings.general.language_description:
+  en: 'Choose the language used in menus and controls.'
+  zh-CN: '选择菜单和控件使用的语言。'
+settings.general.appearance_description:
+  en: 'Match the system or choose a light or dark appearance.'
+  zh-CN: '跟随系统，或选择亮色或暗色外观。'
+settings.general.notifications_description:
+  en: 'Show desktop notifications for Agent activity.'
+  zh-CN: '为 Agent 活动显示桌面通知。'
+settings.general.asset_folders_description:
+  en: 'Expand folders when opening the asset library.'
+  zh-CN: '打开素材库时默认展开文件夹。'
+settings.general.edge_animation_description:
+  en: 'Animate active connections on the canvas.'
+  zh-CN: '为画布上活动的连线播放动画。'
+settings.general.edge_color_description:
+  en: 'Choose how connections are highlighted on the canvas.'
+  zh-CN: '选择画布上连线的高亮方式。'
+settings.appearance.theme_section:
+  en: 'Theme'
+  zh-CN: '主题'
+settings.appearance.display_section:
+  en: 'Display and motion'
+  zh-CN: '显示与动态效果'
+settings.appearance.motion:
+  en: 'Reduce motion'
+  zh-CN: '减弱动态效果'
+settings.appearance.motion_description:
+  en: 'Adjust motion across the app.'
+  zh-CN: '调整整个应用的动态效果。'
+settings.appearance.motion_system:
+  en: 'Follow system'
+  zh-CN: '跟随系统'
+settings.appearance.motion_on:
+  en: 'On'
+  zh-CN: '开启'
+settings.appearance.motion_off:
+  en: 'Off'
+  zh-CN: '关闭'
+settings.personalization.edit_memory:
+  en: 'Edit memory'
+  zh-CN: '编辑记忆'
+settings.personalization.memory_enabled_description:
+  en: 'Let the Agent use local memory across workspaces.'
+  zh-CN: '允许 Agent 在不同工作区使用本地记忆。'
+settings.personalization.danger_zone:
+  en: 'Danger zone'
+  zh-CN: '危险区'
+settings.personalization.memory_absent:
+  en: 'There is no local memory to delete.'
+  zh-CN: '暂无可删除的本地记忆。'
+settings.personalization.reload_memory_body:
+  en: 'Reloading replaces the editor with the saved local memory. Unsaved changes are lost.'
+  zh-CN: '重新加载会用已保存的本地记忆覆盖编辑器，未保存的修改将丢失。'
+settings.editor.content:
+  en: 'Content'
+  zh-CN: '内容'
+settings.editor.loading:
+  en: 'Loading…'
+  zh-CN: '正在加载…'
+settings.editor.saving:
+  en: 'Saving…'
+  zh-CN: '正在保存…'
+settings.editor.clean:
+  en: 'Make a change to save.'
+  zh-CN: '修改后即可保存。'
+settings.editor.limit:
+  en: 'Use no more than %{max} characters.'
+  zh-CN: '字符数不能超过 %{max}。'
+settings.editor.load_failed:
+  en: 'Reload before editing.'
+  zh-CN: '请重新加载后再编辑。'
+settings.plugins.unavailable:
+  en: 'Plugins are unavailable in this build.'
+  zh-CN: '此版本暂不支持插件。'
+settings.plugins.open:
+  en: 'Open plugins page'
+  zh-CN: '打开插件页'
+settings.developer.prompt_field:
+  en: 'Prompt'
+  zh-CN: '提示词'
+settings.developer.prompt_description:
+  en: 'Keep the tool, guideline, and environment placeholders when customizing the prompt.'
+  zh-CN: '自定义提示词时，请保留工具、指南和环境的占位符。'
+settings.about.information:
+  en: 'App information'
+  zh-CN: '应用信息'
+settings.about.reveal_windows:
+  en: 'Show in File Explorer'
+  zh-CN: '在文件资源管理器中显示'
+settings.about.reveal_generic:
+  en: 'Show in file manager'
+  zh-CN: '在文件管理器中显示'
+settings.about.downloading_known:
+  en: 'Downloading %{version} · %{received} / %{total}'
+  zh-CN: '正在下载 %{version} · %{received} / %{total}'
+settings.about.downloading_unknown:
+  en: 'Downloading %{version} · %{received} received'
+  zh-CN: '正在下载 %{version} · 已接收 %{received}'

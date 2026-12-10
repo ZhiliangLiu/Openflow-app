@@ -5,7 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Toggled, Window, div, px,
+    Styled as _, TestSupportExt as _, Toggled, Window, div, px,
 };
 use theme::{AppTheme, Interaction, TypographyRole};
 
@@ -202,7 +202,16 @@ impl Selectable for ColorSwatch {
 }
 
 impl RenderOnce for ColorSwatch {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window
+            .use_keyed_state(
+                ElementId::Name(format!("{}-focus", self.id).into()),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone()
+            .tab_stop(!self.disabled);
         let theme = cx.global::<AppTheme>();
         let ring = if self.selected {
             theme.colors.text.primary
@@ -211,12 +220,14 @@ impl RenderOnce for ColorSwatch {
         };
         let mut swatch = div()
             .id(self.id.clone())
+            .test_support()
+            .track_focus(&focus)
             .size(px(20.))
             .rounded_full()
             .border(theme.style.focus_ring_width())
             .border_color(ring)
             .p_0p5()
-            .tab_index(if self.disabled { -1 } else { 0 })
+            .tab_stop(!self.disabled)
             .role(Role::RadioButton)
             .aria_label(self.label.clone())
             .aria_toggled(if self.selected {

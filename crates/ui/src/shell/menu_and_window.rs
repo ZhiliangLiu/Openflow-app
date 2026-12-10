@@ -2,14 +2,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
-use gpui_kit::base::h_flex;
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 use rust_i18n::t;
 
-use crate::design::{action_button, alert_dialog_style, dialog_width};
+use crate::design::dialog::AppDialogWindowExt;
+use crate::design::{AppDialog, DialogActions, DialogVariant};
 use crate::state::{AppState, ErrorCenter, WindowGeometryState};
 use crate::workspace::workspace::{ToggleLeftPanel, ToggleRightPanel};
 
@@ -22,6 +22,9 @@ actions!(
         OpenCommandPalette,
         QuickOpen,
         OpenGithub,
+        ToggleSidebar,
+        CycleRegionForward,
+        CycleRegionBackward,
         MinimizeWindow,
         ZoomWindow,
         QuitApplication
@@ -42,6 +45,9 @@ pub fn sync_keymap_and_menus(cx: &mut App) {
         ("secondary-n", Box::new(NewProject)),
         ("secondary-o", Box::new(OpenProject)),
         ("secondary-q", Box::new(QuitApplication)),
+        ("secondary-\\", Box::new(ToggleSidebar)),
+        ("f6", Box::new(CycleRegionForward)),
+        ("shift-f6", Box::new(CycleRegionBackward)),
         ("cmd-m", Box::new(MinimizeWindow)),
     ];
     bindings.extend(crate::workspace::workspace::workspace_key_bindings());
@@ -86,8 +92,12 @@ pub fn sync_keymap_and_menus(cx: &mut App) {
         Menu::new(t!("menu.view").into_owned()).items([
             MenuItem::action(t!("menu.command_palette").into_owned(), OpenCommandPalette),
             MenuItem::separator(),
+            MenuItem::action(t!("menu.toggle_sidebar").into_owned(), ToggleSidebar),
             MenuItem::action(t!("menu.toggle_left_panel").into_owned(), ToggleLeftPanel),
             MenuItem::action(t!("menu.toggle_right_panel").into_owned(), ToggleRightPanel),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.next_region").into_owned(), CycleRegionForward),
+            MenuItem::action(t!("menu.previous_region").into_owned(), CycleRegionBackward),
         ]),
         Menu::new(t!("menu.window").into_owned()).items([
             MenuItem::action(t!("menu.minimize").into_owned(), MinimizeWindow),
@@ -104,7 +114,7 @@ pub fn clamp_window_bounds(
     displays: &[Bounds<Pixels>],
 ) -> Bounds<Pixels> {
     let width = px(saved.width.max(960.0));
-    let height = px(saved.height.max(600.0));
+    let height = px(saved.height.max(700.0));
     let origin = point(px(saved.x.unwrap_or(0.0)), px(saved.y.unwrap_or(0.0)));
     let candidate = Bounds::new(origin, size(width, height));
     if displays.is_empty() {
@@ -152,56 +162,50 @@ pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>,
         logging::info!(reason = "unsaved_canvas", "window close needs confirmation");
         let handle = state.read(cx).handle().clone();
         let confirmed = confirmed.clone();
-        window.open_alert_dialog(cx, move |alert, window, cx| {
-            let choice_button = |id: &'static str, label: String, choice: CloseChoice| {
-                let handle = handle.clone();
-                let confirmed = confirmed.clone();
-                action_button(id, true, cx)
-                    .label(label)
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        close_project_then_window(
-                            handle.clone(),
-                            choice,
-                            confirmed.clone(),
-                            window,
-                            cx,
-                        );
-                    })
-            };
-            alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
+        let dialog_id = "window-close";
+        window.open_app_dialog(cx, move |_window, _cx| {
+            let cancel_confirmed = confirmed.clone();
+            let discard_handle = handle.clone();
+            let discard_confirmed = confirmed.clone();
+            let discard = Button::new("close-discard")
+                .outline()
+                .danger()
+                .label(t!("window.close.dont_save").into_owned())
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    close_project_then_window(
+                        discard_handle.clone(),
+                        CloseChoice::Discard,
+                        discard_confirmed.clone(),
+                        window,
+                        cx,
+                    );
+                });
+            let save_handle = handle.clone();
+            let save_confirmed = confirmed.clone();
+            AppDialog::new(dialog_id)
+                .variant(DialogVariant::Confirm)
                 .title(t!("window.close.unsaved_title").into_owned())
-                .description(t!("window.close.unsaved_body"))
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            action_button("close-cancel", true, cx)
-                                .outline()
-                                .label(t!("shell.action.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            choice_button(
-                                "close-discard",
-                                t!("window.close.dont_save").into_owned(),
-                                CloseChoice::Discard,
-                            )
-                            .outline(),
-                        )
-                        .child(
-                            choice_button(
-                                "close-save",
-                                t!("window.close.save").into_owned(),
-                                CloseChoice::Save,
-                            )
-                            .primary(),
-                        ),
+                .subtitle(t!("window.close.unsaved_body").into_owned())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel").into_owned())
+                        .leading(discard)
+                        .primary(t!("window.close.save").into_owned()),
                 )
+                .on_cancel(move |_, _, _| {
+                    cancel_confirmed.set(false);
+                })
+                .on_confirm(move |_, window, cx| {
+                    close_project_then_window(
+                        save_handle.clone(),
+                        CloseChoice::Save,
+                        save_confirmed.clone(),
+                        window,
+                        cx,
+                    );
+                    true
+                })
         });
         false
     });
@@ -275,5 +279,20 @@ mod tests {
         let bounds = clamp_window_bounds(saved, &[display]);
         assert_eq!(bounds.size.width, px(1000.0));
         assert!(bounds.origin.x < px(1440.0));
+    }
+
+    #[test]
+    fn saved_bounds_never_go_below_the_minimum_window_size() {
+        let saved = WindowGeometryState {
+            x: Some(0.0),
+            y: Some(0.0),
+            width: 640.0,
+            height: 480.0,
+            fullscreen: false,
+        };
+        let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)));
+        let bounds = clamp_window_bounds(saved, &[display]);
+        assert_eq!(bounds.size.width, px(960.0));
+        assert_eq!(bounds.size.height, px(700.0));
     }
 }

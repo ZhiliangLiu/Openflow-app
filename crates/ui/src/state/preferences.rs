@@ -50,6 +50,7 @@ pub struct UiPreferences {
     window: WindowGeometryState,
     developer_unlocked: bool,
     tips_dismissed: bool,
+    first_project_celebrated: bool,
     projects_view: String,
     pending: BTreeMap<Vec<String>, Value>,
     scheduled: bool,
@@ -93,6 +94,7 @@ impl UiPreferences {
             },
             developer_unlocked: false,
             tips_dismissed: false,
+            first_project_celebrated: false,
             projects_view: "grid".to_owned(),
             pending: BTreeMap::new(),
             scheduled: false,
@@ -221,6 +223,10 @@ impl UiPreferences {
         self.tips_dismissed = ui
             .and_then(|value| value.get("home"))
             .and_then(|value| value.get("tips_dismissed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.first_project_celebrated = ui
+            .and_then(|value| value.get("first_project_celebrated"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         self.developer_unlocked = ui
@@ -485,6 +491,27 @@ impl UiPreferences {
         self.tips_dismissed
     }
 
+    pub fn first_project_celebrated(&self) -> bool {
+        self.first_project_celebrated
+    }
+
+    pub fn set_first_project_celebrated(
+        &mut self,
+        celebrated: bool,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.first_project_celebrated = celebrated;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "first_project_celebrated".to_owned(),
+            ],
+            Value::Bool(celebrated),
+            cx,
+        );
+    }
+
     pub fn developer_unlocked(&self) -> bool {
         self.developer_unlocked
     }
@@ -724,7 +751,7 @@ impl UiPreferences {
         cx.spawn(async move |this, cx| {
             let pending = pending;
             let mut revision = revision;
-            for attempt in 0..3 {
+            for attempt in 0..6 {
                 let mut patch = SettingsPatch::default();
                 for (path, value) in &pending {
                     patch = patch.with_path(path.clone(), value.clone());
@@ -739,14 +766,15 @@ impl UiPreferences {
                         }
                         return;
                     }
-                    Err(error) if error.code().as_str() == "app.conflict" && attempt < 2 => {
+                    Err(error)
+                        if (error.code().as_str() == "app.conflict" || error.retryable())
+                            && attempt < 5 =>
+                    {
                         if let Ok(settings) = handle.settings().await {
                             revision = settings.revision().clone();
                             if let Some(this) = this.upgrade() {
                                 this.update(cx, |preferences, cx| {
-                                    let local_pending = std::mem::take(&mut preferences.pending);
-                                    preferences.apply_settings(settings);
-                                    preferences.pending.extend(local_pending);
+                                    preferences.revision = Some(revision.clone());
                                     cx.notify();
                                 });
                             }
@@ -760,7 +788,9 @@ impl UiPreferences {
                         );
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |preferences, cx| {
-                                preferences.pending.extend(pending);
+                                for (path, value) in pending {
+                                    preferences.queue(path, value, cx);
+                                }
                                 cx.notify();
                             });
                         }

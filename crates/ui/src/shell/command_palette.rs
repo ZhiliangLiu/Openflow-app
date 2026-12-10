@@ -8,21 +8,28 @@ use app::{
     AppError, AppEvent, AppEventDelivery, AppHandle, ProjectEntry, ProjectSummary, WorkspacePath,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::Presence;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{Icon, IndexPath, Sizable};
+use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, TypographyRole};
+use theme::{AppTheme, TypographyRole};
 
-use crate::design::{clickable, typography};
-use crate::shell::menu_and_window::{NewProject, OpenProject};
+use crate::design::icons::{Concept, concept};
+use crate::design::{Surface, SurfaceVariant, typography};
+use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
+use crate::shell::menu_and_window::{
+    CycleRegionBackward, CycleRegionForward, NewProject, OpenProject, OpenSettings, QuickOpen,
+    ToggleSidebar,
+};
 use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::file_tree::{is_canvas_path, is_document_path};
 use crate::workspace::tabs::WorkspaceTabTarget;
+use crate::workspace::workspace::{ToggleLeftPanel, ToggleRightPanel};
 
 const RECENT_LIMIT: usize = 5;
 const SECTION_LIMIT: usize = 100;
@@ -76,15 +83,62 @@ enum PaletteCommand {
     Emit(PaletteAction),
     CreateProject,
     PickProjectDirectory,
+    OpenSettings,
+    ToggleSidebar,
+    ToggleLeftPanel,
+    ToggleRightPanel,
+    CycleRegionForward,
+    CycleRegionBackward,
+    SearchProjectFiles,
 }
 
 impl PaletteCommand {
-    fn dispatched_action(&self) -> Option<Box<dyn Action>> {
+    fn binding_action(&self) -> Option<Box<dyn Action>> {
         match self {
             PaletteCommand::Emit(_) => None,
             PaletteCommand::CreateProject => Some(Box::new(NewProject)),
             PaletteCommand::PickProjectDirectory => Some(Box::new(OpenProject)),
+            PaletteCommand::OpenSettings => Some(Box::new(OpenSettings)),
+            PaletteCommand::ToggleSidebar => Some(Box::new(ToggleSidebar)),
+            PaletteCommand::ToggleLeftPanel => Some(Box::new(ToggleLeftPanel)),
+            PaletteCommand::ToggleRightPanel => Some(Box::new(ToggleRightPanel)),
+            PaletteCommand::CycleRegionForward => Some(Box::new(CycleRegionForward)),
+            PaletteCommand::CycleRegionBackward => Some(Box::new(CycleRegionBackward)),
+            PaletteCommand::SearchProjectFiles => Some(Box::new(QuickOpen)),
         }
+    }
+
+    fn dispatched_action(&self) -> Option<Box<dyn Action>> {
+        match self {
+            PaletteCommand::Emit(_)
+            | PaletteCommand::ToggleLeftPanel
+            | PaletteCommand::ToggleRightPanel
+            | PaletteCommand::CycleRegionForward
+            | PaletteCommand::CycleRegionBackward
+            | PaletteCommand::SearchProjectFiles => None,
+            PaletteCommand::CreateProject => Some(Box::new(NewProject)),
+            PaletteCommand::PickProjectDirectory => Some(Box::new(OpenProject)),
+            PaletteCommand::OpenSettings => Some(Box::new(OpenSettings)),
+            PaletteCommand::ToggleSidebar => Some(Box::new(ToggleSidebar)),
+        }
+    }
+}
+
+fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<SharedString> {
+    match command {
+        PaletteCommand::SearchProjectFiles if !project_open => {
+            Some(t!("command.disabled.no_project").into_owned().into())
+        }
+        PaletteCommand::Emit(_)
+        | PaletteCommand::CreateProject
+        | PaletteCommand::PickProjectDirectory
+        | PaletteCommand::OpenSettings
+        | PaletteCommand::ToggleSidebar
+        | PaletteCommand::ToggleLeftPanel
+        | PaletteCommand::ToggleRightPanel
+        | PaletteCommand::CycleRegionForward
+        | PaletteCommand::CycleRegionBackward
+        | PaletteCommand::SearchProjectFiles => None,
     }
 }
 
@@ -113,8 +167,10 @@ struct PaletteEntry {
     label: SharedString,
     detail: Option<SharedString>,
     search_text: String,
+    keywords: Vec<SharedString>,
     icon: IconName,
     command: PaletteCommand,
+    disabled_reason: Option<SharedString>,
 }
 
 impl PaletteEntry {
@@ -129,19 +185,41 @@ impl PaletteEntry {
             search_text: label.to_lowercase(),
             label: label.into(),
             detail: None,
+            keywords: Vec::new(),
             icon,
             command,
+            disabled_reason: None,
         }
+    }
+
+    fn aliases<I, S>(mut self, aliases: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<SharedString>,
+    {
+        for alias in aliases {
+            let alias = alias.into();
+            let lowered = alias.to_lowercase();
+            if !self.search_text.contains(lowered.as_str()) {
+                self.search_text.push(' ');
+                self.search_text.push_str(&lowered);
+            }
+            self.keywords.push(alias);
+        }
+        self
     }
 
     fn file(project: &Arc<Path>, path: &WorkspacePath) -> Self {
         let path_text = path.as_str();
         let (directory, name) = path_text.rsplit_once('/').unwrap_or(("", path_text));
         let (icon, target) = if is_canvas_path(path_text) {
-            (IconName::Workflow, WorkspaceTabTarget::Canvas(path.clone()))
+            (
+                concept(Concept::Canvas),
+                WorkspaceTabTarget::Canvas(path.clone()),
+            )
         } else if is_document_path(path_text) {
             (
-                IconName::FileText,
+                concept(Concept::Document),
                 WorkspaceTabTarget::Document(path.clone()),
             )
         } else {
@@ -152,85 +230,98 @@ impl PaletteEntry {
             label: name.to_owned().into(),
             detail: Some(directory.to_owned().into()),
             search_text: path_text.to_lowercase(),
+            keywords: Vec::new(),
             icon,
             command: PaletteCommand::Emit(PaletteAction::OpenFile {
                 project: project.clone(),
                 target,
             }),
+            disabled_reason: None,
         }
     }
 
     fn command_item(&self) -> CommandItem {
         let label = self.label.clone();
         let icon = self.icon;
-        let kind = self
-            .detail
-            .clone()
-            .unwrap_or_else(|| self.section.heading());
-        let action = self.command.dispatched_action();
-        let shortcut_action = action.as_ref().map(|action| action.boxed_clone());
+        let detail = self.detail.clone();
+        let reason = self.disabled_reason.clone();
+        let disabled = reason.is_some();
+        let action = self.command.binding_action();
         let item = CommandItem::new()
             .label(self.label.clone())
+            .keywords(self.keywords.clone())
             .child(move |window, cx| {
                 let theme = cx.global::<AppTheme>();
                 let size = theme.style.default_size;
-                let shortcut = shortcut_action
+                let muted = theme.colors.text.muted;
+                let shortcut = action
                     .as_deref()
+                    .filter(|_| !disabled)
                     .and_then(|action| Kbd::global_binding_for_action(action, window));
-                clickable(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .mx_neg_2()
-                        .my_neg_1p5()
-                        .px_2()
-                        .py_1p5()
-                        .gap_2()
-                        .items_center(),
-                    true,
-                )
-                .child(Icon::new(icon).size_4().text_color(theme.colors.text.muted))
-                .child(
-                    typography(
-                        div()
+                let label_color = if disabled { Some(muted) } else { None };
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(Icon::new(icon).size_4().text_color(muted))
+                    .child(
+                        v_flex()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis(),
-                        TypographyRole::Control,
-                        size,
-                        cx,
+                            .child(
+                                typography(
+                                    div().overflow_hidden().whitespace_nowrap().text_ellipsis(),
+                                    TypographyRole::Control,
+                                    size,
+                                    cx,
+                                )
+                                .when_some(label_color, |line, color| line.text_color(color))
+                                .child(label.clone()),
+                            )
+                            .when_some(reason.clone(), |column, reason| {
+                                column.child(
+                                    typography(
+                                        div().overflow_hidden().whitespace_nowrap().text_ellipsis(),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(muted)
+                                    .child(reason),
+                                )
+                            }),
                     )
-                    .child(label.clone()),
-                )
-                .child(
-                    typography(
-                        div()
-                            .min_w_0()
-                            .max_w_1_2()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis(),
-                        TypographyRole::Caption,
-                        size,
-                        cx,
-                    )
-                    .text_color(theme.colors.text.muted)
-                    .child(kind.clone()),
-                )
-                .when_some(shortcut, |row, shortcut| {
-                    row.child(
-                        typography(shortcut, TypographyRole::Shortcut, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .flex_shrink_0()
-                            .p_0()
-                            .border_0()
-                            .bg(theme.colors.surface.raised.alpha(0.0)),
-                    )
-                })
+                    .when_some(detail.clone(), |row, detail| {
+                        row.child(
+                            typography(
+                                div()
+                                    .min_w_0()
+                                    .max_w_1_2()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(muted)
+                            .child(detail),
+                        )
+                    })
+                    .when_some(shortcut, |row, shortcut| {
+                        row.child(
+                            typography(shortcut, TypographyRole::Shortcut, size, cx)
+                                .text_color(muted)
+                                .flex_shrink_0()
+                                .p_0()
+                                .border_0()
+                                .bg(theme.colors.surface.raised.alpha(0.0)),
+                        )
+                    })
             });
-        match action {
+        let item = item.disabled(disabled);
+        match self.command.dispatched_action() {
             Some(action) => item.action(action),
             None => item,
         }
@@ -294,6 +385,7 @@ pub struct CommandPalette {
     file_scan: Option<Task<()>>,
     file_results: Option<FileResults>,
     recent: Vec<PaletteCommand>,
+    previous_focus: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -312,8 +404,12 @@ impl CommandPalette {
                 AppStateEvent::SnapshotReplaced => {
                     this.file_cache = FileCache::default();
                     this.reset_file_scan(cx);
+                    this.rebuild_entries(cx);
                 }
-                AppStateEvent::ProjectChanged => this.reset_file_scan(cx),
+                AppStateEvent::ProjectChanged => {
+                    this.reset_file_scan(cx);
+                    this.rebuild_entries(cx);
+                }
                 AppStateEvent::ExternalChange { .. } => {
                     if let Some(project) = this.app_state.read(cx).project() {
                         this.file_cache.invalidate(project.directory());
@@ -342,11 +438,15 @@ impl CommandPalette {
             file_scan: None,
             file_results: None,
             recent: Vec::new(),
+            previous_focus: None,
             _subscriptions: vec![subscription],
         }
     }
 
     pub fn open(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible {
+            self.previous_focus = window.focused(cx);
+        }
         self.visible = true;
         self.rebuild_entries(cx);
         self.command.update(cx, |command, cx| {
@@ -356,9 +456,12 @@ impl CommandPalette {
         self.update_file_query(cx);
     }
 
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visible = false;
         self.file_scan = None;
+        if let Some(previous) = self.previous_focus.take() {
+            previous.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -470,6 +573,7 @@ impl CommandPalette {
         index: IndexPath,
         query: &SharedString,
         shown_sections: &[Vec<PaletteCommand>],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.visible || &self.command.read(cx).query(cx) != query {
@@ -482,6 +586,13 @@ impl CommandPalette {
         else {
             return;
         };
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.command == command && entry.disabled_reason.is_some())
+        {
+            return;
+        }
         if let PaletteCommand::Emit(action) = &command
             && !action.applies_to_project(self.app_state.read(cx).project())
         {
@@ -491,10 +602,32 @@ impl CommandPalette {
         self.recent.insert(0, command.clone());
         self.recent.truncate(RECENT_LIMIT);
         self.file_results = None;
-        self.close(cx);
         match command {
-            PaletteCommand::Emit(action) => cx.emit(action),
-            PaletteCommand::CreateProject | PaletteCommand::PickProjectDirectory => {}
+            PaletteCommand::SearchProjectFiles => self.open(PaletteMode::Files, window, cx),
+            PaletteCommand::Emit(action) => {
+                self.close(window, cx);
+                cx.emit(action);
+            }
+            PaletteCommand::ToggleLeftPanel => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(ToggleLeftPanel), cx);
+            }
+            PaletteCommand::ToggleRightPanel => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(ToggleRightPanel), cx);
+            }
+            PaletteCommand::CycleRegionForward => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(CycleRegionForward), cx);
+            }
+            PaletteCommand::CycleRegionBackward => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(CycleRegionBackward), cx);
+            }
+            PaletteCommand::CreateProject
+            | PaletteCommand::PickProjectDirectory
+            | PaletteCommand::OpenSettings
+            | PaletteCommand::ToggleSidebar => self.close(window, cx),
         }
     }
 }
@@ -586,59 +719,190 @@ fn is_agent_directory(path: &str) -> bool {
 }
 
 fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
-    let projects = app_state.projects().iter().map(|project| {
-        PaletteEntry::new(
-            PaletteSection::Projects,
-            project.name().to_owned(),
-            IconName::Folder,
-            PaletteCommand::Emit(PaletteAction::OpenProject(
-                project.directory().to_path_buf(),
-            )),
-        )
-    });
-    let project_commands = [
+    let project_open = app_state.project().is_some();
+    let mut entries = app_state
+        .projects()
+        .iter()
+        .map(|project| {
+            PaletteEntry::new(
+                PaletteSection::Projects,
+                project.name().to_owned(),
+                concept(Concept::Projects),
+                PaletteCommand::Emit(PaletteAction::OpenProject(
+                    project.directory().to_path_buf(),
+                )),
+            )
+            .aliases(["open", "打开", "project", "项目"])
+        })
+        .collect::<Vec<_>>();
+    entries.extend([
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.new_project").into_owned(),
-            IconName::Plus,
+            concept(Concept::Add),
             PaletteCommand::CreateProject,
-        ),
+        )
+        .aliases(["new", "create", "新建", "创建", "project", "项目"]),
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.open_project").into_owned(),
-            IconName::FolderOpen,
+            concept(Concept::FolderOpen),
             PaletteCommand::PickProjectDirectory,
+        )
+        .aliases(["open", "打开", "folder", "文件夹", "project", "项目"]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.search_files").into_owned(),
+            concept(Concept::Search),
+            PaletteCommand::SearchProjectFiles,
+        )
+        .aliases([
+            "quick open",
+            "files",
+            "file",
+            "文件",
+            "快速打开",
+            "项目文件",
+        ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.toggle_sidebar").into_owned(),
+            concept(Concept::Sidebar),
+            PaletteCommand::ToggleSidebar,
+        )
+        .aliases([
+            "sidebar", "panel", "collapse", "expand", "侧栏", "面板", "收起", "展开",
+        ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.toggle_left_panel").into_owned(),
+            concept(Concept::Sidebar),
+            PaletteCommand::ToggleLeftPanel,
+        )
+        .aliases([
+            "left panel",
+            "panel",
+            "collapse",
+            "expand",
+            "左侧面板",
+            "面板",
+            "收起",
+            "展开",
+        ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.toggle_right_panel").into_owned(),
+            concept(Concept::Sidebar),
+            PaletteCommand::ToggleRightPanel,
+        )
+        .aliases([
+            "right panel",
+            "panel",
+            "collapse",
+            "expand",
+            "右侧面板",
+            "面板",
+            "收起",
+            "展开",
+        ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.focus_next_region").into_owned(),
+            concept(Concept::Focus),
+            PaletteCommand::CycleRegionForward,
+        )
+        .aliases(["region", "focus", "next", "区域", "聚焦", "下一个"]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.focus_previous_region").into_owned(),
+            concept(Concept::Focus),
+            PaletteCommand::CycleRegionBackward,
+        )
+        .aliases(["region", "focus", "previous", "区域", "聚焦", "上一个"]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.open_settings").into_owned(),
+            concept(Concept::Settings),
+            PaletteCommand::OpenSettings,
+        )
+        .aliases(["settings", "preferences", "设置", "偏好设置"]),
+    ]);
+    let routes = [
+        (
+            Route::Home,
+            "shell.sidebar.home",
+            Concept::Home,
+            &["home", "主页", "首页"][..],
+        ),
+        (
+            Route::Projects,
+            "shell.sidebar.projects",
+            Concept::Projects,
+            &["projects", "项目", "project"][..],
+        ),
+        (
+            Route::Assets,
+            "shell.sidebar.assets",
+            Concept::AssetLibrary,
+            &["assets", "素材", "素材库"][..],
+        ),
+        (
+            Route::Plugins,
+            "shell.sidebar.plugins",
+            Concept::Plugins,
+            &["plugins", "插件"][..],
+        ),
+        (
+            Route::TrumanMap,
+            "shell.sidebar.truman_map",
+            Concept::Scene,
+            &["previs", "truman map", "白模", "预演", "场景"][..],
         ),
     ];
-    let routes = [
-        (Route::Home, "shell.sidebar.home", IconName::House),
-        (Route::Projects, "shell.sidebar.projects", IconName::Folder),
-        (Route::Assets, "shell.sidebar.assets", IconName::Images),
-        (Route::Plugins, "shell.sidebar.plugins", IconName::Puzzle),
-        (Route::TrumanMap, "shell.sidebar.truman_map", IconName::Box),
+    for (route, page, icon, aliases) in routes {
+        entries.push(
+            PaletteEntry::new(
+                PaletteSection::Commands,
+                t!("command.item.go_to", page = t!(page)).into_owned(),
+                concept(icon),
+                PaletteCommand::Emit(PaletteAction::Navigate(route)),
+            )
+            .aliases(aliases.iter().copied()),
+        );
+    }
+    for section in SettingsSection::ALL {
+        entries.push(
+            PaletteEntry::new(
+                PaletteSection::Commands,
+                t!(
+                    "command.item.open_settings_section",
+                    section = t!(section.title())
+                )
+                .into_owned(),
+                section.icon(),
+                PaletteCommand::Emit(PaletteAction::Navigate(Route::Settings(section))),
+            )
+            .aliases(settings_aliases(section)),
+        );
+    }
+    for entry in &mut entries {
+        entry.disabled_reason = disabled_reason(&entry.command, project_open);
+    }
+    entries
+}
+
+fn settings_aliases(section: SettingsSection) -> Vec<SharedString> {
+    [
+        t!(section.title(), locale = "en").into_owned(),
+        t!(section.title(), locale = "zh-CN").into_owned(),
+        "settings".to_owned(),
+        "设置".to_owned(),
+        "preferences".to_owned(),
+        "偏好设置".to_owned(),
     ]
     .into_iter()
-    .map(|(route, page, icon)| {
-        PaletteEntry::new(
-            PaletteSection::Commands,
-            t!("command.item.go_to", page = t!(page)).into_owned(),
-            icon,
-            PaletteCommand::Emit(PaletteAction::Navigate(route)),
-        )
-    });
-    let settings = SettingsSection::ALL.into_iter().map(|section| {
-        PaletteEntry::new(
-            PaletteSection::Commands,
-            t!("command.item.settings", section = t!(section.title())).into_owned(),
-            section.icon(),
-            PaletteCommand::Emit(PaletteAction::Navigate(Route::Settings(section))),
-        )
-    });
-    projects
-        .chain(project_commands)
-        .chain(routes)
-        .chain(settings)
-        .collect()
+    .map(SharedString::from)
+    .collect()
 }
 
 fn file_match_rank(path: &str, terms: &[&str]) -> Option<usize> {
@@ -765,10 +1029,24 @@ fn visible_sections(
 }
 
 impl Render for CommandPalette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.visible {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let present = self.visible;
+        let presence = Presence::new("command-palette", present)
+            .transition(transition_policy(
+                if present {
+                    MotionDuration::Instant
+                } else {
+                    MotionDuration::Fast
+                },
+                MotionEasing::Exit,
+                MotionChannel::Opacity,
+                cx,
+            ))
+            .sample(window, cx);
+        if !presence.should_render() {
             return div().into_any_element();
         }
+        let opacity = presence.progress.clamp(0., 1.);
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
@@ -844,17 +1122,17 @@ impl Render for CommandPalette {
             })
             .on_confirm({
                 let palette = palette.clone();
-                move |index, _, cx| {
+                move |index, window, cx| {
                     if let Some(palette) = palette.upgrade() {
                         palette.update(cx, |palette, cx| {
-                            palette.confirm(index, &query, &shown_sections, cx);
+                            palette.confirm(index, &query, &shown_sections, window, cx);
                         });
                     }
                 }
             })
-            .on_cancel(move |_, cx| {
+            .on_cancel(move |window, cx| {
                 if let Some(palette) = palette.upgrade() {
-                    palette.update(cx, |palette, cx| palette.close(cx));
+                    palette.update(cx, |palette, cx| palette.close(window, cx));
                 }
             })
             .empty(move |_, _, cx| {
@@ -887,21 +1165,33 @@ impl Render for CommandPalette {
                     })
             });
         let command = groups.into_iter().fold(command, Command::group);
-        v_flex()
+        let edge = theme.style.layout.overlay_edge_margin;
+        div()
             .absolute()
-            .top(px(48.0))
-            .left(px(24.0))
-            .right(px(24.0))
-            .max_w(px(520.0))
-            .mx_auto()
-            .bg(theme.colors.surface.raised)
-            .border_1()
-            .border_color(theme.colors.border.default)
-            .rounded(theme.style.radius.md)
-            .shadow(theme.shadow(Elevation::Popover))
-            .overflow_hidden()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
-            .child(command)
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .occlude()
+            .opacity(opacity)
+            .bg(theme.scrim_soft())
+            .child(
+                div()
+                    .absolute()
+                    .top(relative(0.12))
+                    .left(edge)
+                    .right(edge)
+                    .max_w(theme.style.layout.dialog_lg)
+                    .mx_auto()
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                    .child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Overlay)
+                            .padding(Pixels::ZERO)
+                            .overflow_hidden()
+                            .child(command),
+                    ),
+            )
             .into_any_element()
     }
 }
@@ -918,8 +1208,8 @@ mod tests {
 
     use super::{
         FILE_CACHE_TTL, FileCache, PaletteAction, PaletteCommand, PaletteEntry, PaletteMode,
-        PaletteSection, ProjectFiles, list_project_files, parse_query, scan_current_project,
-        visible_sections,
+        PaletteSection, ProjectFiles, disabled_reason, list_project_files, parse_query,
+        scan_current_project, visible_sections,
     };
     use crate::shell::root::Route;
     use crate::workspace::tabs::WorkspaceTabTarget;
@@ -1334,5 +1624,52 @@ mod tests {
 
         assert!(visible_sections(&entries, &[], "@").is_empty());
         assert!(visible_sections(&entries, &[], "@demo").is_empty());
+    }
+
+    #[test]
+    fn aliases_match_the_active_and_the_other_locale() {
+        let entries = vec![
+            entry(
+                PaletteSection::Commands,
+                "Toggle sidebar",
+                PaletteCommand::ToggleSidebar,
+            )
+            .aliases(["sidebar", "侧栏"]),
+            entry(
+                PaletteSection::Commands,
+                "Open appearance settings",
+                PaletteCommand::Emit(PaletteAction::Navigate(Route::Settings(
+                    crate::shell::root::SettingsSection::Appearance,
+                ))),
+            )
+            .aliases(["外观", "appearance"]),
+        ];
+
+        assert_eq!(
+            visible_sections(&entries, &[], "侧栏"),
+            vec![(PaletteSection::Commands, vec![0])]
+        );
+        assert_eq!(
+            visible_sections(&entries, &[], "外观"),
+            vec![(PaletteSection::Commands, vec![1])]
+        );
+        assert_eq!(
+            visible_sections(&entries, &[], "appearance"),
+            vec![(PaletteSection::Commands, vec![1])]
+        );
+    }
+
+    #[test]
+    fn searching_project_files_is_disabled_until_a_project_is_open() {
+        assert_eq!(
+            disabled_reason(&PaletteCommand::SearchProjectFiles, false)
+                .map(|reason| reason.to_string()),
+            Some(rust_i18n::t!("command.disabled.no_project").into_owned())
+        );
+        assert_eq!(
+            disabled_reason(&PaletteCommand::SearchProjectFiles, true),
+            None
+        );
+        assert_eq!(disabled_reason(&PaletteCommand::ToggleSidebar, false), None);
     }
 }

@@ -127,7 +127,7 @@ pub fn run(args: CliArgs) -> ExitCode {
                     title: Some(SharedString::new_static("Openflow")),
                     ..TitlebarOptions::default()
                 }),
-                window_min_size: Some(size(px(960.0), px(600.0))),
+                window_min_size: Some(size(px(960.0), px(700.0))),
                 app_id: Some("openflow".to_owned()),
                 icon: assets::window_icon(),
                 ..WindowOptions::default()

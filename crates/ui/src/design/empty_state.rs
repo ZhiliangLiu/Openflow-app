@@ -3,7 +3,7 @@ use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled, Window, div, relative,
+    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div, relative,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -148,6 +148,7 @@ impl RenderOnce for EmptyState {
         match self.variant {
             EmptyStateVariant::Page => v_flex()
                 .id(self.id)
+                .test_support()
                 .size_full()
                 .items_center()
                 .child(div().flex_grow(0.4))
@@ -165,6 +166,7 @@ impl RenderOnce for EmptyState {
                 .child(div().flex_grow(0.6)),
             EmptyStateVariant::Inline => h_flex()
                 .id(self.id)
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .items_start()
@@ -179,6 +181,7 @@ impl RenderOnce for EmptyState {
                 ),
             EmptyStateVariant::Compact => h_flex()
                 .id(self.id)
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .gap(theme.style.space.control_gap)
