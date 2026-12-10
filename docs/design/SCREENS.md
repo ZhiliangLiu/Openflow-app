@@ -85,7 +85,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Document tabs are the solid rounded variant with close buttons, showing a dot when unsaved | `tab_style` migrated to the Kit Tab projection |
 | 左栏标签包含文件、大纲、素材、技能和库。库独立记忆宽度，类别筛选、拼音搜索和虚拟缩略图网格共用一个滚动区，顶部快速创建行支持图片导入。 | AppSplit、SearchField、MediaFrame |
 | Status bar separators unify to ` · `, zoom percentage shows only in the zoom bar; "N 个任务运行中" (N tasks running) becomes the task entry, opening the task Popover on click | Status bar, TaskCenter |
-| 右栏 Inspector／助手可切换；语义编辑保持停靠。960×700 优先保留活动的中心和 320 宽 Inspector，必要时折叠库，可通过快捷键返回。版本历史与回收站为可键盘操作的独立入口。 | AppSplit、Tab、Diff、[语义交互流程](../migration/modules/project-model.md#用户体验与交互流程) |
+| 右栏 Inspector／助手可切换；语义编辑保持停靠。960×700 下 Inspector 打开时左栏自动折叠，保留中心和 320 宽的 Inspector；`Cmd/Ctrl+B` 以覆盖层打开库，开始拖动时覆盖层收起。版本历史与回收站为可键盘操作的独立入口。 | AppSplit、Tab、Diff、[语义交互流程](../migration/modules/project-model.md#用户体验与交互流程) |
 | When the document editor has focus, `Cmd/Ctrl+B` only bolds and does not toggle the left panel (`workspace/workspace.rs:36` conflicts with `library/rich-text/src/editor.rs:509`) | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
 
 ### Canvas (the canvas area in `workspace`)

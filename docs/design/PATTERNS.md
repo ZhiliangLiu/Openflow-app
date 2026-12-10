@@ -62,10 +62,10 @@ External file drag-in, drag-out, and media-related targets are in [Media Present
 
 | Item | Rule |
 | --- | --- |
-| 范围 | 项目的 XML、Markdown 与画布保存共享一个会话撤销栈。编辑组合输入仍由当前控件处理，项目撤销先提交待写编辑。项目外控件保留自身局部编辑历史。 |
+| 范围 | 项目内的 XML、Markdown 和画布改动共享一个会话级撤销栈（[规则](../migration/modules/project-model.md#项目事务wal-与会话撤销)）。焦点在文本编辑器内时，`Cmd/Ctrl+Z` 只撤销该编辑器自己的历史（含 IME 组合）；焦点离开后，这段文本编辑在项目栈中算一步。项目以外的控件（设置、对话框输入框）保留各自的局部历史。 |
 | Shortcuts | `Cmd/Ctrl+Z` undo; `Cmd/Ctrl+Shift+Z` redo; Windows / Linux additionally `Ctrl+Y` |
 | Menu label | States the action to be undone: "撤销 删除 3 个节点" (Undo delete 3 nodes); when not undoable, shows "无法撤销" (Can't undo) and is disabled |
-| Grouping | One user intent is one step: one node drag, one bulk delete, one AI canvas modification (gpui-base `undo_history.rs` supports grouped transactions) |
+| 分组 | 一个用户意图是一步：一次节点拖动、一次批量删除、一次「创建并挂载」；一个 AI 助手回合内的全部文件修改合成一步。 |
 | Destructive actions | Execute directly and show an 8 s undo Toast (timing pauses on hover, longer than the ordinary 5 s Toast, `design/toast.rs:21`); after the Toast disappears, `Cmd/Ctrl+Z` still undoes |
 | Not undoable | Deleting disk files outside the system trash, clearing logs, removing provider keys: use AlertDialog stating "此操作无法撤销" (This can't be undone) |
 | 版本历史 | 版本历史显示 Git 检查点，支持恢复文件或全项目；应用恢复自身可撤销。对话历史入口独立。 |

@@ -6,7 +6,7 @@
 
 ## Responsibilities
 
-- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，保存视图节点、视觉边、视口和组。
+- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，保存视图节点、视口和组。画布不保存连线，显示的连线由 `app` 从语义快照投影。
 - 布局命令产生可校验的字段补丁；编辑修订由会话维持，撤销、重做及事务由 `app` 管理。
 - Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node and edge queries.
 - Provide read-only documents to `app` through a copy-on-write shared snapshot so that view refreshes and saves do not deep-copy the canvas.
@@ -54,7 +54,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Document model
 
-以 [画布数据与投影](project-model.md#画布数据与投影) 为数据契约。 `CanvasDocument` 保留节点/边顺序、按 ID 索引及共享快照。保留 `parentNode` 相对坐标及现有编组手势。旧画布和未知节点类型拒绝打开；未编辑时可保留原始字节。
+以 [画布数据与投影](project-model.md#画布数据与投影) 为数据契约。`CanvasDocument` 保留节点顺序、按 ID 索引及共享快照。保留 `parentNode` 相对坐标及现有编组手势。旧画布和未知节点类型拒绝打开；未编辑时可保留原始字节。
 
 ### Shared snapshot
 
@@ -62,20 +62,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Number representation
 
-以下为旧格式基线。新版本对类型化几何使用有限数并测试序列化往返。
-
-The compatibility baseline is JavaScript: numbers written by the old application, read through JavaScript's `JSON.parse`, and numbers written by the native version after editing, read through the same function, must be the same value. When nothing is edited, `to_bytes` returns the original bytes and none of the rules below apply.
-
-| Input literal | Parse | Write after editing |
-|---|---|---|
-| Integers within `i64`/`u64` | Stored exactly as integers | The same integer. Integers above 2^53 are already rounded in JavaScript, so exact storage does not change the value read there |
-| Integers beyond `u64`/`i64` | Rounded to `f64` (same value as JavaScript) | The shortest round-trip form of `f64`, for example `1.8446744073709552e19` |
-| Decimals, exponent form | Correctly rounded to `f64` per IEEE 754 (`float_roundtrip`) | Shortest round-trip form; decimal points are kept on integral values, such as `3.0` |
-| `-0`, `-0.0` | Negative zero of `f64` | `-0.0`; JavaScript reads the same negative zero |
-| Upward overflow, such as `1e400` | Parse error (`NumberOutOfRange` from `serde_json`), and the whole canvas is rejected as a `Json` error | Not applicable |
-| Downward overflow, such as `1e-400` | `0.0` | `0.0` |
-
-Why overflowing literals are treated as errors: the old application wrote files with `JSON.stringify`, which writes non-finite numbers as `null`, so no canvas written by the old application contains an overflow literal; such files can only come from manual editing, and rejecting them is safer than silently changing them to `Infinity` or `null`. Whether a field value is finite is validated by each command.
+几何和视口是有限的 `f64`，用 `serde_json` 的最短往返形式写出；非有限值和溢出字面量（如 `1e400`）使整个画布以 `Json` 错误拒绝。旧版按 JavaScript 数值兼容的读写规则随旧格式一起删除。
 
 ### Commands and undo
 
@@ -83,18 +70,18 @@ Why overflowing literals are treated as errors: the old application wrote files 
 
 ### Validation
 
-固定版本、类型和字段由 [画布协议](project-model.md#画布数据与投影) 验证。要求唯一节点和边 ID、有效端点、有限几何及合法父组。引用语义和投影由 `app` 使用语义快照解析。
+固定版本、类型和字段由 [画布协议](project-model.md#画布数据与投影) 验证。要求唯一节点 ID、有限几何和合法父组。引用语义和投影由 `app` 使用语义快照解析。
 
 ### Arrangement
 
-- Whole-graph arrangement commits only the positions of root nodes; child nodes keep their relative coordinates. Edges across roots are projected onto the root nodes, components are traversed stably in source document order, and internally a left-to-right layering with top alignment is used. `nodesep = clamp(median height of upper ranks / 4, 96, 160)`, `ranksep = clamp(median width of upper ranks / 2, 160, 320)`, `edgesep = 32`. Component spacing is 1.5 times the larger of the two node spacings; the row width is computed from the aspect ratio of the unscaled available area (clamped to 0.75 to 2, 1.6 when missing) and the component areas including spacing. The row width floor is the widest component, and the origin is the per-axis minimum of the original node coordinates.
+- 整图排列所用的连线由 `app` 传入的投影连线提供。Whole-graph arrangement commits only the positions of root nodes; child nodes keep their relative coordinates. Edges across roots are projected onto the root nodes, components are traversed stably in source document order, and internally a left-to-right layering with top alignment is used. `nodesep = clamp(median height of upper ranks / 4, 96, 160)`, `ranksep = clamp(median width of upper ranks / 2, 160, 320)`, `edgesep = 32`. Component spacing is 1.5 times the larger of the two node spacings; the row width is computed from the aspect ratio of the unscaled available area (clamped to 0.75 to 2, 1.6 when missing) and the component areas including spacing. The row width floor is the widest component, and the origin is the per-axis minimum of the original node coordinates.
 - Selection arrangement in horizontal, vertical and grid modes follows the old position order, maximum width per column, maximum height per row and 80 px spacing. Horizontal mode centers vertically within the row, vertical mode centers horizontally within the column, and grid mode uses `ceil(sqrt(root count))` columns. Positions are restored to parent-group coordinates and fitted to affected ancestors; membership is never changed by arrangement. Fewer than two selection roots means no change. Fitting changes both the affected group's `position` and the relative coordinates of its direct children, so the arrangement result must include those position changes and must not commit only group sizes.
-- `measured` must cover the nodes participating in the arrangement: all root nodes for whole-graph arrangement; every root node plus the direct children of fitted groups for selection arrangement; each selection root for grouping; each selection root group for merging; and the moved roots, 所有可见 `group` 节点 and the direct children of affected groups for drag end. A missing required size returns `MissingDimensions`.
+- `measured` 必须覆盖参与排列的节点：整图排列为所有根节点；选区排列为每个根节点加上被适配组的直接子节点；编组为每个选区根；合并为每个选区根组；拖拽结束为被移动的根、所有可见的 `group` 节点和受影响组的直接子节点。缺少所需尺寸时返回 `MissingDimensions`。
 - Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the grouping and edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. The whole arrangement enters one structural history record, and fit-to-view is saved separately as a viewport update.
 
 ### Clipboard
 
-同项目粘贴为已有符号创建新挂载；跨项目由 `app` 授权并复制语义及媒体闭包，提交新视图。剪贴板仅保存选中视图、真实视觉边及来源身份。投影边不进剪贴板或画布文件。
+剪贴板只保存选中的视图节点和来源项目身份。同项目粘贴为已有符号创建新挂载，生成新节点 ID 并重映射 `parentNode`。跨项目只粘贴纯文本和媒体文件，`ref` 卡跨项目粘贴被拒绝。投影连线不进剪贴板，也不写入画布文件。
 
 ### References and assets
 
@@ -358,6 +345,8 @@ None. This module receives external input through bytes and plain data. `app` ca
 | `HistoryConflict` | `canvas.history_conflict` | An undo or redo record is inconsistent with the current document and the pre-check failed; history and the document stay unchanged |
 | `SourceChanged` | `canvas.source_changed` | The content revision carried by `DuplicateNodes` differs from the current one and the source nodes may have changed |
 
+切换后删除 `DanglingEdge`、`EdgeNotFound`、`AmbiguousEdgeId` 和 `HistoryConflict`：画布不再有持久连线和自己的撤销历史。
+
 `app` records one structured event where the error is handled. Command submission, undo, redo and arrangement completion log the fixed operation name, count and duration at `debug`, reusing the session span supplied by the caller. When there is no retry or fallback for a failure, the error is returned directly, and logging never affects the command result. Business crates produce no interface text; the copy for the error codes is in [ui](ui.md#localization).
 
 ### Data formats
@@ -374,6 +363,8 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 ## Requirements on other modules
 
+切换后，原 `Connect` 和删边手势由 `app` 转换为对生成节点 `<inputs>` 的项目事务；撤销、重做由 `app` 的项目栈负责。以下条目描述切换前的接线。
+
 - `ui` submits one completed gesture and updates the projection from `CanvasChange`. For drag-copy, `app` puts `DuplicateNodes` and `FinishGroupDrag` into the same `Batch`. The save state is determined by `app` from the revision numbers. Node UI measurement, temporary media nodes and viewport previews are separate from persistent data.
 - `app` binds the canvas session identity, the edit revision and the workspace disk revision. After a snapshot is written successfully, only the corresponding edit revision is marked. An unmodified session can skip the write and thereby keep the original file bytes. See also [Saving and conflicts](app.md#saving-and-conflicts).
 - When copying nodes and creating copies, `app` first collects data patches from the node hooks (the equivalent of the old node event `copy`), then submits the command; the content revision read while collecting patches is submitted with the command. Copying a canvas still uses `copy_with_remap`.
@@ -384,13 +375,13 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 | Scenario | Acceptance |
 |---|---|
-| 新格式往返 | 安全拒绝旧样本；覆盖 `ref`、`media`、`note`、`group`、`scene`、`trumanmap`、视觉边和视口，未编辑时保留原始字节。 |
-| Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs and dangling edges. Cover reordered root keys, a truncated file header and a nested fake marker. |
-| Commands and history | Cover atomic batch edits, rollback on failure, the 100-step limit, one step per drag, viewport-only saving, content updates surviving undo, and deletion and restoration of edges. |
-| Clipboard and copy | Cover remapping of parent-child relationships and internal edges, clearing of runtime fields, clearing of temporary tasks, reference rewriting, paste positions, relative references, data patches (the three shapes: text, TrumanMap, shot analysis), the reference key list and cleanup candidates; `app` tests cross-project behavior, tokens and deletion authorization. |
+| 新格式往返 | 安全拒绝旧样本；覆盖 `ref`、`media`、`note`、`group`、`trumanmap` 和视口，未编辑时保留原始字节。 |
+| Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs. Cover reordered root keys, a truncated file header and a nested fake marker. |
+| 命令与补丁 | 批量命令原子生效、失败时回滚、一次拖拽一个补丁、仅视口变化单独保存；补丁可由 `app` 逆向应用。 |
+| 剪贴板与复制 | 父子关系重映射、运行时字段清理、粘贴位置；`app` 测试跨项目拒绝、令牌和删除授权。 |
 | 补丁与共享快照 | 验证 canvas 补丁在项目事务中全批成功或全批拒绝，已发出的共享快照保持原内容，编辑不深拷贝无关节点。 |
-| Number representation | The fixture contains large integers, the `u64` boundary, integers beyond `u64`, 17-digit decimals, exponent form, `-0`, `1e-400` and `1e400`: after editing an unrelated field, number fields are written per the table in [Number Representation](#number-representation), a file with `1e400` returns `Json`, and bytes are unchanged when nothing is edited. |
-| Copies, patches and styles | `DuplicateNodes` offsets, copy IDs, label suffix, incoming-edge option, patch merging (`null` deletes), `SourceChanged` when the source has changed, and one-step undo when batched with `FinishGroupDrag`; `PatchNodeData` changes only the listed keys; `SetNodeStyle` changes only group style keys and can be undone. |
+| 数值表示 | 有限数往返不变；`1e400` 和非有限值返回 `Json`；未编辑时字节不变。 |
+| 复制、补丁与样式 | `DuplicateNodes` 的偏移、副本 ID、名称后缀和 `SourceChanged`；与 `FinishGroupDrag` 同批时为一个补丁；`PatchNodeData` 只改列出的键；`SetNodeStyle` 只改组样式键。 |
 | Group ordering | After `FinishGroupDrag` changes a parent, the list is parent-first depth-first, and undo restores the original order; no reordering happens when no parent changed; the group from `MergeGroups` is placed before its first child. |
 | Arrangement | With heterogeneous sizes, cross-group edges and several components, compare layering, top alignment, spacing, row breaking and absence of overlap against the old graph, not point-by-point coordinates. Cover the three selection modes, fitting of group positions and child positions, stale submissions and missing sizes. |
 | Queries | Snapshot fixed legacy-format responses. Cover empty pages, stale and bad cursors, cursors still valid after viewport changes, restricted ports, nested values, text segmentation, array and object budgets, and truncation information. |

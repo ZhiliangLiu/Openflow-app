@@ -70,6 +70,8 @@ The parent accepts only asset IDs registered for this session, verified by `Scen
 
 ### Scene files
 
+语义项目切换后，场景文件位于 `scenes/<scene-id>/scene.json`（Git 跟踪），画布 `trumanmap` 节点用 `src` 指向它，不再有 `trumanMapPath`、复制快照和节点资产目录，见 [project-model](project-model.md#画布数据与投影)。本段其余内容描述切换前的格式。
+
 Keep `assets/<node ID>/scene.json` and preserve the old `trumanMapPath`, the copy snapshot `trumanMapSnapshot`, `trumanMapRecovery` and unknown fields. Path reads and writes are validated through `workspace`; an old reference that cannot be opened stays in the node data and reports an error. Scenes without edits keep their original bytes, and edited scenes keep unknown fields. Undo uses an independent scene command stack.
 
 Debounce for 500 ms and commit serially per scene, capturing the original workspace and node identity. Through `SceneStorage`, write the verified assets first, then commit the scene atomically. Only after the scene write succeeds does `app` commit the canvas command that updates the canvas reference and clears the corresponding copy snapshot. When the scene fails, keep the original reference and unsaved edits; when the canvas fails, keep the written scene and the old canvas or snapshot, and offer a retry. A retry first checks the current revisions of the project, node, scene and canvas. The editor may supply a 320 × 180 PNG cover of at most 512 KiB with a save; after a successful save the host writes it to `assets/<node ID>/truman-cover.png` through `workspace`. A cover error does not fail the scene save and keeps the previous valid image; with no cover, an icon is shown. Reading covers uses the existing authorized image source and does not need to start the companion process.

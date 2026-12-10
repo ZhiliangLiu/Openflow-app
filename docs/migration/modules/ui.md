@@ -210,7 +210,7 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 | Tab row (`TabBar`) | The pinned "Projects" entry, file tabs, "+", the segmented control on the right "Canvas / Document / Split" | Tabs show the icon, file name, the parent directory name when names collide (the root directory shows "Workspace"), an unsaved dot and a close button; a single click in the file tree opens a preview tab (replacing the current unmodified preview tab), and a double click, edit or "Keep open" pins it; middle click or ⌘W closes; drag to reorder; context menu: close, close other tabs, close tabs to the right, close all tabs, reopen closed tabs (stack depth 20, ⌘⇧T), keep open; "+" menu: new canvas, new document, open file; the segmented control switches the center mode; in split mode the left is the most recent document tab and the right the most recent canvas tab; selecting a tab of one kind switches to the corresponding mode automatically |
 | 左侧栏 | 文件、大纲、素材、技能、库 | 库支持实体、文档和生成节点，独立记忆宽度，并使用共享选择与媒体缩略图。 |
 | Center area | Canvas, document or split | Split ratio adjustable; double-click the divider to restore 1:1 |
-| 右侧栏 | Inspector／AI 助手 | 320–640 px，创建或编辑语义卡打开停靠 Inspector；原助手任务继续。 |
+| 右侧栏 | 页签：Inspector、AI 助手 | 320–640 px，默认 400，⌘J 折叠或展开。新建、双击或选中 `ref` 卡时切到 Inspector；助手中正在运行的回合继续，不抢焦点。 |
 | Status bar (`StatusBar`) | Left: save state, task summary ("n tasks running", "n tasks pending review"; click opens the task queue overlay); right: for a canvas "n nodes · m edges" and the zoom ratio, for a document "Rich text · saved" or "Markdown · UTF-8 / UTF-16" | Counts come from the projection and do not re-traverse the document; state changes are announced to assistive technology by `LiveRegion` |
 
 左侧栏页签：
@@ -219,6 +219,7 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 - **Outline**: a full-height view of the current tab's outline. A canvas lists nodes by group hierarchy and a document lists headings; clicking locates (canvas `center_on`, document scrolls to the heading). Both use virtual lists.
 - **Assets**: a browser of the project `assets/` and the global asset library: breadcrumb, type filter (all / images / videos / audio / other, with counts), grid, search, local upload, new folder, preview; item menu: insert into canvas, move to, reveal in Finder, rename, delete; items can be dragged to the canvas (C7), or "Add to canvas" places them at the viewport center (C9). The default folder tree expansion is controlled by `general.assetFoldersExpanded`.
 - **Skills**: the list from `list_skills`; clicking inserts `/skill:<name>` into the AI assistant input box.
+- **库**：项目中有 ID 的语义对象（实体、文档、生成节点），类别筛选、中文与拼音搜索、虚拟化缩略图网格和顶部快速新建行；单独记忆宽度（默认 280，220–420）。流程见[语义交互流程](project-model.md#用户体验与交互流程)。切换后，「素材」页签的项目部分改为浏览 `media/imports/`，只管原始媒体文件。
 
 **Settings shell (D)**: "Back" and the title "Settings" at the top of the sidebar; sections in order: general, text models, media models, appearance, personalization, connectors, plugins, developer, logs and diagnostics, about. Section pages use GPUI Kit `SettingPage`, `SettingGroup` and table components, following the layouts of prototype series D.
 

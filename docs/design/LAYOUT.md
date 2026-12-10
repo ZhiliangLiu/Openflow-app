@@ -64,7 +64,7 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the
 | Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
 | Workspace top bar | Workspace | 44 (`workspace.rs:1241`) | L1 | Left: breadcrumbs; center: save status; right: history, share, run (the only Primary) |
 | Document tab strip | Workspace | 34 (`workspace.rs:834`) | L1 | Tabs scroll horizontally when they overflow, with a fixed More tabs menu at the far right; the active tab always scrolls into view |
-| Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | 文件、大纲、素材、技能、库；库独立记忆宽度 |
+| Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | 页签：文件、大纲、素材、技能、库。库页签单独记忆宽度，默认 280，范围 220–420 |
 | Main area | Workspace | Fills, ≥ 420 | Canvas `surface.canvas`; document reading column on `surface.canvas` | Hosts the canvas or the document; split evenly when split |
 | Right panel | Workspace | 400, 320–640 (`workspace.rs:44-46`) | L1 | Inspector／AI 助手 |
 | Status bar | Workspace | 24 (`workspace.rs:1303`) | L1, top edge `border.subtle` | Only global status: running task count, background task entry, connection status; no editable controls; separator ` · ` |
@@ -250,7 +250,7 @@ Controls in the same toolbar group share a height (the `button_height` row of th
 | --- | --- | --- | --- | --- | --- |
 | Global sidebar | 232 | 180–320 | 52 icon rail | `Cmd/Ctrl+\`, command palette | Width, collapsed state |
 | Workspace left panel | 232 | 180–420 | Hidden | `Cmd/Ctrl+B` (`workspace.rs:36`), command palette | Width, collapsed state, current tab, per project |
-| 工作区右栏 | 380 | 320–640 | 折叠 | `Cmd/Ctrl+J`、命令面板 | 项目内记忆宽度、页签与折叠 |
+| 工作区右栏（Inspector／AI 助手） | 400 | 320–640 | 折叠 | `Cmd/Ctrl+J`、命令面板 | 项目内记忆宽度、当前页签与折叠状态 |
 | Workspace main area | Fills | ≥ 420 | — | — | — |
 | Canvas / document split | 50% each | ≥ 320 per side | Close one side | View menu | Ratio, per project |
 | Asset folder column | 216 (`home/assets.rs:40`) | Fixed | Hidden | Automatic | — |
@@ -261,7 +261,7 @@ Controls in the same toolbar group share a height (the `button_height` row of th
 - Divider: a 1 px hairline at rest; when the pointer enters, a 3 px pill indicator appears (Kit appearance, `gpui-component-0.12.0/src/resizable.rs:26`, `:47-60`); the hit area is 8 px centered on the divider; the cursor is horizontal resize.
 - Double-clicking the divider restores the default width.
 - Continuous updates during dragging; one write to persistence on release (the same 500 ms debounce as window geometry, `root.rs:683-688`).
-- 空间不足时，助手按既有规则先折叠，中心保留至少 420。主动打开停靠 Inspector 时保留其 320 最小宽并缩窄或折叠左栏，按 [语义交互流程](../migration/modules/project-model.md#用户体验与交互流程) 处理 960×700 和分屏；空间恢复时恢复自动折叠的面板，保留用户手动折叠。
+- 空间不足时，中心始终保留至少 420。右栏显示助手时按既有顺序先折叠右栏，再把左栏压到最小宽度（`workspace.rs` 的 `fit_side_panels`）；右栏显示 Inspector 时保留 Inspector 的 320，改为先折叠左栏，因为编辑中的对象比浏览列表更重要。960×700 下的具体结果见[语义交互流程](../migration/modules/project-model.md#用户体验与交互流程)。空间恢复时，因空间不足而折叠的面板自动恢复；用户手动折叠的面板不自动重开。
 - Under Compact, manually opening a panel that was collapsed to yield: the panel appears as an overlay above the main area (`Elevation::Popover`, without pushing the main area), and is dismissed by clicking the main area or pressing Esc.
 - Dividers are not in the Tab order; keyboard users restore the default through the command palette command "Reset panel widths".
 
