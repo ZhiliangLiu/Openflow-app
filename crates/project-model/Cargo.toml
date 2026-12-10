@@ -24,4 +24,4 @@ uuid.workspace = true
 insta.workspace = true
 similar = "=2.7.0"
 toml.workspace = true
-yaml-rust2 = "0.11"
+yaml-rust2.workspace = true
