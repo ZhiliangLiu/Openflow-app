@@ -56,7 +56,6 @@ struct CompareSnapshot {
     offset: Point<f32>,
     before_viewport: Option<Bounds<Pixels>>,
     after_viewport: Option<Bounds<Pixels>>,
-    dragging: bool,
 }
 
 pub struct CompareState {
@@ -93,7 +92,6 @@ impl CompareState {
             offset: self.offset,
             before_viewport: self.before_viewport,
             after_viewport: self.after_viewport,
-            dragging: self.dragging,
         }
     }
 
@@ -119,11 +117,21 @@ impl CompareState {
         cx.notify();
     }
 
+    pub(crate) fn clear_viewports(&mut self, cx: &mut Context<Self>) {
+        self.observe_viewports(None, None, cx);
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         if self.ratio == 0.5
             && self.multiplier == 1.
             && self.offset == Point::default()
             && !self.dragging
+            && self.before_viewport.is_none()
+            && self.after_viewport.is_none()
         {
             return;
         }
@@ -131,6 +139,8 @@ impl CompareState {
         self.multiplier = 1.;
         self.offset = Point::default();
         self.dragging = false;
+        self.before_viewport = None;
+        self.after_viewport = None;
         cx.notify();
     }
 
@@ -160,7 +170,7 @@ impl CompareState {
         cx.notify();
     }
 
-    fn end_drag(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         if !self.dragging {
             return;
         }
@@ -571,30 +581,44 @@ impl RenderOnce for CompareView {
         match self.mode {
             CompareMode::SideBySide => {
                 let observe = self.state.clone();
-                v_flex()
+                h_flex()
                     .size_full()
                     .gap(gap)
-                    .on_children_prepainted(move |bounds, _window, cx| {
+                    .on_children_prepainted(move |bounds, window, cx| {
                         let (Some(left), Some(right)) = (bounds.first(), bounds.get(1)) else {
                             return;
                         };
                         let caption_extent = caption_height + gap;
                         let before = Bounds::new(
-                            left.origin,
+                            Point {
+                                x: left.origin.x,
+                                y: left.origin.y + caption_extent,
+                            },
                             Size {
                                 width: left.size.width,
                                 height: (left.size.height - caption_extent).max(px(0.)),
                             },
                         );
                         let after = Bounds::new(
-                            right.origin,
+                            Point {
+                                x: right.origin.x,
+                                y: right.origin.y + caption_extent,
+                            },
                             Size {
                                 width: right.size.width,
                                 height: (right.size.height - caption_extent).max(px(0.)),
                             },
                         );
-                        observe.update(cx, |state, cx| {
-                            state.observe_viewports(Some(before), Some(after), cx)
+                        let observe = observe.clone();
+                        window.defer(cx, move |_, cx| {
+                            if let Err(error) = observe.update(cx, |state, cx| {
+                                state.observe_viewports(Some(before), Some(after), cx)
+                            }) {
+                                logging::debug!(
+                                    reason = %error,
+                                    "media compare viewport measurement dropped"
+                                );
+                            }
                         });
                     })
                     .child(side_column(
@@ -647,6 +671,9 @@ impl RenderOnce for CompareView {
                 let drag_move = state.clone();
                 let drag_up = state.clone();
                 let drag_up_out = state.clone();
+                let slider_move = state.clone();
+                let slider_up = state.clone();
+                let slider_up_out = state.clone();
                 let key_state = state.clone();
                 let handle = div()
                     .id(pane_id(&self.id, "divider"))
@@ -661,7 +688,9 @@ impl RenderOnce for CompareView {
                     .tab_index(if ready { 0 } else { -1 })
                     .role(Role::Slider)
                     .aria_label(t!("media.viewer.divider").into_owned())
-                    .aria_description(t!("media.viewer.waiting_for_images").into_owned())
+                    .when(!ready, |handle| {
+                        handle.aria_description(t!("media.viewer.waiting_for_images").into_owned())
+                    })
                     .aria_value(percent)
                     .track_focus(&focus)
                     .cursor_col_resize()
@@ -704,7 +733,7 @@ impl RenderOnce for CompareView {
                         drag_up_out.update(cx, |state, cx| state.end_drag(cx));
                     })
                     .on_key_down(move |event, window, cx| {
-                        if !focus.contains_focused(window, cx) {
+                        if !ready || !focus.contains_focused(window, cx) {
                             return;
                         }
                         if key_state
@@ -739,13 +768,21 @@ impl RenderOnce for CompareView {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .on_children_prepainted(move |bounds, _window, cx| {
-                        let Some(viewport) = bounds.first().copied() else {
+                    .on_mouse_move(move |event: &MouseMoveEvent, _window, cx| {
+                        if !slider_move.read(cx).dragging {
                             return;
-                        };
-                        observe.update(cx, |state, cx| {
-                            state.observe_viewports(Some(viewport), Some(viewport), cx)
+                        }
+                        slider_move.update(cx, |state, cx| {
+                            if let Some(ratio) = state.ratio_for_pointer(event.position.x) {
+                                state.set_ratio(ratio, cx);
+                            }
                         });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _window, cx| {
+                        slider_up.update(cx, |state, cx| state.end_drag(cx));
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _window, cx| {
+                        slider_up_out.update(cx, |state, cx| state.end_drag(cx));
                     })
                     .id(pane_id(&self.id, "slider"))
                     .child(plane_element(
@@ -802,6 +839,22 @@ impl RenderOnce for CompareView {
                 v_flex()
                     .size_full()
                     .gap(gap)
+                    .on_children_prepainted(move |bounds, window, cx| {
+                        let Some(viewport) = bounds.last().copied() else {
+                            return;
+                        };
+                        let observe = observe.clone();
+                        window.defer(cx, move |_, cx| {
+                            if let Err(error) = observe.update(cx, |state, cx| {
+                                state.observe_viewports(Some(viewport), Some(viewport), cx)
+                            }) {
+                                logging::debug!(
+                                    reason = %error,
+                                    "media compare slider measurement dropped"
+                                );
+                            }
+                        });
+                    })
                     .child(captions)
                     .when(!ready, |column| {
                         column.child(
@@ -1057,7 +1110,6 @@ mod tests {
             offset: position(0.1, 0.1),
             before_viewport: None,
             after_viewport: None,
-            dragging: false,
         };
         let settled =
             plane_rect(native, viewport, snapshot.multiplier, snapshot.offset).expect("settled");

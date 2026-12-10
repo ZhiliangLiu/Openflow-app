@@ -35,8 +35,8 @@ use super::frame::{MediaFit, MediaFrame, MediaItem, RevealTarget};
 use super::info::MediaInfo;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::{
-    IconButton, InlineAlert, ScrollRegion, SegmentedControl, SegmentedItem, StatusTone,
-    action_button, typography,
+    IconButton, IconButtonVariant, InlineAlert, ScrollRegion, SegmentedControl, SegmentedItem,
+    StatusTone, action_button, typography,
 };
 use crate::format;
 use crate::layout::{HeightClass, WindowClass};
@@ -101,10 +101,10 @@ impl ViewerOrigin {
     }
 
     fn resolve(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
-        self.current_bounds
-            .as_ref()
-            .and_then(|resolver| resolver(window, cx))
-            .or(Some(self.bounds))
+        match &self.current_bounds {
+            Some(resolver) => resolver(window, cx),
+            None => Some(self.bounds),
+        }
     }
 
     fn item_id(&self) -> &ElementId {
@@ -134,16 +134,6 @@ enum ViewerPhase {
     Open,
     ClosePriming,
     Closing,
-}
-
-impl ViewerPhase {
-    fn is_mounted(self) -> bool {
-        match self {
-            Self::OpenPriming | Self::Opening | Self::Open | Self::ClosePriming | Self::Closing => {
-                true
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -403,6 +393,102 @@ fn clamp_index(index: usize, len: usize) -> Option<usize> {
         return None;
     }
     Some(index.min(len - 1))
+}
+
+#[derive(Default)]
+struct RasterFade {
+    session_generation: u64,
+    item: Option<ElementId>,
+    last: Option<Arc<RenderImage>>,
+    previous: Option<Arc<RenderImage>>,
+    fade_generation: u64,
+    primed: bool,
+}
+
+fn raster_fade(
+    session_generation: u64,
+    item: &MediaItem,
+    image: Option<&Arc<RenderImage>>,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Option<Arc<RenderImage>>, f32) {
+    if !enabled || cx.reduce_motion() {
+        return (None, 1.);
+    }
+    let Some(image) = image else {
+        return (None, 1.);
+    };
+    let fade = window.use_keyed_state(
+        ElementId::Name("media-viewer-raster-fade".into()),
+        cx,
+        |_, _| RasterFade::default(),
+    );
+    let (reset, unchanged, generation) = {
+        let state = fade.read(cx);
+        (
+            state.session_generation != session_generation
+                || state.item.as_ref() != Some(item.id()),
+            state
+                .last
+                .as_ref()
+                .is_some_and(|last| Arc::ptr_eq(last, image)),
+            state.fade_generation,
+        )
+    };
+    if reset {
+        fade.update(cx, |state, _| {
+            state.session_generation = session_generation;
+            state.item = Some(item.id().clone());
+            state.last = Some(image.clone());
+            state.previous = None;
+            state.fade_generation = generation.wrapping_add(1);
+            state.primed = false;
+        });
+        return (None, 1.);
+    }
+    if !unchanged {
+        fade.update(cx, |state, _| {
+            state.previous = state.last.take();
+            state.last = Some(image.clone());
+            state.fade_generation = state.fade_generation.wrapping_add(1);
+            state.primed = false;
+        });
+    }
+    let (previous, generation, primed) = {
+        let state = fade.read(cx);
+        (state.previous.clone(), state.fade_generation, state.primed)
+    };
+    let Some(previous) = previous else {
+        return (None, 1.);
+    };
+    let transition =
+        ElementId::NamedInteger("media-viewer-raster-fade-transition".into(), generation);
+    if !primed {
+        motion::transition(
+            transition.clone(),
+            0.,
+            MotionDuration::Instant,
+            MotionEasing::Enter,
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
+        fade.update(cx, |state, _| state.primed = true);
+    }
+    let progress = motion::transition(
+        transition,
+        1.,
+        MotionDuration::Fast,
+        MotionEasing::Enter,
+        MotionChannel::Opacity,
+        window,
+        cx,
+    );
+    if progress >= 1. {
+        fade.update(cx, |state, _| state.previous = None);
+    }
+    (Some(previous), progress)
 }
 
 fn target_index(len: usize, index: usize, delta: isize) -> Option<usize> {
@@ -715,6 +801,18 @@ fn layout_for(viewport: GeometrySize<Pixels>, info_open: bool, filmstrip: bool) 
     }
 }
 
+fn filmstrip_allowed_for(viewport: GeometrySize<Pixels>, comparing: bool) -> bool {
+    !comparing
+        && matches!(
+            WindowClass::from_width(viewport.width),
+            WindowClass::Wide | WindowClass::Ultra
+        )
+        && matches!(
+            HeightClass::from_height(viewport.height),
+            HeightClass::Regular
+        )
+}
+
 fn strip_widths(items: &[MediaItem], gap: Pixels) -> Vec<GeometrySize<Pixels>> {
     items
         .iter()
@@ -793,6 +891,7 @@ struct ViewerSession {
     info_expanded: bool,
     compare: Option<ComparePair>,
     compare_mode: CompareMode,
+    compare_from_viewer: bool,
     sprite: Option<Arc<RenderImage>>,
     origin_rect: Option<Bounds<Pixels>>,
     close_from: Option<Bounds<Pixels>>,
@@ -818,6 +917,7 @@ pub struct MediaViewer {
     backdrop: Option<MediaBackdrop>,
     info_preference: bool,
     chrome_hovered: bool,
+    chrome_task: Option<Task<()>>,
     filmstrip_scroll: VirtualListScrollHandle,
     generation: u64,
 }
@@ -831,6 +931,9 @@ impl MediaViewer {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if let Some(session) = this.session.as_mut() {
                 session.drag = None;
+            }
+            if let Some(state) = this.compare_state.clone() {
+                state.update(cx, |state, cx| state.end_drag(cx));
             }
             if window.is_window_active() {
                 this.arm_chrome_timer(window, cx);
@@ -849,6 +952,7 @@ impl MediaViewer {
             backdrop: None,
             info_preference: false,
             chrome_hovered: false,
+            chrome_task: None,
             filmstrip_scroll: VirtualListScrollHandle::new(),
             generation: 0,
         }
@@ -902,6 +1006,9 @@ impl MediaViewer {
         cx: &mut App,
     ) -> ViewerOpenResult {
         if before.id() == after.id() {
+            return ViewerOpenResult::Empty;
+        }
+        if before.asset_type() != AssetType::Image || after.asset_type() != AssetType::Image {
             return ViewerOpenResult::Empty;
         }
         let Some(root) = window.root::<Root>().flatten() else {
@@ -1001,7 +1108,13 @@ impl MediaViewer {
                         .and_then(|presentation| presentation.image().cloned())
                 })
         });
-        let origin_rect = origin.as_ref().map(|origin| origin.bounds);
+        let origin_rect = origin
+            .as_ref()
+            .filter(|origin| {
+                item.as_ref()
+                    .is_some_and(|item| origin.item_id() == item.id())
+            })
+            .map(|origin| origin.bounds);
         if let Some(state) = self.compare_state.clone() {
             state.update(cx, |state, cx| state.reset(cx));
         }
@@ -1017,6 +1130,7 @@ impl MediaViewer {
             info_expanded: false,
             compare,
             compare_mode: CompareMode::SideBySide,
+            compare_from_viewer: false,
             sprite,
             origin_rect,
             close_from: None,
@@ -1069,6 +1183,7 @@ impl MediaViewer {
             after: after_item,
         });
         session.compare_mode = CompareMode::SideBySide;
+        session.compare_from_viewer = true;
         if let Some(state) = self.compare_state.clone() {
             state.update(cx, |state, cx| state.reset(cx));
         }
@@ -1084,6 +1199,9 @@ impl MediaViewer {
             return;
         }
         session.compare = None;
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.end_drag(cx));
+        }
         self.update_interest(window, cx);
         cx.notify();
     }
@@ -1101,6 +1219,9 @@ impl MediaViewer {
             return;
         }
         session.compare_mode = mode;
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.clear_viewports(cx));
+        }
         cx.notify();
     }
 
@@ -1175,7 +1296,11 @@ impl MediaViewer {
             return;
         }
         let scale = window.scale_factor();
-        let layout = layout_for(session.window_viewport, false, false);
+        let layout = layout_for(
+            session.window_viewport,
+            session.info_open && session.compare.is_none(),
+            self.filmstrip_allowed(session),
+        );
         let Some(item) = session.items.get(session.index) else {
             return;
         };
@@ -1302,7 +1427,8 @@ impl MediaViewer {
                 height: px(size.height.max(1.)),
             })
             .unwrap_or(layout.center.size);
-        let widths = strip_widths(&session.items, px(0.));
+        let gap = cx.global::<AppTheme>().style.space.control_gap;
+        let sizes = strip_widths(&session.items, gap);
         let strip = if filmstrip {
             let viewport = session.strip_viewport.map(Pixels::as_f32).unwrap_or(
                 layout
@@ -1310,7 +1436,7 @@ impl MediaViewer {
                     .map(|strip| strip.size.width.as_f32())
                     .unwrap_or(0.),
             );
-            let widths: Vec<f32> = widths.iter().map(|width| width.width.as_f32()).collect();
+            let widths: Vec<f32> = sizes.iter().map(|size| size.width.as_f32()).collect();
             Some(strip_range(
                 &widths,
                 viewport,
@@ -1338,10 +1464,16 @@ impl MediaViewer {
             .iter()
             .filter_map(|index| {
                 let item = session.items.get(*index)?;
-                let size = widths.get(*index).copied().unwrap_or(GeometrySize {
-                    width: px(FILMSTRIP_MIN_WIDTH),
-                    height: px(FILMSTRIP_FRAME_HEIGHT),
-                });
+                let size = sizes
+                    .get(*index)
+                    .map(|size| GeometrySize {
+                        width: (size.width - gap).max(px(FILMSTRIP_MIN_WIDTH)),
+                        height: size.height,
+                    })
+                    .unwrap_or(GeometrySize {
+                        width: px(FILMSTRIP_MIN_WIDTH),
+                        height: px(FILMSTRIP_FRAME_HEIGHT),
+                    });
                 Some(request_for(item, size, scale, DecodeTier::Thumbnail))
             })
             .collect();
@@ -1349,15 +1481,7 @@ impl MediaViewer {
     }
 
     fn filmstrip_allowed(&self, session: &ViewerSession) -> bool {
-        session.compare.is_none()
-            && matches!(
-                WindowClass::from_width(session.window_viewport.width),
-                WindowClass::Wide | WindowClass::Ultra
-            )
-            && matches!(
-                HeightClass::from_height(session.window_viewport.height),
-                HeightClass::Regular
-            )
+        filmstrip_allowed_for(session.window_viewport, session.compare.is_some())
     }
 
     fn update_interest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1398,11 +1522,14 @@ impl MediaViewer {
             .zip(item)
             .is_some_and(|(origin, item)| origin.item_id() == item.id());
         let single_mode = session.compare.is_none();
-        let close_sprite = session.sprite.clone().or_else(|| {
-            let item = item?;
+        let cached = item.and_then(|item| {
             self.cache
                 .as_ref()
                 .and_then(|cache| cache.read(cx).best_contained(item))
+        });
+        let close_sprite = session.sprite.clone().or_else(|| {
+            cached
+                .as_ref()
                 .and_then(|presentation| presentation.image().cloned())
         });
         let raster_available = close_sprite.is_some();
@@ -1417,7 +1544,7 @@ impl MediaViewer {
             self.filmstrip_allowed(session),
         );
         let scale = window.scale_factor();
-        let native = item.and_then(|item| viewer_native(item, None, scale));
+        let native = item.and_then(|item| viewer_native(item, cached.as_ref(), scale));
         let current_rect = frame_bounds(native, layout.center, session.transform);
         let origin_visible = resolved
             .is_some_and(|bounds| bounds.size.width > px(0.) && bounds.size.height > px(0.));
@@ -1434,7 +1561,7 @@ impl MediaViewer {
             raster_available,
             single_mode,
             raster_intersects,
-        }) && matches!(session.transform.zoom, Zoom::Fit);
+        }) && matches!(phase, ViewerPhase::Open);
         {
             let Some(session) = self.session.as_mut() else {
                 return;
@@ -1446,6 +1573,9 @@ impl MediaViewer {
             session.phase = ViewerPhase::ClosePriming;
             session.chrome_visible = false;
             session.drag = None;
+        }
+        if let Some(state) = self.compare_state.clone() {
+            state.update(cx, |state, cx| state.end_drag(cx));
         }
         self.cancel_chrome_timer();
         cx.notify();
@@ -1464,6 +1594,15 @@ impl MediaViewer {
             focus.focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn finish_close_for(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let closing = self.session.as_ref().is_some_and(|session| {
+            session.generation == generation && session.phase == ViewerPhase::Closing
+        });
+        if closing {
+            self.finish_close(window, cx);
+        }
     }
 
     fn advance_phase(
@@ -1520,6 +1659,7 @@ impl MediaViewer {
                 return;
             }
             session.window_viewport = viewport;
+            session.filmstrip_centered = None;
             session.phase
         };
         match phase {
@@ -1580,7 +1720,11 @@ impl MediaViewer {
         let control_focused = window
             .focused(cx)
             .is_some_and(|focused| focused != self.focus);
-        if self.chrome_hovered || session.drag.is_some() || control_focused {
+        let compare_dragging = self
+            .compare_state
+            .as_ref()
+            .is_some_and(|state| state.read(cx).is_dragging());
+        if self.chrome_hovered || session.drag.is_some() || compare_dragging || control_focused {
             return;
         }
         self.chrome_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1594,13 +1738,10 @@ impl MediaViewer {
     }
 
     fn cancel_chrome_timer(&mut self) {
-        if self.chrome_task.is_some() {
-            self.chrome_task = None;
-        }
+        self.chrome_task = None;
     }
 
     fn chrome_timeout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chrome_task = None;
         if !window.is_window_active() {
             if let Some(session) = self.session.as_mut() {
                 session.chrome_visible = false;
@@ -1614,7 +1755,11 @@ impl MediaViewer {
         let dragging = self
             .session
             .as_ref()
-            .is_some_and(|session| session.drag.is_some());
+            .is_some_and(|session| session.drag.is_some())
+            || self
+                .compare_state
+                .as_ref()
+                .is_some_and(|state| state.read(cx).is_dragging());
         let phase_open = self
             .session
             .as_ref()
@@ -1703,6 +1848,14 @@ impl MediaViewer {
             .session
             .as_ref()
             .is_some_and(|session| session.compare.is_some());
+        let compare_from_viewer = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.compare_from_viewer);
+        let compare_dragging = self
+            .compare_state
+            .as_ref()
+            .is_some_and(|state| state.read(cx).is_dragging());
         let dragging = self
             .session
             .as_ref()
@@ -1715,7 +1868,13 @@ impl MediaViewer {
                     }
                     self.arm_chrome_timer(window, cx);
                     cx.notify();
-                } else if compare_open {
+                } else if compare_dragging {
+                    if let Some(state) = self.compare_state.clone() {
+                        state.update(cx, |state, cx| state.end_drag(cx));
+                    }
+                    self.arm_chrome_timer(window, cx);
+                    cx.notify();
+                } else if compare_open && compare_from_viewer {
                     self.exit_compare(window, cx);
                 } else {
                     self.request_close(window, cx);
@@ -1767,7 +1926,11 @@ impl MediaViewer {
             return;
         }
         let scale = window.scale_factor();
-        let layout = layout_for(session.window_viewport, false, false);
+        let layout = layout_for(
+            session.window_viewport,
+            session.info_open && session.compare.is_none(),
+            self.filmstrip_allowed(session),
+        );
         let Some(item) = session.items.get(session.index) else {
             return;
         };
@@ -2070,11 +2233,13 @@ impl MediaViewer {
             if let Some(session) = self.session.as_mut() {
                 session.drag = None;
             }
+            self.arm_chrome_timer(window, cx);
             return;
         };
         if let Some(session) = self.session.as_mut() {
             session.drag = None;
         }
+        self.arm_chrome_timer(window, cx);
         if item.asset_type() != AssetType::Image
             || !native.measurable
             || event.click_count < 2
@@ -2105,12 +2270,13 @@ impl MediaViewer {
     fn on_center_up_out(
         &mut self,
         _event: &MouseUpEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(session) = self.session.as_mut() {
             session.drag = None;
         }
+        self.arm_chrome_timer(window, cx);
     }
 
     fn reveal_current(&mut self, cx: &mut Context<Self>) {
@@ -2138,7 +2304,7 @@ impl MediaViewer {
             };
             let code = result
                 .err()
-                .map(|error| SharedString::from(error.code().to_owned()));
+                .map(|error| SharedString::from(error.code().as_str().to_owned()));
             if let Err(error) = this.update(cx, |viewer, cx| {
                 if let Some(session) = viewer.session.as_mut() {
                     session.reveal_error = code;
@@ -2184,6 +2350,7 @@ impl MediaViewer {
         sprite: &Arc<RenderImage>,
         bounds: Bounds<Pixels>,
         aspect: f32,
+        opacity: f32,
     ) -> AnyElement {
         let height = bounds.size.height.as_f32();
         let width = if aspect.is_finite() && aspect > 0. {
@@ -2198,6 +2365,7 @@ impl MediaViewer {
             .w(bounds.size.width)
             .h(bounds.size.height)
             .overflow_hidden()
+            .opacity(opacity)
             .child(
                 div()
                     .absolute()
@@ -2243,9 +2411,7 @@ impl MediaViewer {
 
 impl RootPlugin for MediaViewer {
     fn has_open_layers(&self, _cx: &App) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.phase.is_mounted())
+        self.session.is_some()
     }
 }
 
@@ -2280,7 +2446,23 @@ impl Render for MediaViewer {
         let backdrop = self.backdrop.unwrap_or(MediaBackdrop::Light);
         let opened = phase == ViewerPhase::Open;
         let chrome_visible = session.chrome_visible;
-        let chrome_duration = if !window.is_window_active() {
+        let active = window.is_window_active();
+        let spatial_duration = if active {
+            MotionDuration::Slow
+        } else {
+            MotionDuration::Instant
+        };
+        let backdrop_duration = if active {
+            MotionDuration::Normal
+        } else {
+            MotionDuration::Instant
+        };
+        let close_fade_duration = if active {
+            MotionDuration::Fast
+        } else {
+            MotionDuration::Instant
+        };
+        let chrome_duration = if !active || (cx.reduce_motion() && !chrome_visible) {
             MotionDuration::Instant
         } else if chrome_visible {
             MotionDuration::Fast
@@ -2313,7 +2495,7 @@ impl Render for MediaViewer {
             ViewerPhase::Opening | ViewerPhase::Open => motion::transition(
                 ElementId::NamedInteger("media-viewer-backdrop".into(), generation),
                 1.,
-                MotionDuration::Normal,
+                backdrop_duration,
                 MotionEasing::Enter,
                 MotionChannel::Opacity,
                 window,
@@ -2334,7 +2516,7 @@ impl Render for MediaViewer {
             ViewerPhase::Opening => motion::transition(
                 ElementId::NamedInteger("media-viewer-spatial".into(), generation),
                 1.,
-                MotionDuration::Slow,
+                spatial_duration,
                 MotionEasing::Move,
                 MotionChannel::Spatial,
                 window,
@@ -2367,7 +2549,7 @@ impl Render for MediaViewer {
                 motion::transition(
                     ElementId::NamedInteger("media-viewer-close".into(), generation),
                     1.,
-                    MotionDuration::Slow,
+                    spatial_duration,
                     MotionEasing::Move,
                     MotionChannel::Spatial,
                     window,
@@ -2376,7 +2558,7 @@ impl Render for MediaViewer {
                 motion::transition(
                     ElementId::NamedInteger("media-viewer-close-fade".into(), generation),
                     0.,
-                    MotionDuration::Fast,
+                    close_fade_duration,
                     MotionEasing::Exit,
                     MotionChannel::Opacity,
                     window,
@@ -2385,7 +2567,7 @@ impl Render for MediaViewer {
             ),
             ViewerPhase::OpenPriming | ViewerPhase::Opening | ViewerPhase::Open => (0., 1.),
         };
-        let reverse = session.reverse_close;
+        let reverse = session.reverse_close && !cx.reduce_motion();
         let sprite_bounds = match phase {
             ViewerPhase::OpenPriming | ViewerPhase::Opening => session
                 .origin_rect
@@ -2396,10 +2578,10 @@ impl Render for MediaViewer {
                 .map(|(from, to)| lerp_bounds(from, to, close_progress)),
             ViewerPhase::Open | ViewerPhase::Closing | ViewerPhase::ClosePriming => None,
         };
-        let sprite = session.sprite.clone();
+        let sprite = session.sprite.clone().filter(|_| sprite_bounds.is_some());
         let frame_opacity = match phase {
             ViewerPhase::OpenPriming | ViewerPhase::Opening => {
-                if session.sprite.is_some() {
+                if sprite.is_some() {
                     0.
                 } else {
                     1.
@@ -2458,6 +2640,16 @@ impl Render for MediaViewer {
         .into_owned()
         .into();
         let can_compare = self.pair_indices().is_some();
+        let (fade_previous, fade_progress) = raster_fade(
+            session.generation,
+            &item,
+            presentation
+                .as_ref()
+                .and_then(|presentation| presentation.image()),
+            phase == ViewerPhase::Open && compare.is_none() && active,
+            window,
+            cx,
+        );
 
         let interactive = opened && chrome_visible;
         let mut actions: Vec<AnyElement> = Vec::new();
@@ -2655,7 +2847,7 @@ impl Render for MediaViewer {
         } else {
             t!("media.viewer.last").into_owned().into()
         };
-        let nav_visible = opened && chrome_visible && compare.is_none() && session.items.len() > 1;
+        let nav_visible = opened && compare.is_none() && session.items.len() > 1;
         let nav_center = layout.center.origin.y.as_f32() + layout.center.size.height.as_f32() / 2.
             - NAV_HIT_SIZE / 2.;
         let prev_tooltip = prev_label.clone();
@@ -2665,6 +2857,9 @@ impl Render for MediaViewer {
             .left(theme.style.layout.canvas_edge_margin)
             .top(px(nav_center))
             .opacity(chrome_opacity)
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.set_chrome_hovered(*hovered, window, cx);
+            }))
             .when(nav_visible, |slot| {
                 slot.child(
                     div()
@@ -2678,8 +2873,9 @@ impl Render for MediaViewer {
                                 Icon::new(IconName::ChevronLeft),
                                 prev_label,
                             )
+                            .variant(IconButtonVariant::Outline)
                             .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
-                            .disabled(!prev_enabled)
+                            .disabled(!prev_enabled || !chrome_visible)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.navigate(-1, window, cx);
@@ -2695,6 +2891,9 @@ impl Render for MediaViewer {
                 - theme.style.layout.canvas_edge_margin.as_f32()))
             .top(px(nav_center))
             .opacity(chrome_opacity)
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                this.set_chrome_hovered(*hovered, window, cx);
+            }))
             .when(nav_visible, |slot| {
                 slot.child(
                     div()
@@ -2708,8 +2907,9 @@ impl Render for MediaViewer {
                                 Icon::new(IconName::ChevronRight),
                                 next_label,
                             )
+                            .variant(IconButtonVariant::Outline)
                             .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
-                            .disabled(!next_enabled)
+                            .disabled(!next_enabled || !chrome_visible)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.navigate(1, window, cx);
@@ -2743,8 +2943,8 @@ impl Render for MediaViewer {
                 };
                 div()
                     .absolute()
-                    .bottom(px(16.))
-                    .left(px(16.))
+                    .bottom(theme.style.space.panel_padding)
+                    .left(theme.style.space.panel_padding)
                     .w(px(420.))
                     .child(alert)
                     .into_any_element()
@@ -2800,6 +3000,16 @@ impl Render for MediaViewer {
                 )
             })
             .when(compare.is_none(), |surface| {
+                let fading = fade_previous.is_some();
+                let surface = surface.when_some(fade_previous, |surface, previous| {
+                    surface.child(self.sprite_element(
+                        &previous,
+                        center_relative,
+                        aspect,
+                        1. - fade_progress,
+                    ))
+                });
+                let frame_opacity = frame_opacity * if fading { fade_progress } else { 1. };
                 surface.child(
                     div()
                         .absolute()
@@ -2854,6 +3064,7 @@ impl Render for MediaViewer {
                     let Some(list) = bounds.first().copied() else {
                         return;
                     };
+                    let observe = observe.clone();
                     window.defer(cx, move |window, cx| {
                         if let Err(error) = observe.update(cx, |viewer, cx| {
                             viewer.observe_strip(generation, list, window, cx);
@@ -2863,6 +3074,9 @@ impl Render for MediaViewer {
                     });
                 })
                 .id("media-viewer-strip")
+                .on_hover(cx.listener(|this, hovered, window, cx| {
+                    this.set_chrome_hovered(*hovered, window, cx);
+                }))
                 .child(
                     h_virtual_list(
                         entity.clone(),
@@ -2956,12 +3170,13 @@ impl Render for MediaViewer {
                                                         .fit(MediaFit::Contain)
                                                         .filmstrip(true)
                                                         .presentation(presentation.instant())
-                                                        .paint_size(Some(GeometrySize {
-                                                            width: px((width - 8.).max(1.)),
-                                                            height: px(FILMSTRIP_FRAME_HEIGHT - 8.),
-                                                        })),
-                                                    ),
-                                            ),
+                                                            .paint_size(Some(GeometrySize {
+                                                                width: px((width - 8.).max(1.)),
+                                                                height: px(FILMSTRIP_FRAME_HEIGHT - 8.),
+                                                            })),
+                                                        ),
+                                                )
+                                                .into_any_element(),
                                     )
                                 })
                                 .collect()
@@ -2983,8 +3198,12 @@ impl Render for MediaViewer {
                 .h(info_bounds.size.height)
                 .p(theme.style.space.panel_padding)
                 .bg(theme.colors.surface.panel)
+                .rounded(theme.style.radius.panel)
                 .border_l(theme.style.border.width)
                 .border_color(theme.colors.border.default)
+                .on_mouse_move(cx.listener(|this, _event, window, cx| {
+                    this.reveal_chrome(window, cx);
+                }))
                 .child(
                     ScrollRegion::new("media-viewer-info").child(
                         MediaInfo::new(entry)
@@ -3000,7 +3219,7 @@ impl Render for MediaViewer {
         });
 
         let sprite_element = match (sprite, sprite_bounds) {
-            (Some(sprite), Some(bounds)) => Some(self.sprite_element(&sprite, bounds, aspect)),
+            (Some(sprite), Some(bounds)) => Some(self.sprite_element(&sprite, bounds, aspect, 1.)),
             _ => None,
         };
 
@@ -3033,7 +3252,9 @@ impl Render for MediaViewer {
                     let updater = weak.clone();
                     window.defer(cx, move |window, cx| {
                         let applied = if finish {
-                            updater.update(cx, |viewer, cx| viewer.finish_close(window, cx))
+                            updater.update(cx, |viewer, cx| {
+                                viewer.finish_close_for(generation, window, cx)
+                            })
                         } else {
                             updater.update(cx, |viewer, cx| {
                                 viewer.advance_phase(generation, expected, next, window, cx);
@@ -3075,8 +3296,8 @@ impl Render for MediaViewer {
                     div()
                         .absolute()
                         .left(theme.style.space.panel_padding)
-                        .top(px(TOP_BAND_HEIGHT + 8.))
-                        .right(px(INFO_WIDTH + theme.style.space.panel_padding.as_f32()))
+                        .top(px(TOP_BAND_HEIGHT) + theme.style.space.control_gap)
+                        .right(px(INFO_WIDTH) + theme.style.space.panel_padding)
                         .child(alert),
                 )
             })
@@ -3362,14 +3583,20 @@ mod tests {
         let viewport = extent(1000., 600.);
         let mut transform = ViewerTransform::fit();
         let anchor = position(80., -20.);
+        let (fitted, _) = transform.displayed(native, viewport).expect("displayed");
+        let point_before = image_coordinate(transform.center, fitted, anchor);
         assert!(transform.toggle_native(anchor, native, viewport, true));
-        let (_, zoom) = transform.displayed(native, viewport).expect("displayed");
+        let (displayed, zoom) = transform.displayed(native, viewport).expect("displayed");
         assert!((zoom - 1.).abs() < 1e-6);
+        let point_after = image_coordinate(transform.center, displayed, anchor);
+        assert!((point_before.x - point_after.x).abs() < 1e-3);
+        assert!((point_before.y - point_after.y).abs() < 1e-3);
         let destination = displayed_pixels(native, zoom, scale);
         assert!((destination.width - native.width * scale).abs() < 1e-3);
         assert!((destination.height - native.height * scale).abs() < 1e-3);
         assert!(transform.toggle_native(anchor, native, viewport, true));
         assert_eq!(transform, ViewerTransform::fit());
+        assert_eq!(transform.center, Point::default());
         assert!(!transform.toggle_native(anchor, native, viewport, false));
     }
 
@@ -3519,46 +3746,69 @@ mod tests {
                 window.render_frame(cx);
             });
             window.advance_clock(Duration::from_millis(600));
-            cx.run_until_parked();
+            window.run_until_parked();
         }
         window.update(|window, cx| window.press("escape", cx));
-        cx.run_until_parked();
+        window.run_until_parked();
         for _ in 0..6 {
             window.update(|window, cx| window.render_frame(cx));
             window.advance_clock(Duration::from_millis(600));
-            cx.run_until_parked();
+            window.run_until_parked();
         }
         assert_eq!(restored.get(), 1);
     }
 
+    #[gpui_kit::test]
+    fn chrome_timeout_stops_after_hiding(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let app = cx.clone();
+        let (viewer, window) = cx.add_window_view(|window, cx| {
+            let mut viewer = MediaViewer::new(window, cx);
+            viewer.start_for_test(vec![image_item("chrome")], 0, None, window, cx);
+            viewer
+        });
+        for _ in 0..8 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.advance_clock(Duration::from_millis(100));
+            window.run_until_parked();
+        }
+        let visible = || {
+            app.update(|cx| {
+                viewer
+                    .read(cx)
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.chrome_visible)
+            })
+        };
+        assert!(visible());
+        window.update(|window, cx| window.render_frame(cx));
+        window.advance_clock(Duration::from_millis(3000));
+        window.run_until_parked();
+        assert!(!visible());
+        window.update(|window, cx| window.press("i", cx));
+        assert!(visible());
+    }
+
     #[test]
-    fn filmstrip_ranges_cover_wide_and_regular_windows() {
-        let wide = layout_for(
-            GeometrySize {
-                width: px(1600.),
-                height: px(900.),
-            },
-            false,
-            true,
+    fn filmstrip_is_only_mounted_for_wide_regular_windows() {
+        let size = |width: f32, height: f32| GeometrySize {
+            width: px(width),
+            height: px(height),
+        };
+        assert!(filmstrip_allowed_for(size(1600., 900.), false));
+        assert!(filmstrip_allowed_for(size(2400., 1000.), false));
+        assert!(!filmstrip_allowed_for(size(1280., 800.), false));
+        assert!(!filmstrip_allowed_for(size(1599., 900.), false));
+        assert!(!filmstrip_allowed_for(size(1600., 700.), false));
+        assert!(!filmstrip_allowed_for(size(1600., 900.), true));
+        let wide = layout_for(size(1600., 900.), false, true);
+        assert_eq!(
+            wide.filmstrip.map(|strip| strip.size.height),
+            Some(px(FILMSTRIP_HEIGHT))
         );
-        assert!(wide.filmstrip.is_some());
-        let regular = layout_for(
-            GeometrySize {
-                width: px(1280.),
-                height: px(800.),
-            },
-            false,
-            false,
-        );
-        assert!(regular.filmstrip.is_none());
-        let short = layout_for(
-            GeometrySize {
-                width: px(1600.),
-                height: px(700.),
-            },
-            false,
-            false,
-        );
-        assert!(short.filmstrip.is_none());
     }
 }
