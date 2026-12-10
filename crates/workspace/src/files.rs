@@ -2,8 +2,13 @@ use std::io;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
+use std::io::Write;
 use std::ops::Range;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 use std::time::SystemTime;
 
@@ -29,6 +34,8 @@ use crate::platform::EntryInfo;
 use crate::platform::EntryKind;
 use crate::platform::WorkspaceEntryKey;
 use crate::platform::WorkspaceRoot;
+use crate::private_temporary::PrivateTemporaryDirectory;
+use crate::private_temporary::PrivateTemporaryTarget;
 
 const READ_CHUNK: usize = 64 * 1024;
 
@@ -119,6 +126,102 @@ impl FileInfo {
 
     pub fn modified(&self) -> SystemTime {
         self.modified
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct FileIdentity(String);
+
+impl FileIdentity {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn from_entry_identity(identity: EntryIdentity) -> Self {
+        Self(format!("{:x}:{:x}", identity.device, identity.inode))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileMetadata {
+    size: u64,
+    modified: SystemTime,
+    identity: FileIdentity,
+}
+
+impl FileMetadata {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn modified(&self) -> SystemTime {
+        self.modified
+    }
+
+    pub fn identity(&self) -> &FileIdentity {
+        &self.identity
+    }
+
+    fn from_std_metadata(metadata: &std::fs::Metadata) -> Result<Self, WorkspaceError> {
+        let modified = metadata
+            .modified()
+            .map_err(|error| WorkspaceError::io("read modified time", None, error))?;
+        Ok(Self {
+            size: metadata.len(),
+            modified,
+            identity: FileIdentity::from_entry_identity(EntryIdentity::from_std_metadata(metadata)),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileDigest {
+    path: WorkspacePath,
+    blake3: String,
+    metadata_before: FileMetadata,
+    metadata_after: FileMetadata,
+}
+
+impl FileDigest {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn blake3(&self) -> &str {
+        &self.blake3
+    }
+
+    pub fn metadata_before(&self) -> &FileMetadata {
+        &self.metadata_before
+    }
+
+    pub fn metadata_after(&self) -> &FileMetadata {
+        &self.metadata_after
+    }
+
+    pub fn size(&self) -> u64 {
+        self.metadata_after.size
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedInput {
+    staged_path: PathBuf,
+    file_name: String,
+    digest: FileDigest,
+}
+
+impl StagedInput {
+    pub fn staged_path(&self) -> &Path {
+        &self.staged_path
+    }
+
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+
+    pub fn digest(&self) -> &FileDigest {
+        &self.digest
     }
 }
 
@@ -391,6 +494,68 @@ impl Workspace {
             return Err(WorkspaceError::Conflict);
         }
         Ok(content)
+    }
+
+    pub async fn digest_file(
+        &self,
+        path: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<FileDigest, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepared = blocking("prepare file digest", move || {
+            workspace.prepare_read(&requested)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .await?;
+        let cancel = cancel.clone();
+        blocking("digest file", move || {
+            Self::digest_prepared(prepared, permit, cancel)
+        })
+        .await
+    }
+
+    pub async fn stage_checked_input(
+        &self,
+        path: &WorkspacePath,
+        directory: &PrivateTemporaryDirectory,
+        max_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<StagedInput, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if max_bytes == 0 {
+            return Err(WorkspaceError::FileTooLarge);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepared = blocking("prepare staged input", move || {
+            workspace.prepare_read(&requested)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .await?;
+        let target = directory.target();
+        let cancel = cancel.clone();
+        blocking("stage checked input", move || {
+            Self::stage_prepared(prepared, permit, target, max_bytes, cancel)
+        })
+        .await
     }
 
     pub async fn list(&self, path: &WorkspacePath) -> Result<Vec<DirectoryEntry>, WorkspaceError> {
@@ -756,6 +921,63 @@ impl Workspace {
         Ok(bytes)
     }
 
+    fn digest_prepared(
+        prepared: PreparedRead,
+        permit: ReadPermit,
+        cancel: CancellationToken,
+    ) -> Result<FileDigest, WorkspaceError> {
+        let _permit = permit;
+        let streamed = stream_source::<std::fs::File>(&prepared, &cancel, None, None)?;
+        Ok(FileDigest {
+            path: prepared.path,
+            blake3: streamed.blake3,
+            metadata_before: streamed.metadata_before,
+            metadata_after: streamed.metadata_after,
+        })
+    }
+
+    fn stage_prepared(
+        prepared: PreparedRead,
+        permit: ReadPermit,
+        target: PrivateTemporaryTarget,
+        max_bytes: u64,
+        cancel: CancellationToken,
+    ) -> Result<StagedInput, WorkspaceError> {
+        let _permit = permit;
+        let file_name = staged_input_name(&prepared.path);
+        let mut file = target.create_file(&file_name, 0o600)?;
+        let staged = (|| {
+            let streamed = stream_source(&prepared, &cancel, Some(max_bytes), Some(&mut file))?;
+            file.sync_all()
+                .map_err(|error| WorkspaceError::io("sync staged input", None, error))?;
+            target.sync()?;
+            Ok(streamed)
+        })();
+        drop(file);
+        match staged {
+            Ok(streamed) => Ok(StagedInput {
+                staged_path: target.path().join(&file_name),
+                file_name,
+                digest: FileDigest {
+                    path: prepared.path,
+                    blake3: streamed.blake3,
+                    metadata_before: streamed.metadata_before,
+                    metadata_after: streamed.metadata_after,
+                },
+            }),
+            Err(error) => {
+                if let Err(cleanup) = target.remove_file(&file_name) {
+                    logging::warn!(
+                        state = "degraded",
+                        "error.code" = %cleanup.code(),
+                        "staged input cleanup failed"
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn write_prepared(
         &self,
         prepared: PreparedWrite,
@@ -1104,6 +1326,117 @@ fn read_all_limited(
     Ok(bytes)
 }
 
+static STAGED_INPUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+struct StreamedSource {
+    metadata_before: FileMetadata,
+    metadata_after: FileMetadata,
+    blake3: String,
+}
+
+fn stream_source<W: Write>(
+    prepared: &PreparedRead,
+    cancel: &CancellationToken,
+    max_bytes: Option<u64>,
+    mut sink: Option<&mut W>,
+) -> Result<StreamedSource, WorkspaceError> {
+    let mut file = prepared.parent.open_regular_file(&prepared.leaf)?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+    let metadata_before = FileMetadata::from_std_metadata(&metadata)?;
+    if let Some(max_bytes) = max_bytes
+        && metadata_before.size > max_bytes
+    {
+        return Err(WorkspaceError::FileTooLarge);
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = [0_u8; READ_CHUNK];
+    let mut read_total = 0_u64;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| WorkspaceError::io("read file", None, error))?;
+        if read == 0 {
+            break;
+        }
+        read_total = read_total.saturating_add(read as u64);
+        if let Some(max_bytes) = max_bytes
+            && read_total > max_bytes
+        {
+            return Err(WorkspaceError::FileTooLarge);
+        }
+        hasher.update(&buffer[..read]);
+        if let Some(writer) = sink.as_deref_mut() {
+            writer
+                .write_all(&buffer[..read])
+                .map_err(|error| WorkspaceError::io("write staged input", None, error))?;
+        }
+    }
+    let metadata = file
+        .metadata()
+        .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+    let metadata_after = FileMetadata::from_std_metadata(&metadata)?;
+    if !source_is_unchanged(&metadata_before, &metadata_after, read_total) {
+        return Err(WorkspaceError::FileChanged);
+    }
+    verify_source_entry(prepared, &metadata_before)?;
+    Ok(StreamedSource {
+        metadata_before,
+        metadata_after,
+        blake3: hasher.finalize().to_hex().to_string(),
+    })
+}
+
+fn source_is_unchanged(
+    metadata_before: &FileMetadata,
+    metadata_after: &FileMetadata,
+    read_total: u64,
+) -> bool {
+    metadata_before == metadata_after && read_total == metadata_after.size
+}
+
+fn verify_source_entry(
+    prepared: &PreparedRead,
+    metadata: &FileMetadata,
+) -> Result<(), WorkspaceError> {
+    match prepared.parent.inspect(&prepared.leaf) {
+        Ok(Some(info))
+            if info.kind == EntryKind::File
+                && FileIdentity::from_entry_identity(info.identity) == metadata.identity =>
+        {
+            Ok(())
+        }
+        Ok(_)
+        | Err(
+            WorkspaceError::NotFound | WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry,
+        ) => Err(WorkspaceError::FileChanged),
+        Err(error) => Err(error),
+    }
+}
+
+fn staged_input_name(path: &WorkspacePath) -> String {
+    let sequence = STAGED_INPUT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let stem = format!("input-{}-{sequence}", std::process::id());
+    let extension = Path::new(path.as_str())
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 16
+                && extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        });
+    match extension {
+        Some(extension) => format!("{stem}.{}", extension.to_ascii_lowercase()),
+        None => format!("{stem}.bin"),
+    }
+}
+
 fn cleanup_temp(parent: &DirectoryHandle, temp: &str, identity: EntryIdentity) {
     let matches = matches!(
         parent.inspect(temp),
@@ -1178,7 +1511,6 @@ mod failpoints {
 mod tests {
     use super::*;
     use crate::platform::WorkspaceRoot;
-    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
 
     fn report_case_sensitive_skip(test: &str) {
@@ -1579,5 +1911,38 @@ mod tests {
         let mut hasher = Sha256::new();
         let result = read_all_limited(&mut reader, Some(8), &CancellationToken::new(), &mut hasher);
         assert!(matches!(result, Err(WorkspaceError::FileTooLarge)));
+    }
+
+    #[test]
+    fn source_stability_requires_matching_metadata_and_read_total() {
+        let identity = FileIdentity::from_entry_identity(EntryIdentity {
+            device: 7,
+            inode: 11,
+        });
+        let metadata = FileMetadata {
+            size: 16,
+            modified: SystemTime::UNIX_EPOCH,
+            identity,
+        };
+        assert!(source_is_unchanged(&metadata, &metadata.clone(), 16));
+
+        assert!(!source_is_unchanged(&metadata, &metadata.clone(), 15));
+
+        let mut resized = metadata.clone();
+        resized.size = 17;
+        assert!(!source_is_unchanged(&metadata, &resized, 16));
+
+        let mut rewritten = metadata.clone();
+        rewritten.modified = SystemTime::now();
+        assert!(!source_is_unchanged(&metadata, &rewritten, 16));
+
+        let replaced = FileMetadata {
+            identity: FileIdentity::from_entry_identity(EntryIdentity {
+                device: 7,
+                inode: 12,
+            }),
+            ..metadata.clone()
+        };
+        assert!(!source_is_unchanged(&metadata, &replaced, 16));
     }
 }
