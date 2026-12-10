@@ -163,11 +163,22 @@ impl ProjectPatch {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ProjectTransaction {
     epoch: Option<ProjectEpoch>,
     patches: Vec<ProjectPatch>,
+    record_history: bool,
+}
+
+impl Default for ProjectTransaction {
+    fn default() -> Self {
+        Self {
+            epoch: None,
+            patches: Vec::new(),
+            record_history: true,
+        }
+    }
 }
 
 impl ProjectTransaction {
@@ -175,7 +186,13 @@ impl ProjectTransaction {
         Self {
             epoch: Some(epoch),
             patches: Vec::new(),
+            record_history: true,
         }
+    }
+
+    pub fn without_undo(mut self) -> Self {
+        self.record_history = false;
+        self
     }
 
     pub fn with_patch(mut self, patch: ProjectPatch) -> Self {
@@ -194,6 +211,10 @@ impl ProjectTransaction {
 
     pub fn patches(&self) -> &[ProjectPatch] {
         &self.patches
+    }
+
+    pub fn records_history(&self) -> bool {
+        self.record_history
     }
 
     pub fn is_empty(&self) -> bool {
@@ -268,6 +289,7 @@ impl UndoStep {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryOutcome {
     Record,
+    Publish,
     Undo,
     Redo,
 }
@@ -628,12 +650,37 @@ impl AppHandle {
         edit: ProjectTransaction,
         cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
+        let (project_id, workspace, semantic) = self.transaction_target(edit.epoch())?;
+        let lane = Arc::clone(&semantic);
+        let _lane = lane.lane.lock().await;
+        self.commit_locked_inner(project_id, workspace, semantic, edit, cancel)
+            .await
+    }
+
+    pub(crate) async fn commit_locked(
+        &self,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let (project_id, workspace, semantic) = self.transaction_target(edit.epoch())?;
+        self.commit_locked_inner(project_id, workspace, semantic, edit, cancel)
+            .await
+    }
+
+    async fn commit_locked_inner(
+        &self,
+        project_id: u64,
+        workspace: Workspace,
+        semantic: Arc<crate::semantic::SemanticProject>,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
         let epoch = edit
             .epoch()
             .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
-        let (project_id, workspace, semantic) = self.transaction_target(Some(epoch))?;
-        let _lane = semantic.lane.lock().await;
         self.validate_epoch(&semantic, Some(epoch))?;
+        semantic.history.note_activity();
+        let record_history = edit.records_history();
         let transaction = TransactionId::new();
         let mut working = WorkingSet::new(workspace);
         for patch in edit.patches() {
@@ -659,7 +706,11 @@ impl AppHandle {
         let (snapshot_version, version, can_undo, can_redo) = semantic.complete_snapshot_update(
             transaction.as_str().to_owned(),
             &files,
-            HistoryOutcome::Record,
+            if record_history {
+                HistoryOutcome::Record
+            } else {
+                HistoryOutcome::Publish
+            },
         )?;
         self.after_transaction(
             project_id,
@@ -683,6 +734,7 @@ impl AppHandle {
     async fn history_inner(&self, redo: bool) -> Result<Option<TransactionReceipt>, AppError> {
         let (project_id, workspace, semantic) = self.transaction_target(None)?;
         let _lane = semantic.lane.lock().await;
+        semantic.history.note_activity();
         let step = if redo {
             semantic.redo_step()
         } else {

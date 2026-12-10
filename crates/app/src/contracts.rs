@@ -51,7 +51,12 @@ pub use types::{
     AppError, ErrorCode, ErrorId, ExternalMessage, ParamValue, RunId, SessionId, StageCode, TaskId,
     TaskProgress,
 };
-pub use workspace::{EntryType, ExportSummary, FileRevision, SettingsRevision, WorkspacePath};
+pub use workspace::{
+    BlobId, CheckpointSummary as CommitSummary, CommitId, EntryType, ExportSummary, FileRevision,
+    RepositoryAuthor, RepositoryCommit, SettingsRevision, WorkspacePath,
+};
+
+use crate::project_history::RepositoryStatus;
 
 pub use crate::asset_library::AssetPath;
 pub use crate::project_overview::project_export_file_name;
@@ -755,6 +760,15 @@ pub enum AppEvent {
         project: ProjectId,
         transaction: String,
         paths: Vec<WorkspacePath>,
+    },
+    RepositoryChanged {
+        project: ProjectId,
+        head: Option<CommitId>,
+        status: RepositoryStatus,
+    },
+    ProjectTrashChanged {
+        project: ProjectId,
+        version: u64,
     },
 }
 

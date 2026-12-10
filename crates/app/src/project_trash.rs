@@ -1,0 +1,868 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+
+use chrono::DateTime;
+use chrono::SecondsFormat;
+use chrono::TimeDelta;
+use chrono::Utc;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+use types::CancellationToken;
+use uuid::Uuid;
+use workspace::FileRevision;
+use workspace::Workspace;
+use workspace::WorkspaceError;
+use workspace::WorkspacePath;
+
+use crate::project_history::managed_texts;
+use crate::project_history::mentions_path;
+use crate::project_history::task_handle;
+use crate::*;
+
+const TRASH_ENTRY_VERSION: u32 = 1;
+const TRASH_RETENTION_DAYS: i64 = 7;
+const TRASH_ENTRY_LIMIT: u64 = 1024 * 1024;
+const TRASH_DIRECTORY: &str = ".openflow/trash";
+const TRASH_FILES_DIRECTORY: &str = ".openflow/trash/files";
+const TRASH_ENTRIES_DIRECTORY: &str = ".openflow/trash/entries";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TrashReason {
+    Replaced,
+    VariantRemoved,
+    SourceDeleted,
+    TakeSuperseded,
+    CandidateNotAdopted,
+    Manual,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TrashId {
+    text: String,
+}
+
+impl TrashId {
+    pub(crate) fn new() -> Self {
+        Self {
+            text: Uuid::now_v7().hyphenated().to_string(),
+        }
+    }
+
+    pub fn parse(text: impl Into<String>) -> Result<Self, AppError> {
+        let text = text.into();
+        Uuid::parse_str(&text).map_err(|_| app_error("app.invalid_trash_entry"))?;
+        Ok(Self { text })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for TrashId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TrashEntry {
+    id: TrashId,
+    original_path: WorkspacePath,
+    hash: String,
+    size: u64,
+    reason: TrashReason,
+    removed_at: DateTime<Utc>,
+    symbol: Option<String>,
+    candidate: Option<String>,
+}
+
+impl TrashEntry {
+    pub fn id(&self) -> &TrashId {
+        &self.id
+    }
+
+    pub fn original_path(&self) -> &WorkspacePath {
+        &self.original_path
+    }
+
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn reason(&self) -> TrashReason {
+        self.reason
+    }
+
+    pub fn removed_at(&self) -> DateTime<Utc> {
+        self.removed_at
+    }
+
+    pub fn expires_at(&self) -> DateTime<Utc> {
+        self.removed_at + TimeDelta::days(TRASH_RETENTION_DAYS)
+    }
+
+    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        now >= self.expires_at()
+    }
+
+    pub fn symbol(&self) -> Option<&str> {
+        self.symbol.as_deref()
+    }
+
+    pub fn candidate(&self) -> Option<&str> {
+        self.candidate.as_deref()
+    }
+
+    pub fn file_path(&self) -> Result<WorkspacePath, AppError> {
+        trash_file_path(self)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct TrashQuery {}
+
+impl TrashQuery {
+    pub fn new() -> Self {
+        Self {}
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TrashPage {
+    entries: Vec<TrashEntry>,
+    used_bytes: u64,
+    digest: String,
+}
+
+impl TrashPage {
+    pub fn entries(&self) -> &[TrashEntry] {
+        &self.entries
+    }
+
+    pub fn used_bytes(&self) -> u64 {
+        self.used_bytes
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TrashPurgeApproval {
+    project: ProjectId,
+    entries: Vec<TrashId>,
+    digest: String,
+}
+
+impl TrashPurgeApproval {
+    pub fn new(project: ProjectId, entries: Vec<TrashId>, digest: impl Into<String>) -> Self {
+        Self {
+            project,
+            entries,
+            digest: digest.into(),
+        }
+    }
+
+    pub fn everything(project: ProjectId, page: &TrashPage) -> Self {
+        Self::new(
+            project,
+            page.entries()
+                .iter()
+                .map(|entry| entry.id().clone())
+                .collect(),
+            page.digest(),
+        )
+    }
+
+    pub fn project(&self) -> &ProjectId {
+        &self.project
+    }
+
+    pub fn entries(&self) -> &[TrashId] {
+        &self.entries
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TrashReport {
+    purged: Vec<TrashId>,
+    retained: Vec<TrashId>,
+    bytes: u64,
+}
+
+impl TrashReport {
+    pub fn purged(&self) -> &[TrashId] {
+        &self.purged
+    }
+
+    pub fn retained(&self) -> &[TrashId] {
+        &self.retained
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct MediaTrashCandidate {
+    path: WorkspacePath,
+    expected: FileRevision,
+    reason: TrashReason,
+    symbol: Option<String>,
+    candidate: Option<String>,
+}
+
+impl MediaTrashCandidate {
+    pub fn new(path: WorkspacePath, expected: FileRevision, reason: TrashReason) -> Self {
+        Self {
+            path,
+            expected,
+            reason,
+            symbol: None,
+            candidate: None,
+        }
+    }
+
+    pub fn with_symbol(mut self, symbol: impl Into<String>) -> Self {
+        self.symbol = Some(symbol.into());
+        self
+    }
+
+    pub fn with_candidate(mut self, candidate: impl Into<String>) -> Self {
+        self.candidate = Some(candidate.into());
+        self
+    }
+
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn expected(&self) -> &FileRevision {
+        &self.expected
+    }
+
+    pub fn reason(&self) -> TrashReason {
+        self.reason
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct MediaTrashRequest {
+    candidates: Vec<MediaTrashCandidate>,
+    active_inputs: Vec<WorkspacePath>,
+    record_history: bool,
+}
+
+impl Default for MediaTrashRequest {
+    fn default() -> Self {
+        Self {
+            candidates: Vec::new(),
+            active_inputs: Vec::new(),
+            record_history: true,
+        }
+    }
+}
+
+impl MediaTrashRequest {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_candidate(mut self, candidate: MediaTrashCandidate) -> Self {
+        self.candidates.push(candidate);
+        self
+    }
+
+    pub fn with_active_input(mut self, path: WorkspacePath) -> Self {
+        self.active_inputs.push(path);
+        self
+    }
+
+    pub fn without_undo(mut self) -> Self {
+        self.record_history = false;
+        self
+    }
+
+    pub fn candidates(&self) -> &[MediaTrashCandidate] {
+        &self.candidates
+    }
+
+    pub fn active_inputs(&self) -> &[WorkspacePath] {
+        &self.active_inputs
+    }
+
+    pub fn records_history(&self) -> bool {
+        self.record_history
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TrashMoveReport {
+    entries: Vec<TrashEntry>,
+    retained: Vec<WorkspacePath>,
+}
+
+impl TrashMoveReport {
+    pub fn entries(&self) -> &[TrashEntry] {
+        &self.entries
+    }
+
+    pub fn retained(&self) -> &[WorkspacePath] {
+        &self.retained
+    }
+}
+
+pub(crate) struct StoredTrashEntry {
+    pub(crate) entry: TrashEntry,
+    pub(crate) entry_path: WorkspacePath,
+    pub(crate) entry_revision: FileRevision,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TrashEntryRecord {
+    version: u32,
+    original_path: String,
+    hash: String,
+    size: u64,
+    reason: TrashReason,
+    removed_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    symbol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate: Option<String>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl TrashEntry {
+    fn to_record(&self) -> TrashEntryRecord {
+        TrashEntryRecord {
+            version: TRASH_ENTRY_VERSION,
+            original_path: self.original_path.as_str().to_owned(),
+            hash: self.hash.clone(),
+            size: self.size,
+            reason: self.reason,
+            removed_at: self.removed_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+            symbol: self.symbol.clone(),
+            candidate: self.candidate.clone(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+fn entry_from_record(id: TrashId, record: TrashEntryRecord) -> Option<TrashEntry> {
+    if record.version != TRASH_ENTRY_VERSION {
+        return None;
+    }
+    let original_path = WorkspacePath::parse(&record.original_path).ok()?;
+    if record.hash.len() != 64 || !record.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let removed_at = DateTime::parse_from_rfc3339(&record.removed_at)
+        .ok()?
+        .with_timezone(&Utc);
+    Some(TrashEntry {
+        id,
+        original_path,
+        hash: record.hash,
+        size: record.size,
+        reason: record.reason,
+        removed_at,
+        symbol: record.symbol,
+        candidate: record.candidate,
+    })
+}
+
+pub(crate) fn trash_file_path(entry: &TrashEntry) -> Result<WorkspacePath, AppError> {
+    let name = entry
+        .original_path()
+        .as_str()
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| app_error("app.invalid_trash_entry"))?;
+    WorkspacePath::parse(&format!(
+        "{TRASH_FILES_DIRECTORY}/{}/{name}",
+        entry.id().as_str()
+    ))
+    .map_err(AppError::from)
+}
+
+pub(crate) fn trash_entry_path(id: &TrashId) -> Result<WorkspacePath, AppError> {
+    WorkspacePath::parse(&format!("{TRASH_ENTRIES_DIRECTORY}/{}.json", id.as_str()))
+        .map_err(AppError::from)
+}
+
+pub(crate) async fn stored_trash_entries(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<Vec<StoredTrashEntry>, AppError> {
+    let directory = WorkspacePath::parse(TRASH_ENTRIES_DIRECTORY)?;
+    let entries = match workspace.list(&directory).await {
+        Ok(entries) => entries,
+        Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut stored = Vec::new();
+    for directory_entry in entries {
+        if directory_entry.entry_type() != EntryType::File {
+            continue;
+        }
+        let path = directory_entry.path().clone();
+        let Some(name) = path.as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(id) = TrashId::parse(id) else {
+            continue;
+        };
+        let content = match workspace
+            .read_limited(&path, TRASH_ENTRY_LIMIT, cancel)
+            .await
+        {
+            Ok(content) => content,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+            Err(WorkspaceError::FileTooLarge) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let (bytes, revision) = content.into_parts();
+        let Ok(record) = serde_json::from_slice::<TrashEntryRecord>(&bytes) else {
+            logging::warn!("invalid trash entry ignored");
+            continue;
+        };
+        let Some(entry) = entry_from_record(id, record) else {
+            logging::warn!("invalid trash entry ignored");
+            continue;
+        };
+        stored.push(StoredTrashEntry {
+            entry,
+            entry_path: path,
+            entry_revision: revision,
+        });
+    }
+    stored.sort_by(|left, right| {
+        right
+            .entry
+            .removed_at()
+            .cmp(&left.entry.removed_at())
+            .then_with(|| left.entry.id().as_str().cmp(right.entry.id().as_str()))
+    });
+    Ok(stored)
+}
+
+pub(crate) async fn read_trash_file(
+    workspace: &Workspace,
+    stored: &StoredTrashEntry,
+    cancel: &CancellationToken,
+) -> Result<(Vec<u8>, FileRevision), AppError> {
+    let path = trash_file_path(&stored.entry)?;
+    match workspace.read(&path, cancel).await {
+        Ok(content) => {
+            let (bytes, revision) = content.into_parts();
+            Ok((bytes, revision))
+        }
+        Err(WorkspaceError::NotFound) => Err(app_error("project_model.media_purged")),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn page_digest(entries: &[TrashEntry]) -> String {
+    let mut sorted = entries.iter().collect::<Vec<_>>();
+    sorted.sort_by(|left, right| left.id().as_str().cmp(right.id().as_str()));
+    let mut text = String::new();
+    for entry in sorted {
+        text.push_str(entry.id().as_str());
+        text.push('\u{0}');
+        text.push_str(entry.hash());
+        text.push('\u{0}');
+        text.push_str(&entry.size().to_string());
+        text.push('\n');
+    }
+    FileRevision::from_bytes(text.as_bytes())
+        .as_str()
+        .to_owned()
+}
+
+async fn load_trash_page(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<TrashPage, AppError> {
+    let stored = stored_trash_entries(workspace, cancel).await?;
+    let used_bytes = stored
+        .iter()
+        .map(|stored| stored.entry.size())
+        .fold(0u64, u64::saturating_add);
+    let entries = stored
+        .into_iter()
+        .map(|stored| stored.entry)
+        .collect::<Vec<_>>();
+    let digest = page_digest(&entries);
+    Ok(TrashPage {
+        entries,
+        used_bytes,
+        digest,
+    })
+}
+
+async fn current_reference_texts(
+    workspace: &Workspace,
+    semantic: &Arc<crate::semantic::SemanticProject>,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, AppError> {
+    let mut texts = managed_texts(workspace, cancel).await?;
+    let head = workspace
+        .repository_head(cancel)
+        .await
+        .map_err(crate::project_history::repository_error)?;
+    let head_texts = semantic
+        .history
+        .head_texts(workspace, head.as_ref(), cancel)
+        .await?;
+    texts.extend(head_texts.iter().cloned());
+    Ok(texts)
+}
+
+fn is_referenced(path: &WorkspacePath, texts: &[String], active_inputs: &BTreeSet<String>) -> bool {
+    active_inputs.contains(path.as_str())
+        || texts.iter().any(|text| mentions_path(text, path.as_str()))
+}
+
+async fn journal_pending(workspace: &Workspace) -> Result<bool, AppError> {
+    let directory = WorkspacePath::parse(".openflow/journal")?;
+    match workspace.list(&directory).await {
+        Ok(entries) => Ok(!entries.is_empty()),
+        Err(WorkspaceError::NotFound) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+impl AppHandle {
+    pub async fn trash_media(
+        &self,
+        request: MediaTrashRequest,
+        cancel: CancellationToken,
+    ) -> Result<TrashMoveReport, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.trash_media_inner(request, cancel).await })
+            .await
+    }
+
+    async fn trash_media_inner(
+        &self,
+        request: MediaTrashRequest,
+        cancel: CancellationToken,
+    ) -> Result<TrashMoveReport, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let _lane = semantic.lane.lock().await;
+        if journal_pending(&workspace).await? {
+            return Err(app_error("app.media_reference_pending"));
+        }
+        let texts = current_reference_texts(&workspace, &semantic, &cancel).await?;
+        let active_inputs = request
+            .active_inputs()
+            .iter()
+            .map(|path| path.as_str().to_owned())
+            .collect::<BTreeSet<_>>();
+        let mut entries = Vec::new();
+        let mut retained = Vec::new();
+        let mut patches = Vec::new();
+        for candidate in request.candidates() {
+            let path = candidate.path();
+            if !path.as_str().starts_with("media/") {
+                return Err(app_error("app.invalid_trash_entry"));
+            }
+            if is_referenced(path, &texts, &active_inputs) {
+                retained.push(path.clone());
+                continue;
+            }
+            let content = match workspace
+                .read_checked(path, candidate.expected(), &cancel)
+                .await
+            {
+                Ok(content) => content,
+                Err(WorkspaceError::NotFound) => return Err(app_error("app.not_found")),
+                Err(WorkspaceError::Conflict) => {
+                    return Err(app_error("project_model.revision_conflict"));
+                }
+                Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+                Err(error) => return Err(error.into()),
+            };
+            let (bytes, revision) = content.into_parts();
+            let id = TrashId::new();
+            let entry = TrashEntry {
+                id: id.clone(),
+                original_path: path.clone(),
+                hash: revision.as_str().to_owned(),
+                size: bytes.len() as u64,
+                reason: candidate.reason(),
+                removed_at: Utc::now(),
+                symbol: candidate.symbol.clone(),
+                candidate: candidate.candidate.clone(),
+            };
+            let file_path = trash_file_path(&entry)?;
+            let entry_path = trash_entry_path(&id)?;
+            create_trash_directories(&workspace, &id).await?;
+            let record = serde_json::to_vec_pretty(&entry.to_record())
+                .map_err(|_| app_error("app.invalid_trash_entry"))?;
+            patches.push(ProjectPatch::move_file(path.clone(), file_path, revision));
+            patches.push(ProjectPatch::write(entry_path, record, None));
+            entries.push(entry);
+        }
+        if patches.is_empty() {
+            return Ok(TrashMoveReport { entries, retained });
+        }
+        let transaction = ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
+        self.commit_locked(transaction, CancellationToken::new())
+            .await?;
+        self.emit_trash_changed(&semantic);
+        Ok(TrashMoveReport { entries, retained })
+    }
+
+    pub fn project_trash(&self, _query: TrashQuery) -> Result<TaskHandle<TrashPage>, AppError> {
+        let (workspace, _semantic) = self.semantic_workspace()?;
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let future = async move { load_trash_page(&workspace, &task_cancel).await };
+        Ok(task_handle(future, Some(cancel)))
+    }
+
+    pub async fn restore_trashed_media(
+        &self,
+        entry: TrashId,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.restore_trashed_media_inner(entry).await })
+            .await
+    }
+
+    async fn restore_trashed_media_inner(
+        &self,
+        entry: TrashId,
+    ) -> Result<TransactionReceipt, AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let cancel = CancellationToken::new();
+        let _lane = semantic.lane.lock().await;
+        let stored = stored_trash_entries(&workspace, &cancel)
+            .await?
+            .into_iter()
+            .find(|stored| stored.entry.id() == &entry)
+            .ok_or_else(|| app_error("project_model.media_purged"))?;
+        let (bytes, revision) = read_trash_file(&workspace, &stored, &cancel).await?;
+        if revision.as_str() != stored.entry.hash() || bytes.len() as u64 != stored.entry.size() {
+            return Err(app_error("project_model.media_purged"));
+        }
+        let original = stored.entry.original_path().clone();
+        if workspace.stat(&original).await?.is_some() {
+            return Err(app_error("project_model.revision_conflict"));
+        }
+        let file = trash_file_path(&stored.entry)?;
+        let transaction = ProjectTransaction::new(semantic.epoch().clone())
+            .with_patch(ProjectPatch::move_file(file, original, revision))
+            .with_patch(ProjectPatch::delete(
+                stored.entry_path.clone(),
+                stored.entry_revision.clone(),
+            ));
+        let receipt = self
+            .commit_locked(transaction, CancellationToken::new())
+            .await?;
+        self.emit_trash_changed(&semantic);
+        Ok(receipt)
+    }
+
+    pub fn purge_project_trash(
+        &self,
+        approval: TrashPurgeApproval,
+    ) -> Result<TaskHandle<TrashReport>, AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        if approval.project() != semantic.epoch().project() {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let handle = self.clone();
+        let future = async move {
+            let _lane = semantic.lane.lock().await;
+            let page = load_trash_page(&workspace, &task_cancel).await?;
+            if page.digest() != approval.digest() {
+                return Err(app_error("project_model.stale_plan"));
+            }
+            handle
+                .purge_entries(&workspace, &semantic, approval.entries(), &task_cancel)
+                .await
+        };
+        Ok(task_handle(future, Some(cancel)))
+    }
+
+    async fn purge_entries(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        selected: &[TrashId],
+        cancel: &CancellationToken,
+    ) -> Result<TrashReport, AppError> {
+        if journal_pending(workspace).await? {
+            return Err(app_error("app.media_reference_pending"));
+        }
+        let texts = current_reference_texts(workspace, semantic, cancel).await?;
+        let active_inputs = BTreeSet::new();
+        let stored = stored_trash_entries(workspace, cancel).await?;
+        let mut purged = Vec::new();
+        let mut retained = Vec::new();
+        let mut bytes = 0u64;
+        for id in selected {
+            let Some(stored) = stored.iter().find(|stored| stored.entry.id() == id) else {
+                continue;
+            };
+            if is_referenced(stored.entry.original_path(), &texts, &active_inputs) {
+                retained.push(id.clone());
+                continue;
+            }
+            bytes = bytes.saturating_add(stored.entry.size());
+            remove_trash_entry(workspace, stored).await?;
+            purged.push(id.clone());
+        }
+        if !purged.is_empty() {
+            logging::info!(count = purged.len() as u64, bytes, "project trash purged");
+            self.emit_trash_changed(semantic);
+        }
+        Ok(TrashReport {
+            purged,
+            retained,
+            bytes,
+        })
+    }
+
+    pub(crate) async fn purge_expired_trash(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+    ) -> Result<TrashReport, AppError> {
+        let cancel = CancellationToken::new();
+        let _lane = semantic.lane.lock().await;
+        if journal_pending(workspace).await? {
+            return Err(app_error("app.media_reference_pending"));
+        }
+        let page = load_trash_page(workspace, &cancel).await?;
+        let now = Utc::now();
+        let expired = page
+            .entries()
+            .iter()
+            .filter(|entry| entry.is_expired(now))
+            .map(|entry| entry.id().clone())
+            .collect::<Vec<_>>();
+        if expired.is_empty() {
+            return Ok(TrashReport {
+                purged: Vec::new(),
+                retained: Vec::new(),
+                bytes: 0,
+            });
+        }
+        let texts = current_reference_texts(workspace, semantic, &cancel).await?;
+        let active_inputs = BTreeSet::new();
+        let stored = stored_trash_entries(workspace, &cancel).await?;
+        let mut purged = Vec::new();
+        let mut retained = Vec::new();
+        let mut bytes = 0u64;
+        for id in expired {
+            let Some(stored) = stored.iter().find(|stored| stored.entry.id() == &id) else {
+                continue;
+            };
+            if is_referenced(stored.entry.original_path(), &texts, &active_inputs) {
+                retained.push(id);
+                continue;
+            }
+            bytes = bytes.saturating_add(stored.entry.size());
+            remove_trash_entry(workspace, stored).await?;
+            purged.push(id);
+        }
+        if !purged.is_empty() {
+            logging::info!(
+                count = purged.len() as u64,
+                bytes,
+                "expired project trash purged"
+            );
+            self.emit_trash_changed(semantic);
+        }
+        Ok(TrashReport {
+            purged,
+            retained,
+            bytes,
+        })
+    }
+}
+
+async fn create_trash_directories(workspace: &Workspace, id: &TrashId) -> Result<(), AppError> {
+    workspace
+        .create_directory(&WorkspacePath::parse(TRASH_DIRECTORY)?)
+        .await?;
+    workspace
+        .create_directory(&WorkspacePath::parse(TRASH_ENTRIES_DIRECTORY)?)
+        .await?;
+    workspace
+        .create_directory(&WorkspacePath::parse(TRASH_FILES_DIRECTORY)?)
+        .await?;
+    workspace
+        .create_directory(&WorkspacePath::parse(&format!(
+            "{TRASH_FILES_DIRECTORY}/{}",
+            id.as_str()
+        ))?)
+        .await?;
+    Ok(())
+}
+
+async fn remove_trash_entry(
+    workspace: &Workspace,
+    stored: &StoredTrashEntry,
+) -> Result<(), AppError> {
+    let file = trash_file_path(&stored.entry)?;
+    match workspace.prepare_deletion(&file, false).await {
+        Ok(target) => {
+            workspace.remove(target.confirmed_by_user()).await?;
+        }
+        Err(WorkspaceError::NotFound) => {}
+        Err(error) => return Err(error.into()),
+    }
+    match workspace.prepare_deletion(&stored.entry_path, false).await {
+        Ok(target) => {
+            workspace.remove(target.confirmed_by_user()).await?;
+        }
+        Err(WorkspaceError::NotFound) => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
