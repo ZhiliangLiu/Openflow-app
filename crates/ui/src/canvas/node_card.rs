@@ -4,7 +4,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use app::AppHandle;
-use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable};
@@ -200,6 +199,18 @@ pub enum NodeCardAction {
 
 pub type NodeCardActionHandler = Rc<dyn Fn(NodeCardAction, &app::NodeId, &mut Window, &mut App)>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeCardState {
+    pub hovered: bool,
+    pub selected: bool,
+}
+
+impl NodeCardState {
+    pub fn new(hovered: bool, selected: bool) -> Self {
+        Self { hovered, selected }
+    }
+}
+
 #[derive(Clone)]
 pub struct NodeCardRenderer {
     thumbnails: Entity<MediaCache>,
@@ -240,8 +251,7 @@ impl NodeCardRenderer {
         view: &NodeViewModel,
         tier: ZoomTier,
         zoom: f32,
-        hovered: bool,
-        selected: bool,
+        state: NodeCardState,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -298,7 +308,7 @@ impl NodeCardRenderer {
                         .child(view.title.clone()),
                 )
                 .into_any_element(),
-            ZoomTier::Full => self.full_card(view, kind, icon, category, zoom, hovered, selected, window, cx),
+            ZoomTier::Full => self.full_card(view, kind, zoom, state, window, cx),
         })
     }
 
@@ -306,20 +316,18 @@ impl NodeCardRenderer {
         &self,
         view: &NodeViewModel,
         kind: NodeKind,
-        icon: IconName,
-        category: theme::Category,
         zoom: f32,
-        hovered: bool,
-        selected: bool,
+        state: NodeCardState,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
+        let (icon, category) = crate::design::icons::node_kind(kind);
         let is_group = matches!(kind, NodeKind::Group);
-        let keyboard_active = selected
+        let keyboard_active = state.selected
             && self.focus.contains_focused(window, cx)
             && window.last_input_was_keyboard();
-        let reveal = hovered || keyboard_active;
+        let reveal = state.hovered || keyboard_active;
         let id = view.id.as_str().to_owned();
         let label = view.title.clone();
         let title_tooltip = label.clone();

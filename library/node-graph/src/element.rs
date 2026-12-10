@@ -903,13 +903,12 @@ impl GraphCanvas {
             );
             let ports = port_paints(
                 node,
-                position,
-                size,
+                (position, size),
                 bounds.origin,
                 viewport,
-                &connecting,
+                connecting.as_ref(),
                 source_direction,
-                hovered || port_hovered(node, position, size, pointer, bounds.origin, viewport),
+                hovered || port_hovered(node, (position, size), pointer, bounds.origin, viewport),
             );
             let category = node_category.as_ref().and_then(|resolver| resolver(&node.id, cx));
             let level = match &detail_level {
@@ -1174,12 +1173,12 @@ fn preview_edge_geometry(
 
 fn port_hovered(
     node: &GraphNode,
-    position: Point,
-    size: Option<Size>,
+    geometry: (Point, Option<Size>),
     pointer: PixelPoint,
     origin: PixelPoint,
     viewport: Viewport,
 ) -> bool {
+    let (position, size) = geometry;
     node.ports.iter().any(|port| {
         let screen = port_screen(position, size, port, origin, viewport);
         let dx = f32::from(screen.x - pointer.x);
@@ -1190,14 +1189,14 @@ fn port_hovered(
 
 fn port_paints(
     node: &GraphNode,
-    position: Point,
-    size: Option<Size>,
+    geometry: (Point, Option<Size>),
     origin: PixelPoint,
     viewport: Viewport,
-    connecting: &Option<crate::interaction::ConnectionPreview>,
+    connecting: Option<&crate::interaction::ConnectionPreview>,
     source_direction: Option<PortDirection>,
     hovered: bool,
 ) -> Vec<PortPaint> {
+    let (position, size) = geometry;
     node.ports
         .iter()
         .map(|port| {
@@ -1317,7 +1316,7 @@ mod tests {
         };
         let origin = point(px(3.0), px(4.0));
         let (position, size) = preview_geometry(&node, &preview);
-        let paints = port_paints(&node, position, size, origin, viewport, &None, None, false);
+        let paints = port_paints(&node, (position, size), origin, viewport, None, None, false);
         assert_eq!(
             positions(&paints),
             vec![
@@ -1353,7 +1352,7 @@ mod tests {
         };
         let origin = point(px(3.0), px(4.0));
         let (position, size) = preview_geometry(&node, &preview);
-        let paints = port_paints(&node, position, size, origin, viewport, &None, None, false);
+        let paints = port_paints(&node, (position, size), origin, viewport, None, None, false);
         assert_eq!(
             positions(&paints),
             vec![

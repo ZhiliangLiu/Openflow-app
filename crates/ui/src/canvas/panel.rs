@@ -1026,7 +1026,8 @@ impl CanvasPanel {
                 return div().into_any_element();
             };
             let tier = CanvasProjection::zoom_tier(zoom);
-            node_card.render_card(&view, tier, zoom, hovered, selected, window, cx)
+            let state = crate::canvas::node_card::NodeCardState::new(hovered, selected);
+            node_card.render_card(&view, tier, zoom, state, window, cx)
         })
         .on_event(move |event, window, cx| {
             if let Some(this) = this.upgrade() {
