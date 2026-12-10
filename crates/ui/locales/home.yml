@@ -14,24 +14,60 @@ home.subtitle:
 home.composer.start:
   en: 'Start creating'
   zh-CN: '开始创作'
-home.composer.drop_hint:
-  en: 'Release to add attachments'
-  zh-CN: '松开添加附件'
+home.composer.starting:
+  en: 'Starting…'
+  zh-CN: '正在开始…'
+home.composer.start_empty:
+  en: 'Enter a prompt or attach a file'
+  zh-CN: '输入提示词或添加附件'
+home.composer.try:
+  en: 'Try'
+  zh-CN: '试试'
+home.composer.attach:
+  en: 'Attach files'
+  zh-CN: '添加附件'
+home.composer.attach_project_required:
+  en: 'Open an existing project to attach files'
+  zh-CN: '打开已有项目后即可添加附件'
+home.composer.attach_picker_failed:
+  en: 'Couldn’t open the file picker'
+  zh-CN: '无法打开文件选择器'
 home.composer.restore_text:
   en: 'Restore to input'
   zh-CN: '还原到输入框'
+home.composer.restore_failed:
+  en: 'Couldn’t restore the attachment as text'
+  zh-CN: '无法将附件恢复为文本'
 home.composer.no_model:
   en: 'Configure a text model to start creating.'
   zh-CN: '配置文字模型后即可开始创作。'
-error.home.attachment_too_large:
-  en: 'Attachments cannot be empty or exceed 100 MB.'
-  zh-CN: '附件不能为空且不能超过 100 MB。'
-home.composer.err_text_limit:
-  en: 'Text attachments cannot exceed 400 KB.'
-  zh-CN: '文本附件不能超过 400 KB。'
+home.composer.model_failed:
+  en: 'Couldn’t load text models'
+  zh-CN: '无法加载文本模型'
+home.composer.loading_model:
+  en: 'Loading model…'
+  zh-CN: '正在加载模型…'
+home.composer.project_switching:
+  en: 'Opening project…'
+  zh-CN: '正在打开项目…'
+home.composer.project:
+  en: 'Project'
+  zh-CN: '项目'
+home.composer.new_project:
+  en: 'New project'
+  zh-CN: '新建项目'
+home.composer.model:
+  en: 'Text model'
+  zh-CN: '文字模型'
+home.composer.placeholder_1:
+  en: 'Describe what you want to create and let the inspiration begin…'
+  zh-CN: '描述你想创作的内容，让灵感从这里开始…'
 error.home.attachment_limit:
   en: 'Up to 20 attachments per message.'
   zh-CN: '每条消息最多添加 20 个附件。'
+home.quickstart.title:
+  en: 'Quick start'
+  zh-CN: '快速开始'
 home.quickstart.blank:
   en: 'Blank canvas'
   zh-CN: '空白画布'
@@ -56,111 +92,6 @@ home.quickstart.img2vid:
 home.quickstart.img2vid_description:
   en: 'Turn first frames into video in batches'
   zh-CN: '批量把首帧生成视频'
-home.recent.title:
-  en: 'Continue creating'
-  zh-CN: '继续创作'
-home.recent.all:
-  en: 'All projects'
-  zh-CN: '全部项目'
-home.tasks.title:
-  en: 'Task queue'
-  zh-CN: '任务队列'
-home.tasks.running:
-  en: '%{count} running'
-  zh-CN: '%{count} 运行中'
-home.activity.title:
-  en: 'Agent activity'
-  zh-CN: 'Agent 动态'
-home.activity.all:
-  en: 'All'
-  zh-CN: '全部'
-home.activity.needs_attention:
-  en: 'Needs attention'
-  zh-CN: '需处理'
-home.tips.title:
-  en: 'Tip'
-  zh-CN: '提示'
-home.tips.command_palette:
-  en: 'Press ⌘K anywhere to open the command palette.'
-  zh-CN: '在任意页面按 ⌘K 打开命令面板。'
-home.tips.quick_open:
-  en: 'Press ⌘P to jump to a file in the current project.'
-  zh-CN: '按 ⌘P 快速跳转到当前项目的文件。'
-home.tips.toggle_files:
-  en: 'Press ⌘B to collapse the file tree and widen the canvas.'
-  zh-CN: '按 ⌘B 收起文件树，让画布更宽。'
-home.tips.toggle_agent:
-  en: 'Press ⌘J to collapse the AI assistant and focus on the canvas.'
-  zh-CN: '按 ⌘J 收起 AI 助手，专注画布。'
-home.tips.dismiss:
-  en: 'Dismiss tip'
-  zh-CN: '关闭提示'
-home.truman.title:
-  en: 'Previs'
-  zh-CN: '白模预演'
-home.truman.generate:
-  en: 'Generate previs'
-  zh-CN: '生成预演'
-home.truman.unavailable:
-  en: 'The scene editor is unavailable.'
-  zh-CN: '场景编辑器暂不可用。'
-home.composer.attach:
-  en: 'Attach files'
-  zh-CN: '添加附件'
-home.composer.loading_model:
-  en: 'Loading model…'
-  zh-CN: '正在加载模型…'
-home.quickstart.title:
-  en: 'Quick start'
-  zh-CN: '快速开始'
-home.truman.description:
-  en: 'Describe the scene for the 3D preview.'
-  zh-CN: '描述 3D 预演场景。'
-home.composer.placeholder_1:
-  en: 'Describe what you want to create and let the inspiration begin…'
-  zh-CN: '描述你想创作的内容，让灵感从这里开始…'
-home.composer.placeholder_2:
-  en: 'Turn a story idea into a wonderful short film…'
-  zh-CN: '把一个故事灵感，变成一段精彩的短片…'
-home.composer.placeholder_3:
-  en: 'Design a unique appearance and personality for your protagonist…'
-  zh-CN: '为你的主角设计独特的外形和性格…'
-home.composer.placeholder_4:
-  en: 'Create a cinematic shot of a rainy night street…'
-  zh-CN: '创作一段雨夜街头的电影感镜头…'
-home.composer.placeholder_5:
-  en: 'Break this text into coherent storyboard frames…'
-  zh-CN: '把这段文字拆解成连贯的分镜画面…'
-home.composer.placeholder_6:
-  en: 'Generate settings and characters for a fantasy adventure…'
-  zh-CN: '为一场奇幻冒险生成场景和角色…'
-home.composer.placeholder_7:
-  en: 'Match a suitable piece of music to your picture…'
-  zh-CN: '为你的画面配上一段合适的音乐…'
-home.composer.placeholder_8:
-  en: 'Write a warm narration to tell this story…'
-  zh-CN: '写一段温暖的旁白，讲述这个故事…'
-home.composer.placeholder_9:
-  en: 'Design an imaginative product promo video…'
-  zh-CN: '设计一支富有想象力的产品宣传片…'
-home.composer.placeholder_10:
-  en: 'Start with one sentence to build your creative workflow…'
-  zh-CN: '从一句话开始，搭建你的创作工作流…'
-home.command_palette:
-  en: 'Command palette'
-  zh-CN: '命令面板'
-home.composer.project:
-  en: 'Project'
-  zh-CN: '项目'
-home.composer.new_project:
-  en: 'New project'
-  zh-CN: '新建项目'
-home.composer.model:
-  en: 'Text model'
-  zh-CN: '文字模型'
-home.composer.remove_attachment:
-  en: 'Remove attachment'
-  zh-CN: '移除附件'
 home.quickstart.storyboard_prompt:
   en: 'Break the following novel excerpt into a storyboard: one shot per frame, with framing, action and dialogue for each shot.'
   zh-CN: '把下面的小说片段拆成分镜：每个镜头一格，写明景别、动作和对白。'
@@ -170,12 +101,60 @@ home.quickstart.character_prompt:
 home.quickstart.img2vid_prompt:
   en: 'Turn the attached image into a short video. Describe the camera movement and the motion in the scene:'
   zh-CN: '把附件中的图片生成一段短视频。描述镜头运动和画面中的动作：'
-home.tasks.empty:
-  en: 'No running tasks'
-  zh-CN: '暂无进行中的任务'
-home.activity.empty:
-  en: 'No recent activity'
+home.recent.title:
+  en: 'Continue creating'
+  zh-CN: '继续创作'
+home.recent.all:
+  en: 'All projects'
+  zh-CN: '全部项目'
+home.checklist.title:
+  en: 'Get started'
+  zh-CN: '开始使用'
+home.checklist.dismiss:
+  en: 'Dismiss getting started'
+  zh-CN: '关闭开始使用清单'
+home.checklist.model:
+  en: 'Connect a model'
+  zh-CN: '连接模型'
+home.checklist.project:
+  en: 'Create a project'
+  zh-CN: '创建项目'
+home.checklist.generation:
+  en: 'Complete the first generation'
+  zh-CN: '完成第一次生成'
+home.checklist.generation_hint:
+  en: 'Choose a media model, then generate in a canvas'
+  zh-CN: '选择媒体模型，然后在画布中生成'
+home.checklist.open_media_models:
+  en: 'Open media models'
+  zh-CN: '打开媒体模型设置'
+home.checklist.done:
+  en: '%{step}, complete'
+  zh-CN: '%{step}，已完成'
+home.tasks.title:
+  en: 'Task queue'
+  zh-CN: '任务队列'
+home.tasks.cancel_requested:
+  en: 'Cancellation requested'
+  zh-CN: '已请求取消'
+home.activity.title:
+  en: 'Agent activity'
+  zh-CN: 'Agent 动态'
+home.activity.all:
+  en: 'All'
+  zh-CN: '全部'
+home.activity.needs_attention:
+  en: 'Needs attention'
+  zh-CN: '需处理'
+home.activity.start_empty:
+  en: 'No activity yet'
   zh-CN: '暂无动态'
+home.activity.attention_empty:
+  en: 'Nothing needs attention'
+  zh-CN: '暂无待处理事项'
+home.activity.open_folder:
+  en: 'Open folder…'
+  zh-CN: '打开文件夹…'
 home.activity.approval:
   en: 'Waiting for approval'
   zh-CN: '等待批准'
@@ -194,6 +173,12 @@ home.activity.interrupted:
 home.activity.result_unknown:
   en: 'Result needs review'
   zh-CN: '结果待核对'
+home.truman.title:
+  en: 'Previs'
+  zh-CN: '白模预演'
+home.truman.generate:
+  en: 'Generate previs'
+  zh-CN: '生成预演'
 home.truman.ratio:
   en: 'Aspect ratio'
   zh-CN: '画面比例'
@@ -206,3 +191,6 @@ home.truman.duration_auto:
 home.truman.duration_seconds:
   en: '%{count} s'
   zh-CN: '%{count} 秒'
+home.command_palette:
+  en: 'Command palette'
+  zh-CN: '命令面板'

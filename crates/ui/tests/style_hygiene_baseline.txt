@@ -49,6 +49,8 @@ src/home/home.rs file_picker 1
 src/home/home.rs format 1
 src/home/home.rs icon_concept 12
 src/home/home.rs state_style 2
+src/home/new_project.rs file_picker 2
+src/home/new_project.rs icon_concept 1
 src/home/plugins.rs icon_concept 1
 src/settings.rs clickable 1
 src/settings.rs state_style 2

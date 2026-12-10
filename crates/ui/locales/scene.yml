@@ -5,3 +5,15 @@ scene.gpu_unavailable:
 scene.capture:
   en: 'Capture views'
   zh-CN: '截取视角'
+scene.description.label:
+  en: 'Scene description'
+  zh-CN: '场景描述'
+scene.description.placeholder:
+  en: 'Example: A wide shot of a train arriving at dusk'
+  zh-CN: '例如：黄昏时，列车驶入站台的远景'
+scene.preview.empty:
+  en: 'No preview yet'
+  zh-CN: '暂无预览'
+scene.generate.unavailable:
+  en: 'Scene generation is unavailable in this build.'
+  zh-CN: '此版本暂不支持生成场景。'
