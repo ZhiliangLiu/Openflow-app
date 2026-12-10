@@ -2,9 +2,9 @@
 
 > Priority: P3 (preview part of track C)　Owner agent: unassigned　Type: business crate　Location: `crates/scene/`
 
-## 语义项目中的入口
+## Entry point in a semantic project
 
-全景、布光和多角度预览由 image-gen Inspector 提供。采纳取景图时，`app` 将图像写入 `media/imports/`，并将对应地址添加到生成节点的结构输入。见[项目模型决策 17](project-model.md#关键决策)。
+Panorama, lighting and multi-angle preview are provided by the image-gen Inspector. When a framing image is adopted, `app` writes the image to `media/imports/` and adds the corresponding address to the generation node's structured input. See [project model decision 17](project-model.md#关键决策).
 
 ## Responsibilities
 

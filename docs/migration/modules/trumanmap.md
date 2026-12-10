@@ -70,7 +70,7 @@ The parent accepts only asset IDs registered for this session, verified by `Scen
 
 ### Scene files
 
-语义项目切换后，场景文件位于 `scenes/<scene-id>/scene.json`（Git 跟踪），画布 `trumanmap` 节点用 `src` 指向它，不再有 `trumanMapPath`、复制快照和节点资产目录，见 [project-model](project-model.md#画布数据与投影)。本段其余内容描述切换前的格式。
+After the semantic project cutover, scene files live at `scenes/<scene-id>/scene.json` (Git-tracked), the canvas `trumanmap` node points to it with `src`, and `trumanMapPath`, the copy snapshot and the node asset directory no longer exist, see [project-model](project-model.md#画布数据与投影). The rest of this section describes the format before the cutover.
 
 Keep `assets/<node ID>/scene.json` and preserve the old `trumanMapPath`, the copy snapshot `trumanMapSnapshot`, `trumanMapRecovery` and unknown fields. Path reads and writes are validated through `workspace`; an old reference that cannot be opened stays in the node data and reports an error. Scenes without edits keep their original bytes, and edited scenes keep unknown fields. Undo uses an independent scene command stack.
 

@@ -41,15 +41,15 @@ One Cargo workspace, one crate per business module. `app` composes the modules, 
 
 ### 2.1 Crate breakdown
 
-语义模块消费纯数据，内部依赖限于 `types`、`logging`。 `app` 适配 `text`、`canvas`、`workspace`、`media` 与 `providers`；`ui` 通过 `app` 获取不可变快照和命令。 `workspace` 使用进程内 Git。
+Semantic modules consume pure data, and internal dependencies are limited to `types` and `logging`. `app` adapts `text`, `canvas`, `workspace`, `media` and `providers`; `ui` obtains immutable snapshots and commands through `app`. `workspace` uses in-process Git.
 
 | crate | Responsibilities | Allowed internal dependencies | Document |
 |---|---|---|---|
 | `logging` | P0 logging and diagnostics infrastructure. SQLite retains 7 days by default; the database and WAL together trigger soft cleanup, and the drop count and degraded state are exposed. | None | [logging](modules/logging.md) |
 | `types` | Identifiers, stable error and stage codes, task events, cancellation tokens and the generic `AppError`. Serialization is limited to fields actually exchanged or persisted. | None | [types](modules/types.md) |
-| `canvas` | 版本化画布视图、布局命令及文件补丁。撤销由 app 统一管理。 | types, logging | [canvas](modules/canvas.md) |
-| `workspace` | 目录能力、文件修订、事务发布、工作区监视、本地 Git 对象及索引操作、全局设置。 | types, logging | [workspace](modules/workspace.md) |
-| `project-model` | 项目语义格式、增量索引、引用 DSL、槽位编译与依赖指纹。 | types, logging | [project-model](modules/project-model.md) |
+| `canvas` | Versioned canvas views, layout commands and file patches. Undo is managed centrally by `app`. | types, logging | [canvas](modules/canvas.md) |
+| `workspace` | Directory capabilities, file revisions, transactional publishing, workspace watching, local Git object and index operations, global settings. | types, logging | [workspace](modules/workspace.md) |
+| `project-model` | Project semantic format, incremental index, reference DSL, slot compilation and dependency fingerprints. | types, logging | [project-model](modules/project-model.md) |
 | `agent` | Openflow's turn loop, tool framework, command and patch tools, the macOS sandbox and subagents; the Seatbelt policy comes from Codex. Session recording logs, context, model streams, teams, automation scheduling and recovery are written by Openflow. Required capabilities are injected through ports. | types, providers, logging | [agent](modules/agent.md) |
 | `providers` | Text protocols, media generation and queries, checkpoints and duplicate submission control. | types, logging | [providers](modules/providers.md) |
 | `media` | Recording, playback, probing, preview, transcoding, export. | types, logging | [media](modules/media.md) |
@@ -158,13 +158,13 @@ The video player does not introduce GStreamer: decoding and audio/video synchron
 
 ## 4. Data compatibility and performance acceptance
 
-[语义项目切换](modules/project-model.md#旧项目的-ai-迁移)拒绝原地打开旧项目及旧画布。应用随附 Markdown 迁移指南，由 Agent 在只读查看旧项目的条件下把可迁内容写到新项目。对照旧工作流验证保留的行为；全局安装和设置继续各自的验收。
+The [semantic project cutover](modules/project-model.md#旧项目的-ai-迁移) rejects opening a legacy project and legacy canvas in place. The application ships a Markdown migration guide, and the Agent writes migratable content into the new project while viewing the legacy project read-only. Verify retained behavior against the legacy workflow; global installation and settings keep their own acceptance.
 
 The following are acceptance items. First fix the input with `master` behavior and sanitized historical samples, then record the test commands, platform, input size, metrics and results.
 
 | Acceptance | Sample and operation | Result to verify |
 |---|---|---|
-| 项目新格式和全局数据 | 以旧项目样本测试拒绝打开及迁移录制回放；以新项目样本测试打开、编辑、恢复、导出。全局设置使用其历史样本。 | 拒绝打开和迁移均对旧项目零写入；新项目媒体引用有效且语义诊断清洁；全局设置按相应兼容规则验收。 |
+| New project format and global data | With legacy project samples, test rejection of opening and migration replay; with new project samples, test open, edit, restore and export. Global settings use their historical samples. | Both rejection of opening and migration write nothing to the legacy project; new project media references are valid and semantic diagnostics are clean; global settings are accepted under the corresponding compatibility rules. |
 | Write safety and undo | Concurrent saves, external modification, cross-project paste, deleting the last canvas, interrupted publishing, Unix symbolic links and Windows reparse points. | A complete file is published exclusively, an old revision never overwrites new content, and edits remain unsaved after a failure. Canvas commands and undo can be compared, and the last canvas is preserved. |
 | Task and subscription recovery | Session fixtures with scripted model streams and a local fake provider, simulating subscription lag, re-subscribing while awaiting approval, quitting, and a crash after automation claim. | Re-fetchable snapshots, approvals and terminal states are preserved. Verify streaming tool fragments, cancellation, branching, compaction and recovery, with no duplicate claims or dispatch. |
 | Duplicate paid submission | A fake provider accepts the request and then times out, returns 5xx, or the application fails to write the checkpoint or restarts. | Shows the result as unknown, prefers recovering the remote ID and verified artifacts, and keeps the submission count at one when there is no idempotency support. |
