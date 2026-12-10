@@ -465,7 +465,7 @@ fn parse_node_source(
         .map_or_else(Vec::new, |node| child_elements(*node, "ref"));
     let details = SymbolDetails {
         prompt: Some(node.prompt().to_owned()),
-        prompt_range,
+        prompt_range: prompt_range.clone(),
         params: Some(node.params().clone()),
         generation_kind: Some(node.kind()),
         locked: node.locked(),
@@ -791,7 +791,7 @@ fn parse_manifest_source(
     Ok(source)
 }
 
-struct ResolutionFailure {
+pub(crate) struct ResolutionFailure {
     code: ReferenceDiagnosticCode,
     segment: FailureSegment,
     related: Vec<RelatedLocation>,
@@ -800,7 +800,7 @@ struct ResolutionFailure {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FailureSegment {
+pub(crate) enum FailureSegment {
     Root,
     Member(usize),
     Selector,
@@ -1081,6 +1081,11 @@ fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
         mix(path.as_bytes());
         for usage in usages {
             mix(usage.target.as_str().as_bytes());
+            if let Some(root) = usage.target.root()
+                && let Some(target_row) = snapshot.rows.get(root.as_str())
+            {
+                mix(target_row.file.as_bytes());
+            }
             mix(&[0]);
         }
         mix(&[1]);
@@ -1918,39 +1923,44 @@ fn audio_media_of(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option<Resolv
         return None;
     }
     let addresses = snapshot.rows_by_file.get(&row.file)?;
-    let variant_prefix = format!("{}/", row.address);
-    let variant_address = addresses.iter().find_map(|address| {
-        snapshot.rows.get(address).filter(|child| {
-            child.category == SymbolCategory::Variant && address.starts_with(&variant_prefix)
-        })
-    });
-    let prefixes = match variant_address {
-        Some(variant) => vec![variant.address.clone()],
-        None => vec![row.address.clone()],
-    };
-    for prefix in prefixes {
-        let media_prefix = format!("{prefix}/");
-        for address in addresses {
-            let Some(child) = snapshot.rows.get(address) else {
-                continue;
-            };
-            if child.category == SymbolCategory::Media
-                && address.starts_with(&media_prefix)
-                && child.media_type().is_some_and(MediaType::is_audio)
-                && let (Some(path), Some(media_type)) = (child.media_source(), child.media_type())
-            {
-                return Some(ResolvedMedia {
-                    path: path.to_owned(),
-                    media_type,
-                    selector: None,
-                });
+    let media_owner = match row.category {
+        SymbolCategory::Entity => {
+            let base = format!("{}/{}", row.address, SymbolId::DEFAULT_VARIANT);
+            if snapshot.rows.contains_key(&base) {
+                base
+            } else {
+                row.address.clone()
             }
+        }
+        SymbolCategory::Variant => row.address.clone(),
+        SymbolCategory::Media
+        | SymbolCategory::Document
+        | SymbolCategory::GenerationNode
+        | SymbolCategory::Section
+        | SymbolCategory::TimeMarker
+        | SymbolCategory::Project => return None,
+    };
+    let media_prefix = format!("{media_owner}/");
+    for address in addresses {
+        let Some(child) = snapshot.rows.get(address) else {
+            continue;
+        };
+        if child.category == SymbolCategory::Media
+            && address.starts_with(&media_prefix)
+            && child.media_type().is_some_and(MediaType::is_audio)
+            && let (Some(path), Some(media_type)) = (child.media_source(), child.media_type())
+        {
+            return Some(ResolvedMedia {
+                path: path.to_owned(),
+                media_type,
+                selector: None,
+            });
         }
     }
     None
 }
 
-fn resolve_internal(
+pub(crate) fn resolve_internal(
     snapshot: &SemanticSnapshot,
     target: &Target,
 ) -> Result<ResolvedTarget, ResolutionFailure> {
@@ -3073,6 +3083,28 @@ impl ReferenceEffect {
     }
 }
 
+fn media_transform(
+    role: InputRole,
+    selector: Option<SelectorValue>,
+    media: &ResolvedMedia,
+) -> SlotTransform {
+    match (role, selector, media.media_type()) {
+        (InputRole::FirstFrame, None, MediaType::Video) => SlotTransform::FirstFrame,
+        (InputRole::LastFrame, None, MediaType::Video) => SlotTransform::LastFrame,
+        (
+            InputRole::ReferenceImage
+            | InputRole::StyleReference
+            | InputRole::InpaintMask
+            | InputRole::ControlDepth
+            | InputRole::ControlPose
+            | InputRole::Attachment,
+            None,
+            MediaType::Video,
+        ) => SlotTransform::FirstFrame,
+        _ => transform_for(selector, media),
+    }
+}
+
 fn media_candidate(
     role: InputRole,
     media: &ResolvedMedia,
@@ -3142,6 +3174,20 @@ fn role_for_media(consumer: &Consumer, media: &ResolvedMedia) -> Option<InputRol
         | Consumer::EntityDescription
         | Consumer::Chat
         | Consumer::Display => None,
+    }
+}
+
+fn implicit_media_allowed(consumer: &Consumer, model: &ModelSchema) -> bool {
+    match consumer {
+        Consumer::TextPrompt(policy) => policy.vision() && model.vision(),
+        Consumer::ImagePrompt
+        | Consumer::VideoPrompt
+        | Consumer::AudioPrompt(_)
+        | Consumer::Input(_)
+        | Consumer::ExpandedDocument
+        | Consumer::EntityDescription
+        | Consumer::Chat
+        | Consumer::Display => true,
     }
 }
 
@@ -3272,11 +3318,7 @@ fn input_effect(
             return effect;
         }
     }
-    let transform = match (role, selector, media.media_type()) {
-        (InputRole::FirstFrame, None, MediaType::Video) => SlotTransform::FirstFrame,
-        (InputRole::LastFrame, None, MediaType::Video) => SlotTransform::LastFrame,
-        _ => transform_for(selector, media),
-    };
+    let transform = media_transform(role, selector, media);
     effect.push_slot(media_candidate(role, media, transform, true, false, 0));
     effect
 }
@@ -3300,6 +3342,18 @@ pub fn reference_effect(
         }
         Consumer::Chat => {
             effect.push_text(chat_card(target));
+            if model.vision()
+                && let Some(media) = target.media()
+            {
+                effect.push_slot(media_candidate(
+                    InputRole::ReferenceImage,
+                    media,
+                    media_transform(InputRole::ReferenceImage, None, media),
+                    false,
+                    true,
+                    2,
+                ));
+            }
             return effect;
         }
         Consumer::EntityDescription => {
@@ -3415,6 +3469,9 @@ pub fn reference_effect(
                 return effect;
             }
             effect.push_text(entity_text(target));
+            if !implicit_media_allowed(&consumer, model) {
+                return effect;
+            }
             if let Some(media) = target.media() {
                 let role = if style && model.style_slots() > 0 {
                     InputRole::StyleReference
@@ -3426,7 +3483,7 @@ pub fn reference_effect(
                     effect.push_slot(media_candidate(
                         role,
                         media,
-                        transform_for(None, media),
+                        media_transform(role, None, media),
                         false,
                         true,
                         priority,
@@ -3467,7 +3524,8 @@ pub fn reference_effect(
                     effect
                 }
                 Some(GenerationKind::Image) => {
-                    if let Some(media) = target.media()
+                    if implicit_media_allowed(&consumer, model)
+                        && let Some(media) = target.media()
                         && let Some(role) = role_for_media(&consumer, media)
                     {
                         effect.push_slot(media_candidate(
@@ -3482,7 +3540,9 @@ pub fn reference_effect(
                     effect
                 }
                 Some(GenerationKind::Video) => {
-                    if let Some(media) = target.media() {
+                    if implicit_media_allowed(&consumer, model)
+                        && let Some(media) = target.media()
+                    {
                         let mut candidates = Vec::new();
                         let image_fallback = macos_first_frame(media);
                         if matches!(consumer, Consumer::VideoPrompt) {
@@ -3586,10 +3646,12 @@ pub fn reference_effect(
             effect
         }
         SymbolCategory::Media => {
-            if let Some(media) = target.media() {
+            if implicit_media_allowed(&consumer, model)
+                && let Some(media) = target.media()
+            {
                 match role_for_media(&consumer, media) {
                     Some(role) => {
-                        let transform = transform_for(selector, media);
+                        let transform = media_transform(role, selector, media);
                         effect.push_slot(media_candidate(role, media, transform, false, true, 2));
                     }
                     None => effect.push_diagnostic(
@@ -4046,6 +4108,9 @@ fn compile_fingerprint(
         update_hash(&mut hasher, slot.role.as_str());
         update_hash(&mut hasher, &slot.source.identity());
         update_hash(&mut hasher, slot.transform.as_str());
+        if let Some(digest) = &slot.digest {
+            update_hash(&mut hasher, digest);
+        }
     }
     hasher.finalize().to_hex().to_string()
 }
@@ -4343,6 +4408,10 @@ pub fn compile(
     let revision = row.revision().to_owned();
     let path = row.file().to_owned();
     let definition = row.definition().clone();
+    let file_diagnostics = snapshot.diagnostics(&path).to_vec();
+    if file_diagnostics.iter().any(Diagnostic::has_error) {
+        return CompileResult::Invalid(file_diagnostics);
+    }
     let mut diagnostics = Vec::new();
     let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
     let source_params = row.generation_params();
@@ -4676,7 +4745,7 @@ pub fn compile(
     if language_required && let Some(language) = values.get("language").cloned() {
         fragments.push(CompiledFragment::Language(language));
     }
-    let (slots, group_indexes) = assign_slots(
+    let (mut slots, group_indexes) = assign_slots(
         &collector,
         schema,
         &mut diagnostics,
@@ -4684,6 +4753,14 @@ pub fn compile(
         &revision,
         definition.clone(),
     );
+    for slot in &mut slots {
+        if let SlotSource::Media { path, .. } = &slot.source {
+            slot.digest = facts
+                .get(path)
+                .and_then(|entry| entry.source_digest())
+                .map(str::to_owned);
+        }
+    }
     if slots.len() > MAX_SLOT_COUNT {
         diagnostics.push(
             Diagnostic::new(
@@ -4697,6 +4774,26 @@ pub fn compile(
         );
     }
     let parts = prompt_parts(&fragments, &group_indexes);
+    let compiled_characters = parts
+        .iter()
+        .map(|part| match part {
+            PromptPart::Text(text) => text.chars().count(),
+            PromptPart::Language(language) => language.chars().count(),
+            PromptPart::Slot(_) => 0,
+        })
+        .sum::<usize>();
+    if compiled_characters > MAX_PROMPT_CHARACTERS {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::LIMIT_EXCEEDED,
+                Severity::Error,
+                definition.clone(),
+                revision.clone(),
+            )
+            .with_field("prompt")
+            .with_expected(format!("at most {MAX_PROMPT_CHARACTERS} characters")),
+        );
+    }
     if diagnostics.iter().any(Diagnostic::has_error) {
         return CompileResult::Invalid(diagnostics);
     }

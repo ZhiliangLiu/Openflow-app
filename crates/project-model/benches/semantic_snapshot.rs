@@ -192,7 +192,7 @@ fn main() -> std::io::Result<()> {
     let mut hover_durations = Vec::with_capacity(100);
     for target in targets.iter().flatten() {
         let started = Instant::now();
-        let _ = hover(&snapshot, target);
+        let _hovered = hover(&snapshot, target);
         hover_durations.push(started.elapsed());
     }
     let hover_p95 = percentile(&mut hover_durations, 0.95);
@@ -214,9 +214,11 @@ fn main() -> std::io::Result<()> {
         incremental_durations.push(started.elapsed());
     }
     let incremental_p95 = percentile(&mut incremental_durations, 0.95);
+    let incremental_p50 = percentile(&mut incremental_durations.clone(), 0.5);
     writeln!(
         output,
-        "single-file update: p95={:.2} ms budget=20 ms {}",
+        "single-file update: p50={:.2} ms p95={:.2} ms budget=20 ms {}",
+        milliseconds(incremental_p50),
         milliseconds(incremental_p95),
         verdict(milliseconds(incremental_p95), 20.0)
     )?;
@@ -230,14 +232,16 @@ fn main() -> std::io::Result<()> {
     let mut compile_durations = Vec::new();
     for _ in 0..20 {
         let started = Instant::now();
-        let _ = compile(&compile_snapshot, &node, &schema(), &facts);
+        let _plan = compile(&compile_snapshot, &node, &schema(), &facts);
         compile_durations.push(started.elapsed());
     }
     let compile_p95 = percentile(&mut compile_durations, 0.95);
+    let compile_p50 = percentile(&mut compile_durations.clone(), 0.5);
     writeln!(
         output,
-        "single-node compile: references={} p95={:.3} ms budget=5 ms {}",
+        "single-node compile: references={} p50={:.3} ms p95={:.3} ms budget=5 ms {}",
         REFERENCE_COUNT,
+        milliseconds(compile_p50),
         milliseconds(compile_p95),
         verdict(milliseconds(compile_p95), 5.0)
     )?;

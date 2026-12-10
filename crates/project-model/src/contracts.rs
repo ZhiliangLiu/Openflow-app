@@ -1907,8 +1907,11 @@ impl SemanticSnapshot {
     }
 
     pub fn references(&self, target: &Target) -> &[Usage] {
+        let resolved = crate::compiler::resolve_internal(self, target)
+            .map(|resolved| resolved.address)
+            .unwrap_or_else(|_| target.address_text());
         self.usages_by_target
-            .get(&target.address_text())
+            .get(&resolved)
             .map_or(&[], Vec::as_slice)
     }
 
@@ -1978,8 +1981,14 @@ impl SemanticSnapshot {
         if !has_output {
             return Freshness::MissingOutput;
         }
-        let upstream_stale = self
-            .dependencies(&row.root)
+        let dependencies = self.dependencies(&row.root);
+        if dependencies
+            .iter()
+            .any(|dependency| **dependency == row.root)
+        {
+            return Freshness::Invalid;
+        }
+        let upstream_stale = dependencies
             .into_iter()
             .filter(|dependency| {
                 self.rows

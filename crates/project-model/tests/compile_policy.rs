@@ -555,7 +555,6 @@ fn plan_text(result: &CompileResult) -> String {
 #[test]
 fn compile_policy_covers_entities_consumers_and_fallbacks() {
     let snapshot = standard_project();
-    let facts = MediaFacts::new();
     let cases = [
         (
             "character image",
@@ -675,7 +674,6 @@ fn compile_policy_covers_entities_consumers_and_fallbacks() {
         );
         output.push('\n');
     }
-    let _ = facts;
     insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
         insta::assert_snapshot!("consumer_policy", output);
     });
@@ -803,6 +801,52 @@ fn compile_pends_on_missing_media_facts_and_binds_frames_once_known() {
     );
     let ready = compile(&snapshot, &symbol("cut"), &video_schema(), &facts);
     assert!(matches!(ready, CompileResult::Ready(_)));
+}
+
+#[test]
+fn text_prompts_bind_images_only_when_vision_is_enabled() {
+    let plain = r#"<text-gen id="plain" name="无图">
+  <params provider="studio" model="script-preview" />
+  <prompt>@{linxiao} 站在门口。</prompt>
+</text-gen>
+"#;
+    let explicit = r#"<text-gen id="explicit" name="显式图">
+  <params provider="studio" model="script-preview" />
+  <prompt>@{linxiao/default/front#image} 作为参考。</prompt>
+</text-gen>
+"#;
+    let vision = r#"<text-gen id="vision" name="有图">
+  <params provider="studio" model="script-preview" vision="true" />
+  <prompt>@{linxiao} 站在门口。</prompt>
+</text-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+        .with_file(file_delta("nodes/plain.xml", plain))
+        .with_file(file_delta("nodes/vision.xml", vision))
+        .with_file(file_delta("nodes/explicit.xml", explicit));
+    let snapshot = update_snapshot(None, update);
+    let without_vision = compile(
+        &snapshot,
+        &symbol("plain"),
+        &text_schema(false),
+        &MediaFacts::new(),
+    );
+    assert!(plan_text(&without_vision).contains("slots= params="));
+    let with_vision = compile(
+        &snapshot,
+        &symbol("vision"),
+        &text_schema(true),
+        &MediaFacts::new(),
+    );
+    assert!(plan_text(&with_vision).contains("reference-image"));
+    let explicit_image = compile(
+        &snapshot,
+        &symbol("explicit"),
+        &text_schema(false),
+        &MediaFacts::new(),
+    );
+    assert!(plan_text(&explicit_image).contains("reference-image"));
 }
 
 #[test]
@@ -997,6 +1041,28 @@ fn freshness_tracks_outputs_and_upstream_nodes() {
     let layers = plan_run(&snapshot, &[symbol("c")]).expect("the graph is acyclic");
     assert!(layers.reused().iter().any(|node| node.as_str() == "c"));
     assert_eq!(layers.node_count(), 0);
+}
+
+#[test]
+fn self_references_report_a_dependency_cycle() {
+    let node = r#"<video-gen id="loop" name="自引用">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>@{loop}</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new().with_file(file_delta("nodes/loop.xml", node));
+    let snapshot = update_snapshot(None, update);
+    assert!(
+        snapshot
+            .diagnostics("nodes/loop.xml")
+            .iter()
+            .any(|diagnostic| { diagnostic.code().as_str() == "dependency_cycle" })
+    );
+    assert_eq!(
+        snapshot.freshness(&symbol("loop")),
+        Some(project_model::Freshness::Invalid)
+    );
+    assert!(plan_run(&snapshot, &[symbol("loop")]).is_err());
 }
 
 #[test]

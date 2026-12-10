@@ -35,9 +35,6 @@ pub struct DependencyGraph {
 
 impl DependencyGraph {
     pub fn add_edge(&mut self, from: SymbolId, to: SymbolId) {
-        if from == to {
-            return;
-        }
         self.forward
             .entry(from.clone())
             .or_default()
