@@ -3,22 +3,26 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use app::{
-    App, AppConfig, AppError, AppHandle, CreativeDefaults, NewSemanticProject, PlatformPorts,
-    PreparedSemanticGeneration, SemanticProviderRequest, SymbolId,
+    App, AppConfig, AppError, AppHandle, CreativeDefaults, ModelConfig, NewSemanticProject,
+    PlatformPorts, PreparedSemanticGeneration, Protocol, ProviderConfig, SemanticProviderRequest,
+    SymbolId, TextProviderChange,
 };
 use futures::future::BoxFuture;
 use media::contracts::{
-    ExtractedFrame, FakeMediaFactsBackend, FrameExtractionRequest, MediaFactRequest, MediaFacts,
+    ClipMaterializer, ExtractedFrame, FakeClipMaterializer, FakeMediaFactsBackend,
+    FrameExtractionRequest, FrameSchedule, MaterializedClip, MediaFactRequest, MediaFacts,
     MediaFactsBackend,
 };
 use media::playback::{PixelSize, PlaybackError};
 use providers::{
-    InputRoleSpec, KeyBalance, MediaCancel, MediaPoll, MediaProviderPlugin, MediaRequest,
-    MediaSubmission, ModelParameterSchema, ParameterSpec, ParameterValueType, PluginContext,
-    PriceRequest, ProviderBalance, ProviderDescriptor, ProviderError, ProviderModel,
-    ProviderModelType, ProviderPrice, ProviderTaskData, ReferenceRole,
+    InputRoleSpec, KeyBalance, MediaCancel, MediaInputSource, MediaPoll, MediaProviderPlugin,
+    MediaRequest, MediaSubmission, MessageBlock, ModelParameterSchema, ParameterSpec,
+    ParameterValueType, PluginContext, PriceRequest, ProviderBalance, ProviderDescriptor,
+    ProviderError, ProviderModel, ProviderModelType, ProviderPrice, ProviderTaskData,
+    ReferenceRole,
 };
 use serde_json::Value;
 use types::CancellationToken;
@@ -149,8 +153,25 @@ struct FakeProvider {
 
 impl FakeProvider {
     fn image(id: &str, model: &str, schema: ModelParameterSchema) -> Self {
+        Self::provider(id, model, ProviderModelType::Image, schema)
+    }
+
+    fn video(id: &str, model: &str, schema: ModelParameterSchema) -> Self {
+        Self::provider(id, model, ProviderModelType::Video, schema)
+    }
+
+    fn audio(id: &str, model: &str, schema: ModelParameterSchema) -> Self {
+        Self::provider(id, model, ProviderModelType::Audio, schema)
+    }
+
+    fn provider(
+        id: &str,
+        model: &str,
+        model_type: ProviderModelType,
+        schema: ModelParameterSchema,
+    ) -> Self {
         let mut descriptor = ProviderDescriptor::new(id, id, "1");
-        descriptor.models = vec![ProviderModel::new(model, model, ProviderModelType::Image)];
+        descriptor.models = vec![ProviderModel::new(model, model, model_type)];
         Self {
             descriptor,
             schema: Some(schema),
@@ -357,12 +378,198 @@ fn image_facts(size: u64) -> MediaFacts {
         .with_dimensions(PixelSize(64, 64))
 }
 
+fn video_facts() -> MediaFacts {
+    MediaFacts::new()
+        .with_media_type(media::contracts::MediaType::Video)
+        .with_size_bytes(18)
+        .with_dimensions(PixelSize(64, 64))
+        .with_frame_schedule(
+            FrameSchedule::from_presentation_times(
+                vec![
+                    Duration::ZERO,
+                    Duration::from_millis(500),
+                    Duration::from_millis(1000),
+                    Duration::from_millis(1500),
+                ],
+                Some(Duration::from_secs(2)),
+            )
+            .expect("frame schedule"),
+        )
+}
+
+fn video_schema(provider: &str, model: &str) -> ModelParameterSchema {
+    ModelParameterSchema::new(provider, model, "fake", providers::MediaType::Video)
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 1))
+}
+
+fn audio_schema(provider: &str, model: &str) -> ModelParameterSchema {
+    ModelParameterSchema::new(provider, model, "fake", providers::MediaType::Audio).with_parameter(
+        ParameterSpec::new(
+            "mode",
+            ParameterValueType::Enumeration {
+                values: vec![
+                    Value::String("tts".to_owned()),
+                    Value::String("music".to_owned()),
+                    Value::String("sfx".to_owned()),
+                ],
+            },
+        )
+        .with_default(Value::String("music".to_owned())),
+    )
+}
+
+async fn create_video_project(
+    handle: &AppHandle,
+    temp: &tempfile::TempDir,
+    provider: &str,
+    model: &str,
+) -> (SymbolId, PathBuf) {
+    let directory = temp.path().join("project");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.clone(), "compile")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    let media = ParsedPath::parse("media/outputs/source-1.mp4").expect("media path");
+    handle
+        .write_project_file(&media, "video-source-bytes", None)
+        .await
+        .expect("write media");
+    let source = format!(
+        r#"<video-gen id="source" name="Source">
+  <params provider="{provider}" model="{model}" />
+  <prompt>Source</prompt>
+  <markers>
+    <marker id="end" name="End" start="1s" end="2s" />
+  </markers>
+</video-gen>
+"#
+    );
+    handle
+        .write_project_file(
+            &ParsedPath::parse("nodes/source.xml").expect("source path"),
+            &source,
+            None,
+        )
+        .await
+        .expect("write source");
+    let node = format!(
+        r#"<video-gen id="timed" name="Timed">
+  <params provider="{provider}" model="{model}" />
+  <prompt>Use @{{source/end}}</prompt>
+</video-gen>
+"#
+    );
+    handle
+        .write_project_file(
+            &ParsedPath::parse("nodes/timed.xml").expect("node path"),
+            &node,
+            None,
+        )
+        .await
+        .expect("write node");
+    handle
+        .write_project_file(
+            &ParsedPath::parse("results/source.json").expect("result path"),
+            r#"{"version":2,"node":"source","src":"media/outputs/source-1.mp4"}"#,
+            None,
+        )
+        .await
+        .expect("write result");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    (
+        SymbolId::parse("timed").expect("node symbol"),
+        directory.join("media/outputs/source-1.mp4"),
+    )
+}
+
+async fn create_text_project(
+    handle: &AppHandle,
+    temp: &tempfile::TempDir,
+    provider: &str,
+    model: &str,
+) -> SymbolId {
+    let directory = temp.path().join("project");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory, "compile")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    let node = format!(
+        r#"<text-gen id="script" name="Script">
+  <params provider="{provider}" model="{model}" />
+  <prompt>Write a scene.</prompt>
+</text-gen>
+"#
+    );
+    handle
+        .write_project_file(
+            &ParsedPath::parse("nodes/script.xml").expect("node path"),
+            &node,
+            None,
+        )
+        .await
+        .expect("write node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    SymbolId::parse("script").expect("node symbol")
+}
+
+async fn create_audio_project(
+    handle: &AppHandle,
+    temp: &tempfile::TempDir,
+    provider: &str,
+    model: &str,
+) -> SymbolId {
+    let directory = temp.path().join("project");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory, "compile")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    let node = format!(
+        r#"<audio-gen id="voice" name="Voice">
+  <params provider="{provider}" model="{model}" mode="tts" />
+  <prompt>Speak this.</prompt>
+</audio-gen>
+"#
+    );
+    handle
+        .write_project_file(
+            &ParsedPath::parse("nodes/voice.xml").expect("node path"),
+            &node,
+            None,
+        )
+        .await
+        .expect("write node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    SymbolId::parse("voice").expect("node symbol")
+}
+
 fn ready(prepared: PreparedSemanticGeneration) -> app::PreparedSemanticRequest {
     match prepared {
         PreparedSemanticGeneration::Ready(ready) => ready,
         PreparedSemanticGeneration::Invalid(diagnostics) => {
             panic!("unexpected diagnostics: {diagnostics:?}")
         }
+        _ => panic!("unexpected prepared generation"),
     }
 }
 
@@ -396,6 +603,7 @@ async fn fake_provider_uses_preview_slots_and_quote_parameters() {
     let media = match &request {
         SemanticProviderRequest::Media { request, .. } => request,
         SemanticProviderRequest::Text { .. } => panic!("expected a media request"),
+        _ => panic!("expected a media request"),
     };
     assert_eq!(price.provider_id, media.selection().provider_id);
     assert_eq!(price.model, media.selection().model);
@@ -469,6 +677,7 @@ async fn bad_defaults_and_undeclared_schemas_are_rejected() {
                 .any(|diagnostic| diagnostic.code().as_str() == "invalid_schema")
         ),
         PreparedSemanticGeneration::Ready(_) => panic!("invalid schema reached a request"),
+        _ => panic!("invalid schema reached a request"),
     }
     app.shutdown().await.expect("shutdown");
 
@@ -493,6 +702,7 @@ async fn bad_defaults_and_undeclared_schemas_are_rejected() {
                 .any(|diagnostic| diagnostic.code().as_str() == "model_unavailable")
         ),
         PreparedSemanticGeneration::Ready(_) => panic!("undeclared schema reached a request"),
+        _ => panic!("undeclared schema reached a request"),
     }
     app.shutdown().await.expect("shutdown");
 }
@@ -537,6 +747,7 @@ async fn fact_results_are_fenced_by_revision_and_watcher_generation() {
         Ok(PreparedSemanticGeneration::Invalid(diagnostics)) => {
             panic!("stale facts reached diagnostics: {diagnostics:?}")
         }
+        Ok(_) => panic!("stale facts reached an unexpected result"),
         Err(error) => assert!(stale(error)),
     }
     let prepared = handle
@@ -552,5 +763,186 @@ async fn fact_results_are_fenced_by_revision_and_watcher_generation() {
         Ok(_) => panic!("changed digest reached submission"),
         Err(error) => assert!(stale(error)),
     }
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn interval_markers_materialize_video_clips_through_the_clip_port() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(FakeFacts::new());
+    facts.insert("source-1.mp4", video_facts());
+    let provider = Arc::new(FakeProvider::video(
+        "fake",
+        "video-model",
+        video_schema("fake", "video-model"),
+    ));
+    let clips = Arc::new(FakeClipMaterializer::new());
+    let ports = PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider)
+        .with_semantic_clip_materializer(Arc::clone(&clips) as Arc<dyn ClipMaterializer>);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let (node, media_path) = create_video_project(&handle, &temp, "fake", "video-model").await;
+    let clip_bytes = b"materialized-clip".to_vec();
+    clips.set_result(
+        media_path,
+        MaterializedClip::new(
+            clip_bytes.clone(),
+            "video/mp4",
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            2,
+        )
+        .expect("materialized clip"),
+    );
+    let scope = handle.capture_semantic_run_scope().expect("scope");
+    let cancel = CancellationToken::new();
+    let prepared = handle
+        .prepare_semantic_generation(&scope, &node, &cancel)
+        .await
+        .expect("prepare");
+    let ready = ready(prepared);
+    let price = ready.price_request().expect("price request");
+    let request = handle
+        .materialize_semantic_request(&scope, &ready, &cancel)
+        .await
+        .expect("materialize");
+    let video = match &request {
+        SemanticProviderRequest::Media {
+            request: MediaRequest::Video(video),
+            ..
+        } => video,
+        SemanticProviderRequest::Media {
+            request: MediaRequest::Image(_) | MediaRequest::Audio(_),
+            ..
+        } => panic!("expected a video request"),
+        SemanticProviderRequest::Text { .. } => panic!("expected a media request"),
+        _ => panic!("expected a media request"),
+    };
+    assert_eq!(video.videos.len(), 1);
+    match &video.videos[0].source {
+        MediaInputSource::Bytes(bytes) => assert_eq!(bytes, &clip_bytes),
+        _ => panic!("expected materialized clip bytes"),
+    }
+    let requests = clips.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].range().start(), Duration::from_secs(1));
+    assert_eq!(requests[0].range().end(), Duration::from_secs(2));
+    assert_eq!(requests[0].clip_start(), Duration::from_secs(1));
+    assert_eq!(requests[0].clip_end(), Duration::from_secs(2));
+    assert_eq!(price.kind, Some(providers::MediaType::Video));
+    let references = price
+        .references
+        .get("reference-video")
+        .expect("video price reference");
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0].duration, Some(2.0));
+    assert_eq!(references[0].frame_rate, Some(2.0));
+    assert_eq!(facts.probe_count("source-1.mp4"), 2);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn text_requests_use_the_configured_text_model() {
+    let temp = tempfile::tempdir().expect("temp");
+    let ports = PlatformPorts::default();
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let settings = handle.settings().await.expect("settings");
+    let config = ProviderConfig::new(
+        "text-fake",
+        "https://example.com/v1".parse().expect("url"),
+        Protocol::OpenAiCompletions,
+    )
+    .with_models(vec![ModelConfig::new("text-model", "Text Model")]);
+    handle
+        .apply_text_provider_settings(
+            settings.revision().clone(),
+            TextProviderChange::Upsert {
+                config,
+                api_key: Some("test-key".to_owned()),
+            },
+        )
+        .await
+        .expect("provider settings");
+    let node = create_text_project(&handle, &temp, "text-fake", "text-model").await;
+    let scope = handle.capture_semantic_run_scope().expect("scope");
+    let cancel = CancellationToken::new();
+    let prepared = handle
+        .prepare_semantic_generation(&scope, &node, &cancel)
+        .await
+        .expect("prepare");
+    let ready = ready(prepared);
+    assert!(ready.price_request().is_none());
+    let request = handle
+        .materialize_semantic_request(&scope, &ready, &cancel)
+        .await
+        .expect("materialize");
+    let (request, selection) = match &request {
+        SemanticProviderRequest::Text { request, selection } => (request, selection),
+        SemanticProviderRequest::Media { .. } => panic!("expected a text request"),
+        _ => panic!("expected a text request"),
+    };
+    assert_eq!(selection.provider_id, "text-fake");
+    assert_eq!(selection.model_id, "text-model");
+    assert_eq!(request.model, "text-model");
+    let blocks = &request.messages[0].blocks;
+    assert_eq!(blocks.len(), 1);
+    match &blocks[0] {
+        MessageBlock::Text(text) => {
+            assert!(text.contains("Write a scene."));
+            assert!(text.contains("Language: "));
+        }
+        _ => panic!("expected a text block"),
+    }
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn audio_requests_carry_the_node_mode() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(FakeProvider::audio(
+        "fake",
+        "audio-model",
+        audio_schema("fake", "audio-model"),
+    ));
+    let ports = PlatformPorts::default().with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let node = create_audio_project(&handle, &temp, "fake", "audio-model").await;
+    let scope = handle.capture_semantic_run_scope().expect("scope");
+    let cancel = CancellationToken::new();
+    let prepared = handle
+        .prepare_semantic_generation(&scope, &node, &cancel)
+        .await
+        .expect("prepare");
+    let ready = ready(prepared);
+    let price = ready.price_request().expect("price request");
+    assert_eq!(
+        price.parameters.get("mode").and_then(Value::as_str),
+        Some("tts")
+    );
+    let request = handle
+        .materialize_semantic_request(&scope, &ready, &cancel)
+        .await
+        .expect("materialize");
+    let audio = match &request {
+        SemanticProviderRequest::Media {
+            request: MediaRequest::Audio(audio),
+            ..
+        } => audio,
+        SemanticProviderRequest::Media {
+            request: MediaRequest::Image(_) | MediaRequest::Video(_),
+            ..
+        } => panic!("expected an audio request"),
+        SemanticProviderRequest::Text { .. } => panic!("expected a media request"),
+        _ => panic!("expected a media request"),
+    };
+    let text = audio.text.as_deref().expect("speech text");
+    assert!(text.starts_with("Speak this."));
+    assert!(text.contains("Language: "));
+    assert_eq!(audio.prompt, None);
+    assert_eq!(
+        audio.selection.other.get("mode").and_then(Value::as_str),
+        Some("tts")
+    );
     app.shutdown().await.expect("shutdown");
 }

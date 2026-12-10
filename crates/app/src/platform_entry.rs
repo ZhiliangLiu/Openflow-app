@@ -7,8 +7,9 @@ use std::time::Duration;
 use connectors::{FetchOptions, SearchOptions, WebClient};
 use futures::StreamExt;
 use media::contracts::{
-    FactRequirements, FrameExtractionRequest, FrameSelector, MediaFactRequest as MediaProbeRequest,
-    MediaFacts as ProbedMediaFacts,
+    ClipMaterializationRequest, ClipMaterializer, FactRequirements, FrameExtractionRequest,
+    FrameSelector, MediaFactRequest as MediaProbeRequest, MediaFacts as ProbedMediaFacts,
+    MediaTimeRange,
 };
 use media::playback::PixelSize;
 use project_model::{
@@ -1209,16 +1210,17 @@ fn parameter_rule(parameter: &providers::ParameterSpec) -> Result<ParameterRule,
     let value_type = match &parameter.value_type {
         providers::ParameterValueType::Integer { minimum, maximum } => {
             let mut rule = ParameterRule::new(ParameterValueType::Integer);
-            if let (Some(minimum), Some(maximum)) = (minimum, maximum) {
-                rule = rule.with_numeric_range(*minimum, *maximum);
+            if minimum.is_some() || maximum.is_some() {
+                rule = rule
+                    .with_numeric_range(minimum.unwrap_or(i64::MIN), maximum.unwrap_or(i64::MAX));
             }
             rule
         }
         providers::ParameterValueType::Number { minimum, maximum } => {
             let mut rule = ParameterRule::new(ParameterValueType::Number);
-            if let (Some(minimum), Some(maximum)) = (minimum, maximum) {
-                let minimum = *minimum as i64;
-                let maximum = *maximum as i64;
+            if minimum.is_some() || maximum.is_some() {
+                let minimum = minimum.map_or(i64::MIN, |value| value.floor() as i64);
+                let maximum = maximum.map_or(i64::MAX, |value| value.ceil() as i64);
                 rule = rule.with_numeric_range(minimum, maximum);
             }
             rule
@@ -1406,7 +1408,10 @@ fn creative_values(parameters: &TypedParams) -> CreativeValues {
 fn parameter_overrides(parameters: &TypedParams) -> Map<String, Value> {
     let mut overrides = Map::new();
     for (name, value) in parameters.iter() {
-        if is_structural_parameter(name) || is_creative_parameter(name) {
+        if is_structural_parameter(name) && name != "mode" {
+            continue;
+        }
+        if is_creative_parameter(name) {
             continue;
         }
         overrides.insert(name.clone(), Value::String(value.clone()));
@@ -1567,7 +1572,7 @@ fn frame_rate(entry: &MediaFactEntry) -> Option<f64> {
     if frames.len() < 2 || duration <= 0.0 {
         return None;
     }
-    let rate = (frames.len() - 1) as f64 / duration;
+    let rate = frames.len() as f64 / duration;
     rate.is_finite().then_some(rate)
 }
 
@@ -1812,6 +1817,7 @@ impl AppHandle {
         let (provider_schema, identity) = if kind == GenerationKind::Text {
             let selection = match self.resolve_text_selection(&provider, &model, cancel).await {
                 Ok(selection) => selection,
+                Err(_) if cancel.is_cancelled() => return Err(app_error("app.cancelled")),
                 Err(_) => {
                     return Ok(Err(vec![
                         Diagnostic::new(
@@ -2074,7 +2080,15 @@ impl AppHandle {
                     let (selector, time_range) = match marker.marker_time() {
                         Some(MarkerTime::Point(point)) => (Some(SelectorValue::Time(*point)), None),
                         Some(MarkerTime::Interval { start, end }) => {
-                            (None, SemanticMediaRange::new(start.get(), end.get()))
+                            let Some(range) = SemanticMediaRange::new(start.get(), end.get())
+                            else {
+                                return Err(vec![resolved.diagnostic(
+                                    DiagnosticCode::INVALID_PARAMETER,
+                                    Some("inputs"),
+                                    "a non-empty time interval",
+                                )]);
+                            };
+                            (None, Some(range))
                         }
                         Some(_) | None => (None, None),
                     };
@@ -2171,6 +2185,7 @@ impl AppHandle {
         }
         let (workspace, root) = self.current_project()?;
         let backend = self.0.ports.semantic_media_facts().cloned();
+        let clip = self.0.ports.semantic_clip_materializer().cloned();
         let mut attachments = Vec::new();
         for (slot, source) in plan
             .slots()
@@ -2181,6 +2196,7 @@ impl AppHandle {
                 &workspace,
                 &root,
                 backend.clone(),
+                clip.clone(),
                 source,
                 slot,
                 cancel,
@@ -2192,16 +2208,23 @@ impl AppHandle {
             ));
         }
         let mut parts = Vec::new();
+        let mut has_prompt_part = false;
         for part in plan.prompt() {
             match part {
                 PromptPart::Text(text) => {
                     parts.push(providers::PromptPart::text(text.clone()));
+                    has_prompt_part = true;
                 }
                 PromptPart::Language(language) => {
-                    parts.push(providers::PromptPart::text(format!("Language: {language}")));
+                    let prefix = if has_prompt_part { "\n" } else { "" };
+                    parts.push(providers::PromptPart::text(format!(
+                        "{prefix}Language: {language}"
+                    )));
+                    has_prompt_part = true;
                 }
                 PromptPart::Slot(index) => {
                     parts.push(providers::PromptPart::slot(*index));
+                    has_prompt_part = true;
                 }
                 _ => {}
             }
@@ -2266,10 +2289,12 @@ impl AppHandle {
                     };
                     let (workspace, root) = self.current_project()?;
                     let backend = self.0.ports.semantic_media_facts().cloned();
+                    let clip = self.0.ports.semantic_clip_materializer().cloned();
                     let input = materialize_semantic_media_input(
                         &workspace,
                         &root,
                         backend,
+                        clip,
                         source,
                         plan.slots()
                             .get(*index)
@@ -2477,6 +2502,7 @@ async fn materialize_semantic_media_input(
     workspace: &Workspace,
     root: &WorkspaceRoot,
     backend: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
+    clip_materializer: Option<Arc<dyn ClipMaterializer>>,
     source: &SemanticMediaSource,
     slot: &project_model::BoundSlot,
     cancel: &CancellationToken,
@@ -2484,8 +2510,17 @@ async fn materialize_semantic_media_input(
     if cancel.is_cancelled() {
         return Err(app_error("app.cancelled"));
     }
-    if source.time_range().is_some() || slot.transform() == SlotTransform::Range {
-        return Err(app_error("media.clip_unavailable"));
+    if let Some(range) = source.time_range() {
+        return materialize_semantic_clip(
+            workspace,
+            root,
+            backend,
+            clip_materializer,
+            source,
+            range,
+            cancel,
+        )
+        .await;
     }
     let path = source.path();
     match slot.transform() {
@@ -2506,25 +2541,17 @@ async fn materialize_semantic_media_input(
                 return Err(app_error("media.capability_unavailable"));
             };
             verify_source_digest(workspace, source, cancel).await?;
-            let absolute = absolute_path(root.path(), path);
-            let request =
-                MediaProbeRequest::new(absolute.clone(), source.digest().unwrap_or_default())
-                    .with_requirements(FactRequirements::new().with_frame_schedule());
-            let probe = {
-                let backend = Arc::clone(&backend);
-                let cancel = cancel.clone();
-                tokio::task::spawn_blocking(move || backend.probe_facts(&request, &cancel))
-                    .await
-                    .map_err(join_error)?
+            let Some(digest) = source.digest() else {
+                return Err(app_error("project_model.stale_plan"));
             };
-            let facts = probe.map_err(playback_error)?;
+            let (absolute, facts) = probe_frame_facts(&backend, root, path, digest, cancel).await?;
             let selector = frame_selector(source.selector(), slot.transform())?;
             let location = facts
                 .select_frame(selector)
                 .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?;
             let extraction = FrameExtractionRequest::new(
                 absolute,
-                source.digest().unwrap_or_default(),
+                digest,
                 location,
                 PixelSize(MAX_FRAME_EXTRACTION_EDGE, MAX_FRAME_EXTRACTION_EDGE),
             )
@@ -2541,9 +2568,81 @@ async fn materialize_semantic_media_input(
             let bytes = frame.encode_png().map_err(playback_error)?;
             Ok(MediaInput::bytes("image/png", bytes))
         }
-        SlotTransform::Range => Err(app_error("media.clip_unavailable")),
+        SlotTransform::Range => Err(app_error("media.clip_invalid_input")),
         _ => Err(app_error("media.capability_unavailable")),
     }
+}
+
+async fn materialize_semantic_clip(
+    workspace: &Workspace,
+    root: &WorkspaceRoot,
+    backend: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
+    clip_materializer: Option<Arc<dyn ClipMaterializer>>,
+    source: &SemanticMediaSource,
+    range: SemanticMediaRange,
+    cancel: &CancellationToken,
+) -> Result<MediaInput, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let Some(clip_materializer) = clip_materializer else {
+        return Err(app_error("media.clip_unavailable"));
+    };
+    verify_source_digest(workspace, source, cancel).await?;
+    let Some(digest) = source.digest() else {
+        return Err(app_error("project_model.stale_plan"));
+    };
+    let media_range = MediaTimeRange::new(
+        Duration::from_millis(range.start_milliseconds()),
+        Duration::from_millis(range.end_milliseconds()),
+    )
+    .map_err(|_| app_error("media.clip_invalid_input"))?;
+    let absolute = absolute_path(root.path(), source.path());
+    let request = match source.media_type() {
+        providers::MediaType::Video => {
+            let Some(backend) = backend else {
+                return Err(app_error("media.capability_unavailable"));
+            };
+            let (_, facts) =
+                probe_frame_facts(&backend, root, source.path(), digest, cancel).await?;
+            ClipMaterializationRequest::video(&facts, absolute, digest, media_range)
+                .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?
+        }
+        providers::MediaType::Audio => {
+            ClipMaterializationRequest::audio(absolute, digest, media_range)
+        }
+        _ => return Err(app_error("media.clip_unavailable")),
+    };
+    let materialized = {
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || clip_materializer.materialize_clip(&request, &cancel))
+            .await
+            .map_err(join_error)?
+    };
+    let clip = materialized.map_err(|error| AppError::new(error.code()))?;
+    let mime_type = clip.mime_type().to_owned();
+    Ok(MediaInput::bytes(mime_type, clip.into_bytes()))
+}
+
+async fn probe_frame_facts(
+    backend: &Arc<dyn media::contracts::MediaFactsBackend>,
+    root: &WorkspaceRoot,
+    path: &WorkspacePath,
+    digest: &str,
+    cancel: &CancellationToken,
+) -> Result<(PathBuf, ProbedMediaFacts), AppError> {
+    let absolute = absolute_path(root.path(), path);
+    let request = MediaProbeRequest::new(absolute.clone(), digest)
+        .with_requirements(FactRequirements::new().with_frame_schedule());
+    let probe = {
+        let backend = Arc::clone(backend);
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || backend.probe_facts(&request, &cancel))
+            .await
+            .map_err(join_error)?
+    };
+    let facts = probe.map_err(playback_error)?;
+    Ok((absolute, facts))
 }
 
 async fn verify_source_digest(

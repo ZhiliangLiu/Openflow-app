@@ -50,9 +50,8 @@ pub use project_trash::{
 pub use runtime::AppHandle;
 pub use semantic::{ProjectLocalState, SemanticSnapshot};
 pub use semantic_run::{
-    PreparedSemanticGeneration, PreparedSemanticRequest, RenderInputs, SemanticMediaRange,
-    SemanticMediaSource, SemanticProviderIdentity, SemanticProviderRequest, SemanticReadToken,
-    SemanticRunScope,
+    PreparedSemanticGeneration, PreparedSemanticRequest, SemanticProviderIdentity,
+    SemanticProviderRequest, SemanticRunScope,
 };
 pub use startup::App;
 
