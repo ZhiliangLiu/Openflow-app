@@ -19,6 +19,7 @@ use gpui_kit::quad;
 use gpui_kit::transparent_black;
 use theme::AppTheme;
 use theme::Category;
+use tracing::trace;
 use theme::Elevation;
 
 use crate::contracts::EdgeStyle;
@@ -587,7 +588,7 @@ pub(crate) fn paint_guides(
         builder.line_to(end);
         match builder.build() {
             Ok(path) => window.paint_path(path, theme.colors.accent.default),
-            Err(_) => {}
+            Err(error) => trace!(reason = ?error, "guide path skipped"),
         }
     }
 }
