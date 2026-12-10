@@ -724,6 +724,11 @@ impl AppShell {
             | SnapshotOverlay::WorkspaceTabContextMenu => {
                 Err(format!("{} opens through window input", overlay.slug()))
             }
+            SnapshotOverlay::MediaViewer
+            | SnapshotOverlay::MediaViewerCompare
+            | SnapshotOverlay::TaskCenter => {
+                Err(format!("{} opens through the snapshot harness", overlay.slug()))
+            }
         }
     }
 

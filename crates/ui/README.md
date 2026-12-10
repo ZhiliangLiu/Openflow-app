@@ -17,11 +17,11 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, every `settings-<section>` route, `settings-developer-unlocked` and `settings-logs-seeded`.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery` and `design-gallery-tactile`.
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
-- `--size <WIDTHxHEIGHT>` (optional): logical window size, for example `960x700` for the narrow layout. Defaults to `1280x800`; sizes below the app's 960×700 minimum window are rejected. The size is not part of the output path, so give each size its own `--out` directory.
+- `--size <WIDTHxHEIGHT>` (optional): logical window size. Defaults to `1280x800`; sizes below the app's 960×700 minimum window are rejected. The documented presets are `960x700` (compact), `1280x800` (default), `1920x1080` (full HD) and `2560x1080` (ultrawide); larger sizes are allowed. The size is not part of the output path, so give each size its own `--out` directory.
 
 Capturing one overlay in isolation:
 
@@ -50,10 +50,15 @@ Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`. C
       settings-text-models.png
       settings-developer-unlocked.png
       settings-logs-seeded.png
+      design-gallery.png
+      design-gallery-tactile.png
       ...
       overlay-new-project.png
       overlay-command-palette.png
       overlay-canvas-context-menu.png
+      overlay-media-viewer.png
+      overlay-media-viewer-compare.png
+      overlay-task-center.png
       ...
     dark/
       ...
@@ -85,6 +90,9 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `settings-media-cost-reminder` | Media cost reminder dialog | Media models section |
 | `settings-logs-export` | Export diagnostics dialog | Logs section |
 | `projects-rename` | Rename project dialog | Projects page |
+| `media-viewer` | Full-screen media viewer with a 24 frame filmstrip, file name, position and info column | `MediaViewer::open` with generated PNG fixtures |
+| `media-viewer-compare` | The same viewer in slider comparison mode | `MediaViewer::open_compare` with two generated PNG fixtures |
+| `task-center` | Task center popover with two running, one queued, one finished and one failed task | `TaskCenterPopover` in a dedicated window with seeded fixture tasks |
 
 The pointer captures use window coordinates that stay inside the sample-project layout at every supported size: the menu captures click the canvas, a node, a file tree row and a tab, and `hover-primary-button` targets the Welcome primary button, which is centered in the main area, in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=PointingHand`.
 
@@ -92,3 +100,12 @@ The snapshot window is activated like a focused desktop window, so settings form
 
 Overlays that need injected failures or user data are not captured: canvas save-conflict, overwrite and save-copy dialogs, document conflict and reload dialogs, the asset image and video viewers, error alerts and notifications, the window close confirmation, and the personalization reload and delete-memory confirmations. The agent history sheet is listed on the toolbar but `AgentPanel::open_history_sheet` is still an empty stub, so there is no overlay to capture.
 
+### Design Gallery
+
+`design-gallery` and `design-gallery-tactile` render the shared components in `crates/ui/src/design` in every variant, size and state at the Precision and Tactile styles. They are captured as routes, in a separate window that is `6000` logical pixels tall so every section fits, and honour `--size` for the width:
+
+- Actions, icon buttons and badges, inputs and choices, status, forms, disclosure and progress, surfaces, collections, layout, empty states, expressiveness and brand, generative art and media frames.
+- The generative art sheet covers seeds `0..20` for the Vivid, Soft and Muted tones.
+- The media frame sheet covers the ready state, every placeholder state, all badges, Cover, filmstrip and viewer variants.
+- The celebration tiers are seeded at a fixed frame offset so the captures are deterministic.
+- Media fixtures and generated art are produced at runtime; the example commits no extra binary files.
