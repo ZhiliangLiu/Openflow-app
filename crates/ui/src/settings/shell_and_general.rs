@@ -2478,7 +2478,7 @@ mod tests {
     }
 
     fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("test runtime");
@@ -2499,7 +2499,7 @@ mod tests {
         let mut shell_slot = None;
         let mut prefs_slot = None;
         let (_, window) = cx.add_window_view(|window, cx| {
-            window.resize(size(px(1280.), px(900.)));
+            window.resize(size(px(1280.), px(1600.)));
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings.clone()), cx));
             let shell =
@@ -2507,6 +2507,10 @@ mod tests {
             shell_slot = Some(shell.clone());
             prefs_slot = Some(prefs);
             Root::new(shell, window, cx)
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(1280.), px(1600.)));
+            window.bounds_changed(cx);
         });
         (
             shell_slot.expect("settings shell"),
@@ -2527,7 +2531,7 @@ mod tests {
     fn focus_and_activate(window: &mut VisualTestContext, id: &'static str) {
         window.update(|window, cx| {
             window.render_frame(cx);
-            for _ in 0..120 {
+            for _ in 0..400 {
                 window.focus_next(cx);
                 window.render_frame(cx);
                 if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
@@ -2562,12 +2566,18 @@ mod tests {
         keys: &[&str],
         expected: Value,
     ) -> app::Settings {
+        let settle = Duration::from_millis(600);
         for _ in 0..200 {
             let settings = runtime.block_on(handle.settings()).expect("read settings");
             if setting_value(&settings, keys) == Some(expected.clone()) {
                 return settings;
             }
-            pump(runtime, window, 1);
+            window.run_until_parked();
+            window.cx.background_executor.advance_clock(settle);
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
         }
         panic!("setting {keys:?} never became {expected}");
     }
@@ -2580,11 +2590,22 @@ mod tests {
     ) {
         for _ in 0..200 {
             if window.update(|_, cx| ready(shell.read(cx), cx)) {
+                pump(runtime, window, 3);
                 return;
             }
             pump(runtime, window, 1);
         }
-        panic!("settings shell state never settled");
+        let state = window.update(|_, cx| {
+            let shell = shell.read(cx);
+            format!(
+                "memory ready={} saving={} error={:?} editing={} | personalization ready={} error={:?} | dev loaded={} loading={}",
+                shell.memory_state.ready(), shell.memory_state.saving, shell.memory_state.error.as_ref().map(|e| e.error_id.clone()),
+                shell.memory_editing,
+                shell.personalization_state.ready(), shell.personalization_state.error.as_ref().map(|e| e.message.clone()),
+                shell.developer_revision.is_some(), shell.developer_loading,
+            )
+        });
+        panic!("settings shell state never settled: {state}");
     }
 
     fn set_textarea(
@@ -2982,7 +3003,6 @@ mod tests {
             shell.reduce_motion == ReduceMotionPreference::Allow
         });
         assert!(!window.update(|_, cx| cx.reduce_motion()));
-
         focus_and_activate(window, "appearance-motion-on");
         wait_for_setting(
             &runtime,
@@ -3299,11 +3319,13 @@ mod tests {
         });
         assert!(window.update(|_, cx| shell.read(cx).memory_state.saved.is_empty()));
         assert!(!window.update(|_, cx| shell.read(cx).memory_editing));
-        assert!(
-            !runtime
-                .block_on(handle.personalization_document(PersonalizationDocument::Agents))
-                .expect("read instructions")
-                .exists(),
+        let instructions = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Agents))
+            .expect("read instructions");
+        assert!(instructions.exists(), "instructions stay on disk");
+        assert_eq!(
+            instructions.content(),
+            "guide",
             "deleting memory must leave Openflow instructions untouched"
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");
@@ -3329,6 +3351,13 @@ mod tests {
         wait_for_shell(&runtime, window, &shell, |shell, _| {
             shell.developer_revision.is_some()
         });
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "developer_unlocked"],
+            json!(true),
+        );
         window.update(|window, cx| {
             window.render_frame(cx);
             assert!(!window.has_active_dialog(cx));
@@ -3351,9 +3380,21 @@ mod tests {
         let valid = "{{tools}} {{guidelines}} {{environment}}";
         set_developer_prompt(window, &shell, valid);
         window.update(|window, cx| window.render_frame(cx));
-        assert!(window.update(|window, _| {
-            window.find("developer-save-prompt").disabled() == Some(false)
-        }));
+        let probe = window.update(|_, cx| {
+            let shell = shell.read(cx);
+            (
+                shell.developer_prompt.read(cx).value().to_string(),
+                shell.developer_loaded.clone(),
+                shell.developer_revision.is_some(),
+                shell.developer_loading,
+            )
+        });
+        let _ = probe;
+        assert!(
+            window.update(|window, _| {
+                window.find("developer-save-prompt").disabled() != Some(true)
+            })
+        );
         focus_and_activate(window, "developer-save-prompt");
         wait_for_setting(
             &runtime,

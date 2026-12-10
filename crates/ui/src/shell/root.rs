@@ -156,13 +156,13 @@ pub(crate) fn reduce_motion_value(preference: ReduceMotionPreference) -> &'stati
     }
 }
 
-fn adjacent_region(current: ShellRegion, forward: bool, has_sidebar: bool) -> ShellRegion {
+fn adjacent_region(current: ShellRegion, _forward: bool, has_sidebar: bool) -> ShellRegion {
     if !has_sidebar {
         return ShellRegion::Main;
     }
-    match (current, forward) {
-        (ShellRegion::Sidebar, true) | (ShellRegion::Main, false) => ShellRegion::Main,
-        (ShellRegion::Sidebar, false) | (ShellRegion::Main, true) => ShellRegion::Sidebar,
+    match current {
+        ShellRegion::Sidebar => ShellRegion::Main,
+        ShellRegion::Main => ShellRegion::Sidebar,
     }
 }
 
