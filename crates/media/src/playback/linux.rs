@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use gst::prelude::*;
 use gstreamer as gst;
 use gstreamer_app::{AppSink, AppSinkCallbacks};
 use gstreamer_audio as gst_audio;
@@ -26,6 +26,8 @@ const WORKER_POLL: Duration = Duration::from_millis(20);
 const POSITION_TICK: Duration = Duration::from_millis(100);
 const STATE_TIMEOUT: Duration = Duration::from_secs(8);
 const SEEK_TIMEOUT: Duration = Duration::from_secs(5);
+const SEEK_ACK_TOLERANCE: Duration = Duration::from_millis(500);
+const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(5);
 const CONVERSION_WAIT: Duration = Duration::from_millis(100);
 const DISCOVERY_TIMEOUT_SECONDS: u64 = 5;
@@ -470,10 +472,8 @@ fn handle_playback_command(
         | PlaybackCommand::SetMuted(session, ..)
         | PlaybackCommand::SetLooping(session, ..)
         | PlaybackCommand::SetVideoSize(session, ..) => {
-            if let Some(current) = active.as_mut() {
-                if current.session == session {
-                    current.apply(control, command);
-                }
+            if let Some(current) = active.as_mut().filter(|current| current.session == session) {
+                current.apply(control, command);
             }
         }
     }
@@ -487,6 +487,7 @@ struct ActiveSession {
     bus: Option<gst::Bus>,
     capsfilter: Option<gst::Element>,
     audio_sink: Option<gst::Element>,
+    appsink: Option<AppSink>,
     metadata: PlaybackMetadata,
     source_size: Option<PixelSize>,
     duration: Option<Duration>,
@@ -500,6 +501,8 @@ struct ActiveSession {
     eos: bool,
     rate_pending: bool,
     last_tick: Instant,
+    stamp: Option<SourceStamp>,
+    last_stamp_check: Instant,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -511,6 +514,7 @@ enum Transport {
 struct PendingSeek {
     revision: u64,
     target: Duration,
+    mode: SeekMode,
     step: bool,
 }
 
@@ -538,6 +542,7 @@ impl ActiveSession {
             bus: None,
             capsfilter: None,
             audio_sink: None,
+            appsink: None,
             metadata: PlaybackMetadata::default(),
             source_size: None,
             duration: None,
@@ -551,6 +556,8 @@ impl ActiveSession {
             eos: false,
             rate_pending: false,
             last_tick: Instant::now(),
+            stamp: None,
+            last_stamp_check: Instant::now(),
         };
         match active.launch(control, &request, video_size) {
             Ok(()) => {}
@@ -565,6 +572,7 @@ impl ActiveSession {
         request: &OpenRequest,
         video_size: Option<PixelSize>,
     ) -> Result<(), PlaybackError> {
+        let stamp = source_stamp(&request.path)?;
         let metadata = discover(&request.path)?;
         let source_size = metadata.video.as_ref().and_then(|video| video.size);
         let duration = metadata.duration;
@@ -583,13 +591,15 @@ impl ActiveSession {
         playbin.set_property("uri", uri.as_str());
         playbin.set_property_from_str("flags", playback_flags(&metadata));
         let mut capsfilter = None;
+        let mut appsink = None;
         if metadata.video.is_some() {
-            let callbacks = video_callbacks(control, &self.shared, self.session);
+            let callbacks = video_callbacks(control.sink.clone(), &self.shared, self.session);
             let sink = video_appsink(callbacks);
             let caps = frame_caps(output_caps(source_size, video_size))?;
             let (bin, filter) = build_sink_bin(DecodeKind::Video, &sink, caps)?;
             playbin.set_property("video-sink", &bin);
             capsfilter = Some(filter);
+            appsink = Some(sink);
         }
         let audio_sink = if metadata.audio.is_some() {
             let sink = audio_sink_element()?;
@@ -616,13 +626,12 @@ impl ActiveSession {
                 &request.path,
                 PlaybackError::TimedOut,
             );
-            if let Err(change) = playbin.set_state(gst::State::Null) {
+            if playbin.set_state(gst::State::Null).is_err() {
                 logging::debug!(
                     state = "failed",
                     "error.code" = "media.playback.teardown",
                     "playback pipeline teardown failed after open"
                 );
-                drop(change);
             }
             return Err(error);
         }
@@ -631,10 +640,12 @@ impl ActiveSession {
         self.bus = Some(bus);
         self.capsfilter = capsfilter;
         self.audio_sink = audio_sink;
+        self.appsink = appsink;
         self.metadata = metadata;
         self.source_size = source_size;
         self.duration = duration;
         self.frame_period = frame_period;
+        self.stamp = Some(stamp);
         {
             let mut inner = lock(&self.shared.inner);
             inner.status = PlaybackStatus::Ready;
@@ -647,19 +658,7 @@ impl ActiveSession {
     }
 
     fn fail(&mut self, control: &Control, error: PlaybackError) {
-        if let Some(pipeline) = self.pipeline.take() {
-            if let Err(change) = pipeline.set_state(gst::State::Null) {
-                logging::debug!(
-                    state = "failed",
-                    "error.code" = "media.playback.teardown",
-                    "playback pipeline teardown failed after a session error"
-                );
-                drop(change);
-            }
-        }
-        self.bus = None;
-        self.capsfilter = None;
-        self.audio_sink = None;
+        self.release_resources();
         self.pending = None;
         self.queued = None;
         self.eos = false;
@@ -671,19 +670,39 @@ impl ActiveSession {
         control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
     }
 
-    fn teardown(self, control: &Control) {
-        if let Some(pipeline) = self.pipeline.as_ref() {
-            if let Err(change) = pipeline.set_state(gst::State::Null) {
-                logging::debug!(
-                    state = "failed",
-                    "error.code" = "media.playback.teardown",
-                    "playback pipeline teardown failed on close"
-                );
-                drop(change);
-            }
+    fn release_resources(&mut self) {
+        if let Some(pipeline) = self.pipeline.take() {
+            stop_pipeline(&pipeline, "media.playback.teardown");
         }
+        self.bus = None;
+        self.capsfilter = None;
+        self.audio_sink = None;
+        if let Some(appsink) = self.appsink.take() {
+            appsink.set_callbacks(AppSinkCallbacks::builder().build());
+        }
+    }
+
+    fn teardown(mut self, control: &Control) {
+        self.release_resources();
         lock(&self.shared.inner).status = PlaybackStatus::Idle;
         control.emit(PlaybackEvent::Closed(self.session));
+    }
+
+    fn verify_source(&mut self, control: &Control) -> bool {
+        let Some(expected) = self.stamp else {
+            return true;
+        };
+        match source_stamp(&self.path) {
+            Ok(current) if current == expected => true,
+            Ok(_) => {
+                self.fail(control, PlaybackError::FileChanged);
+                false
+            }
+            Err(error) => {
+                self.fail(control, error);
+                false
+            }
+        }
     }
 
     fn apply(&mut self, control: &Control, command: PlaybackCommand) {
@@ -704,7 +723,7 @@ impl ActiveSession {
     }
 
     fn play(&mut self, control: &Control) {
-        if self.pipeline.is_none() {
+        if self.pipeline.is_none() || !self.verify_source(control) {
             return;
         }
         self.transport = Transport::Playing;
@@ -780,6 +799,7 @@ impl ActiveSession {
                 self.pending = Some(PendingSeek {
                     revision: request.revision,
                     target: request.target,
+                    mode: request.mode,
                     step: request.step,
                 });
             }
@@ -873,8 +893,7 @@ impl ActiveSession {
             Transport::Playing => gst::State::Playing,
             Transport::Paused => gst::State::Paused,
         };
-        if let Err(change) = pipeline.set_state(state) {
-            drop(change);
+        if pipeline.set_state(state).is_err() {
             let error = self.read_error();
             self.fail(control, error);
         }
@@ -899,7 +918,7 @@ impl ActiveSession {
             .unwrap_or_else(|| lock(&self.shared.inner).position);
         let event = gst::event::Seek::builder(
             self.rate,
-            gst::SeekFlags::NONE,
+            gst::SeekFlags::empty(),
             gst::SeekType::Set,
             clock(position),
             gst::SeekType::None,
@@ -964,6 +983,12 @@ impl ActiveSession {
         if self.pipeline.is_none() {
             return;
         }
+        if self.last_stamp_check.elapsed() >= SOURCE_CHECK_INTERVAL {
+            self.last_stamp_check = Instant::now();
+            if !self.verify_source(control) {
+                return;
+            }
+        }
         if self.transport == Transport::Playing
             && self.pending.is_none()
             && self.last_tick.elapsed() >= POSITION_TICK
@@ -998,6 +1023,23 @@ impl ActiveSession {
     }
 
     fn handle_eos(&mut self, control: &Control) {
+        if let Some(pending) = self.pending.take() {
+            let position = self.duration.unwrap_or(pending.target);
+            self.eos = true;
+            self.transport = Transport::Paused;
+            {
+                let mut inner = lock(&self.shared.inner);
+                inner.status = PlaybackStatus::Ended;
+                inner.position = position;
+            }
+            control.emit(PlaybackEvent::Seeked {
+                session: self.session,
+                revision: pending.revision,
+                position,
+            });
+            control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
+            return;
+        }
         let looping = lock(&self.shared.inner).looping;
         if looping && self.duration.is_some_and(|duration| !duration.is_zero()) {
             {
@@ -1025,10 +1067,27 @@ impl ActiveSession {
     }
 
     fn handle_async_done(&mut self, control: &Control) {
+        let Some(pending) = self.pending.as_ref() else {
+            return;
+        };
+        let observed = self.query_position().unwrap_or(pending.target);
+        let plausible = match pending.mode {
+            SeekMode::Accurate => {
+                observed.saturating_add(SEEK_ACK_TOLERANCE) >= pending.target
+                    && observed <= pending.target.saturating_add(SEEK_ACK_TOLERANCE)
+            }
+            SeekMode::Keyframe => observed <= pending.target,
+        };
+        if !plausible {
+            return;
+        }
         let Some(pending) = self.pending.take() else {
             return;
         };
-        let position = self.query_position().unwrap_or(pending.target);
+        let position = match pending.mode {
+            SeekMode::Accurate => pending.target,
+            SeekMode::Keyframe => observed.min(pending.target),
+        };
         {
             let mut gate = lock(&self.shared.gate);
             gate.last_pts = None;
@@ -1092,27 +1151,27 @@ fn video_appsink(callbacks: AppSinkCallbacks) -> AppSink {
 }
 
 fn video_callbacks(
-    control: &Arc<Control>,
+    sink: PlaybackEventSink,
     shared: &Arc<Session>,
     session: SessionId,
 ) -> AppSinkCallbacks {
     AppSinkCallbacks::builder()
         .new_sample({
-            let control = control.clone();
+            let sink = sink.clone();
             let shared = shared.clone();
             move |appsink| {
                 if let Ok(sample) = appsink.pull_sample() {
-                    publish_video_sample(&control, &shared, session, &sample);
+                    publish_video_sample(&sink, &shared, session, &sample);
                 }
                 Ok(gst::FlowSuccess::Ok)
             }
         })
         .new_preroll({
-            let control = control.clone();
+            let sink = sink.clone();
             let shared = shared.clone();
             move |appsink| {
                 if let Ok(sample) = appsink.pull_preroll() {
-                    publish_video_sample(&control, &shared, session, &sample);
+                    publish_video_sample(&sink, &shared, session, &sample);
                 }
                 Ok(gst::FlowSuccess::Ok)
             }
@@ -1121,16 +1180,15 @@ fn video_callbacks(
 }
 
 fn publish_video_sample(
-    control: &Control,
+    sink: &PlaybackEventSink,
     shared: &Session,
     session: SessionId,
     sample: &gst::Sample,
 ) {
-    let target = {
+    let (target, epoch) = {
         let gate = lock(&shared.gate);
-        gate.video_size
+        (gate.video_size, gate.epoch)
     };
-    let epoch = lock(&shared.gate).epoch;
     let Some(target) = target else {
         return;
     };
@@ -1158,7 +1216,7 @@ fn publish_video_sample(
         gate.last_pts = Some(raw.pts);
         gate.revision
     };
-    control.emit(PlaybackEvent::Frame {
+    (sink)(PlaybackEvent::Frame {
         session,
         revision,
         pts: raw.pts,
@@ -1209,10 +1267,8 @@ fn copy_bgra_rows(info: &gst_video::VideoInfo, buffer: &gst::BufferRef) -> Optio
         let target = y.checked_mul(row)?;
         let destination = bytes.get_mut(target..target.checked_add(row)?)?;
         destination.copy_from_slice(source);
-        for pixel in destination.chunks_exact_mut(4) {
-            if let Some(alpha) = pixel.get_mut(3) {
-                *alpha = 255;
-            }
+        for pixel in destination.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
         }
     }
     Some(bytes)
@@ -1299,7 +1355,7 @@ fn build_sink_bin(
     match kind {
         DecodeKind::Video => {
             if let Ok(videoflip) = gst::ElementFactory::make("videoflip").build() {
-                videoflip.set_property_from_str("method", "auto");
+                videoflip.set_property("video-direction", gst_video::VideoOrientationMethod::Auto);
                 chain.push(videoflip);
             }
             chain.push(
@@ -1358,14 +1414,36 @@ fn file_uri(path: &Path) -> Result<gst::glib::GString, PlaybackError> {
     gst::glib::filename_to_uri(path, None).map_err(|_| file_error(path))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SourceStamp {
+    device: u64,
+    inode: u64,
+    length: u64,
+    modified: Option<SystemTime>,
+}
+
+fn io_error(kind: ErrorKind) -> PlaybackError {
+    match kind {
+        ErrorKind::NotFound => PlaybackError::FileMissing,
+        ErrorKind::PermissionDenied => PlaybackError::PermissionDenied,
+        _ => PlaybackError::CorruptMedia,
+    }
+}
+
+fn source_stamp(path: &Path) -> Result<SourceStamp, PlaybackError> {
+    let metadata = std::fs::metadata(path).map_err(|error| io_error(error.kind()))?;
+    Ok(SourceStamp {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
 fn file_error(path: &Path) -> PlaybackError {
     match std::fs::metadata(path) {
         Ok(..) => PlaybackError::CorruptMedia,
-        Err(error) if error.kind() == ErrorKind::NotFound => PlaybackError::FileMissing,
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            PlaybackError::PermissionDenied
-        }
-        Err(..) => PlaybackError::CorruptMedia,
+        Err(error) => io_error(error.kind()),
     }
 }
 
@@ -1385,8 +1463,7 @@ fn discover(path: &Path) -> Result<PlaybackMetadata, PlaybackError> {
         _ => return Err(PlaybackError::CorruptMedia),
     }
     let duration = info.duration().map(Duration::from);
-    let container_tags = info.tags();
-    let container_swaps = container_tags.as_ref().is_some_and(orientation_tags_swap);
+    let container_swaps = container_orientation_swaps(&info);
     let video = info
         .video_streams()
         .into_iter()
@@ -1457,16 +1534,24 @@ fn orientation_tags_swap(tags: &gst::TagList) -> bool {
     )
 }
 
+#[expect(
+    deprecated,
+    reason = "GStreamer 1.20 deprecates the only accessor for container-level orientation tags"
+)]
+fn container_orientation_swaps(info: &gstreamer_pbutils::DiscovererInfo) -> bool {
+    info.tags().as_ref().is_some_and(orientation_tags_swap)
+}
+
 fn codec_name<O>(stream: &O) -> Option<String>
 where
     O: IsA<gstreamer_pbutils::DiscovererStreamInfo>,
 {
     let caps = stream.caps()?;
     let structure = caps.structure(0)?;
-    let codec = structure.name().rsplit_once('/').map_or_else(
-        || structure.name().to_owned(),
-        |(_, codec)| codec.to_owned(),
-    );
+    let name = structure.name().as_str();
+    let codec = name
+        .rsplit_once('/')
+        .map_or_else(|| name.to_owned(), |(_, codec)| codec.to_owned());
     Some(
         codec
             .trim_start_matches("x-")
@@ -1493,12 +1578,11 @@ fn classify_error(
     if audio_error {
         return PlaybackError::OutputUnavailable;
     }
-    if let Some(core) = error.kind::<gst::CoreError>() {
-        match core {
-            gst::CoreError::MissingPlugin => return PlaybackError::UnsupportedCodec,
-            gst::CoreError::StateChange => return file_error(path),
-            _ => {}
-        }
+    if let Some(gst::CoreError::MissingPlugin) = error.kind::<gst::CoreError>() {
+        return PlaybackError::UnsupportedCodec;
+    }
+    if let Some(gst::CoreError::StateChange) = error.kind::<gst::CoreError>() {
+        return file_error(path);
     }
     if let Some(stream) = error.kind::<gst::StreamError>() {
         match stream {
@@ -1508,8 +1592,8 @@ fn classify_error(
     }
     if let Some(resource) = error.kind::<gst::ResourceError>() {
         match resource {
+            gst::ResourceError::NotAuthorized => return PlaybackError::PermissionDenied,
             gst::ResourceError::NotFound
-            | gst::ResourceError::NotAuthorized
             | gst::ResourceError::OpenRead
             | gst::ResourceError::Read
             | gst::ResourceError::Seek
@@ -1605,6 +1689,25 @@ fn clock(time: Duration) -> gst::ClockTime {
     gst::ClockTime::from_nseconds(u64::try_from(time.as_nanos()).unwrap_or(u64::MAX))
 }
 
+fn stop_pipeline(pipeline: &gst::Element, code: &'static str) {
+    if pipeline.set_state(gst::State::Null).is_err() {
+        logging::debug!(
+            state = "failed",
+            "error.code" = code,
+            "pipeline teardown failed"
+        );
+        return;
+    }
+    let (result, state, _) = pipeline.state(Some(clock(STATE_TIMEOUT)));
+    if result.is_err() || state != gst::State::Null {
+        logging::debug!(
+            state = "failed",
+            "error.code" = code,
+            "pipeline did not reach the null state"
+        );
+    }
+}
+
 fn rate_value(rate: PlaybackRate) -> f64 {
     match rate {
         PlaybackRate::Half => 0.5,
@@ -1688,9 +1791,7 @@ impl ExtractionQueue {
                     cancel.store(true, Ordering::Release);
                 }
             } else if let Some(index) = state.waiting.iter().position(|job| job.id == id) {
-                if state.waiting.remove(index).is_some() {
-                    notify = true;
-                }
+                notify = state.waiting.remove(index).is_some();
             }
         }
         if notify {
@@ -1701,15 +1802,8 @@ impl ExtractionQueue {
 }
 
 fn run_extraction_worker(queue: Arc<ExtractionQueue>, control: Arc<Control>, wake: Receiver<()>) {
-    loop {
-        match wake.recv() {
-            Ok(()) => {}
-            Err(_) => break,
-        }
-        loop {
-            let Some((job, cancel)) = queue.next() else {
-                break;
-            };
+    while wake.recv().is_ok() {
+        while let Some((job, cancel)) = queue.next() {
             let result = execute_extraction(&job, &cancel);
             let cancelled = queue.finish(job.id);
             let result = match cancelled {
@@ -1725,7 +1819,8 @@ fn execute_extraction(
     job: &ExtractionJob,
     cancel: &AtomicBool,
 ) -> Result<ExtractionResult, PlaybackError> {
-    match &job.request {
+    let stamp = source_stamp(&job.path)?;
+    let result = match &job.request {
         ExtractionRequest::Metadata => discover(&job.path).map(ExtractionResult::Metadata),
         ExtractionRequest::Poster { max_size } => {
             let (pts, frame) = extract_poster(&job.path, *max_size, cancel)?;
@@ -1737,6 +1832,11 @@ fn execute_extraction(
         ExtractionRequest::Waveform { bins } => {
             extract_waveform(&job.path, *bins, cancel).map(ExtractionResult::Waveform)
         }
+    };
+    match source_stamp(&job.path) {
+        Ok(current) if current == stamp => result,
+        Ok(_) => Err(PlaybackError::FileChanged),
+        Err(error) => Err(error),
     }
 }
 
@@ -1826,7 +1926,7 @@ fn extract_waveform(
     session.play()?;
     let mut state: Option<Waveform> = None;
     loop {
-        let Some(sample) = session.sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? else {
+        let Some(sample) = session.pull_sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? else {
             break;
         };
         let Some(caps) = sample.caps() else {
@@ -1891,14 +1991,15 @@ impl Waveform {
         };
         let data: &[u8] = &map;
         for frame in data.chunks_exact(frame_bytes) {
-            let bin = if self.total_frames == 0 {
-                0
-            } else {
-                let index = self.seen.saturating_mul(self.bins as u64) / self.total_frames;
-                usize::try_from(index)
-                    .unwrap_or(usize::MAX)
-                    .min(self.bins - 1)
-            };
+            let bin = self
+                .seen
+                .saturating_mul(self.bins as u64)
+                .checked_div(self.total_frames)
+                .map_or(0, |index| {
+                    usize::try_from(index)
+                        .unwrap_or(usize::MAX)
+                        .min(self.bins.saturating_sub(1))
+                });
             for channel in 0..self.channels {
                 let start = channel * 4;
                 let Some(bytes) = frame.get(start..start + 4) else {
@@ -1941,7 +2042,7 @@ fn count_audio_frames(path: &Path, cancel: &AtomicBool) -> Result<(u32, u64, u32
     let mut rate = 0u32;
     let mut frames = 0u64;
     loop {
-        let Some(sample) = session.sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? else {
+        let Some(sample) = session.pull_sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? else {
             break;
         };
         let Some(caps) = sample.caps() else {
@@ -1994,8 +2095,9 @@ fn frame_at(
     target: Duration,
     cancel: &AtomicBool,
 ) -> Result<RawFrame, PlaybackError> {
-    session.seek(target, cancel)?;
-    match session.preroll(Instant::now() + EXTRACTION_TIMEOUT, cancel)? {
+    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
+    session.seek(target, deadline, cancel)?;
+    match session.preroll(deadline, cancel)? {
         Some(frame) => Ok(frame),
         None => Err(PlaybackError::CorruptMedia),
     }
@@ -2038,13 +2140,10 @@ fn find_step_target(
         FrameStep::Next => anchor,
         FrameStep::Previous => anchor.saturating_sub(STEP_SEARCH_WINDOW),
     };
-    session.seek(start, cancel)?;
+    session.seek(start, Instant::now() + SEEK_TIMEOUT, cancel)?;
     session.play()?;
     let mut previous = None;
-    loop {
-        let Some(frame) = session.sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? else {
-            break;
-        };
+    while let Some(frame) = session.sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? {
         match step {
             FrameStep::Next => {
                 if frame.pts > anchor {
@@ -2095,8 +2194,8 @@ impl DecodeSession {
             },
         );
         let appsink = AppSink::builder()
-            .max_buffers(2)
-            .drop(true)
+            .max_buffers(8)
+            .drop(false)
             .sync(false)
             .enable_last_sample(false)
             .build();
@@ -2135,7 +2234,12 @@ impl DecodeSession {
         Ok(())
     }
 
-    fn seek(&self, target: Duration, cancel: &AtomicBool) -> Result<(), PlaybackError> {
+    fn seek(
+        &self,
+        target: Duration,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<(), PlaybackError> {
         while self
             .appsink
             .try_pull_preroll(gst::ClockTime::ZERO)
@@ -2154,7 +2258,6 @@ impl DecodeSession {
         if !self.pipeline.send_event(event) {
             return Err(PlaybackError::Interrupted);
         }
-        let deadline = Instant::now() + SEEK_TIMEOUT;
         loop {
             if cancel.load(Ordering::Acquire) {
                 return Err(PlaybackError::Cancelled);
@@ -2221,6 +2324,20 @@ impl DecodeSession {
         deadline: Instant,
         cancel: &AtomicBool,
     ) -> Result<Option<RawFrame>, PlaybackError> {
+        match self.pull_sample(deadline, cancel)? {
+            Some(sample) => {
+                let frame = raw_frame(&sample).ok_or(PlaybackError::CorruptMedia)?;
+                Ok(Some(frame))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn pull_sample(
+        &self,
+        deadline: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<Option<gst::Sample>, PlaybackError> {
         loop {
             if cancel.load(Ordering::Acquire) {
                 return Err(PlaybackError::Cancelled);
@@ -2231,8 +2348,7 @@ impl DecodeSession {
             }
             let timeout = clock(remaining.min(CONVERSION_WAIT));
             if let Some(sample) = self.appsink.try_pull_sample(timeout) {
-                let frame = raw_frame(&sample).ok_or(PlaybackError::CorruptMedia)?;
-                return Ok(Some(frame));
+                return Ok(Some(sample));
             }
             if self.appsink.is_eos() {
                 return Ok(None);
@@ -2256,14 +2372,7 @@ impl DecodeSession {
 
 impl Drop for DecodeSession {
     fn drop(&mut self) {
-        if let Err(change) = self.pipeline.set_state(gst::State::Null) {
-            logging::debug!(
-                state = "failed",
-                "error.code" = "media.extraction.teardown",
-                "extraction pipeline teardown failed"
-            );
-            drop(change);
-        }
+        stop_pipeline(&self.pipeline, "media.extraction.teardown");
     }
 }
 
@@ -2274,7 +2383,6 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use gst::prelude::*;
     use gstreamer as gst;
     use gstreamer_app::{AppSinkCallbacks, AppSrc};
 
@@ -2340,12 +2448,12 @@ mod tests {
         let mut observed = Observed::default();
         for event in events {
             match event {
-                PlaybackEvent::Frame { pts, pixels, .. } => {
-                    if let VideoPixels::Bgra(frame) = pixels {
+                PlaybackEvent::Frame { pts, pixels, .. } => match pixels {
+                    VideoPixels::Bgra(frame) => {
                         let (size, bytes) = frame.into_parts();
                         observed.frames.push(FrameRecord { pts, size, bytes });
                     }
-                }
+                },
                 PlaybackEvent::State(_, snapshot) => observed.states.push(snapshot),
                 PlaybackEvent::Seeked {
                     revision, position, ..
@@ -2553,7 +2661,7 @@ mod tests {
         let path = fixture_path(label, "vfr");
         let location = path.display().to_string();
         let element = gst::parse::launch(&format!(
-            "appsrc name=src format=time is-live=false ! video/x-raw,format=BGRA,width=32,height=32,framerate=30/1 ! vp8enc deadline=1 ! webmmux ! filesink location=\"{location}\""
+            "appsrc name=src format=time is-live=false ! video/x-raw,format=BGRA,width=32,height=32,framerate=30/1 ! videoconvert ! vp8enc deadline=1000000 ! webmmux ! filesink location=\"{location}\""
         ))
         .unwrap_or_else(|error| panic!("vfr fixture: {error}"));
         let bin = element
@@ -2649,7 +2757,14 @@ mod tests {
         for frame in &observed.frames {
             assert_eq!(frame.size, PixelSize(80, 45));
             assert_eq!(frame.bytes.len(), 80 * 45 * 4);
-            assert!(frame.bytes.chunks_exact(4).all(|pixel| pixel[3] == 255));
+            assert!(
+                frame
+                    .bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+            );
             if let Some(previous) = previous {
                 assert!(frame.pts > previous, "non-monotonic frame times");
             }
@@ -2756,7 +2871,7 @@ mod tests {
         wait_frames(&recorder, 1);
         let observed = observe(recorder.drain());
         assert!(
-            observed.frames.len() >= 1,
+            !observed.frames.is_empty(),
             "playback stopped during metadata"
         );
         assert!(error_free(&observed));
@@ -2794,6 +2909,10 @@ mod tests {
             "poster timed out"
         );
         let observed = observe(recorder.drain());
+        assert!(
+            error_free(&observed),
+            "playback failed during poster extraction"
+        );
         let (poster_pts, poster) = observed
             .extracted
             .into_iter()
@@ -2848,6 +2967,10 @@ mod tests {
             "scrub timed out"
         );
         let observed = observe(recorder.drain());
+        assert!(
+            error_free(&observed),
+            "playback failed during scrub extraction"
+        );
         let scrub = observed
             .extracted
             .into_iter()
@@ -2900,7 +3023,7 @@ mod tests {
             .unwrap_or_else(|| panic!("waveform result"));
         assert_eq!(waveform.len(), 64 * 2 * 2);
         let mut loud = 0;
-        for pair in waveform.chunks_exact(2) {
+        for pair in waveform.as_chunks::<2>().0 {
             assert!(pair[0] <= pair[1]);
             if pair[1] > 0.2 && pair[0] < -0.2 {
                 loud += 1;
@@ -2910,7 +3033,11 @@ mod tests {
 
         let cancel_id = ExtractionId(5);
         playback
-            .extract(cancel_id, av, ExtractionRequest::Waveform { bins: 2048 })
+            .extract(
+                cancel_id,
+                av.clone(),
+                ExtractionRequest::Waveform { bins: 2048 },
+            )
             .unwrap_or_else(|error| panic!("extract cancel: {error:?}"));
         playback.cancel_extraction(cancel_id);
         assert!(
@@ -2920,6 +3047,18 @@ mod tests {
                 })
             }),
             "cancellation timed out"
+        );
+        let release_id = ExtractionId(6);
+        playback
+            .extract(release_id, av, ExtractionRequest::Metadata)
+            .unwrap_or_else(|error| panic!("extract release: {error:?}"));
+        assert!(
+            recorder.wait_until(WAIT, |events| {
+                events.iter().any(
+                    |event| matches!(event, PlaybackEvent::Extracted(id, _) if *id == release_id),
+                )
+            }),
+            "extraction did not resume after cancellation"
         );
         close_and_wait(&recorder, playback.as_ref(), session);
     }
@@ -2934,7 +3073,9 @@ mod tests {
         let path = Path::new("/nonexistent/openflow-media-fixture.webm");
 
         let caps = gst::Caps::builder("video/x-unknown").build();
-        let missing = gstreamer_pbutils::MissingPluginMessage::for_decoder(&caps);
+        let missing = gstreamer_pbutils::MissingPluginMessage::builder_for_decoder(&caps)
+            .src(&pipeline)
+            .build();
         assert!(bus.post(missing).is_ok());
         let message = bus
             .pop()
@@ -2978,6 +3119,27 @@ mod tests {
             classify_bus_message(&message, None, path),
             Some(PlaybackError::FileMissing)
         );
+
+        let denied =
+            gst::message::Error::builder(gst::ResourceError::NotAuthorized, "Permission denied")
+                .build();
+        assert!(bus.post(denied).is_ok());
+        let message = bus.pop().unwrap_or_else(|| panic!("permission message"));
+        assert_eq!(
+            classify_bus_message(&message, None, path),
+            Some(PlaybackError::PermissionDenied)
+        );
+
+        let missing_audio =
+            gstreamer_pbutils::MissingPluginMessage::builder_for_element("autoaudiosink")
+                .src(&audio)
+                .build();
+        assert!(bus.post(missing_audio).is_ok());
+        let message = bus.pop().unwrap_or_else(|| panic!("audio plugin message"));
+        assert_eq!(
+            classify_bus_message(&message, None, path),
+            Some(PlaybackError::OutputUnavailable)
+        );
     }
 
     #[test]
@@ -3007,8 +3169,14 @@ mod tests {
             .find(|(revision, _)| *revision == 1)
             .map(|(_, position)| *position)
             .unwrap_or_else(|| panic!("seek ack"));
-        assert!(position >= Duration::from_millis(1_100));
-        assert!(position <= Duration::from_millis(1_400));
+        assert!(
+            position >= Duration::from_millis(1_100),
+            "seek ack {position:?}"
+        );
+        assert!(
+            position <= Duration::from_millis(1_400),
+            "seek ack {position:?}"
+        );
         assert!(
             observed
                 .frames
@@ -3189,6 +3357,144 @@ mod tests {
         assert_eq!(back, Duration::from_millis(150));
         ensure_frame_at(&recorder, &observed, back);
         close_and_wait(&recorder, playback.as_ref(), session);
+    }
+
+    #[test]
+    fn gstreamer_sink_bins_negotiate_base_elements_and_clock() {
+        if gst::init().is_err() {
+            panic!("gstreamer unavailable");
+        }
+        let sink = video_appsink(AppSinkCallbacks::builder().build());
+        assert_eq!(sink.max_buffers(), 1);
+        assert!(sink.is_sync());
+        assert!(!sink.enables_last_sample());
+        assert!(sink.property::<bool>("drop"));
+
+        let caps = frame_caps(OutputCaps::Fixed(PixelSize(160, 90)))
+            .unwrap_or_else(|error| panic!("caps: {error:?}"));
+        let (bin, filter) = build_sink_bin(DecodeKind::Video, &sink, caps.clone())
+            .unwrap_or_else(|error| panic!("sink bin: {error:?}"));
+        let names: Vec<String> = {
+            let mut names = Vec::new();
+            let mut elements = bin.iterate_recurse();
+            while let Ok(Some(element)) = elements.next() {
+                if let Some(factory) = element.factory() {
+                    names.push(factory.name().to_string());
+                }
+            }
+            names
+        };
+        for expected in ["videoconvert", "videoscale", "capsfilter"] {
+            assert!(
+                names.iter().any(|name| name == expected),
+                "missing {expected} in {names:?}"
+            );
+        }
+        assert_eq!(
+            filter.property::<gst::Caps>("caps").to_string(),
+            caps.to_string()
+        );
+
+        let audio = audio_sink_element().unwrap_or_else(|error| panic!("audio sink: {error:?}"));
+        let expected =
+            std::env::var(AUDIO_SINK_ENV).unwrap_or_else(|_| DEFAULT_AUDIO_SINK.to_owned());
+        assert_eq!(
+            audio.factory().map(|factory| factory.name().to_string()),
+            Some(expected)
+        );
+        if audio.find_property("sync").is_some() {
+            assert!(audio.property::<bool>("sync"));
+        }
+    }
+
+    #[test]
+    fn gstreamer_rejects_frames_above_the_storage_cap() {
+        if gst::init().is_err() {
+            panic!("gstreamer unavailable");
+        }
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("format", "BGRA")
+            .field("width", 1921i32)
+            .field("height", 1080i32)
+            .build();
+        let mut buffer =
+            gst::Buffer::with_size(1).unwrap_or_else(|error| panic!("buffer: {error:?}"));
+        if let Some(buffer) = buffer.get_mut() {
+            buffer.set_pts(gst::ClockTime::from_mseconds(1));
+        }
+        let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
+        assert!(raw_frame(&sample).is_none());
+        assert_eq!(MAX_FRAME_BYTES, 1920 * 1080 * 4);
+    }
+
+    #[test]
+    fn gstreamer_checks_installed_h264_aac_and_hevc_decoders() {
+        if gst::init().is_err() {
+            panic!("gstreamer unavailable");
+        }
+        let codecs: &[(&str, &str, &[&str])] = &[
+            (
+                "H.264",
+                "OPENFLOW_MEDIA_H264_FIXTURE",
+                &["avdec_h264", "openh264dec", "vah264dec"],
+            ),
+            ("AAC", "OPENFLOW_MEDIA_AAC_FIXTURE", &["avdec_aac", "faad"]),
+            (
+                "HEVC",
+                "OPENFLOW_MEDIA_HEVC_FIXTURE",
+                &["avdec_hevc", "vah265dec"],
+            ),
+        ];
+        for (label, variable, decoders) in codecs {
+            let installed = decoders
+                .iter()
+                .find(|name| gst::ElementFactory::make(name).build().is_ok());
+            let Some(_decoder) = installed else {
+                eprintln!("{label}: no decoder among {decoders:?}; check skipped");
+                continue;
+            };
+            let Some(path) = std::env::var_os(variable) else {
+                eprintln!("{label}: set {variable} to a local fixture to check decoding");
+                continue;
+            };
+            let (recorder, playback) = start_backend();
+            let session = SessionId(1);
+            let snapshot = open_ready(
+                &recorder,
+                playback.as_ref(),
+                session,
+                &PathBuf::from(path),
+                PixelSize(320, 180),
+            );
+            let has_video = snapshot
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.video.is_some());
+            play(playback.as_ref(), session);
+            if has_video {
+                wait_frames(&recorder, 1);
+            } else {
+                thread::sleep(Duration::from_millis(200));
+            }
+            assert!(
+                error_free(&observe(recorder.drain())),
+                "{label} playback failed"
+            );
+            close_and_wait(&recorder, playback.as_ref(), session);
+        }
+    }
+
+    #[test]
+    fn source_stamp_detects_changes_and_removal() {
+        let path =
+            std::env::temp_dir().join(format!("openflow-media-stamp-{}", std::process::id()));
+        std::fs::write(&path, b"one").unwrap_or_else(|error| panic!("write: {error}"));
+        let first = source_stamp(&path).unwrap_or_else(|error| panic!("first: {error:?}"));
+        std::fs::write(&path, b"changed").unwrap_or_else(|error| panic!("rewrite: {error}"));
+        let second = source_stamp(&path).unwrap_or_else(|error| panic!("second: {error:?}"));
+        assert_ne!(first, second);
+        std::fs::remove_file(&path).unwrap_or_else(|error| panic!("remove: {error}"));
+        assert_eq!(source_stamp(&path), Err(PlaybackError::FileMissing));
     }
 
     #[test]
