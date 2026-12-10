@@ -2222,10 +2222,10 @@ fn truman_preview_overhead(theme: &AppTheme) -> f32 {
     );
     let body_line = f32::from(style.typography(TypographyRole::Body, size).line_height);
     let caption = f32::from(style.typography(TypographyRole::Caption, size).line_height);
-    let field_gap = 4.0;
+    let gap = f32::from(style.space.control_gap);
     let textarea = body_line * 3.0 + f32::from(metrics.input_padding_x) * 2.0;
-    let field = |control: f32| label + field_gap + control;
-    let alert = f32::from(style.space.control_height) + f32::from(style.space.control_gap) * 2.0;
+    let field = |control: f32| label + gap + control;
+    let alert = f32::from(style.space.control_height) + gap * 2.0;
     let form = f32::from(style.space.panel_padding) * 2.0
         + field(textarea)
         + field(f32::from(metrics.tab_height))
@@ -2233,7 +2233,9 @@ fn truman_preview_overhead(theme: &AppTheme) -> f32 {
         + alert
         + f32::from(metrics.button_height)
         + f32::from(style.space.section_gap) * 4.0;
-    form + caption + f32::from(style.space.control_gap)
+    let margin =
+        f32::from(style.space.control_height) + f32::from(style.space.section_gap) + gap * 3.0;
+    form + caption + gap * 2.0 + margin
 }
 
 fn preview_size(available_width: f32, body_height: f32, overhead: f32, ratio: f32) -> (f32, f32) {
