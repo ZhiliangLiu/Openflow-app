@@ -1445,25 +1445,103 @@ impl FileDelta {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct RunDigest {
-    pub(crate) node: SymbolId,
-    pub(crate) digest: String,
+pub enum NodeCompileState {
+    Pending,
+    Invalid,
+    Ready {
+        fingerprint: String,
+        content_bound: bool,
+    },
 }
 
-impl RunDigest {
-    pub fn new(node: SymbolId, digest: impl Into<String>) -> Self {
+impl NodeCompileState {
+    pub fn ready(fingerprint: impl Into<String>) -> Self {
+        Self::Ready {
+            fingerprint: fingerprint.into(),
+            content_bound: true,
+        }
+    }
+
+    pub fn unbound(fingerprint: impl Into<String>) -> Self {
+        Self::Ready {
+            fingerprint: fingerprint.into(),
+            content_bound: false,
+        }
+    }
+
+    pub fn fingerprint(&self) -> Option<&str> {
+        match self {
+            Self::Ready { fingerprint, .. } => Some(fingerprint),
+            Self::Pending | Self::Invalid => None,
+        }
+    }
+
+    pub fn content_bound(&self) -> bool {
+        match self {
+            Self::Ready { content_bound, .. } => *content_bound,
+            Self::Pending | Self::Invalid => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum OutputVerification {
+    Missing,
+    Unverified,
+    Verified,
+    Mismatched,
+}
+
+impl OutputVerification {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Unverified => "unverified",
+            Self::Verified => "verified",
+            Self::Mismatched => "mismatched",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FreshnessInput {
+    pub(crate) node: SymbolId,
+    pub(crate) compile: NodeCompileState,
+    pub(crate) run_fingerprint: Option<String>,
+    pub(crate) output: OutputVerification,
+}
+
+impl FreshnessInput {
+    pub fn new(node: SymbolId, compile: NodeCompileState, output: OutputVerification) -> Self {
         Self {
             node,
-            digest: digest.into(),
+            compile,
+            run_fingerprint: None,
+            output,
         }
+    }
+
+    pub fn with_run_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
+        self.run_fingerprint = Some(fingerprint.into());
+        self
     }
 
     pub fn node(&self) -> &SymbolId {
         &self.node
     }
 
-    pub fn digest(&self) -> &str {
-        &self.digest
+    pub fn compile(&self) -> &NodeCompileState {
+        &self.compile
+    }
+
+    pub fn run_fingerprint(&self) -> Option<&str> {
+        self.run_fingerprint.as_deref()
+    }
+
+    pub fn output(&self) -> OutputVerification {
+        self.output
     }
 }
 
@@ -1473,8 +1551,8 @@ pub struct SemanticUpdate {
     pub(crate) files: Vec<FileDelta>,
     pub(crate) directories: BTreeMap<String, String>,
     pub(crate) facts: Vec<crate::compiler::MediaFactResult>,
-    pub(crate) run_digests: Vec<RunDigest>,
-    pub(crate) removed_run_digests: Vec<SymbolId>,
+    pub(crate) freshness_inputs: Vec<FreshnessInput>,
+    pub(crate) removed_freshness_inputs: Vec<SymbolId>,
     pub(crate) defaults: Option<CreativeDefaults>,
 }
 
@@ -1507,14 +1585,18 @@ impl SemanticUpdate {
         self
     }
 
-    pub fn with_run_digest(mut self, digest: RunDigest) -> Self {
-        self.run_digests.push(digest);
+    pub fn with_freshness_input(mut self, input: FreshnessInput) -> Self {
+        self.freshness_inputs.push(input);
         self
     }
 
-    pub fn without_run_digest(mut self, node: SymbolId) -> Self {
-        self.removed_run_digests.push(node);
+    pub fn without_freshness_input(mut self, node: SymbolId) -> Self {
+        self.removed_freshness_inputs.push(node);
         self
+    }
+
+    pub fn freshness_inputs(&self) -> &[FreshnessInput] {
+        &self.freshness_inputs
     }
 
     pub fn with_defaults(mut self, defaults: CreativeDefaults) -> Self {
@@ -1884,7 +1966,8 @@ pub struct SemanticSnapshot {
     pub(crate) graph_signature: Option<u64>,
     pub(crate) cyclic_nodes: ShardedMap<SymbolId, ()>,
     pub(crate) facts: Arc<MediaFacts>,
-    pub(crate) run_digests: ShardedMap<SymbolId, String>,
+    pub(crate) freshness_inputs: ShardedMap<SymbolId, FreshnessInput>,
+    pub(crate) conflicted_outputs: ShardedMap<SymbolId, ()>,
 }
 
 impl Default for SemanticSnapshot {
@@ -1919,7 +2002,8 @@ impl SemanticSnapshot {
             graph_signature: None,
             cyclic_nodes: ShardedMap::new(),
             facts: Arc::new(MediaFacts::default()),
-            run_digests: ShardedMap::new(),
+            freshness_inputs: ShardedMap::new(),
+            conflicted_outputs: ShardedMap::new(),
         }
     }
 
@@ -2004,7 +2088,10 @@ impl SemanticSnapshot {
         if row.category != SymbolCategory::GenerationNode {
             return Freshness::Invalid;
         }
-        if self.cyclic_nodes.contains_key(&row.root) {
+        if self.cyclic_nodes.contains_key(&row.root)
+            || self.duplicate_roots.contains_key(&row.root)
+            || self.conflicted_outputs.contains_key(&row.root)
+        {
             return Freshness::Invalid;
         }
         if self.has_error_in_file(&row.file) {
@@ -2022,6 +2109,14 @@ impl SemanticSnapshot {
         {
             return Freshness::Invalid;
         }
+        let input = self.freshness_inputs.get(&row.root);
+        if let Some(input) = input {
+            match input.compile() {
+                NodeCompileState::Pending => return Freshness::PendingFacts,
+                NodeCompileState::Invalid => return Freshness::Invalid,
+                NodeCompileState::Ready { .. } => {}
+            }
+        }
         let upstream_stale = dependencies
             .into_iter()
             .filter(|dependency| {
@@ -2029,21 +2124,89 @@ impl SemanticSnapshot {
                     .get(dependency.as_str())
                     .is_some_and(|row| row.category == SymbolCategory::GenerationNode)
             })
-            .filter(|dependency| {
-                !self
-                    .rows
-                    .get(dependency.as_str())
-                    .is_some_and(|row| row.generation_locked())
-            })
-            .any(|dependency| self.node_not_fresh(dependency));
+            .any(|dependency| self.dependency_blocks_reuse(dependency));
         if upstream_stale {
             return Freshness::Stale;
         }
-        if self.run_digests.contains_key(&row.root) {
-            Freshness::Fresh
-        } else {
-            Freshness::UnverifiedOutput
+        let Some(input) = input else {
+            return Freshness::UnverifiedOutput;
+        };
+        let Some(recorded) = input.run_fingerprint() else {
+            return Freshness::UnverifiedOutput;
+        };
+        let NodeCompileState::Ready {
+            fingerprint,
+            content_bound,
+        } = input.compile()
+        else {
+            return Freshness::UnverifiedOutput;
+        };
+        if fingerprint != recorded {
+            return Freshness::Stale;
         }
+        match input.output() {
+            OutputVerification::Mismatched => return Freshness::Stale,
+            OutputVerification::Missing => return Freshness::MissingOutput,
+            OutputVerification::Unverified => return Freshness::UnverifiedOutput,
+            OutputVerification::Verified => {}
+        }
+        if !content_bound {
+            return Freshness::UnverifiedOutput;
+        }
+        Freshness::Fresh
+    }
+
+    fn dependency_blocks_reuse(&self, dependency: &SymbolId) -> bool {
+        let locked = self
+            .rows
+            .get(dependency.as_str())
+            .is_some_and(|row| row.generation_locked());
+        if !locked {
+            return self.node_not_fresh(dependency);
+        }
+        self.freshness_inputs
+            .get(dependency)
+            .is_some_and(|input| input.output() == OutputVerification::Mismatched)
+    }
+
+    pub(crate) fn runnable_conflict(&self, node: &SymbolId) -> Option<Diagnostic> {
+        let row = self.rows.get(node.as_str())?;
+        if let Some(addresses) = self.duplicate_roots.get(node) {
+            let mut diagnostic = Diagnostic::new(
+                DiagnosticCode::DUPLICATE_ID,
+                Severity::Error,
+                row.definition.clone(),
+                row.revision.clone(),
+            )
+            .with_field("id")
+            .with_expected("a unique id");
+            for address in addresses {
+                if address == &row.address {
+                    continue;
+                }
+                if let Some(other) = self.rows.get(address) {
+                    diagnostic = diagnostic.with_related(RelatedLocation::in_file(
+                        other.file.clone(),
+                        other.definition.clone(),
+                        other.revision.clone(),
+                    ));
+                }
+            }
+            return Some(diagnostic);
+        }
+        if self.conflicted_outputs.contains_key(node) {
+            return Some(
+                Diagnostic::new(
+                    DiagnosticCode::OUTPUT_OWNER_CONFLICT,
+                    Severity::Error,
+                    row.definition.clone(),
+                    row.revision.clone(),
+                )
+                .with_field("node")
+                .with_expected("unique-output-owner"),
+            );
+        }
+        None
     }
 
     fn has_error_in_file(&self, path: &str) -> bool {

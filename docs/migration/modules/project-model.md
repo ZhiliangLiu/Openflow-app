@@ -897,6 +897,25 @@ pub struct MediaFacts { }
 pub struct MediaFactRequest { }
 pub struct Diagnostic { }
 pub struct RenamePlan { }
+pub struct FreshnessInput { }
+
+#[non_exhaustive]
+pub enum NodeCompileState {
+    Pending,
+    Invalid,
+    Ready {
+        fingerprint: String,
+        content_bound: bool,
+    },
+}
+
+#[non_exhaustive]
+pub enum OutputVerification {
+    Missing,
+    Unverified,
+    Verified,
+    Mismatched,
+}
 
 #[non_exhaustive]
 pub enum RenameSubject {
@@ -943,14 +962,15 @@ pub fn plan_run(snapshot: &SemanticSnapshot, targets: &[SymbolId]) -> Result<Run
 |---|---|
 | `SourceFile`, `FileDelta` | `SourceFile::new(path: String, revision: String, bytes: Arc<[u8]>) -> Self`, `FileDelta::remove(path: String) -> Self`. A delta contains the valid source, diagnostics for an invalid source, or a removal. `MarkdownSourceView` holds the front matter fields, headings, anchors and scannable body ranges of the same revision. |
 | `SpannedReference`, `Target` | Exposes the raw text, the segment ranges and the canonical address, or the primary error and the expected token. `Target::as_str(&self) -> &str` returns the canonical address. |
-| `SemanticUpdate` | File additions and removals, directory revisions and media fact results in one consistent batch. A result carries the version of the original request; the caller discards stale values. |
-| `SemanticSnapshot` | `version(&self) -> u64`, `diagnostics(&self, path: &str) -> &[Diagnostic]`, `references(&self, target: &Target) -> &[Usage]`, `freshness(&self, node: &SymbolId) -> Option<Freshness>`, `symbols(&self) -> impl Iterator<Item = &SymbolRow>`. A usage item contains the origin, the range, the role and the target. |
+| `SemanticUpdate` | File additions and removals, directory revisions, media fact results and freshness inputs in one consistent batch. A result carries the version of the original request; the caller discards stale values. `with_freshness_input` attaches a node's current freshness input and `without_freshness_input` removes one. |
+| `SemanticSnapshot` | `version(&self) -> u64`, `diagnostics(&self, path: &str) -> &[Diagnostic]`, `references(&self, target: &Target) -> &[Usage]`, `freshness(&self, node: &SymbolId) -> Option<Freshness>`, `symbols(&self) -> impl Iterator<Item = &SymbolRow>`. A usage item contains the origin, the range, the role and the target. Freshness compares the supplied `FreshnessInput` with the adopted output record and keeps lock-aware dependency propagation; duplicate IDs and output-owner conflicts are `Invalid`. |
+| `FreshnessInput`, `NodeCompileState`, `OutputVerification` | `FreshnessInput::new(node: SymbolId, compile: NodeCompileState, output: OutputVerification) -> Self` and `with_run_fingerprint(fingerprint: impl Into<String>) -> Self`. `NodeCompileState::ready(fingerprint: impl Into<String>) -> Self` wraps a current content-bound compile fingerprint, `NodeCompileState::unbound` marks a plan that is suitable only for previews, and `Pending` or `Invalid` block reuse. `OutputVerification` reports whether the observed output bytes match the recorded run digest. `freshness` returns `Fresh` only when the current fingerprint equals the run fingerprint, the plan is content-bound and the output is `Verified`; a fingerprint or output mismatch is `Stale`, and a missing run record or unbound plan is `UnverifiedOutput`. |
 | `CompletionQuery`, `CompletionItem` | `CompletionQuery::new(source: &str, cursor_byte: usize, limit: usize) -> Self`. The result contains the insertion range, the canonical address, the label, the category, the matched segments and the preview descriptor. An invalid cursor offset returns an empty list. |
 | `ResolvedTarget`, `RenamePlan`, `RunLayers` | A target provides display information, the definition location and the projection. A rename plan gives the minimal source changes with their expected revisions; `app` adds the canvas and output record usages. A canvas ID rename also goes through this tool: the transaction changes the root ID and file names and rekeys project-local state and open tabs; canvas IDs do not enter the DSL root namespace. A run plan provides ordered node IDs and the reasons for reuse and skipping. |
 | `ModelSchema` | Consists of the model selection, mode, catalog version, parameter rules, composition constraints, input roles and capacity limits. Generation and preview use the same adapter version. |
 | `MediaFacts`, `MediaFactRequest` | A request consists of a path, a revision and a fact category; the result is a subset of MIME, size, source digest, dimensions, duration and frame schedule, or a typed error. |
 | `ReferenceEffect` | Outputs `PromptPart` text or slot fragments, candidate slots with their fallback order, parameter effects and diagnostics. A candidate slot carries its role, source identity, transformation and whether it is required. |
-| `CompilePlan` | `node(&self) -> &SymbolId`, `fingerprint(&self) -> &str`, `prompt(&self) -> &[PromptPart]`, `slots(&self) -> &[BoundSlot]`, `params(&self) -> &TypedParams`, `diagnostics(&self) -> &[Diagnostic]`. A slot contains its index, role, source chain, transformation and expected digest. |
+| `CompilePlan` | `node(&self) -> &SymbolId`, `fingerprint(&self) -> &str`, `content_bound(&self) -> bool`, `prompt(&self) -> &[PromptPart]`, `slots(&self) -> &[BoundSlot]`, `params(&self) -> &TypedParams`, `diagnostics(&self) -> &[Diagnostic]`. A slot contains its index, role, source chain, transformation and expected digest. `content_bound` is true only when every selected media and text output contributed its observed content identity to the fingerprint. |
 | `Diagnostic` | The diagnostic code, severity, UTF-8 half-open range, file revision, related items and an optional point fix. The tool layer converts this to 1-based line and column. |
 
 ```rust
