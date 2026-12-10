@@ -29,7 +29,7 @@ use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::file_tree::{is_canvas_path, is_document_path};
 use crate::workspace::tabs::WorkspaceTabTarget;
-use crate::workspace::workspace::{ToggleLeftPanel, ToggleRightPanel};
+use crate::workspace::workspace::{OpenInspector, OpenLibrary, ToggleLeftPanel, ToggleRightPanel};
 
 const RECENT_LIMIT: usize = 5;
 const SECTION_LIMIT: usize = 100;
@@ -87,6 +87,8 @@ enum PaletteCommand {
     ToggleSidebar,
     ToggleLeftPanel,
     ToggleRightPanel,
+    OpenLibrary,
+    OpenInspector,
     CycleRegionForward,
     CycleRegionBackward,
     SearchProjectFiles,
@@ -102,6 +104,8 @@ impl PaletteCommand {
             PaletteCommand::ToggleSidebar => Some(Box::new(ToggleSidebar)),
             PaletteCommand::ToggleLeftPanel => Some(Box::new(ToggleLeftPanel)),
             PaletteCommand::ToggleRightPanel => Some(Box::new(ToggleRightPanel)),
+            PaletteCommand::OpenLibrary => Some(Box::new(OpenLibrary)),
+            PaletteCommand::OpenInspector => Some(Box::new(OpenInspector)),
             PaletteCommand::CycleRegionForward => Some(Box::new(CycleRegionForward)),
             PaletteCommand::CycleRegionBackward => Some(Box::new(CycleRegionBackward)),
             PaletteCommand::SearchProjectFiles => Some(Box::new(QuickOpen)),
@@ -120,13 +124,19 @@ impl PaletteCommand {
             PaletteCommand::PickProjectDirectory => Some(Box::new(OpenProject)),
             PaletteCommand::OpenSettings => Some(Box::new(OpenSettings)),
             PaletteCommand::ToggleSidebar => Some(Box::new(ToggleSidebar)),
+            PaletteCommand::OpenLibrary => Some(Box::new(OpenLibrary)),
+            PaletteCommand::OpenInspector => Some(Box::new(OpenInspector)),
         }
     }
 }
 
 fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<SharedString> {
     match command {
-        PaletteCommand::SearchProjectFiles if !project_open => {
+        PaletteCommand::SearchProjectFiles
+        | PaletteCommand::OpenLibrary
+        | PaletteCommand::OpenInspector
+            if !project_open =>
+        {
             Some(t!("command.disabled.no_project").into_owned().into())
         }
         PaletteCommand::Emit(_)
@@ -136,6 +146,8 @@ fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<Share
         | PaletteCommand::ToggleSidebar
         | PaletteCommand::ToggleLeftPanel
         | PaletteCommand::ToggleRightPanel
+        | PaletteCommand::OpenLibrary
+        | PaletteCommand::OpenInspector
         | PaletteCommand::CycleRegionForward
         | PaletteCommand::CycleRegionBackward
         | PaletteCommand::SearchProjectFiles => None,
@@ -616,6 +628,14 @@ impl CommandPalette {
                 self.close(window, cx);
                 window.dispatch_action(Box::new(ToggleRightPanel), cx);
             }
+            PaletteCommand::OpenLibrary => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(OpenLibrary), cx);
+            }
+            PaletteCommand::OpenInspector => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(OpenInspector), cx);
+            }
             PaletteCommand::CycleRegionForward => {
                 self.close(window, cx);
                 window.dispatch_action(Box::new(CycleRegionForward), cx);
@@ -805,6 +825,20 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
             "收起",
             "展开",
         ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("workspace.library.open_command").into_owned(),
+            concept(Concept::AssetLibrary),
+            PaletteCommand::OpenLibrary,
+        )
+        .aliases(["library", "entities", "inspector", "库", "实体", "对象"]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("workspace.inspector.open_command").into_owned(),
+            concept(Concept::Projects),
+            PaletteCommand::OpenInspector,
+        )
+        .aliases(["inspector", "entity", "properties", "检查器", "属性"]),
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.focus_next_region").into_owned(),
