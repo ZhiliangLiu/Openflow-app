@@ -134,15 +134,15 @@ fn constructed_entities_and_nodes_write_canonical_xml() -> TestResult {
     .with_marker(TimeMarker::new(
         id("turn-end")?,
         "转身定格",
-        MarkerTime::Point(TimeMilliseconds::from_milliseconds(3_800)),
+        MarkerTime::Point(TimeMilliseconds::new(3_800)),
     ))
     .with_marker(
         TimeMarker::new(
             id("turn-clip")?,
             "转身片段",
             MarkerTime::Interval {
-                start: TimeMilliseconds::from_milliseconds(500),
-                end: TimeMilliseconds::from_milliseconds(2_000),
+                start: TimeMilliseconds::new(500),
+                end: TimeMilliseconds::new(2_000),
             },
         )
         .with_aliases(vec![String::from("Turn clip")]),
@@ -339,13 +339,13 @@ fn generation_node_parses_all_fields() -> TestResult {
     assert_eq!(node.markers().len(), 2);
     assert_eq!(
         node.markers()[0].time(),
-        &MarkerTime::Point(TimeMilliseconds::from_milliseconds(3800))
+        &MarkerTime::Point(TimeMilliseconds::new(3800))
     );
     assert_eq!(
         node.markers()[1].time(),
         &MarkerTime::Interval {
-            start: TimeMilliseconds::from_milliseconds(500),
-            end: TimeMilliseconds::from_milliseconds(2000),
+            start: TimeMilliseconds::new(500),
+            end: TimeMilliseconds::new(2000),
         }
     );
     assert_eq!(node.markers()[1].aliases(), ["Turn clip"]);
@@ -466,13 +466,13 @@ fn marker_time_literals_accept_colon_and_decimal_forms() -> TestResult {
     let node = parsed.value().ok_or("node missing")?;
     assert_eq!(
         node.markers()[0].time(),
-        &MarkerTime::Point(TimeMilliseconds::from_milliseconds(62_500))
+        &MarkerTime::Point(TimeMilliseconds::new(62_500))
     );
     assert_eq!(
         node.markers()[1].time(),
         &MarkerTime::Interval {
-            start: TimeMilliseconds::from_milliseconds(2_400),
-            end: TimeMilliseconds::from_milliseconds(3_800),
+            start: TimeMilliseconds::new(2_400),
+            end: TimeMilliseconds::new(3_800),
         }
     );
     Ok(())
