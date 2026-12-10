@@ -655,6 +655,7 @@ pub(crate) struct SemanticProject {
     data: StdMutex<SemanticData>,
     pub(crate) lane: Mutex<()>,
     local_lane: Mutex<()>,
+    pub(crate) history: crate::project_history::ProjectHistory,
 }
 
 struct SemanticData {
@@ -716,6 +717,7 @@ impl SemanticProject {
                 }),
                 lane: Mutex::new(()),
                 local_lane: Mutex::new(()),
+                history: crate::project_history::ProjectHistory::default(),
             }),
             warnings,
         })
@@ -820,6 +822,7 @@ impl SemanticProject {
         removed: &[WorkspacePath],
         updates: Vec<SemanticSourceInput>,
     ) -> Result<Option<SemanticSnapshotChange>, AppError> {
+        self.history.note_activity();
         if removed.is_empty() && updates.is_empty() {
             return Ok(None);
         }
@@ -947,6 +950,12 @@ impl SemanticProject {
         let mut changed_paths = Vec::new();
         let mut scanner_updates: Vec<(String, Vec<Diagnostic>)> = Vec::new();
         for file in files {
+            if let Some(from) = &file.moved_from
+                && source_kind(from).is_some()
+            {
+                changed_paths.push(from.clone());
+                update = update.remove_file(from.as_str());
+            }
             let Some(kind) = source_kind(&file.path) else {
                 continue;
             };
@@ -982,6 +991,12 @@ impl SemanticProject {
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         let mut removed = Vec::new();
         for file in files {
+            if let Some(from) = &file.moved_from
+                && source_kind(from).is_some()
+                && data.sources.remove(from.as_str()).is_some()
+            {
+                removed.push(from.clone());
+            }
             if source_kind(&file.path).is_none() {
                 continue;
             }
@@ -1039,18 +1054,26 @@ impl SemanticProject {
         };
         data.snapshot = Arc::clone(&current);
         let history_version = match history {
-            HistoryOutcome::Record | HistoryOutcome::Undo | HistoryOutcome::Redo => {
-                data.history_version.saturating_add(1)
+            HistoryOutcome::Record => {
+                let version = data.history_version.saturating_add(1);
+                data.history_version = version;
+                data.undo.record(files.to_vec());
+                version
             }
-            HistoryOutcome::Agent => data.history_version,
+            HistoryOutcome::Publish | HistoryOutcome::Agent => data.history_version,
+            HistoryOutcome::Undo => {
+                let version = data.history_version.saturating_add(1);
+                data.history_version = version;
+                data.undo.undo_succeeded();
+                version
+            }
+            HistoryOutcome::Redo => {
+                let version = data.history_version.saturating_add(1);
+                data.history_version = version;
+                data.undo.redo_succeeded();
+                version
+            }
         };
-        data.history_version = history_version;
-        match history {
-            HistoryOutcome::Record => data.undo.record(files.to_vec()),
-            HistoryOutcome::Undo => data.undo.undo_succeeded(),
-            HistoryOutcome::Redo => data.undo.redo_succeeded(),
-            HistoryOutcome::Agent => {}
-        }
         let can_undo = data.undo.can_undo();
         let can_redo = data.undo.can_redo();
         drop(data);
@@ -1119,6 +1142,12 @@ impl SemanticProject {
     pub(crate) fn redo_step(&self) -> Option<crate::project_transaction::UndoStep> {
         let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         data.undo.peek_redo().cloned()
+    }
+}
+
+impl Drop for SemanticProject {
+    fn drop(&mut self) {
+        self.history.stop_monitor();
     }
 }
 
@@ -1707,6 +1736,16 @@ impl AppHandle {
                 result?;
             }
         }
+        if let Err(error) = self.purge_expired_trash(workspace, &opened.project).await {
+            logging::warn!(
+                error.code = %error.code(),
+                "project trash expiry failed on open"
+            );
+        }
+        opened.project.history.start_monitor(
+            Arc::downgrade(&self.0),
+            opened.project.epoch().project().clone(),
+        );
         Ok(opened)
     }
 
@@ -1719,6 +1758,7 @@ impl AppHandle {
             Err(error) => return Err(error),
         };
         let _lane = semantic.lane.lock().await;
+        semantic.history.note_activity();
         match change {
             WorkspaceChange::PathChanged(path) => {
                 if source_kind(path).is_some() {
@@ -1858,7 +1898,7 @@ impl AppHandle {
         let (project_id, workspace, semantic) = self
             .transaction_target(Some(&epoch))
             .map_err(AgentEditError::from)?;
-        let _lane = semantic.lane.lock().await;
+        let mut lane = Some(semantic.lane.lock().await);
         self.validate_epoch(&semantic, Some(&epoch))
             .map_err(AgentEditError::from)?;
         if semantic.identity_changed() {
@@ -1904,6 +1944,25 @@ impl AppHandle {
         {
             return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
         }
+        if let Some(turn) = &turn
+            && !semantic.agent_turn_checkpointed(turn)
+        {
+            drop(lane.take());
+            self.checkpoint_before_agent_edit(epoch.clone(), cancel.clone())
+                .await
+                .map_err(AgentEditError::Error)?;
+            semantic.mark_agent_turn_checkpointed(turn);
+            lane = Some(semantic.lane.lock().await);
+            self.validate_epoch(&semantic, Some(&epoch))
+                .map_err(AgentEditError::from)?;
+            if semantic.identity_changed() {
+                return Err(AgentEditError::Error(app_error(
+                    "project_model.manifest.identity_changed",
+                )));
+            }
+            self.verify_planned_patches_current(&workspace, &patches, &cancel)
+                .await?;
+        }
         let history = if turn.is_some() {
             crate::project_transaction::HistoryOutcome::Agent
         } else {
@@ -1920,6 +1979,7 @@ impl AppHandle {
                 turn.as_ref(),
             )
             .await?;
+        drop(lane);
         if let SemanticRenameRequest::Rename {
             from: RenameSubject::Canvas(canvas),
             to,
@@ -2680,7 +2740,7 @@ fn rename_reference_value(
     Some(updated)
 }
 
-fn root_identity(path: &WorkspacePath, bytes: &[u8]) -> Option<SymbolId> {
+pub(crate) fn root_identity(path: &WorkspacePath, bytes: &[u8]) -> Option<SymbolId> {
     let text = std::str::from_utf8(bytes).ok()?;
     match source_kind(path)? {
         SemanticSourceKind::Entity => project_model::parse_entity(text, "")
@@ -2890,6 +2950,10 @@ async fn load_local_state(
         }
         _ => Ok((ProjectLocalState::new(project_id), None, true)),
     }
+}
+
+pub(crate) fn is_semantic_source_path(path: &WorkspacePath) -> bool {
+    source_kind(path).is_some()
 }
 
 pub(crate) fn source_kind(path: &WorkspacePath) -> Option<SemanticSourceKind> {
