@@ -43,7 +43,7 @@ use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_ATTACHMENTS: usize = 20;
-const ATTACHMENT_LIMIT_CODE: &str = "home.attachment_limit";
+const ATTACHMENT_LIMIT_CODE: &str = "error.home.attachment_limit";
 const ACTIVITY_LIMIT: usize = 20;
 const MENU_COMMAND_LIMIT: usize = 10;
 const RECENT_LIMIT: usize = 4;
@@ -125,6 +125,7 @@ pub struct HomeView {
     recent_generation: u64,
     reveal: RevealState,
     reveal_started: Option<Instant>,
+    new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -207,6 +208,7 @@ impl HomeView {
             recent_generation: 0,
             reveal: RevealState::Unseen,
             reveal_started: None,
+            new_project_dialog: None,
             _subscriptions: subscriptions,
         };
         view.load_text_models(cx);
@@ -390,8 +392,8 @@ impl HomeView {
         cx: &mut Context<Self>,
     ) {
         let dialog = show_new_project_dialog(initial_prompt, self.app_state.clone(), window, cx);
-        cx.subscribe(&dialog, |_, _, event: &Navigate, cx| cx.emit(event.clone()))
-            .detach();
+        self.new_project_dialog =
+            Some(cx.subscribe(&dialog, |_, _, event: &Navigate, cx| cx.emit(event.clone())));
     }
 
     fn choose_new_project(&mut self, cx: &mut Context<Self>) {
@@ -470,6 +472,7 @@ impl HomeView {
 
     fn thumbs_cleared(&mut self) {
         self.thumbnail_key.clear();
+        self.thumbnail_scale = 0.;
     }
 
     fn pick_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -724,8 +727,16 @@ impl HomeView {
                 }
             }
             RevealState::Priming => {
-                self.reveal = RevealState::Revealing;
-                self.reveal_started = Some(cx.background_executor().now());
+                if reveal_cancelled(
+                    window.is_window_active(),
+                    cx.reduce_motion(),
+                    self.composer_focused(window, cx),
+                ) {
+                    self.reveal = RevealState::Finished;
+                } else {
+                    self.reveal = RevealState::Revealing;
+                    self.reveal_started = Some(cx.background_executor().now());
+                }
                 cx.notify();
             }
             RevealState::Revealing => {
@@ -760,6 +771,9 @@ impl HomeView {
     }
 
     fn block_progress(&self, index: usize, window: &mut Window, cx: &mut App) -> f32 {
+        if self.reveal == RevealState::Finished {
+            return 1.;
+        }
         let policy = motion::transition_policy(
             MotionDuration::Normal,
             MotionEasing::Enter,
@@ -785,7 +799,7 @@ impl HomeView {
             RevealState::Revealing | RevealState::Finished => 1.,
         };
         let sample = gpui_kit::base::motion::transition_with_status(
-            ("home-reveal", index),
+            ElementId::named_usize("home-reveal", index),
             target,
             policy,
             window,
@@ -1324,7 +1338,7 @@ impl HomeView {
                             cx,
                         )
                         .ghost()
-                        .xsmall()
+                        .small()
                         .accessibility_label(t!(label_key))
                         .child(
                             Tag::secondary()
@@ -1505,7 +1519,9 @@ impl HomeView {
                 .into_any_element()
         } else if let Some(first) = projects.first() {
             let feature = div()
-                .max_w(layout.reading_width / 2.0)
+                .when(projects.len() == 1, |slot| {
+                    slot.max_w(layout.reading_width / 2.0)
+                })
                 .child(self.project_card(first, current.as_deref(), true, cx))
                 .into_any_element();
             if projects.len() == 1 {
@@ -1945,8 +1961,11 @@ impl HomeView {
                         action_button("home-empty-open-folder", true, cx)
                             .ghost()
                             .label(t!("home.activity.open_folder"))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                pick_and_open_project(&self.app_state, cx);
+                            .on_click(cx.listener({
+                                let app_state = self.app_state.clone();
+                                move |_, _, _, cx| {
+                                    pick_and_open_project(&app_state, cx);
+                                }
                             })),
                     );
                 let empty = EmptyState::new("home-activity-empty", Icon::new(icon), title)
@@ -2352,6 +2371,7 @@ fn task_tone(state: &TaskState) -> StatusTone {
         TaskState::Cancelled => StatusTone::Neutral,
         TaskState::Interrupted => StatusTone::Warning,
         TaskState::ResultUnknown(_) => StatusTone::Warning,
+        _ => StatusTone::Neutral,
     }
 }
 
@@ -2403,6 +2423,7 @@ fn task_activity(task: &TaskSnapshot) -> Option<ActivityEntry> {
             StatusTone::Warning,
             t!("home.activity.result_unknown").into_owned(),
         ),
+        _ => (StatusTone::Neutral, t!("home.activity.task").into_owned()),
     };
     Some(ActivityEntry {
         id: format!("home-activity-task-{}", task.id()),
@@ -2588,19 +2609,42 @@ mod tests {
             let attach = window.find("home-attach").bounds().size;
             let start = window.find("home-start").bounds().size;
             assert_eq!(attach.height, start.height);
+            let first = app::Attachment {
+                name: "same.png".to_owned(),
+                path: ".agent/attachments/first.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+            };
+            let second = app::Attachment {
+                name: "same.png".to_owned(),
+                path: ".agent/attachments/second.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+            };
+            view.update(cx, |view, cx| {
+                view.attachments = vec![first.clone(), second.clone()];
+                view.remove_attachment(first.path(), cx);
+                assert_eq!(view.attachments.len(), 1);
+                assert_eq!(view.attachments[0].path(), second.path());
+            });
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[gpui_kit::test]
     fn home_open_project_card_activates_once(cx: &mut TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("test runtime");
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         cx.update(install_theme);
         let handle = harness.handle();
+        let second_directory = harness
+            .data_directory()
+            .join("project")
+            .with_file_name("home-project-card-current");
+        std::fs::create_dir_all(&second_directory).expect("current project directory");
+        let second_directory =
+            std::fs::canonicalize(&second_directory).expect("canonical current project directory");
         let directory = harness
             .data_directory()
             .join("project")
@@ -2608,22 +2652,57 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("project directory");
         let directory = std::fs::canonicalize(&directory).expect("canonical project directory");
         runtime
+            .block_on(handle.create_project(app::NewProject::new(second_directory.clone())))
+            .expect("create current project");
+        runtime
             .block_on(handle.create_project(app::NewProject::new(directory.clone())))
             .expect("create project");
-        let (_, window) = cx.add_window_view(|window, cx| {
+        runtime
+            .block_on(handle.open_project(app::ProjectLocation::new(second_directory)))
+            .expect("open current project");
+        let (view, window) = cx.add_window_view(|window, cx| {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             HomeView::new(app_state, prefs, window, cx)
         });
-        for _ in 0..5 {
+        for _ in 0..200 {
+            let loaded = cx.update(|cx| !view.read(cx).app_state.read(cx).projects().is_empty());
+            if loaded {
+                break;
+            }
+            runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(5)));
             cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        let card_id = format!("home-project-{}", directory.display());
         window.update(|window, cx| {
             window.render_frame(cx);
-            let card = window.find(format!("home-project-{}", directory.display()));
-            assert_eq!(card.role(), Some(Role::Button));
+            assert_eq!(window.find(card_id.clone()).role(), Some(Role::Button));
+            window.click_at(
+                card_id,
+                gpui_kit::point(gpui_kit::px(8.), gpui_kit::px(8.)),
+                cx,
+            );
         });
+        let mut opened = false;
+        for _ in 0..200 {
+            let current = cx.update(|cx| {
+                view.read(cx)
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .map(|project| project.directory().to_path_buf())
+            });
+            if current.as_deref() == Some(directory.as_path()) {
+                opened = true;
+                break;
+            }
+            runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(5)));
+            cx.run_until_parked();
+        }
+        assert!(
+            opened,
+            "activating the project card should open its project"
+        );
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 

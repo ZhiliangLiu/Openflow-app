@@ -3,7 +3,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window, div,
+    Styled, TestSupportExt as _, Window, div,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction};
 
@@ -206,6 +206,7 @@ impl RenderOnce for InteractiveSurface {
             })
             .children(self.children)
             .refine_style(&layout_style(self.style))
+            .test_support()
     }
 }
 

@@ -4,9 +4,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    TextRun, Toggled, Window, div, relative,
+    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, TextRun, Toggled, Window, div, relative,
 };
 use theme::{AppTheme, Elevation, TypographyRole};
 
@@ -157,7 +157,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     ),
             );
         }
-        let segments: Vec<Stateful<Div>> = self
+        let segments: Vec<_> = self
             .items
             .into_iter()
             .map(|item| {
@@ -226,7 +226,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     segment =
                         segment.on_click(move |_, window, cx| handler.as_ref()(&value, window, cx));
                 }
-                segment
+                segment.test_support()
             })
             .collect();
         track.children(segments).when(disabled, |track| {
