@@ -62,13 +62,13 @@ External file drag-in, drag-out, and media-related targets are in [Media Present
 
 | Item | Rule |
 | --- | --- |
-| 范围 | 项目内的 XML、Markdown 和画布改动共享一个会话级撤销栈（[规则](../migration/modules/project-model.md#项目事务wal-与会话撤销)）。焦点在文本编辑器内时，`Cmd/Ctrl+Z` 只撤销该编辑器自己的历史（含 IME 组合）；焦点离开后，这段文本编辑在项目栈中算一步。项目以外的控件（设置、对话框输入框）保留各自的局部历史。 |
+| Scope | XML, Markdown and canvas changes inside a project share one session-level undo stack ([rules](../migration/modules/project-model.md#项目事务wal-与会话撤销)). While focus is inside a text editor, `Cmd/Ctrl+Z` undoes only that editor's own history (including IME composition); after focus leaves, that text edit counts as one step in the project stack. Controls outside the project (settings, dialog input fields) keep their own local history. |
 | Shortcuts | `Cmd/Ctrl+Z` undo; `Cmd/Ctrl+Shift+Z` redo; Windows / Linux additionally `Ctrl+Y` |
 | Menu label | States the action to be undone: "撤销 删除 3 个节点" (Undo delete 3 nodes); when not undoable, shows "无法撤销" (Can't undo) and is disabled |
-| 分组 | 一个用户意图是一步：一次节点拖动、一次批量删除、一次「创建并挂载」；一个 AI 助手回合内的全部文件修改合成一步。 |
+| Grouping | One user intent is one step: a node drag, a bulk delete, a "create and attach"; all file changes within one AI assistant turn merge into one step. |
 | Destructive actions | Execute directly and show an 8 s undo Toast (timing pauses on hover, longer than the ordinary 5 s Toast, `design/toast.rs:21`); after the Toast disappears, `Cmd/Ctrl+Z` still undoes |
 | Not undoable | Deleting disk files outside the system trash, clearing logs, removing provider keys: use AlertDialog stating "此操作无法撤销" (This can't be undone) |
-| 版本历史 | 版本历史显示 Git 检查点，支持恢复文件或全项目；应用恢复自身可撤销。对话历史入口独立。 |
+| Version history | Version history shows Git checkpoints and restores a file or the whole project; an app restore is itself undoable. The conversation history entry is separate. |
 
 ## Keyboard Shortcuts and Command Palette
 
@@ -216,7 +216,7 @@ A status dot and a count badge never appear on the same object at once; the conc
 | Category mark | 6 px `category()` color dot + text | Asset types, node types; never a full block of category-color background |
 | Link Chip | Same as mention Chip, hover `state.hover` | References to project objects in AI replies |
 
-过滤标签每行最多三个，其余折叠为「+N」并在 Tooltip 展开。编辑器和聊天的引用 Chip 按文档顺序自然换行，保持每个源码范围可见、可选择；行为见[引用源码与界面呈现](../migration/modules/project-model.md#引用源码与界面呈现)。
+Filter tags show at most three per row; the rest collapse to "+N" and expand in a Tooltip. Reference Chips in the editor and chat wrap naturally in document order, keeping every source range visible and selectable; behavior in [Reference sources and UI presentation](../migration/modules/project-model.md#引用源码与界面呈现).
 
 ## Identity Marks
 
