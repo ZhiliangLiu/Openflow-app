@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use app::AppHandle;
 use app::playback::{
     FrameStep, OpenRequest, PixelSize, PlaybackArbiter, PlaybackBackend, PlaybackError,
     PlaybackEvent, PlaybackEventSink, PlaybackRate, PlaybackSnapshot, PlaybackStatus, PlaybackWork,
@@ -981,6 +982,87 @@ impl PlaybackState {
     }
 }
 
+pub async fn resolve_source_path(
+    app: Option<&AppHandle>,
+    source: &super::frame::MediaSource,
+) -> Option<PathBuf> {
+    use super::frame::MediaSource;
+    match source {
+        MediaSource::Asset(path) => app?
+            .asset_file_source(path)
+            .await
+            .ok()
+            .map(|source| source.absolute_path().to_path_buf()),
+        MediaSource::ProjectFile(path) => app?
+            .project_file_source(path)
+            .await
+            .ok()
+            .map(|source| source.absolute_path().to_path_buf()),
+        MediaSource::LocalFile(path) => Some(path.clone()),
+        MediaSource::Encoded(_) | MediaSource::Placeholder(_) => None,
+    }
+}
+
+pub async fn open_external_source(
+    app: &AppHandle,
+    source: &super::frame::MediaSource,
+) -> Result<(), app::AppError> {
+    use super::frame::MediaSource;
+    match source {
+        MediaSource::Asset(path) => app.open_asset_external(path).await,
+        MediaSource::ProjectFile(path) => app.open_project_external(path).await,
+        MediaSource::LocalFile(path) => app.open_media_path(path.clone()).await,
+        MediaSource::Encoded(_) | MediaSource::Placeholder(_) => Err(app::AppError::new(
+            app::ErrorCode::from_static("app.invalid_path"),
+        )),
+    }
+}
+
+pub async fn reveal_source(
+    app: &AppHandle,
+    source: &super::frame::MediaSource,
+) -> Result<(), app::AppError> {
+    use super::frame::MediaSource;
+    match source {
+        MediaSource::Asset(path) => {
+            let source = app.asset_file_source(path).await?;
+            app.reveal_storage_path(source.absolute_path().to_path_buf())
+                .await
+        }
+        MediaSource::ProjectFile(path) => app.reveal_project_entry(path).await,
+        MediaSource::LocalFile(path) => app.reveal_storage_path(path.clone()).await,
+        MediaSource::Encoded(_) | MediaSource::Placeholder(_) => Err(app::AppError::new(
+            app::ErrorCode::from_static("app.invalid_path"),
+        )),
+    }
+}
+
+pub fn stop_current(cx: &mut App) {
+    let Some(runtime) = PlaybackState::runtime(cx) else {
+        return;
+    };
+    let current = runtime.read(cx).current().map(|session| session.id());
+    if let Some(session) = current {
+        runtime.update(cx, |runtime, cx| runtime.close(session, cx));
+    }
+}
+
+pub fn stop_matching_path(cx: &mut App, relative: &Path) {
+    let Some(runtime) = PlaybackState::runtime(cx) else {
+        return;
+    };
+    let current = runtime
+        .read(cx)
+        .current()
+        .map(|session| (session.id(), session.source().path().to_path_buf()));
+    let Some((session, path)) = current else {
+        return;
+    };
+    if path.ends_with(relative) {
+        runtime.update(cx, |runtime, cx| runtime.close(session, cx));
+    }
+}
+
 pub(crate) fn drop_display_frame(frame: Option<DisplayFrame>, cx: &mut App) {
     if let Some(DisplayFrame::Image(image)) = frame {
         cx.drop_image(image, None);
@@ -1099,5 +1181,51 @@ mod tests {
             matches!(&pending.state, Some(PlaybackEvent::State(SessionId(2), _))),
             "newer session state survived"
         );
+    }
+
+    #[gpui_kit::test]
+    fn lifecycle_stops_only_the_matching_source(cx: &mut gpui::TestAppContext) {
+        let (runtime, fake) = cx.update(test_support::install);
+        let first = cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| {
+                runtime.open(
+                    PlaybackSource::new("/media/voice.wav").origin(PlaybackOrigin::Audio),
+                    PlaybackKind::Audio,
+                    false,
+                    false,
+                    None,
+                    cx,
+                )
+            })
+        });
+        fake.complete_open(
+            first,
+            Ok(test_support::audio_metadata(Some(Duration::new(30, 0)))),
+        );
+        cx.run_until_parked();
+        cx.update(|cx| stop_matching_path(cx, std::path::Path::new("other.wav")));
+        assert!(cx.update(|cx| runtime.read(cx).session(first).is_some()));
+        cx.update(|cx| stop_matching_path(cx, std::path::Path::new("voice.wav")));
+        assert!(cx.update(|cx| runtime.read(cx).session(first).is_none()));
+
+        let second = cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| {
+                runtime.open(
+                    PlaybackSource::new("/media/theme.wav").origin(PlaybackOrigin::Audio),
+                    PlaybackKind::Audio,
+                    false,
+                    false,
+                    None,
+                    cx,
+                )
+            })
+        });
+        fake.complete_open(
+            second,
+            Ok(test_support::audio_metadata(Some(Duration::new(30, 0)))),
+        );
+        cx.run_until_parked();
+        cx.update(stop_current);
+        assert!(cx.update(|cx| runtime.read(cx).current().is_none()));
     }
 }

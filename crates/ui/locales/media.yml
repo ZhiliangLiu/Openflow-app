@@ -293,9 +293,7 @@ media.viewer.reveal_unavailable:
 media.viewer.reveal_failed:
   en: 'Couldn’t show this file in the file manager'
   zh-CN: '无法在文件管理器中显示此文件'
-media.viewer.no_playback:
-  en: 'Playback is unavailable here'
-  zh-CN: '此处无法播放'
+
 media.player.mute:
   en: 'Mute'
   zh-CN: '静音'

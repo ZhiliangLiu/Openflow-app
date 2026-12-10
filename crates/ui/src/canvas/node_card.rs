@@ -1,8 +1,10 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use app::AppHandle;
-use gpui_kit::base::{h_flex, v_flex};
+use app::playback::PixelSize;
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -21,6 +23,7 @@ use crate::design::media::cache::{
 };
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
 use crate::design::media::generation::GenerationStatus;
+use crate::design::media::video::VideoPlayer;
 use crate::design::status::StatusDot;
 use crate::design::typography;
 
@@ -48,11 +51,32 @@ impl NodeCardState {
 }
 
 #[derive(Clone)]
+pub struct NodePlayback {
+    node: app::NodeId,
+    player: Entity<VideoPlayer>,
+}
+
+impl NodePlayback {
+    pub fn new(node: app::NodeId, player: Entity<VideoPlayer>) -> Self {
+        Self { node, player }
+    }
+
+    pub fn node(&self) -> &app::NodeId {
+        &self.node
+    }
+
+    pub fn player(&self) -> &Entity<VideoPlayer> {
+        &self.player
+    }
+}
+
+#[derive(Clone)]
 pub struct NodeCardRenderer {
     thumbnails: Entity<MediaCache>,
     app: AppHandle,
     focus: FocusHandle,
     actions: Option<NodeCardActionHandler>,
+    playback: Rc<RefCell<Option<NodePlayback>>>,
 }
 
 impl NodeCardRenderer {
@@ -62,7 +86,16 @@ impl NodeCardRenderer {
             app,
             focus,
             actions: None,
+            playback: Rc::new(RefCell::new(None)),
         }
+    }
+
+    pub fn playback(&self) -> Option<NodePlayback> {
+        self.playback.borrow().clone()
+    }
+
+    pub fn set_playback(&self, playback: Option<NodePlayback>) {
+        *self.playback.borrow_mut() = playback;
     }
 
     pub fn with_actions(mut self, actions: NodeCardActionHandler) -> Self {
@@ -280,8 +313,19 @@ impl NodeCardRenderer {
         }
         match kind {
             NodeKind::Image => self.image_body(view, zoom, window, cx),
-            NodeKind::Video => media_nodes::body(view, cx),
-            NodeKind::Audio => media_nodes::body(view, cx),
+            NodeKind::Video => {
+                let player = self
+                    .playback
+                    .borrow()
+                    .as_ref()
+                    .filter(|playback| playback.node.as_str() == view.id.as_str())
+                    .map(|playback| playback.player.clone());
+                match player {
+                    Some(player) => self.playback_body(player, view, zoom),
+                    None => media_nodes::body(view, zoom, cx),
+                }
+            }
+            NodeKind::Audio => media_nodes::body(view, zoom, cx),
             NodeKind::Scene => {
                 if view.node_type.contains("truman") {
                     truman_map::body(view, cx)
@@ -311,6 +355,45 @@ impl NodeCardRenderer {
             .w(px(width))
             .flex_shrink_0()
             .child(self.media_frame(&view.id, media, width, height, window, cx))
+            .into_any_element()
+    }
+
+    fn playback_body(
+        &self,
+        player: Entity<VideoPlayer>,
+        view: &NodeViewModel,
+        zoom: f32,
+    ) -> AnyElement {
+        let aspect = view.media.as_ref().and_then(|media| media.aspect);
+        let (width, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
+        let weak = player.downgrade();
+        div()
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .on_prepaint(move |bounds, window, cx| {
+                let size = bounds.size;
+                let scale = window.scale_factor();
+                let weak = weak.clone();
+                window.defer(cx, move |_window, cx| {
+                    let Some(player) = weak.upgrade() else {
+                        return;
+                    };
+                    let width = (size.width.as_f32() * scale).floor().max(1.);
+                    let height = (size.height.as_f32() * scale).floor().max(1.);
+                    let (Ok(width), Ok(height)) =
+                        (u32::try_from(width as u64), u32::try_from(height as u64))
+                    else {
+                        return;
+                    };
+                    player.update(cx, |player, cx| {
+                        player.set_display_size(Some(PixelSize(width, height)), cx);
+                    });
+                });
+            })
+            .child(player)
             .into_any_element()
     }
 

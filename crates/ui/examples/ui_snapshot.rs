@@ -3,11 +3,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app::playback::{
+    AudioMetadata, ExtractionId, ExtractionRequest, FakePlaybackBackend, FrameStep, OpenRequest,
+    PixelSize, PlaybackBackend, PlaybackError, PlaybackEventSink, PlaybackMetadata, PlaybackRate,
+    SeekMode, SessionId, VideoMetadata,
+};
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
-    AppError, AppHandle, CanvasCommand, ModelConfig, NewConnection, NewProject, NodeId, Point,
-    Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, Settings,
-    SettingsPatch, TextProviderChange, Viewport, WorkspacePath,
+    AppError, AppHandle, AssetType, CanvasCommand, ModelConfig, NewConnection, NewProject, NodeId,
+    Point, Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType,
+    Settings, SettingsPatch, TextProviderChange, Viewport, WorkspacePath,
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
@@ -19,9 +24,10 @@ use gpui_kit::{
 use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
-use ui::bench_fixtures::snapshot_media_items;
+use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
 use ui::design::gallery::{GALLERY_HEIGHT, GalleryView, TaskCenterPreview};
-use ui::design::media::frame::MediaItem;
+use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
+use ui::design::media::playback::PlaybackState;
 use ui::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use ui::i18n::LocalePreference;
 use ui::shell::menu_and_window::sync_keymap_and_menus;
@@ -65,6 +71,161 @@ const NODE_SCRIPT_ID: &str = "node-script";
 const NODE_CONCEPT_ID: &str = "node-concept";
 const NODE_VIDEO_ID: &str = "node-video";
 const NODE_AUDIO_ID: &str = "node-audio";
+
+struct SnapshotPlaybackBackend {
+    fake: Arc<FakePlaybackBackend>,
+}
+
+impl SnapshotPlaybackBackend {
+    fn new(sink: PlaybackEventSink) -> Self {
+        Self {
+            fake: Arc::new(FakePlaybackBackend::new(sink)),
+        }
+    }
+
+    fn metadata(request: &OpenRequest) -> PlaybackMetadata {
+        let audio_only = request
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+        let mut metadata = PlaybackMetadata::default();
+        metadata.duration = Some(Duration::from_secs(12));
+        let mut audio = AudioMetadata::default();
+        audio.sample_rate = Some(48_000);
+        audio.channels = Some(2);
+        audio.codec = Some("Opus".to_owned());
+        metadata.audio = Some(audio);
+        if !audio_only {
+            let mut video = VideoMetadata::default();
+            video.size = Some(PixelSize(1280, 720));
+            video.frame_rate = Some(30.0);
+            video.codec = Some("VP8".to_owned());
+            metadata.video = Some(video);
+        }
+        metadata
+    }
+}
+
+impl PlaybackBackend for SnapshotPlaybackBackend {
+    fn open(&self, session: SessionId, request: OpenRequest) -> Result<(), PlaybackError> {
+        let metadata = Self::metadata(&request);
+        self.fake.open(session, request)?;
+        self.fake.complete_open(session, Ok(metadata));
+        Ok(())
+    }
+
+    fn play(&self, session: SessionId) -> Result<(), PlaybackError> {
+        self.fake.play(session)
+    }
+
+    fn pause(&self, session: SessionId) -> Result<(), PlaybackError> {
+        self.fake.pause(session)
+    }
+
+    fn seek(
+        &self,
+        session: SessionId,
+        revision: u64,
+        time: Duration,
+        mode: SeekMode,
+    ) -> Result<(), PlaybackError> {
+        self.fake.seek(session, revision, time, mode)
+    }
+
+    fn step(
+        &self,
+        session: SessionId,
+        revision: u64,
+        step: FrameStep,
+    ) -> Result<(), PlaybackError> {
+        self.fake.step(session, revision, step)
+    }
+
+    fn set_rate(&self, session: SessionId, rate: PlaybackRate) -> Result<(), PlaybackError> {
+        self.fake.set_rate(session, rate)
+    }
+
+    fn set_volume(&self, session: SessionId, volume: f32) -> Result<(), PlaybackError> {
+        self.fake.set_volume(session, volume)
+    }
+
+    fn set_muted(&self, session: SessionId, muted: bool) -> Result<(), PlaybackError> {
+        self.fake.set_muted(session, muted)
+    }
+
+    fn set_looping(&self, session: SessionId, looping: bool) -> Result<(), PlaybackError> {
+        self.fake.set_looping(session, looping)
+    }
+
+    fn set_video_size(
+        &self,
+        session: SessionId,
+        size: Option<PixelSize>,
+    ) -> Result<(), PlaybackError> {
+        self.fake.set_video_size(session, size)
+    }
+
+    fn close(&self, session: SessionId) {
+        self.fake.close(session);
+    }
+
+    fn extract(
+        &self,
+        id: ExtractionId,
+        path: PathBuf,
+        request: ExtractionRequest,
+    ) -> Result<(), PlaybackError> {
+        self.fake.extract(id, path, request)
+    }
+
+    fn cancel_extraction(&self, id: ExtractionId) {
+        self.fake.cancel_extraction(id);
+    }
+}
+
+fn snapshot_playback_items(directory: &Path) -> Vec<MediaItem> {
+    let video_path = directory.join("coastline.webm");
+    let audio_path = directory.join("theme.wav");
+    let image = snapshot_media_items(1).pop().expect("image fixture");
+    let video = MediaItem::new(
+        "snapshot-video",
+        "coastline.webm",
+        AssetType::Video,
+        MediaSource::LocalFile(video_path),
+    )
+    .metadata(
+        MediaMetadata::default()
+            .duration(Duration::from_secs(12))
+            .dimensions(1280, 720)
+            .codec("VP8"),
+    );
+    let audio = MediaItem::new(
+        "snapshot-audio",
+        "theme.wav",
+        AssetType::Audio,
+        MediaSource::LocalFile(audio_path),
+    )
+    .metadata(
+        MediaMetadata::default()
+            .duration(Duration::from_secs(130))
+            .sample_rate(48_000)
+            .channels(2)
+            .format("WAV"),
+    );
+    vec![image, video, audio]
+}
+
+fn write_snapshot_media(directory: &Path) -> Result<(), String> {
+    let assets = directory.join("assets");
+    std::fs::create_dir_all(&assets)
+        .map_err(|error| format!("failed to create asset fixtures: {error}"))?;
+    std::fs::write(assets.join("coastline.webm"), snapshot_video_bytes())
+        .map_err(|error| format!("failed to write video fixture: {error}"))?;
+    std::fs::write(assets.join("theme.wav"), snapshot_wav(4))
+        .map_err(|error| format!("failed to write audio fixture: {error}"))?;
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FixtureState {
@@ -994,6 +1155,10 @@ fn capture_route(
     }
     cx.update(|cx| cx.refresh_windows());
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    if spec.route == Route::Assets {
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     let result = save_capture(window_handle, &output_path, slug, cx);
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
@@ -1027,7 +1192,10 @@ fn capture_overlay(
         }
         return Ok(());
     }
-    if matches!(overlay, SnapshotOverlay::MediaViewer | SnapshotOverlay::MediaViewerCompare) {
+    if matches!(
+        overlay,
+        SnapshotOverlay::MediaViewer | SnapshotOverlay::MediaViewerCompare
+    ) {
         if let Err(error) =
             capture_media_overlay(window_handle, shell, harness, options, mode, overlay, cx)
         {
@@ -1091,7 +1259,11 @@ fn capture_all_snapshots(
     let gallery = if options.galleries.is_empty() {
         None
     } else {
-        Some(open_gallery_window(handle.clone(), options.window_size, cx)?)
+        Some(open_gallery_window(
+            handle.clone(),
+            options.window_size,
+            cx,
+        )?)
     };
     if let Some((gallery_handle, _)) = &gallery {
         pump_frames(*gallery_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
@@ -1375,7 +1547,8 @@ fn capture_media_overlay(
 ) -> Result<(), String> {
     let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
     let handle = harness.handle();
-    let items = snapshot_media_items(24);
+    let media_directory = harness.data_directory().join("assets");
+    let items = snapshot_playback_items(&media_directory);
     let pair = if overlay == SnapshotOverlay::MediaViewerCompare {
         Some(compare_media_items()?)
     } else {
@@ -1392,7 +1565,7 @@ fn capture_media_overlay(
             Some((before, after)) => {
                 MediaViewer::open_compare(handle.clone(), before, after, None, window, cx)
             }
-            None => MediaViewer::open(handle.clone(), items, 2, None, window, cx),
+            None => MediaViewer::open(handle.clone(), items, 1, None, window, cx),
         })
         .map_err(|error| format!("window unavailable for {}: {error}", overlay.slug()))?;
     match opened {
@@ -1416,18 +1589,23 @@ fn capture_media_overlay(
             }
         })
         .map_err(|error| {
-            format!("window unavailable for {} info pane: {error}", overlay.slug())
+            format!(
+                "window unavailable for {} info pane: {error}",
+                overlay.slug()
+            )
         })?;
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         save_capture(window_handle, &output_path, overlay.slug(), cx)
     })();
-    cx.update_window(window_handle, |_, window, cx| MediaViewer::close(window, cx))
-        .map_err(|error| {
-            format!(
-                "window unavailable while closing {}: {error}",
-                overlay.slug()
-            )
-        })?;
+    cx.update_window(window_handle, |_, window, cx| {
+        MediaViewer::close(window, cx)
+    })
+    .map_err(|error| {
+        format!(
+            "window unavailable while closing {}: {error}",
+            overlay.slug()
+        )
+    })?;
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     capture
 }
@@ -1450,6 +1628,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     harness
         .seed_snapshot_logs()
         .map_err(|error| format!("failed to seed snapshot logs: {error:?}"))?;
+    write_snapshot_media(harness.data_directory())?;
     let handle = harness.handle();
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
@@ -1485,6 +1664,11 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             Arc::new(AppAssets),
             gpui_kit::platform::current_headless_renderer,
         );
+        cx.update(|cx| {
+            PlaybackState::install_with_backend(cx, |sink| {
+                Ok(Arc::new(SnapshotPlaybackBackend::new(sink)) as Arc<dyn PlaybackBackend>)
+            });
+        });
         let capture_handle = handle.clone();
         open_snapshot_window(
             handle,

@@ -9,7 +9,7 @@ pub const SNAPSHOT_MEDIA_WIDTH: u32 = 320;
 pub const SNAPSHOT_MEDIA_HEIGHT: u32 = 200;
 
 pub fn generated_png(seed: u64, width: u32, height: u32) -> Arc<[u8]> {
-    let palette = [
+    let palette: [[u8; 3]; 5] = [
         [42, 56, 84],
         [52, 90, 128],
         [96, 68, 138],
@@ -40,6 +40,42 @@ pub fn generated_png(seed: u64, width: u32, height: u32) -> Arc<[u8]> {
         return Arc::from(Vec::new());
     }
     Arc::from(bytes)
+}
+
+pub fn snapshot_wav(seconds: u32) -> Vec<u8> {
+    let sample_rate = 8_000u32;
+    let samples = sample_rate.saturating_mul(seconds).max(1);
+    let data_length = samples.saturating_mul(2);
+    let mut bytes = Vec::with_capacity(44 + data_length as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_length).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_length.to_le_bytes());
+    for index in 0..samples {
+        let phase = index as f32 * 440. * std::f32::consts::TAU / sample_rate as f32;
+        let sample = (phase.sin() * 0.2 * f32::from(i16::MAX)) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+pub fn snapshot_video_bytes() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2_048);
+    bytes.extend_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+    let mut state = 0x9e37_79b9u32;
+    while bytes.len() < 2_048 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        bytes.extend_from_slice(&state.to_be_bytes());
+    }
+    bytes
 }
 
 pub fn snapshot_media_items(count: usize) -> Vec<MediaItem> {
@@ -283,9 +319,7 @@ impl Deterministic {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        build_dense_canvas_fixture, build_million_char_session_fixture, generated_png,
-    };
+    use super::{build_dense_canvas_fixture, build_million_char_session_fixture, generated_png};
 
     #[test]
     fn dense_canvas_has_expected_size() {

@@ -5,10 +5,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app::playback::PixelSize;
 use app::{AppHandle, AssetType};
 use gpui::assets::IconName;
 use gpui::base::{
-    FocusTrapElement as _, Root, RootPlugin, VirtualListScrollHandle, h_virtual_list,
+    ElementExt as _, FocusTrapElement as _, Root, RootPlugin, VirtualListScrollHandle,
+    h_virtual_list,
 };
 use gpui::component::button::ButtonVariants as _;
 use gpui::component::tooltip::Tooltip;
@@ -27,12 +29,15 @@ use gpui::{
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
 
+use super::audio::AudioPlayer;
 use super::cache::{
     DecodeTier, ImageMetadata, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
 use super::compare::{CompareMode, CompareState, CompareView};
 use super::frame::{MediaFit, MediaFrame, MediaItem, RevealTarget};
 use super::info::MediaInfo;
+use super::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
+use super::video::VideoPlayer;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::{
     IconButton, IconButtonVariant, InlineAlert, ScrollRegion, SegmentedControl, SegmentedItem,
@@ -879,6 +884,24 @@ struct DragState {
     pannable: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewerPlaybackKind {
+    Video,
+    Audio,
+}
+
+enum ViewerPlayerEntity {
+    Video(Entity<VideoPlayer>),
+    Audio(Entity<AudioPlayer>),
+}
+
+struct ViewerPlayer {
+    item: ElementId,
+    revision: u64,
+    entity: ViewerPlayerEntity,
+    display_size: Option<PixelSize>,
+}
+
 struct ViewerSession {
     items: Vec<MediaItem>,
     index: usize,
@@ -914,6 +937,8 @@ pub struct MediaViewer {
     _activation: Option<Subscription>,
     compare_state: Option<Entity<CompareState>>,
     session: Option<ViewerSession>,
+    player: Option<ViewerPlayer>,
+    player_request: u64,
     backdrop: Option<MediaBackdrop>,
     info_preference: bool,
     chrome_hovered: bool,
@@ -949,6 +974,8 @@ impl MediaViewer {
             _activation: Some(activation),
             compare_state: None,
             session: None,
+            player: None,
+            player_request: 0,
             backdrop: None,
             info_preference: false,
             chrome_hovered: false,
@@ -1146,7 +1173,211 @@ impl MediaViewer {
         });
         self.chrome_hovered = false;
         self.update_interest(window, cx);
+        self.sync_player(window, cx);
         cx.notify();
+    }
+
+    fn sync_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref() else {
+            self.release_player(cx);
+            return;
+        };
+        let generation = session.generation;
+        let index = session.index;
+        let items = session.items.clone();
+        let Some(item) = items.get(index).cloned() else {
+            self.release_player(cx);
+            return;
+        };
+        let kind = match item.asset_type() {
+            AssetType::Video => ViewerPlaybackKind::Video,
+            AssetType::Audio => ViewerPlaybackKind::Audio,
+            _ => {
+                self.release_player(cx);
+                return;
+            }
+        };
+        if self.player.as_ref().is_some_and(|player| {
+            player.item == *item.id() && player.revision == item.revision_tag()
+        }) {
+            return;
+        }
+        self.release_player(cx);
+        let app = self.app.clone();
+        self.player_request = self.player_request.wrapping_add(1);
+        let request = self.player_request;
+        let id = item.id().clone();
+        let revision = item.revision_tag();
+        let label = item.label().clone();
+        let source = item.source().clone();
+        let backdrop = self.backdrop;
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = resolve_source_path(app.as_ref(), &source).await else {
+                return;
+            };
+            let result = cx.update(|window, cx| {
+                this.update(cx, |viewer, cx| {
+                    viewer.install_player(
+                        request, generation, index, items, id, revision, label, path, kind,
+                        backdrop, window, cx,
+                    );
+                })
+            });
+            if let Err(error) = result {
+                logging::debug!(reason = %error, "media viewer player install dropped");
+            }
+        })
+        .detach();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Player install receives the resolved item identity and presentation inputs."
+    )]
+    fn install_player(
+        &mut self,
+        request: u64,
+        generation: u64,
+        index: usize,
+        items: Vec<MediaItem>,
+        id: ElementId,
+        revision: u64,
+        label: SharedString,
+        path: std::path::PathBuf,
+        kind: ViewerPlaybackKind,
+        backdrop: Option<MediaBackdrop>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if request != self.player_request {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        if session.generation != generation || session.index != index {
+            return;
+        }
+        let Some(current) = session.items.get(index) else {
+            return;
+        };
+        if current.id() != &id || current.revision_tag() != revision {
+            return;
+        }
+        let app = self.app.clone();
+        let viewer = cx.entity().downgrade();
+        let source = PlaybackSource::new(path.clone())
+            .label(label)
+            .origin(PlaybackOrigin::Viewer);
+        let element_id = ElementId::NamedChild(Arc::new(id.clone()), "player".into());
+        let external_app = app.clone();
+        let external_path = path.clone();
+        let open_external = move |_: &mut Window, cx: &mut App| {
+            let Some(app) = external_app.clone() else {
+                return;
+            };
+            let path = external_path.clone();
+            cx.spawn(async move |_| {
+                if let Err(error) = app.open_media_path(path).await {
+                    logging::warn!(error.code = %error.code(), "media open external failed");
+                }
+            })
+            .detach();
+        };
+        let reveal_viewer = viewer.clone();
+        let reveal = move |_: &mut Window, cx: &mut App| {
+            let Some(viewer) = reveal_viewer.upgrade() else {
+                return;
+            };
+            viewer.update(cx, |viewer, cx| viewer.reveal_current(cx));
+        };
+        let entity = match kind {
+            ViewerPlaybackKind::Video => {
+                let player = cx.new(|cx| {
+                    let player = VideoPlayer::new(element_id, source, window, cx)
+                        .on_open_external(open_external)
+                        .on_reveal(reveal);
+                    match backdrop {
+                        Some(backdrop) => player.backdrop(backdrop),
+                        None => player,
+                    }
+                });
+                ViewerPlayerEntity::Video(player)
+            }
+            ViewerPlaybackKind::Audio => {
+                let return_app = app.clone();
+                let return_items = items.clone();
+                let return_index = index;
+                let return_handler = move |window: &mut Window, cx: &mut App| {
+                    let Some(app) = return_app.clone() else {
+                        return;
+                    };
+                    MediaViewer::open(app, return_items.clone(), return_index, None, window, cx);
+                };
+                let player = cx.new(|cx| {
+                    AudioPlayer::new(element_id, source, window, cx)
+                        .on_return(return_handler)
+                        .on_open_external(open_external)
+                        .on_reveal(reveal)
+                });
+                ViewerPlayerEntity::Audio(player)
+            }
+        };
+        self.player = Some(ViewerPlayer {
+            item: id,
+            revision,
+            entity,
+            display_size: None,
+        });
+        cx.notify();
+    }
+
+    fn release_player(&mut self, cx: &mut Context<Self>) {
+        let Some(player) = self.player.take() else {
+            return;
+        };
+        match player.entity {
+            ViewerPlayerEntity::Video(player) => {
+                player.update(cx, |player, cx| player.close(cx));
+            }
+            ViewerPlayerEntity::Audio(player) => {
+                player.update(cx, |player, cx| player.close(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_player_display_size(
+        &mut self,
+        size: GeometrySize<Pixels>,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let width = (size.width.as_f32() * scale).floor().max(1.);
+        let height = (size.height.as_f32() * scale).floor().max(1.);
+        let (Ok(width), Ok(height)) = (u32::try_from(width as u64), u32::try_from(height as u64))
+        else {
+            return;
+        };
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let size = PixelSize(width, height);
+        if player.display_size == Some(size) {
+            return;
+        }
+        player.display_size = Some(size);
+        if let ViewerPlayerEntity::Video(video) = &player.entity {
+            video.update(cx, |video, cx| video.set_display_size(Some(size), cx));
+        }
+        cx.notify();
+    }
+
+    fn player_element(&self) -> Option<AnyElement> {
+        match &self.player.as_ref()?.entity {
+            ViewerPlayerEntity::Video(player) => Some(player.clone().into_any_element()),
+            ViewerPlayerEntity::Audio(player) => Some(player.clone().into_any_element()),
+        }
     }
 
     fn pair_indices(&self) -> Option<(usize, usize)> {
@@ -1252,6 +1483,8 @@ impl MediaViewer {
             true
         };
         if changed {
+            self.release_player(cx);
+            self.sync_player(window, cx);
             self.update_interest(window, cx);
             self.arm_chrome_timer(window, cx);
             cx.notify();
@@ -1508,6 +1741,7 @@ impl MediaViewer {
     }
 
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_player(cx);
         let Some(session) = self.session.as_ref() else {
             return;
         };
@@ -2923,36 +3157,8 @@ impl Render for MediaViewer {
                 )
             });
 
-        let no_playback =
-            matches!(item.asset_type(), AssetType::Video | AssetType::Audio).then(|| {
-                let reveal = if reveal_available {
-                    Some(
-                        action_button("media-viewer-no-playback-reveal", true, cx)
-                            .label(t!("media.viewer.reveal").into_owned())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reveal_current(cx);
-                            })),
-                    )
-                } else {
-                    None
-                };
-                let alert = InlineAlert::new(
-                    "media-viewer-no-playback",
-                    t!("media.viewer.no_playback").into_owned(),
-                )
-                .tone(StatusTone::Info);
-                let alert = match reveal {
-                    Some(button) => alert.action(button),
-                    None => alert,
-                };
-                div()
-                    .absolute()
-                    .bottom(theme.style.space.panel_padding)
-                    .left(theme.style.space.panel_padding)
-                    .w(px(420.))
-                    .child(alert)
-                    .into_any_element()
-            });
+        let player_element = self.player_element();
+        let player_viewer = cx.weak_entity();
 
         let center_surface = div()
             .id("media-viewer-center")
@@ -3014,30 +3220,60 @@ impl Render for MediaViewer {
                     ))
                 });
                 let frame_opacity = frame_opacity * if fading { fade_progress } else { 1. };
-                surface.child(
-                    div()
-                        .absolute()
-                        .left(center_relative.origin.x)
-                        .top(center_relative.origin.y)
-                        .w(center_relative.size.width)
-                        .h(center_relative.size.height)
-                        .opacity(frame_opacity)
-                        .child(
-                            MediaFrame::new(
-                                ElementId::NamedChild(Arc::new(item.id().clone()), "viewer".into()),
-                                item.source().clone(),
-                            )
-                            .asset_type(item.asset_type())
-                            .fit(MediaFit::Contain)
-                            .viewer(true)
-                            .backdrop(backdrop)
-                            .when_some(presentation.clone(), |frame, presentation| {
-                                frame.presentation(presentation.instant())
-                            })
-                            .paint_size(Some(center_relative.size)),
+                match player_element {
+                    Some(player) => {
+                        let viewer = player_viewer.clone();
+                        surface.child(
+                            div()
+                                .absolute()
+                                .left(px(0.))
+                                .top(px(0.))
+                                .w(layout.center.size.width)
+                                .h(layout.center.size.height)
+                                .opacity(frame_opacity)
+                                .on_prepaint(move |bounds, window, cx| {
+                                    let size = bounds.size;
+                                    let scale = window.scale_factor();
+                                    let viewer = viewer.clone();
+                                    window.defer(cx, move |_window, cx| {
+                                        let Some(viewer) = viewer.upgrade() else {
+                                            return;
+                                        };
+                                        viewer.update(cx, |viewer, cx| {
+                                            viewer.set_player_display_size(size, scale, cx);
+                                        });
+                                    });
+                                })
+                                .child(player),
                         )
-                        .when_some(no_playback, |surface, alert| surface.child(alert)),
-                )
+                    }
+                    None => surface.child(
+                        div()
+                            .absolute()
+                            .left(center_relative.origin.x)
+                            .top(center_relative.origin.y)
+                            .w(center_relative.size.width)
+                            .h(center_relative.size.height)
+                            .opacity(frame_opacity)
+                            .child(
+                                MediaFrame::new(
+                                    ElementId::NamedChild(
+                                        Arc::new(item.id().clone()),
+                                        "viewer".into(),
+                                    ),
+                                    item.source().clone(),
+                                )
+                                .asset_type(item.asset_type())
+                                .fit(MediaFit::Contain)
+                                .viewer(true)
+                                .backdrop(backdrop)
+                                .when_some(presentation.clone(), |frame, presentation| {
+                                    frame.presentation(presentation.instant())
+                                })
+                                .paint_size(Some(center_relative.size)),
+                            ),
+                    ),
+                }
             });
 
         let alert = session.reveal_error.clone().map(|code| {
@@ -3390,7 +3626,10 @@ fn static_label(label: SharedString, theme: &AppTheme, cx: &App) -> AnyElement {
 mod tests {
     use std::cell::Cell;
 
+    use app::playback::PlaybackStatus;
+
     use super::super::frame::{MediaSource, MediaState};
+    use super::super::playback::{PlaybackKind, test_support};
     use super::*;
     use gpui::TestAppContext;
     use gpui::test::TestWindowExt as _;
@@ -3703,6 +3942,101 @@ mod tests {
         assert!(item.metadata_ref().image.is_none());
         let merged = merge_info_item(&item, None);
         assert!(merged.metadata_ref().image.is_none());
+    }
+
+    fn playback_item(id: &'static str, label: &'static str, asset_type: AssetType) -> MediaItem {
+        MediaItem::new(
+            id,
+            label,
+            asset_type,
+            MediaSource::LocalFile(std::path::PathBuf::from(format!("/media/{id}.bin"))),
+        )
+    }
+
+    fn settle_open(window: &mut gpui::VisualTestContext) {
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(600));
+            window.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn viewer_plays_audio_and_video_and_releases_its_source(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (runtime, fake) = cx.update(test_support::install);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let mut viewer = MediaViewer::new(window, cx);
+            viewer.start_for_test(
+                vec![
+                    playback_item("viewer-video", "clip.webm", AssetType::Video),
+                    playback_item("viewer-audio", "voice.wav", AssetType::Audio),
+                ],
+                0,
+                None,
+                window,
+                cx,
+            );
+            viewer
+        });
+        settle_open(window);
+        let video = window
+            .update(|_, cx| runtime.read(cx).current().map(|session| session.id()))
+            .expect("video session");
+        fake.complete_open(video, Ok(test_support::metadata(Some(Duration::new(4, 0)))));
+        window.run_until_parked();
+        let playing = window
+            .update(|_, cx| {
+                runtime
+                    .read(cx)
+                    .current()
+                    .map(|session| session.snapshot().clone())
+            })
+            .expect("video snapshot");
+        assert_eq!(playing.status, PlaybackStatus::Playing);
+        assert!(playing.muted);
+
+        window.update(|window, cx| window.press("right", cx));
+        window.run_until_parked();
+        assert!(
+            window.update(|_, cx| runtime.read(cx).session(video).is_none()),
+            "navigating away releases the previous source"
+        );
+        let audio = window
+            .update(|_, cx| {
+                runtime
+                    .read(cx)
+                    .current()
+                    .map(|session| (session.id(), session.kind()))
+            })
+            .expect("audio session");
+        assert_eq!(audio.1, PlaybackKind::Audio);
+        fake.complete_open(
+            audio.0,
+            Ok(test_support::audio_metadata(Some(Duration::new(60, 0)))),
+        );
+        window.run_until_parked();
+        let audio_status = window
+            .update(|_, cx| {
+                runtime
+                    .read(cx)
+                    .current()
+                    .map(|session| session.snapshot().status)
+            })
+            .expect("audio snapshot");
+        assert_eq!(audio_status, PlaybackStatus::Ready);
+
+        window.update(|window, cx| window.press("escape", cx));
+        window.run_until_parked();
+        assert!(
+            window.update(|_, cx| runtime.read(cx).current().is_none()),
+            "closing the viewer releases the audio source"
+        );
     }
 
     #[gpui_kit::test]

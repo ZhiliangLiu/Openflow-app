@@ -17,6 +17,8 @@ use theme::{AppTheme, Elevation, ResolvedMode, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
+use crate::design::media::audio::MiniPlayer;
+use crate::design::media::playback as media_playback;
 use crate::design::media::viewer::MediaViewer;
 use crate::design::toast::{Toast, ToastLayer};
 use crate::design::{
@@ -243,6 +245,7 @@ pub struct AppShell {
     welcome: Option<Entity<WelcomeView>>,
     projects_loaded: bool,
     workspace: Option<Entity<WorkspaceShell>>,
+    mini_player: Entity<MiniPlayer>,
     settings: Option<Entity<SettingsShell>>,
     geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -327,10 +330,14 @@ impl AppShell {
             &app_state,
             |this, _, event: &AppStateEvent, cx| match event {
                 AppStateEvent::ProjectChanged => {
+                    media_playback::stop_current(cx);
                     if this.app_state.read(cx).project().is_none() && this.route == Route::Workspace
                     {
                         this.navigate(Route::Home, cx);
                     }
+                }
+                AppStateEvent::ExternalChange { path, .. } => {
+                    media_playback::stop_matching_path(cx, std::path::Path::new(path.as_str()));
                 }
                 AppStateEvent::ProjectsListChanged => {
                     if !this.projects_loaded {
@@ -354,13 +361,13 @@ impl AppShell {
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::NodeRunBatchUpdated { .. }
                 | AppStateEvent::PendingInteractionsUpdated
-                | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::UpdateChanged => {}
             },
         ));
+        let mini_player = cx.new(MiniPlayer::new);
         let mut shell = Self {
             app_state,
             prefs,
@@ -391,6 +398,7 @@ impl AppShell {
             welcome: None,
             projects_loaded: false,
             workspace: None,
+            mini_player,
             settings: None,
             geometry_save: None,
             _subscriptions: subscriptions,
@@ -726,9 +734,10 @@ impl AppShell {
             }
             SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
-            | SnapshotOverlay::TaskCenter => {
-                Err(format!("{} opens through the snapshot harness", overlay.slug()))
-            }
+            | SnapshotOverlay::TaskCenter => Err(format!(
+                "{} opens through the snapshot harness",
+                overlay.slug()
+            )),
         }
     }
 
@@ -1024,6 +1033,7 @@ impl AppShell {
             .when(has_tasks && !collapsed, |footer| {
                 footer.child(self.tasks.clone())
             })
+            .when(!collapsed, |footer| footer.child(self.mini_player.clone()))
             .child(
                 h_flex()
                     .w_full()

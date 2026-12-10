@@ -6,8 +6,9 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
-    App, Context, ElementId, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, point, px, size,
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, point, px,
+    size,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, StyleTheme, TypographyRole};
@@ -118,7 +119,10 @@ impl Render for GalleryView {
             .child(
                 typography(div(), TypographyRole::Caption, size, cx)
                     .text_color(theme.colors.text.secondary)
-                    .child(SharedString::from(format!("{style_name} / {}", mode_label(&theme)))),
+                    .child(SharedString::from(format!(
+                        "{style_name} / {}",
+                        mode_label(&theme)
+                    ))),
             );
         let sections = vec![
             action_section(cx, &theme).into_any_element(),
@@ -166,7 +170,7 @@ fn section(
     title: &'static str,
     body: impl IntoElement,
     theme: &AppTheme,
-    cx: &App,
+    _cx: &App,
 ) -> impl IntoElement {
     Surface::new()
         .variant(SurfaceVariant::Card)
@@ -184,14 +188,10 @@ fn section(
 
 fn caption(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     let theme = cx.global::<AppTheme>();
-    typography(
-        div(),
-        TypographyRole::Caption,
-        theme.style.default_size,
-        cx,
-    )
-    .text_color(theme.colors.text.muted)
-    .child(text)
+    let text: SharedString = text.into();
+    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+        .text_color(theme.colors.text.muted)
+        .child(text)
 }
 
 fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
@@ -253,11 +253,15 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .child(
             MultiStateButton::new(
                 "gallery-multi-running",
-                ActionState::Running { progress: Some(0.4) },
+                ActionState::Running {
+                    progress: Some(0.4),
+                },
             )
             .outline()
             .label(
-                ActionState::Running { progress: Some(0.4) },
+                ActionState::Running {
+                    progress: Some(0.4),
+                },
                 t!("shell.action.running").into_owned(),
             ),
         )
@@ -271,9 +275,10 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                 .outline()
                 .label(ActionState::Failed, t!("shell.action.failed").into_owned()),
         )
-        .child(
-            HoldToConfirmButton::new("gallery-hold", t!("shell.action.retry").into_owned()),
-        );
+        .child(HoldToConfirmButton::new(
+            "gallery-hold",
+            t!("shell.action.retry").into_owned(),
+        ));
     section(
         "Actions",
         v_flex()
@@ -337,18 +342,22 @@ fn icon_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                     .child(ghost)
                     .child(selected)
                     .child(disabled)
-                    .child(IconButton::new(
-                        "gallery-icon-small",
-                        concept_icon(cx, super::icons::Concept::Search),
-                        t!("assets.search.placeholder").into_owned(),
+                    .child(
+                        IconButton::new(
+                            "gallery-icon-small",
+                            concept_icon(cx, super::icons::Concept::Search),
+                            t!("assets.search.placeholder").into_owned(),
+                        )
+                        .with_size(Size::Small),
                     )
-                    .with_size(Size::Small))
-                    .child(IconButton::new(
-                        "gallery-icon-large",
-                        concept_icon(cx, super::icons::Concept::Search),
-                        t!("assets.search.placeholder").into_owned(),
-                    )
-                    .with_size(Size::Large)),
+                    .child(
+                        IconButton::new(
+                            "gallery-icon-large",
+                            concept_icon(cx, super::icons::Concept::Search),
+                            t!("assets.search.placeholder").into_owned(),
+                        )
+                        .with_size(Size::Large),
+                    ),
             )
             .child(
                 h_flex()
@@ -375,7 +384,7 @@ fn icon_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
 }
 
 fn input_section(
-    cx: &App,
+    cx: &mut App,
     theme: &AppTheme,
     window: &mut Window,
     search: &Entity<InputState>,
@@ -479,9 +488,11 @@ fn status_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap(theme.style.space.control_gap)
-        .children(tones.iter().map(|tone| {
-            StatusBadge::new(*tone, SharedString::from(format!("{tone:?}")))
-        }))
+        .children(
+            tones
+                .iter()
+                .map(|tone| StatusBadge::new(*tone, SharedString::from(format!("{tone:?}")))),
+        )
         .children(tones.iter().map(|tone| {
             StatusBadge::new(*tone, SharedString::from(format!("{tone:?}")))
                 .variant(StatusBadgeVariant::Soft)
@@ -532,20 +543,18 @@ fn form_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .child(
             div()
                 .w_full()
-                .h(theme.style.size_metrics(theme.style.default_size).input_height)
+                .h(theme
+                    .style
+                    .size_metrics(theme.style.default_size)
+                    .input_height)
                 .rounded(theme.style.radius.md)
                 .border(theme.style.border.width)
                 .border_color(theme.colors.border.default)
                 .bg(theme.colors.surface.sunken)
                 .child(
-                    typography(
-                        div(),
-                        TypographyRole::Body,
-                        theme.style.default_size,
-                        cx,
-                    )
-                    .p(theme.style.space.control_gap)
-                    .child("Night Courier"),
+                    typography(div(), TypographyRole::Body, theme.style.default_size, cx)
+                        .p(theme.style.space.control_gap)
+                        .child("Night Courier"),
                 ),
         );
     let invalid = Field::new("API key")
@@ -554,7 +563,10 @@ fn form_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .child(
             div()
                 .w_full()
-                .h(theme.style.size_metrics(theme.style.default_size).input_height)
+                .h(theme
+                    .style
+                    .size_metrics(theme.style.default_size)
+                    .input_height)
                 .rounded(theme.style.radius.md)
                 .border(theme.style.border.width)
                 .border_color(theme.colors.status.danger)
@@ -565,11 +577,7 @@ fn form_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         v_flex()
             .w_full()
             .gap(theme.style.space.control_gap)
-            .child(
-                FieldRow::new()
-                    .child(field)
-                    .child(invalid),
-            )
+            .child(FieldRow::new().child(field).child(invalid))
             .child(
                 FormSection::new("gallery-form-section")
                     .title("Connection")
@@ -654,7 +662,7 @@ fn surface_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
             .flex_wrap()
             .items_start()
             .gap(theme.style.space.control_gap)
-            .children(variants.into_iter().map(|(id, variant)| {
+            .children(variants.into_iter().map(|(_id, variant)| {
                 Surface::new()
                     .variant(variant)
                     .w(px(150.))
@@ -706,7 +714,10 @@ fn collection_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         table = table.row(
             TableRow::new(format!("gallery-table-row-{index}"))
                 .cell(format!("Item {}", index + 1))
-                .cell(StatusBadge::new(tone, SharedString::from(format!("{tone:?}")))),
+                .cell(StatusBadge::new(
+                    tone,
+                    SharedString::from(format!("{tone:?}")),
+                )),
         );
     }
     section(
@@ -764,16 +775,17 @@ fn collection_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
 }
 
 fn layout_section(
-    cx: &App,
+    cx: &mut App,
     theme: &AppTheme,
     window: &mut Window,
     search: &Entity<InputState>,
 ) -> impl IntoElement {
     let filters = FilterBar::new("gallery-filter")
-        .search(
-            SearchField::new(search)
-                .placeholder(t!("assets.search.placeholder").into_owned(), window, cx),
-        )
+        .search(SearchField::new(search).placeholder(
+            t!("assets.search.placeholder").into_owned(),
+            window,
+            cx,
+        ))
         .filters(
             SegmentedControl::new("gallery-filter-choice", "all")
                 .item(SegmentedItem::text("all", "All"))
@@ -911,19 +923,13 @@ fn expressiveness_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                     .flex_wrap()
                     .items_start()
                     .gap(theme.style.space.control_gap)
+                    .child(div().w(px(240.)).child(CoverArt::new(
+                        "gallery-cover",
+                        SharedString::from("Night Courier"),
+                    )))
                     .child(
-                        div()
-                            .w(px(240.))
-                            .child(CoverArt::new(
-                                "gallery-cover",
-                                SharedString::from("Night Courier"),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w(px(280.))
-                            .h(px(180.))
-                            .child(BrandBackdrop::new().child(
+                        div().w(px(280.)).h(px(180.)).child(
+                            BrandBackdrop::new().child(
                                 typography(
                                     div(),
                                     TypographyRole::PageTitle,
@@ -932,28 +938,31 @@ fn expressiveness_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                                 )
                                 .p(theme.style.space.panel_padding)
                                 .child("Brand"),
-                            )),
+                            ),
+                        ),
                     )
                     .child(
                         h_flex()
                             .items_center()
                             .gap(theme.style.space.control_gap)
-                            .children([
-                                theme.colors.accent.default,
-                                theme.colors.status.info,
-                                theme.colors.status.success,
-                                theme.colors.status.warning,
-                                theme.colors.status.danger,
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, color)| {
-                                ColorSwatch::new(
-                                    format!("gallery-swatch-{index}"),
-                                    color,
-                                    SharedString::from(format!("Tone {index}")),
-                                )
-                            })),
+                            .children(
+                                [
+                                    theme.colors.accent.default,
+                                    theme.colors.status.info,
+                                    theme.colors.status.success,
+                                    theme.colors.status.warning,
+                                    theme.colors.status.danger,
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, color)| {
+                                    ColorSwatch::new(
+                                        format!("gallery-swatch-{index}"),
+                                        color,
+                                        SharedString::from(format!("Tone {index}")),
+                                    )
+                                }),
+                            ),
                     ),
             )
             .child(

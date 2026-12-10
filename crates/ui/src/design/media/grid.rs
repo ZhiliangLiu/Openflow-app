@@ -611,6 +611,8 @@ impl RenderOnce for MediaGrid {
             .on_children_prepainted(handle_for_interest)
             .id(root_id)
             .relative()
+            .flex()
+            .flex_col()
             .size_full()
             .track_focus(&focus_handle)
             .focusable()

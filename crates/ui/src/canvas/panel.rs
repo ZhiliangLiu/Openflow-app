@@ -21,7 +21,7 @@ use node_graph::{
 use rust_i18n::t;
 use theme::TypographyRole;
 
-use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer};
+use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, NodePlayback};
 use crate::canvas::nodes::{NodeKind, is_generation_node};
 use crate::canvas::projection::{
     COLOR_BLOCK_MAX_ZOOM, CanvasProjection, NodeMedia, ReferenceIndex, RunEdgeStarts,
@@ -30,6 +30,10 @@ use crate::design::icons::{Concept, concept, node_kind};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::MediaFit;
 use crate::design::media::generation::GenerationStatus;
+use crate::design::media::playback::{
+    PlaybackOrigin, PlaybackSource, open_external_source, resolve_source_path, reveal_source,
+};
+use crate::design::media::video::VideoPlayer;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, Celebration, CelebrationGate, EmptyState, EmptyStateVariant,
     FIRST_PROJECT, FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface,
@@ -594,6 +598,12 @@ impl CanvasPanel {
             }
             GraphEvent::SelectionChanged(selection) => {
                 self.selection = selection;
+                let selected = self.selection_nodes();
+                if let Some(playback) = self.node_card.playback()
+                    && !selected.contains(playback.node())
+                {
+                    self.stop_node_playback(cx);
+                }
                 cx.notify();
             }
             GraphEvent::ViewportChanged(viewport) => {
@@ -876,6 +886,11 @@ impl CanvasPanel {
     }
 
     fn delete_nodes(&mut self, ids: Vec<app::NodeId>, cx: &mut Context<Self>) {
+        if let Some(playback) = self.node_card.playback()
+            && ids.contains(playback.node())
+        {
+            self.stop_node_playback(cx);
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let canvas = self.canvas_id;
         cx.spawn(async move |this, cx| {
@@ -1019,6 +1034,7 @@ impl CanvasPanel {
         let thumbnails = self.thumbnails.clone();
         let panel_weak = cx.weak_entity();
         let node_card = self.node_card.clone();
+        let playback_card = self.node_card.clone();
         let mut config = GraphConfig::default();
         config.min_zoom = 0.2;
         config.max_zoom = 8.0;
@@ -1052,6 +1068,14 @@ impl CanvasPanel {
                 .and_then(|id| category_projection.borrow().category(&id))
         })
         .on_visible_nodes(move |visible, overscan, zoom, window, cx| {
+            if let Some(playback) = playback_card.playback()
+                && !visible
+                    .iter()
+                    .any(|id| id.as_str() == playback.node().as_str())
+            {
+                playback_card.set_playback(None);
+                playback.player().update(cx, |player, cx| player.close(cx));
+            }
             let padding = f32::from(app_theme(cx).style.space.node_padding);
             let cache_read = thumbnails.read(cx);
             let (visible_requests, overscan_requests) = media_requests_from(
@@ -1158,6 +1182,105 @@ impl CanvasPanel {
             .into_any_element()
     }
 
+    fn playback_node_for_space(&self) -> Option<app::NodeId> {
+        let nodes = self.selection_nodes();
+        let node = nodes.first()?;
+        if nodes.len() != 1 {
+            return None;
+        }
+        let view = self.projection.borrow().view_model(node).cloned()?;
+        let media = view.media?;
+        (media.has_result && media.item.asset_type() == app::AssetType::Video).then(|| node.clone())
+    }
+
+    fn stop_node_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(playback) = self.node_card.playback() else {
+            return;
+        };
+        self.node_card.set_playback(None);
+        playback.player().update(cx, |player, cx| player.close(cx));
+        cx.notify();
+    }
+
+    fn toggle_node_playback(
+        &mut self,
+        node: app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .node_card
+            .playback()
+            .is_some_and(|playback| playback.node() == &node)
+        {
+            self.stop_node_playback(cx);
+            return;
+        }
+        self.stop_node_playback(cx);
+        let Some(view) = self.projection.borrow().view_model(&node).cloned() else {
+            return;
+        };
+        let Some(media) = view.media.clone() else {
+            return;
+        };
+        let source = media.item.source().clone();
+        let app = self.node_card.app().clone();
+        let node_card = self.node_card.clone();
+        let panel = cx.weak_entity();
+        cx.spawn_in(window, async move |_this, cx| {
+            let Some(path) = resolve_source_path(Some(&app), &source).await else {
+                return;
+            };
+            let result = cx.update(|window, cx| {
+                let external_app = app.clone();
+                let external_source = source.clone();
+                let open_external = move |_: &mut Window, cx: &mut App| {
+                    let app = external_app.clone();
+                    let source = external_source.clone();
+                    cx.spawn(async move |_| {
+                        if let Err(error) = open_external_source(&app, &source).await {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "canvas media external open failed"
+                            );
+                        }
+                    })
+                    .detach();
+                };
+                let reveal_app = app.clone();
+                let reveal_target = source.clone();
+                let reveal = move |_: &mut Window, cx: &mut App| {
+                    let app = reveal_app.clone();
+                    let source = reveal_target.clone();
+                    cx.spawn(async move |_| {
+                        if let Err(error) = reveal_source(&app, &source).await {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "canvas media reveal failed"
+                            );
+                        }
+                    })
+                    .detach();
+                };
+                let player_id = ElementId::Name(format!("node-playback-{}", node.as_str()).into());
+                let player_source = PlaybackSource::new(path).origin(PlaybackOrigin::Canvas);
+                let player = cx.new(|cx| {
+                    VideoPlayer::new(player_id, player_source, window, cx)
+                        .on_open_external(open_external)
+                        .on_reveal(reveal)
+                });
+                node_card.set_playback(Some(NodePlayback::new(node.clone(), player)));
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |_, cx| cx.notify());
+                }
+            });
+            if let Err(error) = result {
+                logging::debug!(reason = %error, "canvas playback install dropped");
+            }
+        })
+        .detach();
+    }
+
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
@@ -1174,6 +1297,10 @@ impl CanvasPanel {
                     return;
                 }
                 if !keystroke.modifiers.modified() && !event.is_held {
+                    if let Some(node) = self.playback_node_for_space() {
+                        self.toggle_node_playback(node, window, cx);
+                        return;
+                    }
                     if self.space_blur.is_none() {
                         self.space_blur =
                             Some(cx.on_blur(&self.focus_handle, window, |this, window, _| {

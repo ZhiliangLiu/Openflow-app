@@ -158,9 +158,7 @@ assets.preferences.failed:
 assets.viewer.unavailable:
   en: 'Image preview is unavailable'
   zh-CN: '无法预览图像'
-assets.viewer.video_unavailable:
-  en: 'Video preview is unavailable.'
-  zh-CN: '无法预览此视频。'
+
 assets.viewer.reveal:
   en: 'Reveal in Finder'
   zh-CN: '在访达中显示'

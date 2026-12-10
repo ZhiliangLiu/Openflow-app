@@ -285,7 +285,14 @@ impl RenderOnce for MediaCard {
         .aspect(Some(self.raster_aspect.unwrap_or_else(|| density.aspect())))
         .focal(self.entry.focal_point());
         if self.entry.asset_type() != app::AssetType::Image {
-            raster = raster.badge(super::frame::MediaBadge::Type(self.entry.asset_type()));
+            let duration = self.entry.metadata_ref().duration;
+            let badge = match (self.entry.asset_type(), duration) {
+                (app::AssetType::Video | app::AssetType::Audio, Some(duration)) => {
+                    super::frame::MediaBadge::Duration(duration)
+                }
+                _ => super::frame::MediaBadge::Type(self.entry.asset_type()),
+            };
+            raster = raster.badge(badge);
         }
         if let Some(presentation) = self.presentation.clone() {
             raster = raster.presentation(presentation);
