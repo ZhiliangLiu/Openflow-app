@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3b7198ffeBI0ppffHEcoUrx",
+  "answer": "已将 lantern 的变体 ID `lit` 改为 `warm`，并保持显示名“点亮”、描述和媒体 ID `front` 不变：\n\n- `entities/lantern.toml:6` — `default-variant = \"warm\"`\n- `entities/lantern.toml:9` — `[[variants]]` 的 `id = \"warm\"`\n- `nodes/shot01.toml:6` — `@{lantern/warm}`\n- `nodes/poster.toml:5` — `@{lantern/warm}`\n- `nodes/poster.toml:14` — `target = \"lantern/warm/front\"`\n\n`unlit` 变体、`media/imports/lantern.svg` 源路径及 `docs/` 均未改动，全项目已无残留的 `lit` 引用。",
+  "output_tokens": 2513
+}

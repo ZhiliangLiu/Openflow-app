@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3d6142ffeevk44qJa8d1rpF",
+  "answer": "已在 `entities/lantern.md` 的变体列表末尾追加 `moonlit`（月下，「月光下的纸灯。」），未添加 media 字段，`default-variant` 保持为 `lit`。\n\n文件结构未改动，缩进与既有变体一致；环境里没有 PyYAML，无法用解析器做额外校验，仅核对了文本内容。",
+  "output_tokens": 1158
+}

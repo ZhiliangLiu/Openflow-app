@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4b926cffeGmKhwpriRLsG89",
+  "answer": "`nodes/shot02.toml` 的 `[params]` 已改：\n\n- `provider = \"studio-next\"`\n- `model = \"video-pro\"`\n- `duration = 7`（保留原来的整数写法）\n\n只改了这一处；`openflow.toml` 的 `[defaults]` 仍是 `studio` / `video-preview`，其他镜头未受影响。",
+  "output_tokens": 755
+}

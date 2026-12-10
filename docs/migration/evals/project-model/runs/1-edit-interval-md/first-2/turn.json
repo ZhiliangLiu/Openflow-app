@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4006c6ffesNPjUWaA8syL00",
+  "answer": "已在 `nodes/shot02.md` 中更新 `turn` 标记的区间：\n\n- `start: \"1.2s\"`、`end: \"3.4s\"`（原为 1s / 3s）\n- 标签 `转身片段` 和标记顺序（`turn-end` 之后）保持不变，`turn-end: \"3.8s\"` 未动。\n\n时间写法沿用了文件内其他标记的 `X.Ys` 字符串格式。",
+  "output_tokens": 842
+}

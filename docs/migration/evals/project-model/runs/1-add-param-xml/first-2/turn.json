@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4a8b00ffevoDJNYYXJqZBfV",
+  "answer": "已为 `nodes/shot02.xml` 的 `<params>` 添加 `seed=\"42\"`，与 `poster.xml` 中 seed 作为 params 属性的写法保持一致：\n\n```xml\n<params duration=\"5\" model=\"video-preview\" provider=\"studio\" seed=\"42\" />\n```\n\nXML 已重新解析验证，元素与属性均正常。",
+  "output_tokens": 990
+}

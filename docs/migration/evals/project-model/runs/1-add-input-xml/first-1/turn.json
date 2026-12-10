@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f463096ffe5JukF3azkuQ9yY",
+  "answer": "Appended the new input to `nodes/shot01.xml`:\n\n```xml\n<inputs>\n  <ref role=\"first-frame\" target=\"media:imports/door.svg\" />\n  <ref role=\"last-frame\" target=\"media:imports/elder.svg\" />\n</inputs>\n```\n\nIt goes last in `<inputs>`, matching the existing `shot02` convention for a `last-frame` ref pointing at `media:imports/elder.svg`. Nothing else in the file changed.",
+  "output_tokens": 814
+}

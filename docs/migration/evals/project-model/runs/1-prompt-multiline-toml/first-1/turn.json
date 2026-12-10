@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f536d6cffe7ER1YbzltN5UN0",
+  "answer": "Done. `nodes/poster.toml` prompts now read exactly:\n\n```\n@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。\n```\n\nDetails worth noting:\n\n- The prompt stays a `'''` multiline literal string, so the double quotes, `<`, `&`, `:` and `#` need no escaping and are preserved byte-for-byte. The reference `@{linxiao/elder}` points at the existing elder variant of `linxiao`.\n- The newline directly after the opening `'''` is trimmed by TOML, so the parsed value is exactly three lines with an empty middle line — verified with `tomllib`: `['@{linxiao/elder} 回头。', '', '画面标注 \"5 < 8 & 9: #夜\"。']`.\n- Root keys (`id`, `kind`, `name`, `prompt`) remain above the `[params]` and `[[inputs]]` tables; nothing else in the project was touched, and every `.toml` in the repo still parses.",
+  "output_tokens": 5371
+}

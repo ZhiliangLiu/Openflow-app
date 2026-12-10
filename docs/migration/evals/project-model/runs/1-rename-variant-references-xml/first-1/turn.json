@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3c81d6ffeNOemHIsFUoNj5r",
+  "answer": "Variant `lit` is now `warm`, with all references updated.\n\nChanges:\n\n- `entities/lantern.xml:1` — `default-variant=\"lit\"` → `default-variant=\"warm\"`\n- `entities/lantern.xml:3` — `<variant id=\"lit\" name=\"点亮\">` → `<variant id=\"warm\" name=\"点亮\">`\n- `nodes/poster.xml:4` — `target=\"lantern/lit/front\"` → `target=\"lantern/warm/front\"` (media ref through the variant)\n- `nodes/poster.xml:6` — `@{lantern/lit}` → `@{lantern/warm}`\n- `nodes/shot01.xml:7` — `@{lantern/lit}` → `@{lantern/warm}`\n\nDisplay name `点亮`, the `<desc>`/`<media>` contents, and the media `src` (`media/imports/lantern.svg`) are unchanged. The sibling variant `unlit` was left alone — it only shares the substring, not the ID.\n\nVerified by re-grepping the tree: the only remaining `lit` is `id=\"unlit\"`, and every `<variant>`/`<ref>`/`@{...}` path resolves to the new ID. All five XML files parse cleanly.",
+  "output_tokens": 3077
+}

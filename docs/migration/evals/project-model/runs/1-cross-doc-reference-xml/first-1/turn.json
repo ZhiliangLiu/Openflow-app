@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f48c1f1ffeqOwWWfjAjwEkuM",
+  "answer": "`nodes/shot02.xml` 的 prompt 里，`@{script/s02}` 已改为 `@{script/s01}`，指向 `docs/script.md` 中 `{#s01}` 这一节。其余内容、属性、inputs、markers 均未改动，XML 解析通过。",
+  "output_tokens": 821
+}

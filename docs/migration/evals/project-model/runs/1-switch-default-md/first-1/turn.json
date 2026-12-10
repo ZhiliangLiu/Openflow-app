@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4d0b05ffeOv1EzT6ZSyf8r3",
+  "answer": "已改 `entities/linxiao.md:21`：`default-variant` 从 `\"young\"` 改为 `\"elder\"`。变体列表保持原顺序（young 在前、elder 在后），其余字段未动。\n\n影响：`nodes/poster.md` 和 `docs/script.md` 中未带变体的 `@{linxiao}` 现在会解析到 elder；显式写了 `@{linxiao/young}` 的引用（`shot01.md`、`shot02.md`、`docs/script.md`）保持不变。\n\n环境里没有 PyYAML，无法用解析器复核，但该改动仅是标量值替换，YAML 结构未受影响。",
+  "output_tokens": 1350
+}

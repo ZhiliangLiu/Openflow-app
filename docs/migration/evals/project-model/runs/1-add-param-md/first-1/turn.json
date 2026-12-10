@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4b0752ffezvDttf4Rrx6RI1",
+  "answer": "`nodes/shot02.md` now carries the seed parameter, added alongside the existing model settings in `params`:\n\n```yaml\nparams:\n  duration: 5\n  model: \"video-preview\"\n  provider: \"studio\"\n  seed: 42\n```\n\nI used a bare unquoted integer, matching the existing `seed: 17` in `nodes/poster.md` — the frontmatter parser reads it as an integer, not a string. Nothing else in the file changed: inputs, markers, and the prompt body after the closing `---` are untouched, and no other object files were modified.\n\nNote: no `openflow` CLI is installed here, so I couldn't run the project's own validator; I confirmed the file's delimiters and layout by inspection.",
+  "output_tokens": 1509
+}

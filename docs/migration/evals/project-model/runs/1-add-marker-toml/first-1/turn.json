@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f412c30ffeIyeZoOHXzkyqpc",
+  "answer": "在 `nodes/shot01.toml` 的标记末尾新增了一个 `[[markers]]` 块：\n\n```toml\n[[markers]]\nid = \"pause\"\nt = \"3s\"\nlabel = \"停顿\"\n```\n\n追加在原有 `look-back` 标记之后，字段顺序与文件中现有标记保持一致。已用 TOML 解析验证，`markers` 现为 `look-back`、`pause` 两项。",
+  "output_tokens": 1123
+}

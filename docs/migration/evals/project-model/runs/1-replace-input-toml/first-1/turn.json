@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f439651ffevQp14tHNepcyUY",
+  "answer": "已在 `nodes/shot02.toml` 中把第一条 `[[inputs]]` 的 `target` 改为 `media:imports/door.svg`，该输入仍位于 first-frame 位置（在 last-frame 之前）。其余内容未改动。",
+  "output_tokens": 795
+}

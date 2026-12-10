@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3df329ffe35RaMOdiQM3wxO",
+  "answer": "Added the `moonlit` variant at the end of the variant list in `entities/lantern.xml`:\n\n```xml\n  <variant id=\"moonlit\" name=\"月下\">\n    <desc>月光下的纸灯。</desc>\n  </variant>\n```\n\nIt has no `<media>` elements, as requested. `default-variant` remains `lit`, and variant order is now `lit`, `unlit`, `moonlit`. `xmllint` confirms the file is well-formed and the attribute values read back correctly.",
+  "output_tokens": 1256
+}

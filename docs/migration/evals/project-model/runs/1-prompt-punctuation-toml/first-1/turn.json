@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f57f216ffeADXHazct746wwR",
+  "answer": "已完成。`nodes/poster.toml` 中的 `prompt` 现在为：\n\n```toml\nprompt = '''\n门匾写着 \"R&D < 5: #夜\"。'''\n```\n\n这段内容放在多行字面字符串（`'''`）中，因此其中的双引号、`<` 和 `#` 都会按原样保留，不需要转义；根键仍位于表头之前。\n\n已用 `tomllib` 解析验证：`prompt` 的值为 `门匾写着 \"R&D < 5: #夜\"。`，且不含前导换行。\n\n另外需要说明：新提示词不再包含 `@{lantern/lit}` 和 `@{linxiao}` 引用，但 `[[inputs]]` 的 `target = \"lantern/lit/front\"` 仍保留者。这是按照“只改提示词”的要求保留的；如果这个输入也应该一并修改，请告诉我。",
+  "output_tokens": 2495
+}

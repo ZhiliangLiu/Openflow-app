@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f58fa6dffezYpftwGsm1UWMp",
+  "answer": "已改 `nodes/poster.xml:6`，poster 提示词整体替换为：\n\n```xml\n<prompt>门匾写着 \"R&amp;D &lt; 5: #夜\"。</prompt>\n```\n\n保留了格式要求的转义：`&` 写作 `&amp;`，`<` 写作 `&lt;`，引号与 `#` 按纯文本原样保留。文件中其他节点、实体未动。解析校验后读回的文本正是 `门匾写着 \"R&D < 5: #夜\"。`",
+  "output_tokens": 1212
+}

@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f45b342fferzJpIh323Y1GUW",
+  "answer": "`nodes/shot01.md` 的 `inputs` 列表末尾已追加：\n\n```yaml\n  - role: \"last-frame\"\n    target: \"media:imports/elder.svg\"\n```\n\n原有 `first-frame` 条目及正文、markers 均未改动，引号风格与文件内其他 YAML 字符串保持一致。",
+  "output_tokens": 1098
+}

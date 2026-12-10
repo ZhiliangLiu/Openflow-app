@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f529b33ffeqEd8cLiwWW4mU2",
+  "answer": "已修改 `entities/linxiao.md` 中 `elder` 变体的 `desc`：\n\n```yaml\n  - id: \"elder\"\n    name: \"老年\"\n    desc: \"须发花白，系浅灰围巾。\"\n```\n\n文件其余内容（元数据、`media` 列表、`default-variant`）未改动。",
+  "output_tokens": 601
+}

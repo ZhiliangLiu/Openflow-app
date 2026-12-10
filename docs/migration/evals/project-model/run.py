@@ -14,7 +14,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Event
 
 ROOT = Path(__file__).resolve().parent
@@ -154,7 +154,8 @@ def attempt_turn(run, directory, stage, prompt, stopped, session=None):
         else:
             if stopped.wait(retry * 2):
                 return attempt, {"problem": "interrupted"}
-            shutil.rmtree(directory)
+            if directory.exists():
+                shutil.rmtree(directory)
             shutil.copytree(backup, directory, symlinks=True)
             attempt.mkdir(exist_ok=True)
             command = ["opencode", "run", "-m", MODEL, "--auto", "--archived", "--format", "json", "--standalone"]
@@ -189,7 +190,8 @@ def evaluate(run, directory, case, format_name, scorer, stopped):
         if diagnostic:
             print(f"  {diagnostic}", flush=True)
             if not (run / ".repair-input").exists():
-                shutil.rmtree(directory)
+                if directory.exists():
+                    shutil.rmtree(directory)
                 restore(directory, first / "files.json")
             repair, turn = attempt_turn(
                 run, directory, "repair", f"第一次编辑后诊断如下，请修复后保留其余内容。\n{diagnostic}", stopped, turn["session"]
@@ -204,7 +206,8 @@ def evaluate(run, directory, case, format_name, scorer, stopped):
         backup = run / f".{stage}-input"
         if backup.exists():
             shutil.rmtree(backup)
-    shutil.rmtree(directory)
+    if directory.exists():
+        shutil.rmtree(directory)
     return record
 
 
@@ -318,16 +321,21 @@ def run_cases(scorer, case_filter, jobs, retry_unscored):
         return evaluate(run, temporary_root / name, case, format_name, scorer, stopped)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(execute, item) for item in queue]
+        unavailable = 0
         try:
-            for start in range(0, len(queue), jobs):
-                records = list(pool.map(execute, queue[start:start + jobs]))
-                if stopped.is_set() or any(record["status"] == "allowance" for record in records):
+            for future in as_completed(futures):
+                record = future.result()
+                if stopped.is_set():
                     raise SystemExit("Vibe 额度已耗尽。已有记录已保存。")
-                if all(record.get("reason", "").startswith("Model unavailable:") for record in records):
-                    raise SystemExit("OpenCode 未加载指定模型，已重试并保存记录。修复运行环境后可续跑。")
-        except KeyboardInterrupt:
+                if record.get("reason", "").startswith("Model unavailable:"):
+                    unavailable += 1
+                    if unavailable >= jobs:
+                        raise SystemExit("OpenCode 未加载指定模型，已重试并保存记录。修复运行环境后可续跑。")
+                else:
+                    unavailable = 0
+        finally:
             stopped.set()
-            raise
 
 
 def main():

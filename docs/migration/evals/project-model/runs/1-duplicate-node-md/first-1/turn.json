@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f47049fffeSddVnwqmq5FcdM",
+  "answer": "已创建 `nodes/shot02-alt.md`。文件与 `nodes/shot02.md` 逐字相同，只有 id 和 name 两处不同：\n\n- `id: \"shot02-alt\"`\n- `name: \"转身备选\"`\n\n保留的部分：`kind: \"video-gen\"`、params（duration 5 / model / provider）、两条 inputs（首帧 `shot01/look-back`、末帧 `media:imports/elder.svg`）、两个 markers（`turn-end` 3.8s、`turn` 1–3s）、以及正文中的 `@{script/s02}`、`@{linxiao/young}`、`@{shot01/look-back}` 引用。原节点 `shot02.md` 未改动。\n\n用 Ruby 的 YAML 解析器读回了两个文件的前置元数据，结构一致、可正常解析；`diff` 确认新文件与原件仅在第 2 行和第 4 行有差异。",
+  "output_tokens": 1772
+}

@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f455962ffe9QoF6RX6GmNDzQ",
+  "answer": "Done. `nodes/shot01.toml` now has two inputs: the existing `first-frame → media:imports/door.svg`, followed by the appended `last-frame → media:imports/elder.svg`. The block sits after the last existing `[[inputs]]` and before `[[markers]]`, matching the file's layout convention.\n\nParsed the file with `tomllib` to confirm both entries load correctly.",
+  "output_tokens": 1425
+}

@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4188dcffe6fOhzOsiLYMUXL",
+  "answer": "在 `nodes/shot01.md` 的 markers 列表末尾追加了 `pause` 标记，它排在原有 `look-back` 之后，并沿用文件里 YAML 的引号写法：\n\n```yaml\nmarkers:\n  - id: \"look-back\"\n    t: \"2.4s\"\n    label: \"回头\"\n  - id: \"pause\"\n    t: \"3s\"\n    label: \"停顿\"\n```\n\n`pause` 的时间点 `3s` 在 `params.duration: 4` 之内，其余字段与正文未改动。",
+  "output_tokens": 1456
+}

@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3f50c8ffelsaeemR0aoPL0j",
+  "answer": "已在 `nodes/poster.md` 的前置元数据中加入 `locked: true`：\n\n```yaml\nkind: \"image-gen\"\nname: \"客栈海报\"\nlocked: true\nparams:\n```\n\n经解析验证，`locked` 的值为布尔 `true`；其余字段与正文未改动，`docs/` 保持原样。级联运行时将跳过 poster 节点。",
+  "output_tokens": 1676
+}

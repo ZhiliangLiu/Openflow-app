@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f5b0338ffetT3uu9irWjtj5d",
+  "answer": "已创建 `nodes/cover.toml`：\n\n```toml\nid = \"cover\"\nkind = \"image-gen\"\nname = \"封面\"\nprompt = '''\n夜幕中的 @{lantern/lit}。'''\n\n[params]\nmodel = \"poster-preview\"\nprovider = \"studio\"\nseed = 21\n```\n\n我没有添加 `[[inputs]]`，符合“没有结构输入”的要求。`locked` 沿用现有生成节点（poster、shot01、shot02）的写法，未显式写出；该键默认值为 false。用 `tomllib` 解析后，解析结果确认 prompt 为 `夜幕中的 @{lantern/lit}。`，且各参数正确。",
+  "output_tokens": 2560
+}

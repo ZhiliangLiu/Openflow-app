@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3e85cbffeSSgNIenejehdEM",
+  "answer": "`nodes/poster.toml` now has `locked = true` as a root key, placed between `name` and `prompt` so the root keys stay ahead of `[params]` and the array tables. Parsing it with `tomllib` confirms `locked` is `true`; `shot01` has no such key and stays unlocked.\n\nCascade runs keyed off the node's `locked` flag will now skip poster and leave its existing render untouched. Everything else — the `[[inputs]]` reference to `lantern/lit/front`, the prompt, and docs/ — is unchanged.",
+  "output_tokens": 1356
+}

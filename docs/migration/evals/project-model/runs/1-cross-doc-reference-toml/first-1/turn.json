@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f47e624ffeORhWDAtFivLX3S",
+  "answer": "Done. In `nodes/shot02.toml`, the prompt's document reference `@{script/s02}` is now `@{script/s01}`, which points at the `## 客栈初遇 {#s01}` section of `docs/script.md`. Everything else — the `@{linxiao/young}` and `@{shot01/look-back}` references, params, inputs, and markers — is untouched. The file still parses as valid TOML.",
+  "output_tokens": 1206
+}

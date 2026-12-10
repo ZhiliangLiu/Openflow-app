@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4b9d03ffep6KtfGrtGgaBc6",
+  "answer": "Done. In `nodes/shot02.md` the `params` block now reads:\n\n```yaml\nparams:\n  duration: 7\n  model: \"video-pro\"\n  provider: \"studio-next\"\n```\n\nNothing else in the file changed — the inputs, markers, and body prompt are untouched. I left the existing double-quoting style on the string values to match the rest of the file.",
+  "output_tokens": 775
+}

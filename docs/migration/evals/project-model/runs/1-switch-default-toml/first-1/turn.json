@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4c566affeh4t9g5uixYJtzS",
+  "answer": "已改好 `entities/linxiao.toml`：`default-variant` 由 `\"young\"` 改为 `\"elder\"`，变体定义顺序保持 `young`、`elder` 不变。TOML 解析验证通过，文件中仅此一行变动；nodes 与 docs 里显式引用 `@{linxiao/young}` 的地方属于指定变体，按题意未改动。",
+  "output_tokens": 2114
+}

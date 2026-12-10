@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4c1774ffecG4ivevyTfAUGP",
+  "answer": "已在 `nodes/shot02.xml:2` 更新参数：\n\n```xml\n<params duration=\"7\" model=\"video-pro\" provider=\"studio-next\" />\n```\n\n其余内容未改动。",
+  "output_tokens": 720
+}

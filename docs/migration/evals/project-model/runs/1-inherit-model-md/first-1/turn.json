@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f498882ffemJ6k71t65dx0Ta",
+  "answer": "`nodes/shot02.md` 的 `params` 已去掉 `model: \"video-preview\"` 和 `provider: \"studio\"`，只保留 `duration: 5`。这样它的 provider/model 会落到 `openflow.toml` 的 `[defaults]`（`video_provider = \"studio\"`、`video_model = \"video-preview\"`），其他参数、inputs、markers 和正文均未改动。\n\nI did not run any project-level validator — there is none in this folder — so the check was the file read after the edit.",
+  "output_tokens": 1512
+}

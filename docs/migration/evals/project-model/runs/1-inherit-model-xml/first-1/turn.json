@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f49c6e8ffe8gMQ61Jz3fwyuX",
+  "answer": "我已在 `nodes/shot02.xml` 中修改：`<params duration=\"5\" model=\"video-preview\" provider=\"studio\" />` 改为 `<params duration=\"5\" />`。\n\n现在 `provider` 和 `model` 都从 `openflow.toml` 的 `[defaults]` 继承（`video_provider = \"studio\"`、`video_model = \"video-preview\"`），`duration=\"5\"` 以及其他节点内容未动。其余节点本来就只声明自己的参数（`shot01` 无 model/provider，`poster` 自带不同模型），因此没有改动。",
+  "output_tokens": 1167
+}

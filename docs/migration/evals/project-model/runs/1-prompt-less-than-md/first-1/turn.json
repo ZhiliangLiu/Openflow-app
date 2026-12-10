@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f59a050ffeV5zM1CTJN3OSRm",
+  "answer": "已改好 `nodes/poster.md`：元数据保持不变，`---` 之后正文只剩 `招牌写着 x < y。`。因为正文是 Markdown 而非 YAML，`<` 无需转义或加引号。",
+  "output_tokens": 1628
+}

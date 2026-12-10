@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f536d35ffeXB8o9L5H10BwZN",
+  "answer": "已完成：`entities/linxiao.xml` 中 `variant id=\"elder\"` 的 `<desc>` 现在是「须发花白，系浅灰围巾。」，其余内容（summary、young 变体、media 引用）未改动。文件通过 `xmllint` 校验，且该文本无需转义 `&` 或 `<`。其他文件里没有内联复制这段描述，因此无需同步修改。",
+  "output_tokens": 862
+}

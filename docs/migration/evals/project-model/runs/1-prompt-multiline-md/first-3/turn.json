@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f54837affeQrphNdu3dLNKHx",
+  "answer": "Done. `nodes/poster.md` now has this body after the closing `---`:\n\n```\n@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。\n```\n\nThree source lines with a blank line in the middle, single trailing newline, and the previous prompt line (`夜色里，@{lantern/lit} 照亮 @{linxiao}。`) replaced.\n\nTwo choices worth flagging:\n\n- The `\"`, `<`, `&` and `#` are written literally, not escaped or quoted. The prompt lives in the Markdown body after the second `---`, so it is not YAML and needs no escaping — same style as `nodes/shot01.md`.\n- I left the frontmatter untouched, including `inputs` (still `lantern/lit/front`). The task was limited to the prompt text, so I did not prune the now-unreferenced `lantern` input or add fields like `locked`. Say the word if you want `inputs` aligned with the new `@{linxiao/elder}` reference.\n\n`entities/`, `nodes/shot01.md`, `nodes/shot02.md` and `docs/script.md` are unchanged.",
+  "output_tokens": 6661
+}

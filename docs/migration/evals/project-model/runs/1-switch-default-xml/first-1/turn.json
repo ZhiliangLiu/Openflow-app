@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4db602ffeFroP3vncKH0OQT",
+  "answer": "已修改 `entities/linxiao.xml`：`default-variant` 从 `young` 改为 `elder`，两个 variant 的原有顺序未动（young 仍在 elder 之前）。其余文件未改，`docs/script.md` 中的 `@{linxiao/young}` 显式引用因此仍指向 young 变体。",
+  "output_tokens": 706
+}

@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f47846cffenE3fOh78E9WlVH",
+  "answer": "已复制 `nodes/shot02.xml` 为 `nodes/shot02-alt.xml`，只改动根标签的 `id` 和 `name`，其余内容原样保留。\n\n新节点内容与原节点的差异仅这两处：\n\n- 根标签：`<video-gen id=\"shot02-alt\" name=\"转身备选\">`\n- 保持不变：`params`（duration 5、model、provider）、`inputs` 两条 `ref`、`prompt` 全文（含 `@{script/s02}`、`@{linxiao/young}`、`@{shot01/look-back}` 引用）、两个 `markers`\n\n原 `nodes/shot02.xml` 未改动。两个文件均通过 `xmllint` 校验，且用 diff 确认新文件与「原文件仅替换 id/name」完全一致。",
+  "output_tokens": 1504
+}

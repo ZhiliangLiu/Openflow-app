@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3f6951ffeGCKtiiKC6xtZAE",
+  "answer": "已锁定 `poster`。\n\n- `nodes/poster.xml:1` 的根标签加了 `locked=\"true\"`，其余内容未动。\n- `xmllint` 校验通过。\n\n级联运行现在会按锁定标记跳过该节点。",
+  "output_tokens": 1997
+}

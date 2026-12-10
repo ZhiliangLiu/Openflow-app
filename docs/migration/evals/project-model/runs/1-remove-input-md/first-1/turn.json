@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f429c0effesn17BXxzCi8v1j",
+  "answer": "Done. In `nodes/shot02.md` I removed the structural input with role `last-frame`:\n\n```yaml\ninputs:\n  - role: \"first-frame\"\n    target: \"shot01/look-back\"\n```\n\nThe `last-frame` entry pointing at `media:imports/elder.svg` is gone; `first-frame` and the `markers` block are untouched, as is the prompt body. Frontmatter still parses as valid YAML with keys `id`, `kind`, `name`, `params`, `inputs`, `markers`.",
+  "output_tokens": 1671
+}

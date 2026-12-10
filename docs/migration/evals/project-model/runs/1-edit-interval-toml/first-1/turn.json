@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4032ffffeP3HFvt0eYAdg55",
+  "answer": "已改好 `nodes/shot02.toml` 的 `turn` 标记：`start = \"1.2s\"`、`end = \"3.4s\"`，`id` 和 `label = \"转身片段\"` 未动，`turn-end` 在前、`turn` 在后的顺序也未变。\n\n用 Python 的 `tomllib` 解析过该文件，两个标记解析结果分别是 `('turn-end', t='3.8s', label='转身定格')` 和 `('turn', start='1.2s', end='3.4s', label='转身片段')`，文档结构有效。",
+  "output_tokens": 1386
+}

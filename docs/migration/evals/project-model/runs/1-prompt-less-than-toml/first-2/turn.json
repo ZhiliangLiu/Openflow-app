@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f58a9f8ffeN0zg21czz1ewR3",
+  "answer": "Done. `nodes/poster.toml` now holds exactly:\n\n```toml\nprompt = '''\n招牌写着 x < y。'''\n```\n\nThe file is still valid TOML: `tomllib` parses it, and `prompt` reads back as `'招牌写着 x < y。'`. Because the value is a literal (single-quoted) multiline string, the `<` needs no escaping and no escape sequences are interpreted — important here since a `\"\"\"` string would have been fine too, but the project convention is literal strings. I kept the existing file layout (opening delimiter, newline, text, closing delimiter on the text line) and left `params` and `inputs` untouched. The prompt no longer references `@{lantern/lit}` or `@{linxiao}`, though the `reference` input entry still points at `lantern/lit/front` — I left that as is since only the prompt was in scope.",
+  "output_tokens": 2176
+}

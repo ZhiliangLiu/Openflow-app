@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3b9027ffemPo2rwgRkdD9Of",
+  "answer": "Done. `lit` → `warm` in four places across three files:\n\n- `entities/lantern.md`: variant `id: \"warm\"` and `default-variant: \"warm\"`, display name \"点亮\", desc, and media entry unchanged.\n- `nodes/poster.md`: input target `lantern/warm/front` and body reference `@{lantern/warm}`.\n- `nodes/shot01.md`: body reference `@{lantern/warm}`.\n\nThe media source is `media/imports/lantern.svg`, a path shared by the entity rather than keyed on the variant ID, so no file rename or src change was needed. A project-wide grep confirms no stale `lit` references remain; the sibling variant `unlit` and all display text are untouched.",
+  "output_tokens": 1438
+}

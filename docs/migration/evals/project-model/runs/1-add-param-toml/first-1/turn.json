@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4a2a2bffe5yKEWHLvWjiy14",
+  "answer": "Added `seed = 42` to `[params]` in `nodes/shot02.toml`, placed after `provider` to keep the alphabetical key ordering used by `poster.toml`. Parses cleanly with tomllib, and the integer comes back as `42`. Nothing else in the file changed.",
+  "output_tokens": 1192
+}

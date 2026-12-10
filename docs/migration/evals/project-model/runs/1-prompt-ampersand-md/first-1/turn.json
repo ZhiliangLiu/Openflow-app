@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f5a57f7ffeghePEpabSRAzf6",
+  "answer": "Done. `nodes/poster.md` now reads:\n\n```markdown\n---\nid: \"poster\"\nkind: \"image-gen\"\nname: \"客栈海报\"\nparams:\n  model: \"poster-preview\"\n  provider: \"studio\"\nseed: 17\n...\n---\n\n招牌写着 A & B。\n```\n\nThe prompt is plain body text after the second `---`, so `&` stays literal — no quoting or YAML escaping needed, consistent with `nodes/shot01.md` which already carries `R&D < 5: #夜` raw. Frontmatter (id, kind, name, params, inputs) is untouched.\n\nNote: my shell commands were denied by the approval callback partway through, so I could not run a format validator — the check was reading the file back after the edit.",
+  "output_tokens": 2410
+}

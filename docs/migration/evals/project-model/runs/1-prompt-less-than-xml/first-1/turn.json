@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f59a0bcffeFFqJaYHb9b4vB7",
+  "answer": "`nodes/poster.xml` 里的 `prompt` 已替换为「招牌写着 x &lt; y。」；`<` 按规则转义为 `&lt;`，解析后文本正是「招牌写着 x < y。」。文件仍是合法 XML，其余字段未动。",
+  "output_tokens": 1544
+}

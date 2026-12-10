@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4230c9ffem4245mVDIKfCKx",
+  "answer": "Done. In `nodes/shot02.toml` I removed the `[[inputs]]` block with `role = \"last-frame\"` (target `media:imports/elder.svg`). The file now has a single input:\n\n```toml\n[[inputs]]\nrole = \"first-frame\"\ntarget = \"shot01/look-back\"\n```\n\nThe file still parses as valid TOML — `inputs` contains only `first-frame`, and both markers (`turn-end`, `turn`) are untouched. The `elder` references left in `entities/linxiao.toml` are the character's elder variant media, unrelated to this input, so I left them alone.",
+  "output_tokens": 1253
+}

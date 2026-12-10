@@ -1,0 +1,6 @@
+{
+  "problem": "vibe-agent: Vibe could not read a budget view for this account, so which allowance a turn draws on cannot be established, and this provider refuses to run without it. Check the account at admin.mistral.ai, then retry. The account answer carried no budget view, which is what Vibe reports when its billing read fails or exceeds its grace period, and also when the plan has no Vibe budget to report.",
+  "session": "ses_d9f4b07d3ffehxEnMI320yluXI",
+  "answer": "",
+  "output_tokens": 0
+}

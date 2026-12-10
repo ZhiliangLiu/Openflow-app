@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f4e8695ffetL8oGwAifqt8AJ",
+  "answer": "Done. In `entities/linxiao.md` I removed the `side` media entry from the `young` variant, leaving only `front`:\n\n```yaml\n  - id: \"young\"\n    name: \"少年\"\n    desc: \"黑发微乱，穿青色布衣。\"\n    media:\n      - id: \"front\"\n        src: \"media/imports/young.svg\"\n```\n\nThe media file `media/imports/young-side.svg` is untouched. I checked references across `nodes/` and `docs/`: they use `@{linxiao/young}` (variant level), so nothing points at `linxiao/young/side`. YAML front matter parses cleanly in all entity and node files, and `young` remains the default variant.",
+  "output_tokens": 2132
+}

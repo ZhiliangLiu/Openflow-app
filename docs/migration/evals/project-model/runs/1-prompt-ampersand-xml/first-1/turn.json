@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f5b02c9ffegdANh02kxURUI2",
+  "answer": "已更新 `nodes/poster.xml` 的提示词为「招牌写着 A &amp; B。」，`&` 按规则转义；解析后正文为「招牌写着 A & B。」，其余内容未动。",
+  "output_tokens": 978
+}

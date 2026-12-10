@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f5a58b3ffeo9xBmx3ytau5aF",
+  "answer": "已改好 `nodes/poster.toml`：`prompt` 现在是「招牌写着 A & B。」这一个多行字面字符串，`&` 在 `'''` 里无需转义，其余 `[params]`、`[[inputs]]` 保持不动。用 `tomllib` 解析验证通过，取到的值正是 `招牌写着 A & B。`。",
+  "output_tokens": 1185
+}

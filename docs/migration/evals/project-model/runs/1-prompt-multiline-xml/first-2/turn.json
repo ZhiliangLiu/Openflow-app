@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f5503eeffeqkfyzoNV57Yk4w",
+  "answer": "已在 `nodes/poster.xml` 中改好 poster 的 `prompt`：\n\n```xml\n  <prompt>@{linxiao/elder} 回头。\n\n画面标注 \"5 &lt; 8 &amp; 9: #夜\"。</prompt>\n```\n\n改动的要点：\n- 三行，中间一行保持为空；\n- `@{linxiao/elder}` 按引用语法书写；\n- 正文里的 `<` 和 `&` 分别转义为 `&lt;` 和 `&amp;`，引号在文本内容中无需转义。\n\n已用 XML 解析器验证：`prompt` 解析结果正是 `['@{linxiao/elder} 回头。', '', '画面标注 \"5 < 8 & 9: #夜\"。']`，即三行、中间空行，且未被截断。其余元素（`params`、`inputs`）未作改动。",
+  "output_tokens": 2826
+}

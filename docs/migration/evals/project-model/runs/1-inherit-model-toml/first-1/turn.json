@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f49390bffeQWHHYshauXQfLX",
+  "answer": "`nodes/shot02.toml` now inherits `provider` and `model` from `openflow.toml`'s `[defaults]` (`studio` / `video-preview`) by omission, matching how `shot01` already resolves them. `[params]` keeps only `duration = 5`, and the prompt, `[[inputs]]`, and `[[markers]]` are untouched.\n\nValidated with `tomllib`: the file parses and `params` is `{'duration': 5}`.",
+  "output_tokens": 1663
+}

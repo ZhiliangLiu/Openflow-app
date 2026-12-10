@@ -1,0 +1,6 @@
+{
+  "problem": "vibe-agent: Vibe reports the account status `unavailable` for the selected model, so the request is refused before any inference. Vibe answers `unavailable` when the selected model's provider is not its Mistral inference backend, when no Mistral provider is configured, or when the account read failed; `unauthorized` and `missing_key` mean the credential was rejected or absent.",
+  "session": "ses_d9f4dc01effepj8es5ugg05v6V",
+  "answer": "",
+  "output_tokens": 0
+}

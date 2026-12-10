@@ -1,0 +1,6 @@
+{
+  "problem": null,
+  "session": "ses_d9f3ce563ffeGq3iZmDzEZs6Vr",
+  "answer": "Done. `entities/lantern.toml` now has a third `[[variants]]` block at the end:\n\n```toml\n[[variants]]\nid = \"moonlit\"\nname = \"月下\"\ndesc = '''\n月光下的纸灯。'''\n```\n\nThe variant has no `[[variants.media]]` entries, `default-variant` remains `\"lit\"`, and the file parses cleanly with `tomllib` — variants resolve to `lit`, `unlit`, `moonlit` in that order. Nothing else was touched.",
+  "output_tokens": 1401
+}
