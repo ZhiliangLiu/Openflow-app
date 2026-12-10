@@ -1,10 +1,9 @@
 pub mod contracts;
+mod manifest;
 pub mod schema;
 
-pub use contracts::{
-    Diagnostic, DiagnosticCode, Parsed, RelatedLocation, Severity, SymbolId, TextEdit, is_valid_id,
-    parse_id,
-};
+pub use contracts::*;
+pub use manifest::{parse_manifest, update_manifest};
 pub use schema::{
     AliasViolation, DuplicateSearchName, ENTITY_FILE_EXTENSION, Entity, EntityKind,
     GENERATION_NODE_FILE_EXTENSION, GenerationKind, GenerationNode, GenerationParams, IdLocation,

@@ -19,7 +19,7 @@ pub const OUTPUT_MEDIA_FILE_EXTENSION: &str = "json";
 pub const OUTPUT_TEXT_FILE_EXTENSION: &str = "md";
 pub const OUTPUT_RECORD_VERSION: u32 = 2;
 
-const ALIAS_LIMIT: usize = 8;
+pub const ALIAS_LIMIT: usize = 8;
 const ALIAS_SCALAR_LIMIT: usize = 64;
 const ID_BYTE_LIMIT: usize = 64;
 const RANDOM_TOKEN_LENGTH: usize = 8;
@@ -1360,7 +1360,7 @@ pub enum AliasViolation {
 }
 
 impl AliasViolation {
-    fn expected(self) -> &'static str {
+    pub fn expected(self) -> &'static str {
         match self {
             AliasViolation::Empty => "non-empty-alias",
             AliasViolation::TooLong => "at-most-64-scalars",
