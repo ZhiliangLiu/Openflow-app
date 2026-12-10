@@ -15,6 +15,8 @@ use workspace::WorkspaceError;
 use workspace::WorkspacePath;
 use workspace::WriteMode;
 
+use crate::project_trash::TRASH_DIRECTORY;
+use crate::semantic::is_semantic_source_path;
 use crate::*;
 
 const MAXIMUM_UNDO_STEPS: usize = 256;
@@ -164,11 +166,22 @@ impl ProjectPatch {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ProjectTransaction {
     epoch: Option<ProjectEpoch>,
     patches: Vec<ProjectPatch>,
+    record_history: bool,
+}
+
+impl Default for ProjectTransaction {
+    fn default() -> Self {
+        Self {
+            epoch: None,
+            patches: Vec::new(),
+            record_history: true,
+        }
+    }
 }
 
 impl ProjectTransaction {
@@ -176,7 +189,13 @@ impl ProjectTransaction {
         Self {
             epoch: Some(epoch),
             patches: Vec::new(),
+            record_history: true,
         }
+    }
+
+    pub fn without_undo(mut self) -> Self {
+        self.record_history = false;
+        self
     }
 
     pub fn with_patch(mut self, patch: ProjectPatch) -> Self {
@@ -195,6 +214,10 @@ impl ProjectTransaction {
 
     pub fn patches(&self) -> &[ProjectPatch] {
         &self.patches
+    }
+
+    pub fn records_history(&self) -> bool {
+        self.record_history
     }
 
     pub fn is_empty(&self) -> bool {
@@ -246,6 +269,7 @@ pub(crate) struct StepFile {
     pub(crate) before_revision: Option<FileRevision>,
     pub(crate) after: Option<Arc<[u8]>>,
     pub(crate) after_revision: Option<FileRevision>,
+    pub(crate) moved_from: Option<WorkspacePath>,
 }
 
 #[derive(Clone)]
@@ -269,6 +293,7 @@ impl UndoStep {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryOutcome {
     Record,
+    Publish,
     Undo,
     Redo,
 }
@@ -361,11 +386,21 @@ struct WorkingSet {
     files: BTreeMap<String, WorkingFile>,
 }
 
+enum MutationChange {
+    Write {
+        bytes: Arc<[u8]>,
+        entry: Option<WorkspaceEntryKey>,
+    },
+    Delete,
+    Move {
+        from: WorkspacePath,
+    },
+}
+
 struct Mutation {
     path: WorkspacePath,
-    bytes: Option<Arc<[u8]>>,
     expected: Option<FileRevision>,
-    entry: Option<WorkspaceEntryKey>,
+    change: MutationChange,
 }
 
 enum ApplyFailure {
@@ -615,24 +650,60 @@ impl WorkingSet {
     }
 
     fn mutations(&self) -> Vec<Mutation> {
-        let mut mutations = Vec::new();
+        let mut writes = Vec::new();
+        let mut deletions = Vec::new();
         for (path, file) in &self.files {
             let Ok(path) = WorkspacePath::parse(path) else {
                 continue;
             };
-            let changed = match (&file.original, &file.current) {
-                (None, None) => false,
-                (Some(before), Some(after)) => before.as_ref() != after.as_ref(),
-                (Some(_), None) | (None, Some(_)) => true,
-            };
-            if !changed {
-                continue;
+            match (&file.original, &file.current) {
+                (None, None) => {}
+                (Some(before), Some(after)) => {
+                    if before.as_ref() != after.as_ref() {
+                        writes.push((
+                            path,
+                            Arc::clone(after),
+                            file.original_revision.clone(),
+                            file.entry.clone(),
+                        ));
+                    }
+                }
+                (Some(before), None) => {
+                    deletions.push((path, Arc::clone(before), file.original_revision.clone()));
+                }
+                (None, Some(after)) => {
+                    writes.push((path, Arc::clone(after), None, None));
+                }
+            }
+        }
+        let mut mutations = Vec::new();
+        for (path, bytes, expected, entry) in writes {
+            if expected.is_none() {
+                let revision = FileRevision::from_bytes(&bytes);
+                let paired = deletions
+                    .iter()
+                    .position(|deletion| deletion.2.as_ref() == Some(&revision));
+                if let Some(index) = paired {
+                    let deletion = deletions.remove(index);
+                    mutations.push(Mutation {
+                        path,
+                        expected: deletion.2,
+                        change: MutationChange::Move { from: deletion.0 },
+                    });
+                    continue;
+                }
             }
             mutations.push(Mutation {
                 path,
-                bytes: file.current.clone(),
-                expected: file.original_revision.clone(),
-                entry: file.entry.clone(),
+                expected,
+                change: MutationChange::Write { bytes, entry },
+            });
+        }
+        for (path, _bytes, expected) in deletions {
+            mutations.push(Mutation {
+                path,
+                expected,
+                change: MutationChange::Delete,
             });
         }
         mutations
@@ -667,15 +738,40 @@ impl AppHandle {
         edit: ProjectTransaction,
         cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
+        let (project_id, workspace, semantic) = self.transaction_target(edit.epoch())?;
+        let lane = Arc::clone(&semantic);
+        let _lane = lane.lane.lock().await;
+        self.commit_locked_inner(project_id, workspace, semantic, edit, cancel)
+            .await
+    }
+
+    pub(crate) async fn commit_locked(
+        &self,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let (project_id, workspace, semantic) = self.transaction_target(edit.epoch())?;
+        self.commit_locked_inner(project_id, workspace, semantic, edit, cancel)
+            .await
+    }
+
+    async fn commit_locked_inner(
+        &self,
+        project_id: u64,
+        workspace: Workspace,
+        semantic: Arc<crate::semantic::SemanticProject>,
+        edit: ProjectTransaction,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
         let epoch = edit
             .epoch()
             .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
-        let (project_id, workspace, semantic) = self.transaction_target(Some(epoch))?;
-        let _lane = semantic.lane.lock().await;
         self.validate_epoch(&semantic, Some(epoch))?;
         if semantic.identity_changed() {
             return Err(app_error("project_model.manifest.identity_changed"));
         }
+        semantic.history.note_activity();
+        let record_history = edit.records_history();
         let transaction = TransactionId::new();
         let expected_manifest = semantic.manifest();
         let mut working = WorkingSet::new(workspace);
@@ -700,22 +796,23 @@ impl AppHandle {
                 self.failure_error(semantic.epoch().project(), &transaction, failure)
             })?;
         let files = self.step_files(&working, &published);
-        let paths = files
-            .iter()
-            .map(|file| file.path.clone())
-            .collect::<Vec<_>>();
+        let paths = step_paths(&files);
         let outcome = semantic.complete_snapshot_update(
             transaction.as_str().to_owned(),
             &files,
-            HistoryOutcome::Record,
+            if record_history {
+                HistoryOutcome::Record
+            } else {
+                HistoryOutcome::Publish
+            },
         )?;
-        self.after_transaction(project_id, &semantic, &files, &outcome, paths)
+        self.after_transaction(project_id, &semantic, &files, &outcome, paths.clone())
             .await?;
         Ok(TransactionReceipt {
             transaction,
             version: outcome.history_version,
             snapshot_version: outcome.snapshot.version(),
-            paths: files.iter().map(|file| file.path.clone()).collect(),
+            paths,
             can_undo: outcome.can_undo,
             can_redo: outcome.can_redo,
         })
@@ -727,6 +824,7 @@ impl AppHandle {
         if semantic.identity_changed() {
             return Err(app_error("project_model.manifest.identity_changed"));
         }
+        semantic.history.note_activity();
         let step = if redo {
             semantic.redo_step()
         } else {
@@ -741,13 +839,41 @@ impl AppHandle {
         } else {
             undo_files(&step.files)
         };
+        for file in &replay {
+            if let Some(from) = &file.moved_from
+                && from
+                    .as_str()
+                    .strip_prefix(TRASH_DIRECTORY)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                match workspace.stat(from).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Err(app_error("project_model.media_purged")),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
         let mutations = replay
             .iter()
-            .map(|file| Mutation {
-                path: file.path.clone(),
-                bytes: file.after.clone(),
-                expected: file.before_revision.clone(),
-                entry: None,
+            .map(|file| match (&file.moved_from, &file.after) {
+                (Some(from), _) => Mutation {
+                    path: file.path.clone(),
+                    expected: file.after_revision.clone(),
+                    change: MutationChange::Move { from: from.clone() },
+                },
+                (None, Some(bytes)) => Mutation {
+                    path: file.path.clone(),
+                    expected: file.before_revision.clone(),
+                    change: MutationChange::Write {
+                        bytes: Arc::clone(bytes),
+                        entry: None,
+                    },
+                },
+                (None, None) => Mutation {
+                    path: file.path.clone(),
+                    expected: file.before_revision.clone(),
+                    change: MutationChange::Delete,
+                },
             })
             .collect::<Vec<_>>();
         let published = match self
@@ -768,6 +894,7 @@ impl AppHandle {
                 before_revision: file.before_revision.clone(),
                 after: file.after.clone(),
                 after_revision: outcome.clone(),
+                moved_from: file.moved_from.clone(),
             })
             .collect::<Vec<_>>();
         let outcome = if redo {
@@ -777,10 +904,7 @@ impl AppHandle {
         };
         let outcome =
             semantic.complete_snapshot_update(transaction.as_str().to_owned(), &files, outcome)?;
-        let paths = files
-            .iter()
-            .map(|file| file.path.clone())
-            .collect::<Vec<_>>();
+        let paths = step_paths(&files);
         self.after_transaction(project_id, &semantic, &files, &outcome, paths.clone())
             .await?;
         Ok(Some(TransactionReceipt {
@@ -860,11 +984,11 @@ impl AppHandle {
         let mut outcomes = Vec::with_capacity(mutations.len());
         if mutations.len() == 1 {
             let mutation = &mutations[0];
-            match &mutation.bytes {
-                Some(bytes) => {
+            match &mutation.change {
+                MutationChange::Write { bytes, entry } => {
                     let revision = match &mutation.expected {
                         Some(expected) => {
-                            let entry = match &mutation.entry {
+                            let entry = match entry {
                                 Some(entry) => entry.clone(),
                                 None => {
                                     let content = workspace.read(&mutation.path, cancel).await?;
@@ -890,7 +1014,7 @@ impl AppHandle {
                     };
                     outcomes.push(Some(revision));
                 }
-                None => {
+                MutationChange::Delete => {
                     let expected = mutation.expected.clone().ok_or_else(|| {
                         ApplyFailure::Error(app_error("app.semantic_transaction_invalid"))
                     })?;
@@ -902,6 +1026,21 @@ impl AppHandle {
                         .map_err(|error| map_write_error_one(error, &mutation.path))?;
                     outcomes.push(None);
                 }
+                MutationChange::Move { from } => {
+                    let expected = mutation.expected.clone().ok_or_else(|| {
+                        ApplyFailure::Error(app_error("app.semantic_transaction_invalid"))
+                    })?;
+                    let batch = ProjectWriteBatch::new().with(ProjectChange::move_file(
+                        from.clone(),
+                        mutation.path.clone(),
+                        expected.clone(),
+                    ));
+                    workspace
+                        .publish_batch(batch, cancel)
+                        .await
+                        .map_err(|error| map_write_error_one(error, &mutation.path))?;
+                    outcomes.push(Some(expected));
+                }
             }
             return Ok(outcomes);
         }
@@ -911,17 +1050,28 @@ impl AppHandle {
             .collect::<Vec<_>>();
         let mut batch = ProjectWriteBatch::new();
         for mutation in mutations {
-            match (&mutation.bytes, &mutation.expected) {
-                (Some(bytes), expected) => batch.push(ProjectChange::write(
+            match &mutation.change {
+                MutationChange::Write { bytes, .. } => batch.push(ProjectChange::write(
                     mutation.path.clone(),
                     Arc::clone(bytes),
-                    expected.clone(),
+                    mutation.expected.clone(),
                 )),
-                (None, Some(expected)) => batch.push(ProjectChange::delete(
-                    mutation.path.clone(),
-                    expected.clone(),
-                )),
-                (None, None) => {}
+                MutationChange::Delete => {
+                    let expected = mutation.expected.clone().ok_or_else(|| {
+                        ApplyFailure::Error(app_error("app.semantic_transaction_invalid"))
+                    })?;
+                    batch.push(ProjectChange::delete(mutation.path.clone(), expected));
+                }
+                MutationChange::Move { from } => {
+                    let expected = mutation.expected.clone().ok_or_else(|| {
+                        ApplyFailure::Error(app_error("app.semantic_transaction_invalid"))
+                    })?;
+                    batch.push(ProjectChange::move_file(
+                        from.clone(),
+                        mutation.path.clone(),
+                        expected,
+                    ));
+                }
             }
         }
         workspace
@@ -929,12 +1079,11 @@ impl AppHandle {
             .await
             .map_err(|error| map_write_error(error, &paths))?;
         for mutation in mutations {
-            outcomes.push(
-                mutation
-                    .bytes
-                    .as_ref()
-                    .map(|bytes| FileRevision::from_bytes(bytes)),
-            );
+            outcomes.push(match &mutation.change {
+                MutationChange::Write { bytes, .. } => Some(FileRevision::from_bytes(bytes)),
+                MutationChange::Delete => None,
+                MutationChange::Move { .. } => mutation.expected.clone(),
+            });
         }
         Ok(outcomes)
     }
@@ -949,6 +1098,26 @@ impl AppHandle {
             .into_iter()
             .zip(published.iter())
             .filter_map(|(mutation, revision)| {
+                if let MutationChange::Move { from } = &mutation.change {
+                    let after = if is_semantic_source_path(&mutation.path)
+                        || is_semantic_source_path(from)
+                    {
+                        working
+                            .files
+                            .get(mutation.path.as_str())
+                            .and_then(|file| file.current.clone())
+                    } else {
+                        None
+                    };
+                    return Some(StepFile {
+                        path: mutation.path,
+                        before: None,
+                        before_revision: None,
+                        after,
+                        after_revision: revision.clone(),
+                        moved_from: Some(from.clone()),
+                    });
+                }
                 let file = working.files.get(mutation.path.as_str())?;
                 Some(StepFile {
                     path: mutation.path,
@@ -956,6 +1125,7 @@ impl AppHandle {
                     before_revision: file.original_revision.clone(),
                     after: file.current.clone(),
                     after_revision: revision.clone(),
+                    moved_from: None,
                 })
             })
             .collect()
@@ -1058,15 +1228,37 @@ impl AppHandle {
     }
 }
 
+fn step_paths(files: &[StepFile]) -> Vec<WorkspacePath> {
+    let mut paths = Vec::new();
+    for file in files {
+        if let Some(from) = &file.moved_from {
+            paths.push(from.clone());
+        }
+        paths.push(file.path.clone());
+    }
+    paths
+}
+
 fn undo_files(files: &[StepFile]) -> Vec<StepFile> {
     files
         .iter()
-        .map(|file| StepFile {
-            path: file.path.clone(),
-            before: file.after.clone(),
-            before_revision: file.after_revision.clone(),
-            after: file.before.clone(),
-            after_revision: file.before_revision.clone(),
+        .map(|file| match &file.moved_from {
+            Some(from) => StepFile {
+                path: from.clone(),
+                before: None,
+                before_revision: None,
+                after: file.after.clone(),
+                after_revision: file.after_revision.clone(),
+                moved_from: Some(file.path.clone()),
+            },
+            None => StepFile {
+                path: file.path.clone(),
+                before: file.after.clone(),
+                before_revision: file.after_revision.clone(),
+                after: file.before.clone(),
+                after_revision: file.before_revision.clone(),
+                moved_from: None,
+            },
         })
         .collect()
 }
@@ -1095,6 +1287,7 @@ mod tests {
             before_revision: None,
             after: Some(bytes),
             after_revision: None,
+            moved_from: None,
         }
     }
 

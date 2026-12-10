@@ -75,6 +75,9 @@ impl AppHandle {
             async {
                 self.settle_project_operations().await?;
                 self.flush_canvases(ids).await?;
+                if previous_id.is_some() {
+                    self.close_history_hooks().await;
+                }
                 if let Some(previous_id) = previous_id {
                     self.close_all_for_project(previous_id).await;
                     self.cancel_all_for_project(previous_id);
@@ -271,6 +274,7 @@ impl AppHandle {
                 self.discard_canvases(ids).await?;
             } else {
                 self.flush_canvases(ids).await?;
+                self.close_history_hooks().await;
             }
             let directory = self
                 .state()

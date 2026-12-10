@@ -10,6 +10,9 @@ use gpui_kit::base::text::editor_host::{
     BlockNode, CodeBlock, ColumnAlign, FlowPosition, ImageNode, InlineNode, LeafGeometry, LinkMark,
     Paragraph, RenderContext, Table, TextMark, collect_leaf_geometry, parse_markdown,
 };
+use gpui_kit::base::{
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AbsoluteLength, AnyElement, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem,
@@ -23,23 +26,35 @@ use gpui_kit::{
 use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
 use crate::contracts::{
-    BlockStyle, EditError, EditorCommand, EditorEvent, InlineMark, ListStyle, SearchSummary,
+    BlockStyle, EditError, EditorCommand, EditorEvent, InlineMark, ListStyle, ReferenceCatalog,
+    ReferenceCategory, ReferenceDisposition, SearchMode, SearchOptions, SearchSummary,
     TableCommand, TextAlignment,
 };
 use crate::document::{
-    Align, Atom, BlockContent, BlockId, Leaf, List, ListItem, Mark, OBJECT_REPLACEMENT, Position,
-    Selection, TableCell, TableGrid, TableRow, leaf_key,
+    Align, Atom, Block, BlockContent, BlockId, Leaf, LeafProjection, Mark, OBJECT_REPLACEMENT,
+    Position, ProjectedObject, ProjectedReference, Selection, TableCell, TableGrid, TableRow,
+    leaf_key,
 };
 use crate::editing::{
     BlockType, Direction, EditOperation, Granularity, ListType, Transaction, move_position,
-    selected_text, selection_ranges, word_selection,
+    selection_ranges, word_selection,
 };
 use crate::markdown_writer::needs_html;
 use crate::parse::parse_document;
-use crate::search::{self, SearchMatch, SearchQuery};
-use crate::session::{EditSession, SessionChange};
+use crate::search::{SearchMatch, SearchQuery};
+use crate::session::{EditSession, SessionChange, Splice};
 use crate::table;
 use crate::table_view;
+
+const REFERENCE_CLIPBOARD_FORMAT: &str = "application/x-openflow-reference-fragment+json";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct ReferenceClipboardPayload {
+    format: String,
+    version: u32,
+    source: String,
+    project_id: Option<String>,
+}
 
 pub struct RichTextEditor {
     session: EditSession,
@@ -55,6 +70,7 @@ pub struct RichTextEditor {
     _subscriptions: Vec<Subscription>,
 }
 
+#[derive(Clone)]
 pub(crate) enum RenderedBlock {
     Kit {
         id: BlockId,
@@ -64,11 +80,25 @@ pub(crate) enum RenderedBlock {
     Table {
         id: BlockId,
         grid: TableGrid,
+        paragraphs: Vec<Paragraph>,
     },
     TaskList {
         id: BlockId,
-        list: List,
+        items: Vec<RenderedTaskItem>,
     },
+}
+
+#[derive(Clone)]
+pub(crate) struct RenderedTaskItem {
+    checked: bool,
+    leaf: u32,
+    nodes: Vec<BlockNode>,
+}
+
+enum RenderedDraft {
+    Kit(BlockId, BlockNode),
+    Table(BlockId, TableGrid, Vec<Paragraph>),
+    TaskList(BlockId, Vec<RenderedTaskItem>),
 }
 
 impl RichTextEditor {
@@ -129,6 +159,97 @@ impl RichTextEditor {
         }
     }
 
+    pub fn set_references(&mut self, references: ReferenceCatalog, cx: &mut Context<Self>) {
+        let change = self.session.set_references(references);
+        if change == SessionChange::Unchanged {
+            return;
+        }
+        self.refresh_rendered(cx);
+        cx.notify();
+    }
+
+    pub fn set_reference_project(&mut self, project_id: Option<String>) {
+        self.session.set_project_id(project_id);
+    }
+
+    pub fn set_source_mode(
+        &mut self,
+        source_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = self.session.set_source_mode(source_mode);
+        if change == SessionChange::Unchanged {
+            return;
+        }
+        self.refresh_rendered(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        self.scroll_to_caret();
+        cx.notify();
+    }
+
+    pub fn toggle_source_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let source_mode = !self.session.source_mode();
+        self.set_source_mode(source_mode, window, cx);
+    }
+
+    pub fn toggle_reference_source_at_caret(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let change = self
+            .session
+            .toggle_reference_source(self.session.selection().head);
+        if change == SessionChange::Unchanged {
+            return false;
+        }
+        self.after_change(change, window, cx);
+        true
+    }
+
+    pub fn reference_at_caret(&self) -> Option<String> {
+        self.session
+            .reference_source_at(self.session.selection().head)
+    }
+
+    pub fn replace_reference_at_caret(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, EditError> {
+        let change = self
+            .session
+            .replace_reference_source(self.session.selection().head, source)?;
+        if change == SessionChange::Unchanged {
+            return Ok(false);
+        }
+        self.after_change(change, window, cx);
+        Ok(true)
+    }
+
+    pub fn source_mode(&self) -> bool {
+        self.session.source_mode()
+    }
+
+    pub fn source_text(&self) -> &str {
+        self.session.serialized()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.session.revision()
+    }
+
+    pub fn selected_source_text(&self) -> String {
+        self.session.selected_source_text()
+    }
+
+    pub fn selected_display_text(&self) -> String {
+        self.session.selected_display_text()
+    }
+
     pub fn has_opaque_blocks(&self) -> bool {
         self.session.document().has_legacy_table()
             || self
@@ -154,6 +275,18 @@ impl RichTextEditor {
             EditorCommand::Redo => {
                 let change = self.session.redo()?;
                 self.after_change(change, window, cx);
+                Ok(())
+            }
+            EditorCommand::ToggleSourceMode => {
+                self.toggle_source_mode(window, cx);
+                Ok(())
+            }
+            EditorCommand::ToggleReferenceSource => {
+                self.toggle_reference_source_at_caret(window, cx);
+                Ok(())
+            }
+            EditorCommand::CopySource => {
+                self.copy_source(cx);
                 Ok(())
             }
             EditorCommand::Table(command) => {
@@ -183,17 +316,38 @@ impl RichTextEditor {
         forward: bool,
         cx: &mut Context<Self>,
     ) -> SearchSummary {
+        let options = SearchOptions::new(query).case_sensitive(case_sensitive);
+        self.find_with(&options, forward, cx)
+    }
+
+    pub fn find_in_source(
+        &mut self,
+        query: &str,
+        case_sensitive: bool,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) -> SearchSummary {
+        let options = SearchOptions::new(query)
+            .case_sensitive(case_sensitive)
+            .mode(SearchMode::Source);
+        self.find_with(&options, forward, cx)
+    }
+
+    pub fn find_with(
+        &mut self,
+        options: &SearchOptions,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) -> SearchSummary {
         let query = SearchQuery {
-            text: query.to_string(),
-            case_sensitive,
+            text: options.text.clone(),
+            case_sensitive: options.case_sensitive,
+            mode: options.mode,
         };
-        let matches = search::find(self.session.document(), &query);
+        let matches = self.session.search_matches(&query);
         if matches.is_empty() {
             self.search = Some((query, Vec::new(), 0));
-            return SearchSummary {
-                matches: 0,
-                current: None,
-            };
+            return SearchSummary::default();
         }
         let previous = match &self.search {
             Some((existing, _, index)) if existing == &query => Some(*index),
@@ -236,6 +390,7 @@ impl RichTextEditor {
         let summary = SearchSummary {
             matches: matches.len(),
             current: Some(index),
+            ..SearchSummary::default()
         };
         self.search = Some((query, matches, index));
         summary
@@ -248,27 +403,89 @@ impl RichTextEditor {
         case_sensitive: bool,
         cx: &mut Context<Self>,
     ) -> Result<SearchSummary, EditError> {
-        let summary = self.find(query, case_sensitive, true, cx);
-        let Some(index) = summary.current else {
-            return Ok(summary);
-        };
-        let Some((query, matches, _)) = self.search.clone() else {
-            return Ok(summary);
-        };
-        let Some(target) = matches.get(index) else {
-            return Ok(summary);
-        };
-        let transaction = search::plan_replace(
-            self.session.document(),
-            &self.session.selection(),
-            &query,
-            std::slice::from_ref(target),
-            replacement,
-        )?;
-        let change = self.session.apply_planned(transaction)?;
-        self.apply_windowless(change, cx);
-        self.search = None;
-        Ok(self.find(query.text.as_str(), case_sensitive, true, cx))
+        let options = SearchOptions::new(query).case_sensitive(case_sensitive);
+        self.replace_current_with(&options, replacement, cx)
+    }
+
+    pub fn replace_current_with(
+        &mut self,
+        options: &SearchOptions,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<SearchSummary, EditError> {
+        let summary = self.find_with(options, true, cx);
+        let mut skipped = 0;
+        let mut current = summary.current;
+        let mut remaining = summary.matches;
+        while let Some(index) = current {
+            if remaining == 0 {
+                break;
+            }
+            remaining -= 1;
+            let Some((query, matches, _)) = self.search.clone() else {
+                break;
+            };
+            let Some(target) = matches.get(index) else {
+                break;
+            };
+            if self.session.is_protected_match(target) {
+                skipped += 1;
+                let next = self.find_with(options, true, cx);
+                current = next.current;
+                if next.matches == 0 {
+                    break;
+                }
+                if next.current == Some(index) {
+                    break;
+                }
+                continue;
+            }
+            let transaction =
+                self.session
+                    .plan_replace(&query, std::slice::from_ref(target), replacement)?;
+            let Some(transaction) = transaction else {
+                break;
+            };
+            let change = self.session.apply_planned(transaction)?;
+            self.apply_windowless(change, cx);
+            self.search = None;
+            let mut result = self.find_with(options, true, cx);
+            result.replaced = 1;
+            result.skipped = skipped;
+            return Ok(result);
+        }
+        Ok(SearchSummary {
+            matches: summary.matches,
+            current: None,
+            replaced: 0,
+            skipped,
+        })
+    }
+
+    pub fn replace_current_in_source(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<SearchSummary, EditError> {
+        let options = SearchOptions::new(query)
+            .case_sensitive(case_sensitive)
+            .mode(SearchMode::Source);
+        self.replace_current_with(&options, replacement, cx)
+    }
+
+    pub fn replace_all_in_source(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<SearchSummary, EditError> {
+        let options = SearchOptions::new(query)
+            .case_sensitive(case_sensitive)
+            .mode(SearchMode::Source);
+        self.replace_all_with(&options, replacement, cx)
     }
 
     pub fn replace_all(
@@ -277,27 +494,72 @@ impl RichTextEditor {
         replacement: &str,
         case_sensitive: bool,
         cx: &mut Context<Self>,
-    ) -> Result<usize, EditError> {
+    ) -> Result<SearchSummary, EditError> {
+        let options = SearchOptions::new(query).case_sensitive(case_sensitive);
+        self.replace_all_with(&options, replacement, cx)
+    }
+
+    pub fn replace_all_with(
+        &mut self,
+        options: &SearchOptions,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<SearchSummary, EditError> {
         let query = SearchQuery {
-            text: query.to_string(),
-            case_sensitive,
+            text: options.text.clone(),
+            case_sensitive: options.case_sensitive,
+            mode: options.mode,
         };
-        let matches = search::find(self.session.document(), &query);
-        if matches.is_empty() {
-            return Ok(0);
-        }
-        let count = matches.len();
-        let transaction = search::plan_replace(
-            self.session.document(),
-            &self.session.selection(),
-            &query,
-            &matches,
-            replacement,
-        )?;
+        let matches = self.session.search_matches(&query);
+        let skipped = matches
+            .iter()
+            .filter(|candidate| self.session.is_protected_match(candidate))
+            .count();
+        let Some(transaction) = self.session.plan_replace(&query, &matches, replacement)? else {
+            self.search = None;
+            return Ok(SearchSummary {
+                matches: matches.len(),
+                current: None,
+                replaced: 0,
+                skipped,
+            });
+        };
+        let kept = matches.len() - skipped;
         let change = self.session.apply_planned(transaction)?;
         self.apply_windowless(change, cx);
         self.search = None;
-        Ok(count)
+        Ok(SearchSummary {
+            matches: matches.len(),
+            current: None,
+            replaced: kept,
+            skipped,
+        })
+    }
+
+    fn copy_source(&mut self, cx: &mut Context<Self>) -> bool {
+        let source = self.session.selected_source_text();
+        if source.is_empty() {
+            return true;
+        }
+        let item = self.clipboard_item(&source, &source);
+        cx.write_to_clipboard(item);
+        true
+    }
+
+    fn clipboard_item(&self, plain: &str, source: &str) -> ClipboardItem {
+        let payload = ReferenceClipboardPayload {
+            format: REFERENCE_CLIPBOARD_FORMAT.to_string(),
+            version: 1,
+            source: source.to_string(),
+            project_id: self.session.project_id().map(str::to_string),
+        };
+        match serde_json::to_string(&payload) {
+            Ok(metadata) => ClipboardItem::new_string_with_metadata(plain.to_string(), metadata),
+            Err(error) => {
+                tracing::debug!(error = %error, "rich text clipboard metadata unavailable");
+                ClipboardItem::new_string(plain.to_string())
+            }
+        }
     }
 
     pub fn provide_image(&mut self, source: &str, image: Arc<Image>, cx: &mut Context<Self>) {
@@ -335,6 +597,10 @@ impl RichTextEditor {
             SessionChange::Selection => {
                 window.notify_text_selection_changed(&self.focus_handle);
             }
+            SessionChange::Projection => {
+                window.notify_text_input_changed(&self.focus_handle);
+                window.notify_text_selection_changed(&self.focus_handle);
+            }
             SessionChange::Display(_) | SessionChange::Unchanged => {}
         }
         self.scroll_to_caret();
@@ -356,14 +622,26 @@ impl RichTextEditor {
     fn rebuild_change(&mut self, change: &SessionChange, cx: &App) -> bool {
         match change {
             SessionChange::Content(splices) => {
-                self.refresh_rendered(cx);
+                let theme = app_theme(cx);
+                rebuild_rendered_blocks(
+                    Rc::make_mut(&mut self.rendered),
+                    &self.session,
+                    splices,
+                    &theme,
+                );
                 for splice in splices {
                     self.list_state
                         .splice(splice.at..splice.at + splice.removed, splice.inserted);
                 }
                 true
             }
-            SessionChange::Display(_) => {
+            SessionChange::Display(block) => {
+                let theme = app_theme(cx);
+                let rendered = Rc::make_mut(&mut self.rendered);
+                rebuild_rendered_block(rendered.as_mut_slice(), &self.session, *block, &theme);
+                true
+            }
+            SessionChange::Projection => {
                 self.refresh_rendered(cx);
                 true
             }
@@ -438,7 +716,12 @@ impl RichTextEditor {
                     rows, columns,
                 )?)])
             }
-            EditorCommand::Undo | EditorCommand::Redo | EditorCommand::Table(_) => {
+            EditorCommand::Undo
+            | EditorCommand::Redo
+            | EditorCommand::ToggleSourceMode
+            | EditorCommand::ToggleReferenceSource
+            | EditorCommand::CopySource
+            | EditorCommand::Table(_) => {
                 return Err(EditError::InvalidEdit);
             }
         })
@@ -528,6 +811,10 @@ impl RichTextEditor {
         }
         if secondary && alt {
             match key {
+                "i" => {
+                    self.toggle_source_mode(window, cx);
+                    return true;
+                }
                 "0" => {
                     return self.apply(
                         EditOperation::SetBlockType(BlockType::Paragraph),
@@ -581,12 +868,18 @@ impl RichTextEditor {
                 } else {
                     Granularity::Grapheme
                 };
-                let head = move_position(
-                    self.session.document(),
-                    self.session.selection().head,
-                    direction,
-                    granularity,
-                );
+                let head = match self
+                    .session
+                    .atomic_position(self.session.selection().head, direction)
+                {
+                    Some(position) => position,
+                    None => move_position(
+                        self.session.document(),
+                        self.session.selection().head,
+                        direction,
+                        granularity,
+                    ),
+                };
                 self.set_head(head, shift, window, cx);
                 true
             }
@@ -630,6 +923,13 @@ impl RichTextEditor {
                 self.apply(EditOperation::Delete(direction, granularity), window, cx)
             }
             "enter" => {
+                if !shift
+                    && !secondary
+                    && let Some(source) = self.session.selected_reference_source()
+                {
+                    cx.emit(EditorEvent::ReferenceActivated(source));
+                    return true;
+                }
                 let operation = if shift || secondary {
                     EditOperation::InsertHardBreak
                 } else {
@@ -727,29 +1027,48 @@ impl RichTextEditor {
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
         let document = self.session.document();
         let selection = self.session.selection();
-        let text = match table::cell_selection(document, &selection) {
-            Some((block, leaves)) => leaves
-                .iter()
-                .filter_map(|leaf| {
-                    document
-                        .leaf(Position {
-                            block,
-                            leaf: *leaf,
-                            offset: 0,
-                        })
-                        .map(|leaf| {
-                            leaf.text
-                                .chars()
+        let (source, display) = match table::cell_selection(document, &selection) {
+            Some((block, leaves)) => {
+                let mut source_parts = Vec::new();
+                let mut display_parts = Vec::new();
+                for leaf in leaves {
+                    let Some(target) = document.leaf(Position {
+                        block,
+                        leaf,
+                        offset: 0,
+                    }) else {
+                        continue;
+                    };
+                    source_parts.push(
+                        target
+                            .text
+                            .chars()
+                            .filter(|character| *character != OBJECT_REPLACEMENT)
+                            .collect::<String>(),
+                    );
+                    if let Some(text) = self.session.display_text(block, leaf) {
+                        display_parts.push(
+                            text.chars()
                                 .filter(|character| *character != OBJECT_REPLACEMENT)
-                                .collect::<String>()
-                        })
-                })
-                .collect::<Vec<String>>()
-                .join("\n"),
-            None => selected_text(document, &selection),
+                                .collect::<String>(),
+                        );
+                    }
+                }
+                (source_parts.join("\n"), display_parts.join("\n"))
+            }
+            None => (
+                self.session.selected_source_text(),
+                self.session.selected_display_text(),
+            ),
         };
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if !source.is_empty() {
+            let plain = if self.session.source_mode() {
+                source.clone()
+            } else {
+                display
+            };
+            let item = self.clipboard_item(&plain, &source);
+            cx.write_to_clipboard(item);
         }
         true
     }
@@ -823,15 +1142,30 @@ impl RichTextEditor {
             return true;
         };
         let mut text = String::new();
+        let mut source = None;
         let mut paths = Vec::new();
         for entry in item.entries {
             match entry {
-                ClipboardEntry::String(value) => text.push_str(&value.text),
+                ClipboardEntry::String(value) => {
+                    text.push_str(&value.text);
+                    if source.is_none()
+                        && let Some(metadata) = value.metadata
+                        && let Ok(payload) =
+                            serde_json::from_str::<ReferenceClipboardPayload>(&metadata)
+                        && payload.format == REFERENCE_CLIPBOARD_FORMAT
+                        && payload.version == 1
+                        && self.same_project(payload.project_id.as_deref())
+                    {
+                        source = Some(payload.source);
+                    }
+                }
                 ClipboardEntry::ExternalPaths(value) => paths.extend(value.0),
                 ClipboardEntry::Image(_) => {}
             }
         }
-        let text = (!text.is_empty()).then_some(text);
+        let text = source
+            .filter(|text| !text.is_empty())
+            .or((!text.is_empty()).then_some(text));
         let kind = match (text.is_some(), paths.is_empty()) {
             (true, false) => "mixed",
             (false, false) => "files",
@@ -845,6 +1179,13 @@ impl RichTextEditor {
         );
         cx.emit(EditorEvent::PasteRequested { text, paths });
         true
+    }
+
+    fn same_project(&self, project_id: Option<&str>) -> bool {
+        match (project_id, self.session.project_id()) {
+            (Some(origin), Some(current)) => origin == current,
+            _ => true,
+        }
     }
 
     fn accept_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -937,7 +1278,9 @@ impl RichTextEditor {
     fn vertical_target(&self, head: Position, direction: Direction) -> Option<Position> {
         let key = leaf_key(head.block, head.leaf);
         let geometry = self.geometry.get(&key)?;
-        let origin = geometry.position_for_index(head.offset);
+        let projection = self.session.projection(head.block, head.leaf)?;
+        let head_coordinate = projection.coordinate_offset_for_source(head.offset);
+        let origin = geometry.position_for_index(head_coordinate);
         let line_height = geometry.line_height();
         let target_y = match direction {
             Direction::Backward => origin.y - line_height,
@@ -961,10 +1304,17 @@ impl RichTextEditor {
         let candidate = self.geometry.get(&key)?;
         let bounds = candidate.bounds();
         let y = target_y.clamp(bounds.top(), (bounds.bottom() - px(0.5)).max(bounds.top()));
-        let offset = candidate.index_for_position(point(origin.x, y));
+        let coordinate = candidate.index_for_position(point(origin.x, y));
+        let block = BlockId(key >> 20);
+        let leaf = (key & 0x000F_FFFF) as u32;
+        let offset = self
+            .session
+            .projection(block, leaf)
+            .map(|projection| projection.source_offset_for_coordinate(coordinate))
+            .unwrap_or(coordinate);
         Some(Position {
-            block: BlockId(key >> 20),
-            leaf: (key & 0x000F_FFFF) as u32,
+            block,
+            leaf,
             offset,
         })
     }
@@ -987,6 +1337,20 @@ impl RichTextEditor {
             window,
             cx,
         );
+        if event.click_count == 1
+            && let Some(position) = self.position_for_point(event.position)
+            && let Some(projection) = self.session.projection(position.block, position.leaf)
+            && let Some(geometry) = self.geometry.get(&leaf_key(position.block, position.leaf))
+            && let Some(range) = geometry.atom_at(event.position)
+            && let Some(reference) = projection.reference_at_coordinate(range.start)
+        {
+            let event = if event.modifiers.secondary(cx) {
+                EditorEvent::ReferenceJumpRequested(reference.raw.clone())
+            } else {
+                EditorEvent::ReferenceActivated(reference.raw.clone())
+            };
+            cx.emit(event);
+        }
     }
 
     fn handle_mouse_move(
@@ -1056,10 +1420,18 @@ impl RichTextEditor {
         for (key, geometry) in &self.geometry {
             let bounds = geometry.bounds();
             if bounds.contains(&point) {
+                let block = BlockId(key >> 20);
+                let leaf = (key & 0x000F_FFFF) as u32;
+                let coordinate = geometry.index_for_position(point);
+                let offset = self
+                    .session
+                    .projection(block, leaf)
+                    .map(|projection| projection.source_offset_for_coordinate(coordinate))
+                    .unwrap_or(coordinate);
                 return Some(Position {
-                    block: BlockId(key >> 20),
-                    leaf: (key & 0x000F_FFFF) as u32,
-                    offset: geometry.index_for_position(point),
+                    block,
+                    leaf,
+                    offset,
                 });
             }
             let distance = if point.y < bounds.top() {
@@ -1075,10 +1447,18 @@ impl RichTextEditor {
         }
         let (key, _) = best?;
         let geometry = self.geometry.get(&key)?;
+        let block = BlockId(key >> 20);
+        let leaf = (key & 0x000F_FFFF) as u32;
+        let coordinate = geometry.index_for_position(point);
+        let offset = self
+            .session
+            .projection(block, leaf)
+            .map(|projection| projection.source_offset_for_coordinate(coordinate))
+            .unwrap_or(coordinate);
         Some(Position {
-            block: BlockId(key >> 20),
-            leaf: (key & 0x000F_FFFF) as u32,
-            offset: geometry.index_for_position(point),
+            block,
+            leaf,
+            offset,
         })
     }
 
@@ -1086,13 +1466,15 @@ impl RichTextEditor {
         &self,
         color: Hsla,
     ) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
-        selection_decorations(self.session.document(), &self.session.selection(), color)
+        selection_decorations(self.session(), &self.session.selection(), color)
     }
 
     fn caret_bounds(&self, color: Hsla) -> Option<(Bounds<Pixels>, Hsla)> {
         let head = self.session.selection().head;
+        let projection = self.session.projection(head.block, head.leaf)?;
+        let coordinate = projection.coordinate_offset_for_source(head.offset);
         let geometry = self.geometry.get(&leaf_key(head.block, head.leaf))?;
-        let origin = geometry.position_for_index(head.offset);
+        let origin = geometry.position_for_index(coordinate);
         Some((
             Bounds::new(origin, size(px(2.), geometry.caret_height())),
             color,
@@ -1114,6 +1496,11 @@ impl RichTextEditor {
         let weak = cx.entity().downgrade();
         let context = RenderContext::new(style)
             .with_body_font_size(theme.style.font.size_md)
+            .with_markdown_extensions(Arc::new(
+                MarkdownExtensions::default()
+                    .plugin(ReferenceChipPlugin)
+                    .plugin(HeadingAnchorPlugin),
+            ))
             .with_image_source(move |uri: &gpui_kit::SharedUri| {
                 let source = uri.to_string();
                 match images.get(&source) {
@@ -1183,15 +1570,27 @@ impl Render for RichTextEditor {
                     window,
                     cx,
                 ),
-                RenderedBlock::Table { id, grid } => {
+                RenderedBlock::Table {
+                    id,
+                    grid,
+                    paragraphs,
+                } => {
                     let leaves: &[u32] = match table_selection.as_ref() {
                         Some((block, leaves)) if block == id => leaves,
                         _ => &[],
                     };
-                    table_view::render_table(grid, *id, leaves, &render_context, window, cx)
+                    table_view::render_table(
+                        grid,
+                        paragraphs,
+                        *id,
+                        leaves,
+                        &render_context,
+                        window,
+                        cx,
+                    )
                 }
-                RenderedBlock::TaskList { id, list } => {
-                    render_task_list(*id, list, &render_context, &theme, &weak, window, cx)
+                RenderedBlock::TaskList { id, items } => {
+                    render_task_list(*id, items, &render_context, &theme, &weak, window, cx)
                 }
             }
         })
@@ -1320,20 +1719,17 @@ impl Element for EditorElement {
 }
 
 fn selection_decorations(
-    document: &crate::document::SourceDocument,
+    session: &EditSession,
     selection: &Selection,
     color: Hsla,
 ) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
+    let document = session.document();
     let mut decorations: HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> = HashMap::new();
     if let Some((block, leaves)) = table::cell_selection(document, selection) {
         for leaf in leaves {
-            let len = document
-                .leaf(Position {
-                    block,
-                    leaf,
-                    offset: 0,
-                })
-                .map(|leaf| leaf.len())
+            let len = session
+                .projection(block, leaf)
+                .map(|projection| projection.text.len())
                 .unwrap_or(0);
             if len > 0 {
                 decorations
@@ -1345,10 +1741,14 @@ fn selection_decorations(
         return decorations;
     }
     for (block, leaf, range) in selection_ranges(document, selection) {
+        let coordinate = session
+            .projection(block, leaf)
+            .map(|projection| projection.coordinate_range_for_source(&range))
+            .unwrap_or(range);
         decorations
             .entry(leaf_key(block, leaf))
             .or_default()
-            .push((range, color));
+            .push((coordinate, color));
     }
     decorations
 }
@@ -1360,176 +1760,157 @@ fn app_theme(cx: &App) -> AppTheme {
 }
 
 fn build_rendered(session: &EditSession, theme: &AppTheme) -> Vec<RenderedBlock> {
-    enum Draft {
-        Kit(BlockId, BlockNode),
-        Table(BlockId, TableGrid),
-        TaskList(BlockId, List),
+    let mut rendered = Vec::with_capacity(session.document().blocks.len());
+    for block in &session.document().blocks {
+        append_rendered_block(&mut rendered, session, block, theme);
     }
-    let document = session.document();
-    let mut drafts = Vec::with_capacity(document.blocks.len());
-    for block in &document.blocks {
-        let mut counter = 0;
-        let draft = match &block.content {
-            BlockContent::Table(grid) if !needs_html(&block.content) => Draft::Kit(
-                block.id,
-                BlockNode::Table(kit_table(
-                    Some(session),
-                    grid,
-                    block.id,
-                    &mut counter,
-                    theme,
-                )),
-            ),
-            BlockContent::Table(grid) => Draft::Table(
-                block.id,
-                display_grid(session, block.id, grid, &mut counter),
-            ),
-            BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
-                Draft::TaskList(
-                    block.id,
-                    display_list(session, block.id, list, &mut counter),
-                )
+    assign_flows(&mut rendered);
+    rendered
+}
+
+fn append_rendered_block(
+    rendered: &mut Vec<RenderedBlock>,
+    session: &EditSession,
+    block: &Block,
+    theme: &AppTheme,
+) {
+    let mut counter = 0;
+    let draft = render_draft(session, block, &mut counter, theme);
+    rendered.push(match draft {
+        RenderedDraft::Kit(id, node) => {
+            let flow = FlowPosition::at(std::slice::from_ref(&&node), 0, true);
+            RenderedBlock::Kit { id, node, flow }
+        }
+        RenderedDraft::Table(id, grid, paragraphs) => RenderedBlock::Table {
+            id,
+            grid,
+            paragraphs,
+        },
+        RenderedDraft::TaskList(id, items) => RenderedBlock::TaskList { id, items },
+    });
+}
+
+fn render_draft(
+    session: &EditSession,
+    block: &Block,
+    counter: &mut u32,
+    theme: &AppTheme,
+) -> RenderedDraft {
+    match &block.content {
+        BlockContent::Table(grid) if !needs_html(&block.content) => RenderedDraft::Kit(
+            block.id,
+            BlockNode::Table(kit_table(Some(session), grid, block.id, counter, theme)),
+        ),
+        BlockContent::Table(grid) => {
+            let mut paragraphs = Vec::new();
+            for row in &grid.rows {
+                for cell in &row.cells {
+                    for leaf in &cell.paragraphs {
+                        paragraphs.push(kit_paragraph(
+                            Some(session),
+                            leaf,
+                            block.id,
+                            counter,
+                            false,
+                            theme,
+                        ));
+                    }
+                }
             }
-            content => Draft::Kit(
-                block.id,
-                kit_block(Some(session), content, block.id, &mut counter, theme),
-            ),
-        };
-        drafts.push(draft);
+            RenderedDraft::Table(block.id, grid.clone(), paragraphs)
+        }
+        BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
+            let mut items = Vec::with_capacity(list.items.len());
+            for item in &list.items {
+                let leaf = *counter;
+                let nodes = item
+                    .children
+                    .iter()
+                    .map(|child| kit_block(Some(session), child, block.id, counter, theme))
+                    .collect();
+                items.push(RenderedTaskItem {
+                    checked: item.checked == Some(true),
+                    leaf,
+                    nodes,
+                });
+            }
+            RenderedDraft::TaskList(block.id, items)
+        }
+        content => RenderedDraft::Kit(
+            block.id,
+            kit_block(Some(session), content, block.id, counter, theme),
+        ),
     }
+}
+
+fn assign_flows(rendered: &mut [RenderedBlock]) {
     let flows: Vec<FlowPosition> = {
-        let nodes: Vec<&BlockNode> = drafts
+        let nodes: Vec<&BlockNode> = rendered
             .iter()
-            .filter_map(|draft| match draft {
-                Draft::Kit(_, node) => Some(node),
-                Draft::Table(_, _) | Draft::TaskList(_, _) => None,
+            .filter_map(|block| match block {
+                RenderedBlock::Kit { node, .. } => Some(node),
+                RenderedBlock::Table { .. } | RenderedBlock::TaskList { .. } => None,
             })
             .collect();
         (0..nodes.len())
             .map(|index| FlowPosition::at(&nodes, index, index + 1 == nodes.len()))
             .collect()
     };
-    let mut kit_index = 0;
-    let mut rendered = Vec::with_capacity(drafts.len());
-    for draft in drafts {
-        rendered.push(match draft {
-            Draft::Kit(id, node) => {
-                let flow = flows
-                    .get(kit_index)
-                    .copied()
-                    .unwrap_or_else(|| FlowPosition::at(std::slice::from_ref(&&node), 0, true));
-                kit_index += 1;
-                RenderedBlock::Kit { id, node, flow }
+    let mut index = 0;
+    for block in rendered.iter_mut() {
+        if let RenderedBlock::Kit { flow, .. } = block {
+            if let Some(next) = flows.get(index).copied() {
+                *flow = next;
             }
-            Draft::Table(id, grid) => RenderedBlock::Table { id, grid },
-            Draft::TaskList(id, list) => RenderedBlock::TaskList { id, list },
-        });
+            index += 1;
+        }
     }
-    rendered
 }
 
-fn display_leaf(
+fn rebuild_rendered_block(
+    rendered: &mut [RenderedBlock],
     session: &EditSession,
-    block_id: BlockId,
-    counter: &mut u32,
-    fallback: &Leaf,
-) -> Leaf {
-    let index = *counter;
-    *counter += 1;
-    session
-        .display_leaf(block_id, index)
-        .map(|leaf| leaf.into_owned())
-        .unwrap_or_else(|| fallback.clone())
+    block: BlockId,
+    theme: &AppTheme,
+) {
+    let Some(index) = session.document().index_of(block) else {
+        return;
+    };
+    let Some(source) = session.document().blocks.get(index) else {
+        return;
+    };
+    let mut replacement = Vec::new();
+    append_rendered_block(&mut replacement, session, source, theme);
+    if let Some(slot) = rendered.get_mut(index)
+        && let Some(next) = replacement.pop()
+    {
+        *slot = next;
+    }
+    assign_flows(rendered);
 }
 
-fn display_grid(
+fn rebuild_rendered_blocks(
+    rendered: &mut Vec<RenderedBlock>,
     session: &EditSession,
-    block_id: BlockId,
-    grid: &TableGrid,
-    counter: &mut u32,
-) -> TableGrid {
-    TableGrid {
-        rows: grid
-            .rows
+    splices: &[Splice],
+    theme: &AppTheme,
+) {
+    for splice in splices {
+        let first = splice.at.min(rendered.len());
+        let remove = splice.removed.min(rendered.len() - first);
+        let mut inserted = Vec::with_capacity(splice.inserted);
+        for block in session
+            .document()
+            .blocks
             .iter()
-            .map(|row| TableRow {
-                cells: row
-                    .cells
-                    .iter()
-                    .map(|cell| TableCell {
-                        header: cell.header,
-                        row_span: cell.row_span,
-                        col_span: cell.col_span,
-                        col_widths: cell.col_widths.clone(),
-                        align: cell.align,
-                        paragraphs: cell
-                            .paragraphs
-                            .iter()
-                            .map(|leaf| display_leaf(session, block_id, counter, leaf))
-                            .collect(),
-                    })
-                    .collect(),
-            })
-            .collect(),
-        column_aligns: grid.column_aligns.clone(),
-    }
-}
-
-fn display_list(session: &EditSession, block_id: BlockId, list: &List, counter: &mut u32) -> List {
-    List {
-        ordered: list.ordered,
-        start: list.start,
-        spread: list.spread,
-        marker: list.marker,
-        items: list
-            .items
-            .iter()
-            .map(|item| ListItem {
-                checked: item.checked,
-                children: item
-                    .children
-                    .iter()
-                    .map(|child| display_content(session, block_id, child, counter))
-                    .collect(),
-            })
-            .collect(),
-    }
-}
-
-fn display_content(
-    session: &EditSession,
-    block_id: BlockId,
-    content: &BlockContent,
-    counter: &mut u32,
-) -> BlockContent {
-    match content {
-        BlockContent::Paragraph(leaf) => {
-            BlockContent::Paragraph(display_leaf(session, block_id, counter, leaf))
+            .skip(splice.at)
+            .take(splice.inserted)
+        {
+            append_rendered_block(&mut inserted, session, block, theme);
         }
-        BlockContent::Heading { level, text } => BlockContent::Heading {
-            level: *level,
-            text: display_leaf(session, block_id, counter, text),
-        },
-        BlockContent::CodeBlock { fence, info, text } => BlockContent::CodeBlock {
-            fence: fence.clone(),
-            info: info.clone(),
-            text: display_leaf(session, block_id, counter, text),
-        },
-        BlockContent::Quote(children) => BlockContent::Quote(
-            children
-                .iter()
-                .map(|child| display_content(session, block_id, child, counter))
-                .collect(),
-        ),
-        BlockContent::List(list) => {
-            BlockContent::List(display_list(session, block_id, list, counter))
-        }
-        BlockContent::Table(grid) => {
-            BlockContent::Table(display_grid(session, block_id, grid, counter))
-        }
-        BlockContent::ThematicBreak => BlockContent::ThematicBreak,
-        BlockContent::Opaque(opaque) => BlockContent::Opaque(opaque.clone()),
+        rendered.splice(first..first + remove, inserted);
     }
+    assign_flows(rendered);
 }
 
 fn kit_block(
@@ -1540,12 +1921,12 @@ fn kit_block(
     theme: &AppTheme,
 ) -> BlockNode {
     match content {
-        BlockContent::Paragraph(leaf) => {
-            BlockNode::Paragraph(kit_paragraph(session, leaf, block_id, counter, theme))
-        }
+        BlockContent::Paragraph(leaf) => BlockNode::Paragraph(kit_paragraph(
+            session, leaf, block_id, counter, false, theme,
+        )),
         BlockContent::Heading { level, text } => BlockNode::Heading {
             level: *level,
-            children: kit_paragraph(session, text, block_id, counter, theme),
+            children: kit_paragraph(session, text, block_id, counter, true, theme),
             span: None,
         },
         BlockContent::CodeBlock { info, text, .. } => {
@@ -1615,13 +1996,39 @@ fn kit_paragraph(
     fallback: &Leaf,
     block_id: BlockId,
     counter: &mut u32,
+    heading: bool,
     theme: &AppTheme,
 ) -> Paragraph {
     let index = *counter;
     *counter += 1;
     let leaf = leaf_for(session, block_id, index, fallback);
+    let projection = match session {
+        Some(session) => session.projection(block_id, index).unwrap_or_else(|| {
+            crate::document::project_leaf(
+                &leaf,
+                heading,
+                false,
+                &ReferenceCatalog::default(),
+                true,
+                |_| false,
+            )
+        }),
+        None => crate::document::project_leaf(
+            &leaf,
+            heading,
+            false,
+            &ReferenceCatalog::default(),
+            true,
+            |_| false,
+        ),
+    };
     let mut paragraph = Paragraph::default();
-    push_inline_runs(&mut paragraph, &leaf, theme);
+    push_inline_runs(
+        &mut paragraph,
+        &projection,
+        leaf_key(block_id, index),
+        theme,
+    );
     paragraph.with_leaf_key(leaf_key(block_id, index))
 }
 
@@ -1632,36 +2039,52 @@ fn leaf_for(session: Option<&EditSession>, block_id: BlockId, index: u32, fallba
         .unwrap_or_else(|| fallback.clone())
 }
 
-fn push_inline_runs(paragraph: &mut Paragraph, leaf: &Leaf, theme: &AppTheme) {
-    let text = leaf.text.as_str();
+fn push_inline_runs(
+    paragraph: &mut Paragraph,
+    projection: &LeafProjection,
+    key: u64,
+    theme: &AppTheme,
+) {
+    let text = projection.text.as_str();
     let mut run_start = 0;
-    let mut atom_index = 0;
+    let mut object_index = 0;
     for (offset, character) in text.char_indices() {
         if character != OBJECT_REPLACEMENT {
             continue;
         }
         if run_start < offset {
-            push_text_run(paragraph, leaf, run_start..offset, theme);
+            push_text_run(paragraph, projection, run_start..offset, theme);
         }
-        if let Some(atom) = leaf.atoms.get(atom_index) {
-            paragraph.push(InlineNode::image(image_node(atom, leaf, offset)));
+        if let Some(object) = projection.objects.get(object_index) {
+            match object {
+                ProjectedObject::Atom { atom, .. } => {
+                    paragraph.push(InlineNode::image(image_node(
+                        atom,
+                        &projection.marks,
+                        offset,
+                    )));
+                }
+                ProjectedObject::Reference(reference) => {
+                    paragraph.push(reference_node(reference, key, offset));
+                }
+            }
         }
-        atom_index += 1;
+        object_index += 1;
         run_start = offset + character.len_utf8();
     }
     if run_start < text.len() {
-        push_text_run(paragraph, leaf, run_start..text.len(), theme);
+        push_text_run(paragraph, projection, run_start..text.len(), theme);
     }
 }
 
 fn push_text_run(
     paragraph: &mut Paragraph,
-    leaf: &Leaf,
+    projection: &LeafProjection,
     range: std::ops::Range<usize>,
     theme: &AppTheme,
 ) {
     let mut marks = Vec::new();
-    for span in &leaf.marks {
+    for span in &projection.marks {
         let start = span.range.start.max(range.start);
         let end = span.range.end.min(range.end);
         if start < end {
@@ -1671,7 +2094,138 @@ fn push_text_run(
             ));
         }
     }
-    paragraph.push(InlineNode::new(leaf.text[range].to_string()).marks(marks));
+    paragraph.push(InlineNode::new(projection.text[range].to_string()).marks(marks));
+}
+
+fn reference_node(reference: &ProjectedReference, key: u64, offset: usize) -> InlineNode {
+    let element_id = key ^ ((offset as u64) << 32);
+    let data = ReferenceChipData {
+        element_id,
+        category: reference.category,
+        disposition: reference.disposition,
+        interactive: reference.interactive,
+    };
+    let name = if reference.anchor {
+        "openflow-heading-anchor"
+    } else {
+        "openflow-reference"
+    };
+    let accessibility_label = if reference.anchor {
+        format!("Section anchor {}", reference.raw)
+    } else {
+        reference.accessibility_label.clone()
+    };
+    InlineNode::custom(
+        MarkdownNode::new(name, data)
+            .text(reference.display.clone())
+            .markdown(reference.raw.clone())
+            .accessibility_label(accessibility_label),
+    )
+}
+
+#[derive(Clone)]
+struct ReferenceChipData {
+    element_id: u64,
+    category: ReferenceCategory,
+    disposition: ReferenceDisposition,
+    interactive: bool,
+}
+
+struct ReferenceChipPlugin;
+
+impl MarkdownPlugin for ReferenceChipPlugin {
+    fn name(&self) -> &str {
+        "openflow-reference"
+    }
+
+    fn parse(
+        &self,
+        _node: &markdown_ast::Node,
+        _cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        None
+    }
+
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = app_theme(cx);
+        let Some(data) = node.data::<ReferenceChipData>().cloned() else {
+            return div().child(node.as_text().to_string()).into_any_element();
+        };
+        let (background, foreground) = match data.disposition {
+            ReferenceDisposition::Valid => (theme.colors.accent.subtle, theme.colors.accent.text),
+            ReferenceDisposition::Pending => {
+                (theme.colors.surface.sunken, theme.colors.text.secondary)
+            }
+            ReferenceDisposition::Broken => {
+                (theme.colors.surface.sunken, theme.colors.status.danger)
+            }
+        };
+        let border = match data.category {
+            ReferenceCategory::Media => theme.colors.status.info,
+            ReferenceCategory::Section => theme.colors.border.subtle,
+            ReferenceCategory::Entity
+            | ReferenceCategory::Variant
+            | ReferenceCategory::Document
+            | ReferenceCategory::Generation
+            | ReferenceCategory::Selector
+            | ReferenceCategory::Unknown => theme.colors.border.subtle,
+        };
+        let role = if data.interactive {
+            Role::Button
+        } else {
+            Role::Label
+        };
+        div()
+            .id(ElementId::NamedInteger(
+                "rich-text-reference".into(),
+                data.element_id,
+            ))
+            .role(role)
+            .aria_label(node.accessibility_name())
+            .px(px(3.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(border)
+            .bg(background)
+            .text_color(foreground)
+            .child(node.as_text().to_string())
+            .test_support()
+            .into_any_element()
+    }
+}
+
+struct HeadingAnchorPlugin;
+
+impl MarkdownPlugin for HeadingAnchorPlugin {
+    fn name(&self) -> &str {
+        "openflow-heading-anchor"
+    }
+
+    fn parse(
+        &self,
+        _node: &markdown_ast::Node,
+        _cx: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        None
+    }
+
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = app_theme(cx);
+        div()
+            .id((
+                "rich-text-heading-anchor",
+                node.source_range().map_or(0, |range| range.start as u64),
+            ))
+            .role(Role::Label)
+            .aria_label(node.accessibility_name())
+            .px(px(2.))
+            .rounded(px(3.))
+            .bg(theme.colors.surface.sunken)
+            .text_color(theme.colors.text.muted)
+            .text_size(theme.style.font.size_sm)
+            .child(node.as_text().to_string())
+            .test_support()
+    }
 }
 
 fn text_mark(mark: &Mark, theme: &AppTheme) -> TextMark {
@@ -1692,7 +2246,7 @@ fn text_mark(mark: &Mark, theme: &AppTheme) -> TextMark {
     }
 }
 
-fn image_node(atom: &Atom, leaf: &Leaf, offset: usize) -> ImageNode {
+fn image_node(atom: &Atom, marks: &[crate::document::MarkSpan], offset: usize) -> ImageNode {
     let mut image = ImageNode::default();
     image.url = atom.src.clone().into();
     image.alt = Some(atom.alt.clone().into());
@@ -1700,7 +2254,7 @@ fn image_node(atom: &Atom, leaf: &Leaf, offset: usize) -> ImageNode {
     image.width = atom.width.as_deref().and_then(definite_length);
     image.height = atom.height.as_deref().and_then(definite_length);
     let atom_end = offset + OBJECT_REPLACEMENT.len_utf8();
-    if let Some(span) = leaf.marks.iter().find(|span| {
+    if let Some(span) = marks.iter().find(|span| {
         span.range.start <= offset
             && span.range.end >= atom_end
             && matches!(span.mark, Mark::Link { .. })
@@ -1744,7 +2298,7 @@ fn kit_table(
                 .iter()
                 .map(|cell| {
                     let fallback = cell.paragraphs.first().cloned().unwrap_or_default();
-                    kit_paragraph(session, &fallback, block_id, counter, theme)
+                    kit_paragraph(session, &fallback, block_id, counter, false, theme)
                 })
                 .collect()
         })
@@ -1764,7 +2318,7 @@ fn kit_table(
 
 fn render_task_list(
     block_id: BlockId,
-    list: &List,
+    items: &[RenderedTaskItem],
     render_context: &RenderContext,
     theme: &AppTheme,
     editor: &gpui_kit::WeakEntity<RichTextEditor>,
@@ -1772,12 +2326,10 @@ fn render_task_list(
     cx: &mut App,
 ) -> AnyElement {
     let mut container = div().flex().flex_col().gap_1();
-    let mut leaf_offset = 0u32;
-    for (item_index, item) in list.items.iter().enumerate() {
-        let checked = item.checked == Some(true);
+    for (item_index, item) in items.iter().enumerate() {
         let weak = editor.clone();
         let toggle_block = block_id;
-        let toggle_leaf = leaf_offset;
+        let toggle_leaf = item.leaf;
         let mut row = div().flex().items_start().gap_2();
         row = row.child(
             div()
@@ -1787,7 +2339,7 @@ fn render_task_list(
                 ))
                 .role(Role::CheckBox)
                 .aria_label("Task")
-                .aria_toggled(if checked {
+                .aria_toggled(if item.checked {
                     Toggled::True
                 } else {
                     Toggled::False
@@ -1805,7 +2357,7 @@ fn render_task_list(
                         tracing::trace!(error = %error, "rich text task ignored");
                     }
                 })
-                .when(checked, |this| {
+                .when(item.checked, |this| {
                     this.child(
                         div()
                             .m(px(3.))
@@ -1816,11 +2368,9 @@ fn render_task_list(
                 }),
         );
         let mut children = div().flex().flex_col().flex_1();
-        let item_start = leaf_offset;
-        let mut counter = item_start;
-        for (child_index, content) in item.children.iter().enumerate() {
-            let node = kit_block(None, content, block_id, &mut counter, theme);
-            let flow = FlowPosition::at(std::slice::from_ref(&&node), 0, true);
+        let nodes: Vec<&BlockNode> = item.nodes.iter().collect();
+        for (child_index, node) in item.nodes.iter().enumerate() {
+            let flow = FlowPosition::at(&nodes, child_index, child_index + 1 == nodes.len());
             children = children.child(node.render_with_id(
                 (
                     "rich-text-task-block",
@@ -1832,7 +2382,6 @@ fn render_task_list(
                 cx,
             ));
         }
-        leaf_offset = counter;
         row = row.child(children);
         container = container.child(row);
     }
@@ -1955,7 +2504,8 @@ mod tests {
             .expect("cell rectangle")
             .1;
         assert!(expected.contains(&5) && expected.contains(&7));
-        let decorations = selection_decorations(&document, &selection, Hsla::default());
+        let session = EditSession::new(document.clone()).expect("session opens");
+        let decorations = selection_decorations(&session, &selection, Hsla::default());
         assert_eq!(decorations.len(), expected.len());
         for leaf in expected {
             let ranges = decorations
@@ -1964,5 +2514,61 @@ mod tests {
             assert_eq!(ranges.len(), 1);
             assert_eq!(ranges[0].0, 0..leaves[leaf as usize].len());
         }
+    }
+
+    fn rendered_paragraph_texts(blocks: &[RenderedBlock]) -> Vec<Option<Vec<String>>> {
+        blocks
+            .iter()
+            .map(|block| match block {
+                RenderedBlock::Kit {
+                    node: BlockNode::Paragraph(paragraph),
+                    ..
+                } => Some(
+                    paragraph
+                        .children()
+                        .iter()
+                        .map(|child| child.text().to_string())
+                        .collect(),
+                ),
+                RenderedBlock::Kit { .. }
+                | RenderedBlock::Table { .. }
+                | RenderedBlock::TaskList { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn incremental_rebuild_matches_full_rebuild_after_multi_block_replace() {
+        let document = parse_document("foo 一\n\nfoo 二\n\nfoo 三\n").expect("fixture parses");
+        let mut session = EditSession::new(document).expect("session opens");
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let mut rendered = build_rendered(&session, &theme);
+        let query = SearchQuery {
+            text: "foo".to_string(),
+            case_sensitive: false,
+            mode: SearchMode::Displayed,
+        };
+        let matches = session.search_matches(&query);
+        let transaction = session
+            .plan_replace(&query, &matches, "bar")
+            .expect("replace plans")
+            .expect("matches kept");
+        let change = session.apply_planned(transaction).expect("replace applies");
+        let SessionChange::Content(splices) = change else {
+            panic!("replace changed content");
+        };
+        rebuild_rendered_blocks(&mut rendered, &session, &splices, &theme);
+        let full = build_rendered(&session, &theme);
+        let incremental_texts = rendered_paragraph_texts(&rendered);
+        let full_texts = rendered_paragraph_texts(&full);
+        assert_eq!(incremental_texts, full_texts);
+        assert_eq!(
+            full_texts,
+            vec![
+                Some(vec!["bar 一".to_string()]),
+                Some(vec!["bar 二".to_string()]),
+                Some(vec!["bar 三".to_string()]),
+            ]
+        );
     }
 }

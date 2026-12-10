@@ -1,8 +1,9 @@
 use std::cmp::Ordering;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use crate::contracts::EditError;
+use crate::contracts::{EditError, ReferenceCatalog, ReferenceCategory, ReferenceDisposition};
 
 pub(crate) const LEAF_INDEX_LIMIT: u32 = 1 << 20;
 pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
@@ -519,6 +520,508 @@ impl Selection {
     }
 }
 
+const MAX_REFERENCE_SOURCE_LENGTH: usize = 512;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProjectedReference {
+    pub(crate) source: Range<usize>,
+    pub(crate) coordinate: Range<usize>,
+    pub(crate) visual: Range<usize>,
+    pub(crate) raw: String,
+    pub(crate) display: String,
+    pub(crate) category: ReferenceCategory,
+    pub(crate) disposition: ReferenceDisposition,
+    pub(crate) accessibility_label: String,
+    pub(crate) interactive: bool,
+    pub(crate) anchor: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ProjectedObject {
+    Atom {
+        coordinate: Range<usize>,
+        atom: Atom,
+    },
+    Reference(ProjectedReference),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LeafProjection {
+    pub(crate) text: String,
+    pub(crate) visual: String,
+    pub(crate) marks: Vec<MarkSpan>,
+    pub(crate) objects: Vec<ProjectedObject>,
+    pub(crate) references: Vec<ProjectedReference>,
+}
+
+enum LeafEvent {
+    Atom {
+        source: Range<usize>,
+        atom: Atom,
+    },
+    Reference {
+        source: Range<usize>,
+        raw: String,
+        display: String,
+        category: ReferenceCategory,
+        disposition: ReferenceDisposition,
+        accessibility_label: String,
+        interactive: bool,
+        anchor: bool,
+    },
+}
+
+pub(crate) fn scan_reference_spans(
+    text: &str,
+    code_ranges: &[Range<usize>],
+) -> Vec<(Range<usize>, String)> {
+    let mut spans = Vec::new();
+    let mut search_from = 0;
+    while search_from < text.len() {
+        let Some(found) = text[search_from..].find("@{") else {
+            break;
+        };
+        let start = search_from + found;
+        let mut cursor = start + 2;
+        let mut valid = true;
+        while cursor < text.len() {
+            let Some(character) = text[cursor..].chars().next() else {
+                valid = false;
+                break;
+            };
+            if character == '}' {
+                break;
+            }
+            if character.is_whitespace()
+                || character == '{'
+                || character == '@'
+                || character == '`'
+                || character == OBJECT_REPLACEMENT
+            {
+                valid = false;
+                break;
+            }
+            cursor += character.len_utf8();
+            if cursor - start > MAX_REFERENCE_SOURCE_LENGTH {
+                valid = false;
+                break;
+            }
+        }
+        if valid && cursor > start + 2 && cursor < text.len() && text[cursor..].starts_with('}') {
+            let end = cursor + 1;
+            let range = start..end;
+            let inside_code = code_ranges
+                .iter()
+                .any(|code| code.start <= start && code.end >= end);
+            if !inside_code {
+                spans.push((range.clone(), text[range].to_string()));
+            }
+            search_from = end;
+            continue;
+        }
+        search_from = start + 2;
+    }
+    spans
+}
+
+pub(crate) fn heading_anchor(text: &str) -> Option<Range<usize>> {
+    let end = text.trim_end().len();
+    let trimmed = text.get(..end)?;
+    if !trimmed.ends_with('}') {
+        return None;
+    }
+    let start = trimmed.rfind("{#")?;
+    if start + 3 > trimmed.len() - 1 {
+        return None;
+    }
+    let identifier = trimmed.get(start + 2..trimmed.len() - 1)?;
+    if identifier.is_empty()
+        || identifier.chars().any(|character| {
+            character.is_whitespace()
+                || character == '{'
+                || character == '}'
+                || character == OBJECT_REPLACEMENT
+        })
+    {
+        return None;
+    }
+    Some(start..trimmed.len())
+}
+
+pub(crate) fn project_leaf(
+    source: &Leaf,
+    heading: bool,
+    code: bool,
+    catalog: &ReferenceCatalog,
+    source_mode: bool,
+    is_revealed: impl Fn(usize) -> bool,
+) -> LeafProjection {
+    let mut events = Vec::new();
+    let mut atom_index = 0;
+    for (offset, character) in source.text.char_indices() {
+        if character != OBJECT_REPLACEMENT {
+            continue;
+        }
+        let atom = source.atoms.get(atom_index).cloned().unwrap_or(Atom {
+            src: String::new(),
+            alt: String::new(),
+            title: None,
+            width: None,
+            height: None,
+        });
+        atom_index += 1;
+        events.push(LeafEvent::Atom {
+            source: offset..offset + character.len_utf8(),
+            atom,
+        });
+    }
+    if !source_mode && !code {
+        let code_ranges: Vec<Range<usize>> = source
+            .marks
+            .iter()
+            .filter(|span| matches!(span.mark, Mark::Code))
+            .map(|span| span.range.clone())
+            .collect();
+        let mut reference_ordinal = 0usize;
+        for (range, raw) in scan_reference_spans(&source.text, &code_ranges) {
+            let Some(display) = catalog.display(&raw) else {
+                continue;
+            };
+            let ordinal = reference_ordinal;
+            reference_ordinal += 1;
+            if is_revealed(ordinal) {
+                continue;
+            }
+            events.push(LeafEvent::Reference {
+                source: range,
+                raw,
+                display: display.name.clone(),
+                category: display.category,
+                disposition: display.disposition,
+                accessibility_label: display.accessible_name(),
+                interactive: display.interactive,
+                anchor: false,
+            });
+        }
+        if heading && let Some(range) = heading_anchor(&source.text) {
+            let raw = source.text.get(range.clone()).unwrap_or("").to_string();
+            events.push(LeafEvent::Reference {
+                source: range,
+                raw: raw.clone(),
+                display: raw,
+                category: ReferenceCategory::Section,
+                disposition: ReferenceDisposition::Valid,
+                accessibility_label: String::new(),
+                interactive: false,
+                anchor: true,
+            });
+        }
+    }
+    events.sort_by_key(|event| match event {
+        LeafEvent::Atom { source, .. } | LeafEvent::Reference { source, .. } => source.start,
+    });
+
+    let mut text = String::with_capacity(source.text.len());
+    let mut visual = String::with_capacity(source.text.len());
+    let mut objects = Vec::new();
+    let mut references = Vec::new();
+    let mut cursor = 0;
+    for event in events {
+        let source_range = match &event {
+            LeafEvent::Atom { source, .. } | LeafEvent::Reference { source, .. } => source.clone(),
+        };
+        if source_range.start < cursor || source_range.end > source.text.len() {
+            continue;
+        }
+        if let Some(plain) = source.text.get(cursor..source_range.start) {
+            text.push_str(plain);
+            visual.push_str(plain);
+        }
+        let coordinate_start = text.len();
+        text.push(OBJECT_REPLACEMENT);
+        let visual_start = visual.len();
+        match event {
+            LeafEvent::Atom { atom, .. } => {
+                visual.push(OBJECT_REPLACEMENT);
+                objects.push(ProjectedObject::Atom {
+                    coordinate: coordinate_start..text.len(),
+                    atom,
+                });
+            }
+            LeafEvent::Reference {
+                raw,
+                display,
+                category,
+                disposition,
+                accessibility_label,
+                interactive,
+                anchor,
+                source: source_range,
+            } => {
+                visual.push_str(&display);
+                let reference = ProjectedReference {
+                    source: source_range,
+                    coordinate: coordinate_start..text.len(),
+                    visual: visual_start..visual.len(),
+                    raw,
+                    display,
+                    category,
+                    disposition,
+                    accessibility_label,
+                    interactive,
+                    anchor,
+                };
+                objects.push(ProjectedObject::Reference(reference.clone()));
+                references.push(reference);
+            }
+        }
+        cursor = source_range.end;
+    }
+    if let Some(plain) = source.text.get(cursor..) {
+        text.push_str(plain);
+        visual.push_str(plain);
+    }
+
+    let marks = if source_mode || references.is_empty() {
+        source.marks.clone()
+    } else {
+        source
+            .marks
+            .iter()
+            .filter_map(|span| {
+                let range = coordinate_range_for_source(&references, &span.range);
+                (range.start < range.end).then_some(MarkSpan {
+                    range,
+                    mark: span.mark.clone(),
+                })
+            })
+            .collect()
+    };
+
+    LeafProjection {
+        text,
+        visual,
+        marks,
+        objects,
+        references,
+    }
+}
+
+fn source_to_coordinate_offset(references: &[ProjectedReference], offset: usize) -> usize {
+    let mut shift = 0isize;
+    for reference in references {
+        if offset < reference.source.start {
+            break;
+        }
+        if offset < reference.source.end {
+            let from_start = offset - reference.source.start;
+            let from_end = reference.source.end - offset;
+            return if from_start <= from_end {
+                reference.coordinate.start
+            } else {
+                reference.coordinate.end
+            };
+        }
+        shift += reference.coordinate.len() as isize - reference.source.len() as isize;
+    }
+    (offset as isize + shift).max(0) as usize
+}
+
+fn coordinate_to_source_offset(references: &[ProjectedReference], offset: usize) -> usize {
+    let mut shift = 0isize;
+    for reference in references {
+        if offset < reference.coordinate.start {
+            break;
+        }
+        if offset < reference.coordinate.end {
+            let from_start = offset - reference.coordinate.start;
+            let from_end = reference.coordinate.end - offset;
+            return if from_start <= from_end {
+                reference.source.start
+            } else {
+                reference.source.end
+            };
+        }
+        shift += reference.source.len() as isize - reference.coordinate.len() as isize;
+    }
+    (offset as isize + shift).max(0) as usize
+}
+
+fn source_to_visual_offset(references: &[ProjectedReference], offset: usize) -> usize {
+    let mut shift = 0isize;
+    for reference in references {
+        if offset < reference.source.start {
+            break;
+        }
+        if offset < reference.source.end {
+            let from_start = offset - reference.source.start;
+            let from_end = reference.source.end - offset;
+            return if from_start <= from_end {
+                reference.visual.start
+            } else {
+                reference.visual.end
+            };
+        }
+        shift += reference.visual.len() as isize - reference.source.len() as isize;
+    }
+    (offset as isize + shift).max(0) as usize
+}
+
+fn visual_to_source_offset(references: &[ProjectedReference], offset: usize) -> usize {
+    let mut shift = 0isize;
+    for reference in references {
+        if offset < reference.visual.start {
+            break;
+        }
+        if offset < reference.visual.end {
+            let from_start = offset - reference.visual.start;
+            let from_end = reference.visual.end - offset;
+            return if from_start <= from_end {
+                reference.source.start
+            } else {
+                reference.source.end
+            };
+        }
+        shift += reference.source.len() as isize - reference.visual.len() as isize;
+    }
+    (offset as isize + shift).max(0) as usize
+}
+
+fn coordinate_range_for_source(
+    references: &[ProjectedReference],
+    range: &Range<usize>,
+) -> Range<usize> {
+    let mut start = source_to_coordinate_offset(references, range.start);
+    let mut end = source_to_coordinate_offset(references, range.end);
+    for reference in references {
+        let overlaps = range.start < reference.source.end && range.end > reference.source.start;
+        let collapsed_inside = range.start == range.end
+            && range.start > reference.source.start
+            && range.start < reference.source.end;
+        if overlaps || collapsed_inside {
+            start = start.min(reference.coordinate.start);
+            end = end.max(reference.coordinate.end);
+        }
+    }
+    start..end
+}
+
+fn source_range_for_visual(
+    references: &[ProjectedReference],
+    range: &Range<usize>,
+) -> Range<usize> {
+    let mut start = visual_to_source_offset(references, range.start);
+    let mut end = visual_to_source_offset(references, range.end);
+    for reference in references {
+        let overlaps = range.start < reference.visual.end && range.end > reference.visual.start;
+        let collapsed_inside = range.start == range.end
+            && range.start > reference.visual.start
+            && range.start < reference.visual.end;
+        if overlaps || collapsed_inside {
+            start = start.min(reference.source.start);
+            end = end.max(reference.source.end);
+        }
+    }
+    start..end
+}
+
+impl LeafProjection {
+    pub(crate) fn coordinate_offset_for_source(&self, offset: usize) -> usize {
+        source_to_coordinate_offset(&self.references, offset)
+    }
+
+    pub(crate) fn source_offset_for_coordinate(&self, offset: usize) -> usize {
+        coordinate_to_source_offset(&self.references, offset)
+    }
+
+    pub(crate) fn coordinate_range_for_source(&self, range: &Range<usize>) -> Range<usize> {
+        coordinate_range_for_source(&self.references, range)
+    }
+
+    pub(crate) fn visual_range_for_source(&self, range: &Range<usize>) -> Range<usize> {
+        let mut start = source_to_visual_offset(&self.references, range.start);
+        let mut end = source_to_visual_offset(&self.references, range.end);
+        for reference in &self.references {
+            let overlaps = range.start < reference.source.end && range.end > reference.source.start;
+            let collapsed_inside = range.start == range.end
+                && range.start > reference.source.start
+                && range.start < reference.source.end;
+            if overlaps || collapsed_inside {
+                start = start.min(reference.visual.start);
+                end = end.max(reference.visual.end);
+            }
+        }
+        start..end
+    }
+
+    pub(crate) fn source_range_for_visual(&self, range: &Range<usize>) -> Range<usize> {
+        source_range_for_visual(&self.references, range)
+    }
+
+    pub(crate) fn source_range_for_coordinate(&self, range: &Range<usize>) -> Range<usize> {
+        let mut start = coordinate_to_source_offset(&self.references, range.start);
+        let mut end = coordinate_to_source_offset(&self.references, range.end);
+        for reference in &self.references {
+            let overlaps =
+                range.start < reference.coordinate.end && range.end > reference.coordinate.start;
+            let collapsed_inside = range.start == range.end
+                && range.start > reference.coordinate.start
+                && range.start < reference.coordinate.end;
+            if overlaps || collapsed_inside {
+                start = start.min(reference.source.start);
+                end = end.max(reference.source.end);
+            }
+        }
+        start..end
+    }
+
+    pub(crate) fn expand_source_range(&self, range: &Range<usize>) -> Range<usize> {
+        let mut start = range.start;
+        let mut end = range.end;
+        for reference in &self.references {
+            let overlaps = range.start < reference.source.end && range.end > reference.source.start;
+            let collapsed_inside = range.start == range.end
+                && range.start > reference.source.start
+                && range.start < reference.source.end;
+            if overlaps || collapsed_inside {
+                start = start.min(reference.source.start);
+                end = end.max(reference.source.end);
+            }
+        }
+        start..end
+    }
+
+    pub(crate) fn atomic_step(
+        &self,
+        offset: usize,
+        direction: crate::editing::Direction,
+    ) -> Option<usize> {
+        for reference in &self.references {
+            match direction {
+                crate::editing::Direction::Forward => {
+                    if offset >= reference.source.start && offset < reference.source.end {
+                        return Some(reference.source.end);
+                    }
+                }
+                crate::editing::Direction::Backward => {
+                    if offset > reference.source.start && offset <= reference.source.end {
+                        return Some(reference.source.start);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn reference_at_coordinate(&self, offset: usize) -> Option<&ProjectedReference> {
+        self.references.iter().find(|reference| {
+            !reference.anchor
+                && offset >= reference.coordinate.start
+                && offset < reference.coordinate.end
+        })
+    }
+}
+
 impl SourceDocument {
     pub(crate) fn index_of(&self, id: BlockId) -> Option<usize> {
         self.blocks.iter().position(|block| block.id == id)
@@ -740,6 +1243,47 @@ mod tests {
                 .any(|span| span.mark == Mark::Superscript)
         );
         assert!(value.marks.iter().any(|span| span.mark == Mark::Subscript));
+    }
+
+    #[test]
+    fn projection_replaces_reference_with_one_atom() {
+        let source = Leaf {
+            text: "甲 @{linxiao} 乙".to_string(),
+            ..Leaf::default()
+        };
+        let catalog = ReferenceCatalog::from_spans([crate::contracts::ReferenceSpan::new(
+            "@{linxiao}",
+            crate::contracts::ReferenceDisplay::new("林霄"),
+        )]);
+        let projection = project_leaf(&source, false, false, &catalog, false, |_| false);
+        assert_eq!(projection.text, "甲 \u{FFFC} 乙");
+        assert_eq!(projection.visual, "甲 林霄 乙");
+        assert_eq!(projection.references.len(), 1);
+        assert_eq!(projection.references[0].source, 4..14);
+        assert_eq!(projection.expand_source_range(&(5..6)), 4..14);
+        assert_eq!(projection.expand_source_range(&(3..5)), 3..14);
+        assert_eq!(projection.coordinate_range_for_source(&(4..14)), 4..7);
+        assert_eq!(projection.source_range_for_visual(&(4..10)), 4..14);
+    }
+
+    #[test]
+    fn heading_anchor_projects_to_one_atom() {
+        let source = Leaf {
+            text: "客栈初遇 {#s01}".to_string(),
+            ..Leaf::default()
+        };
+        let projection = project_leaf(
+            &source,
+            true,
+            false,
+            &ReferenceCatalog::default(),
+            false,
+            |_| false,
+        );
+        assert_eq!(projection.text, "客栈初遇 \u{FFFC}");
+        assert_eq!(projection.references.len(), 1);
+        assert!(projection.references[0].anchor);
+        assert_eq!(projection.references[0].source, 13..19);
     }
 
     #[test]
