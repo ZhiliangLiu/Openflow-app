@@ -18,8 +18,8 @@ projects.action.relocate:
   en: 'Relocate…'
   zh-CN: '重新定位…'
 projects.action.remove:
-  en: 'Remove from recent'
-  zh-CN: '从最近列表移除'
+  en: 'Remove from recent…'
+  zh-CN: '从最近列表移除…'
 projects.search.placeholder:
   en: 'Search projects'
   zh-CN: '搜索项目'
@@ -110,36 +110,12 @@ projects.status.current:
 projects.status.missing:
   en: 'Folder not found'
   zh-CN: '找不到文件夹'
-projects.time.just_now:
-  en: 'just now'
-  zh-CN: '刚刚'
-projects.time.minutes:
-  en: '%{count} min ago'
-  zh-CN: '%{count} 分钟前'
-projects.time.hours:
-  en: '%{count} h ago'
-  zh-CN: '%{count} 小时前'
-projects.time.days:
-  en: '%{count} d ago'
-  zh-CN: '%{count} 天前'
 projects.empty.body:
   en: 'Create a project or open an existing folder to start.'
   zh-CN: '新建项目或打开已有文件夹即可开始。'
 projects.search.no_results:
   en: 'No matching projects'
   zh-CN: '没有匹配的项目'
-projects.pagination.showing:
-  en: 'Showing %{count} projects'
-  zh-CN: '显示 %{count} 个项目'
-projects.pagination.showing_one:
-  en: 'Showing %{count} project'
-  zh-CN: '显示 %{count} 个项目'
-projects.pagination.previous:
-  en: 'Previous page'
-  zh-CN: '上一页'
-projects.pagination.next:
-  en: 'Next page'
-  zh-CN: '下一页'
 projects.new.folder_missing:
   en: 'This folder does not exist.'
   zh-CN: '此文件夹不存在。'
@@ -156,8 +132,8 @@ projects.welcome.language:
   en: 'Language'
   zh-CN: '语言'
 projects.welcome.configure_model:
-  en: 'Configure text model'
-  zh-CN: '配置文字模型'
+  en: 'Connect a text model…'
+  zh-CN: '连接文本模型…'
 projects.language.system:
   en: 'System'
   zh-CN: '跟随系统'
@@ -179,3 +155,93 @@ projects.table.status:
 projects.table.last_opened:
   en: 'Last opened'
   zh-CN: '最近打开'
+projects.count.filtered:
+  en: '%{visible} / %{total}'
+  zh-CN: '%{visible} / %{total}'
+projects.list.loading:
+  en: 'Loading projects…'
+  zh-CN: '正在加载项目…'
+projects.filter.clear:
+  en: 'Clear filters'
+  zh-CN: '清除筛选'
+projects.status.unavailable:
+  en: 'Details unavailable'
+  zh-CN: '暂时无法获取详情'
+projects.remove.title:
+  en: 'Remove “%{name}” from recent projects?'
+  zh-CN: '从最近项目中移除“%{name}”？'
+projects.remove.body:
+  en: 'The project folder and its files will stay on disk.'
+  zh-CN: '项目文件夹及其文件会保留在磁盘上。'
+projects.remove.confirm:
+  en: 'Remove from recent'
+  zh-CN: '从最近列表移除'
+projects.remove.current_reason:
+  en: 'Close this project to remove it from recent projects.'
+  zh-CN: '关闭此项目后即可从最近项目中移除。'
+projects.action.reveal_windows:
+  en: 'Show in File Explorer'
+  zh-CN: '在文件资源管理器中显示'
+projects.action.reveal_generic:
+  en: 'Show in file manager'
+  zh-CN: '在文件管理器中显示'
+projects.new.folder_example:
+  en: 'Example /Projects/Night Courier'
+  zh-CN: '示例 /Projects/Night Courier'
+projects.new.select_to_create:
+  en: 'Choose a folder to create a project.'
+  zh-CN: '选择文件夹后即可创建项目。'
+projects.new.checking:
+  en: 'Checking folder…'
+  zh-CN: '正在检查文件夹…'
+projects.new.submitting:
+  en: 'Opening project…'
+  zh-CN: '正在打开项目…'
+projects.new.creating:
+  en: 'Creating project…'
+  zh-CN: '正在创建项目…'
+projects.new.picker_error:
+  en: 'The folder picker couldn’t open. Try again.'
+  zh-CN: '无法打开文件夹选择器，请重试。'
+projects.rename.name:
+  en: 'Project name'
+  zh-CN: '项目名称'
+projects.welcome.step:
+  en: 'Step %{current} of %{total}'
+  zh-CN: '第 %{current} 步，共 %{total} 步'
+projects.welcome.skip:
+  en: 'Skip'
+  zh-CN: '跳过'
+projects.welcome.back:
+  en: 'Back'
+  zh-CN: '返回'
+projects.welcome.open_folder:
+  en: 'Open folder…'
+  zh-CN: '打开文件夹…'
+projects.welcome.resume:
+  en: 'Continue last project'
+  zh-CN: '继续上次的项目'
+projects.welcome.model_title:
+  en: 'Connect a text model'
+  zh-CN: '连接文本模型'
+projects.welcome.model_body:
+  en: 'Add a provider to use the AI assistant in your projects.'
+  zh-CN: '添加供应商后，即可在项目中使用 AI 助手。'
+projects.welcome.model_loading:
+  en: 'Checking text models…'
+  zh-CN: '正在检查文本模型…'
+projects.welcome.model_failed:
+  en: 'Text model settings couldn’t load. Open settings or skip this step.'
+  zh-CN: '无法加载文本模型设置。请打开设置或跳过此步。'
+projects.welcome.model_ready:
+  en: 'A text model is connected.'
+  zh-CN: '已连接文本模型。'
+projects.welcome.continue:
+  en: 'Continue'
+  zh-CN: '继续'
+projects.welcome.project_title:
+  en: 'Start your first project'
+  zh-CN: '开始第一个项目'
+projects.welcome.project_body:
+  en: 'Create a project or open an existing folder.'
+  zh-CN: '创建项目或打开现有文件夹。'
