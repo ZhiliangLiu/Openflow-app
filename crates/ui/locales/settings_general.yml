@@ -234,8 +234,8 @@ settings.about.version:
   en: 'Version %{version}'
   zh-CN: '版本 %{version}'
 settings.about.license:
-  en: 'MIT License'
-  zh-CN: 'MIT 许可证'
+  en: 'Apache-2.0 License'
+  zh-CN: 'Apache-2.0 许可证'
 settings.about.updates:
   en: 'App updates'
   zh-CN: '应用更新'

@@ -137,7 +137,7 @@ Updates, uninstallation, signature failures and aborted updates must all verify 
 
 `node-graph`, `rich-text` and the video player are in-house. Comparable open-source implementations in the GPUI ecosystem have few stars and inactive maintenance, and most pin a GPUI source different from GPUI Kit, so they are not used as dependencies. The projects in the table below are implementation references only; the data is GitHub repository information from 2026-12-07, rechecked with `gh api repos/<repository>`.
 
-Openflow keeps the MIT license. Reference rules:
+Openflow is licensed under Apache-2.0. Reference rules:
 
 - Public documentation and behavior of any project may be read.
 - When copying MIT or Apache-2.0 code, keep the original copyright and license notice in the file header; for Apache-2.0 also keep the NOTICE content.
