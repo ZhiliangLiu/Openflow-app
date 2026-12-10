@@ -960,6 +960,7 @@ async fn start_claimed(
         message,
         RunOptions::new(selection),
         RunKind::Chat,
+        None,
     ) {
         Ok(handle) => handle,
         Err(error) => {

@@ -374,6 +374,114 @@ impl ModelStream for ScriptedModel {
     }
 }
 
+struct RecordingModel {
+    turns: Arc<Mutex<VecDeque<ScriptedTurn>>>,
+    requests: Arc<Mutex<Vec<providers::TextRequest>>>,
+}
+
+impl RecordingModel {
+    fn new(turns: Vec<Vec<providers::TextEvent>>) -> Self {
+        Self {
+            turns: Arc::new(Mutex::new(
+                turns
+                    .into_iter()
+                    .map(|turn| turn.into_iter().map(Ok).collect())
+                    .collect(),
+            )),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn requests(&self) -> Vec<providers::TextRequest> {
+        self.requests.lock().expect("requests").clone()
+    }
+}
+
+impl ModelStream for RecordingModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        request: providers::TextRequest,
+        cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        let turns = self.turns.clone();
+        let requests = self.requests.clone();
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(providers::ProviderError::Cancelled);
+            }
+            requests.lock().expect("requests").push(request);
+            let events = turns.lock().expect("turns").pop_front().unwrap_or_else(|| {
+                vec![Ok(providers::TextEvent::Finished {
+                    reason: providers::FinishReason::Stop,
+                })]
+            });
+            let stream: ModelEvents = Box::pin(stream::iter(events));
+            Ok(stream)
+        })
+    }
+}
+
+#[derive(Default)]
+struct ProjectContextSpy {
+    freezes: Mutex<Vec<UserMessage>>,
+    finishes: Mutex<Vec<String>>,
+    diagnoses: Mutex<Vec<String>>,
+    frozen: Mutex<Option<FrozenProjectContext>>,
+    annotations: Mutex<Option<Value>>,
+}
+
+impl ProjectContextSpy {
+    fn with_frozen(frozen: FrozenProjectContext) -> Self {
+        Self {
+            frozen: Mutex::new(Some(frozen)),
+            ..Self::default()
+        }
+    }
+
+    fn finishes(&self) -> Vec<String> {
+        self.finishes.lock().expect("finishes").clone()
+    }
+
+    fn freeze_count(&self) -> usize {
+        self.freezes.lock().expect("freezes").len()
+    }
+}
+
+impl ProjectAgentContext for ProjectContextSpy {
+    fn freeze<'a>(
+        &'a self,
+        _session: SessionHandle,
+        message: UserMessage,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Option<FrozenProjectContext>, AgentError>> {
+        self.freezes.lock().expect("freezes").push(message);
+        let frozen = self.frozen.lock().expect("frozen").clone();
+        Box::pin(async move { Ok(frozen) })
+    }
+
+    fn finish_turn<'a>(
+        &'a self,
+        _session: SessionHandle,
+        _run: types::RunId,
+        message_id: String,
+    ) -> futures::future::BoxFuture<'a, Result<(), AgentError>> {
+        self.finishes.lock().expect("finishes").push(message_id);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn diagnose_reply<'a>(
+        &'a self,
+        _session: SessionHandle,
+        text: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Option<Value>, AgentError>> {
+        self.diagnoses.lock().expect("diagnoses").push(text);
+        let annotations = self.annotations.lock().expect("annotations").clone();
+        Box::pin(async move { Ok(annotations) })
+    }
+}
+
 struct BlockingModel {
     started: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
@@ -1121,4 +1229,600 @@ async fn update_plan_publishes_a_checklist_and_rebuilds_it_in_the_snapshot() {
     assert_eq!(checklist.explanation.as_deref(), Some("working"));
     assert_eq!(checklist.items.len(), 2);
     assert_eq!(checklist.items[1].status, ChecklistStatus::InProgress);
+}
+
+struct TurnIdTool {
+    ids: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl Tool for TurnIdTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "turn_id",
+            "Record the logical turn",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        let ids = self.ids.clone();
+        Box::pin(async move {
+            ids.lock()
+                .expect("ids")
+                .push(context.turn_id().map(str::to_owned));
+            Ok(ToolOutput::text("recorded"))
+        })
+    }
+}
+
+struct DetailedTool {
+    fail: bool,
+}
+
+impl Tool for DetailedTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "detailed",
+            "Return semantic details",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        let fail = self.fail;
+        Box::pin(async move {
+            let output = if fail {
+                ToolOutput::failure("boom")
+            } else {
+                ToolOutput::text("applied")
+            };
+            Ok(output.with_details(json!({
+                "diagnostics": [{"code": "project_model.broken_ref"}]
+            })))
+        })
+    }
+}
+
+fn text_blocks(request: &providers::TextRequest) -> Vec<String> {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| match block {
+            providers::MessageBlock::Text(text) => Some(text.clone()),
+            providers::MessageBlock::ToolResult { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stored_session(
+    sessions: &MemorySessions,
+    workspace: &WorkspaceId,
+    file: &SessionFile,
+) -> String {
+    let files = sessions.files.lock().expect("sessions");
+    let (bytes, _) = files
+        .get(&(workspace.as_str().to_owned(), file.as_str().to_owned()))
+        .expect("stored session");
+    String::from_utf8(bytes.clone()).expect("utf8 session")
+}
+
+fn frozen_context() -> FrozenProjectContext {
+    FrozenProjectContext::new(
+        "cheat sheet text".to_owned(),
+        json!({"name": "Project", "description": "description"}),
+        vec![json!({"id": "hero", "name": "Hero"})],
+    )
+}
+
+#[tokio::test]
+async fn logical_turn_spans_tool_rounds_and_follow_ups_finish_once() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "echo".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({"text": "world"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t2".to_owned(),
+                text: "again".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(
+        dependencies_with_sessions(
+            model,
+            vec![Arc::new(CountingTool {
+                calls: Arc::new(AtomicU64::new(0)),
+            })],
+            sessions.clone(),
+        )
+        .with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let first = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("first user")
+        .id
+        .clone();
+    assert_eq!(spy.finishes(), vec![first.clone()]);
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("second"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let user_ids = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == SessionMessageRole::User)
+        .map(|message| message.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(user_ids.len(), 2);
+    assert_eq!(spy.finishes(), vec![first, user_ids[1].clone()]);
+    assert_eq!(spy.freeze_count(), 2);
+}
+
+#[tokio::test]
+async fn frozen_context_reaches_system_context_and_post_tool_requests() {
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "echo".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({"text": "world"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let runtime = AgentRuntime::new(
+        dependencies(
+            model.clone(),
+            vec![Arc::new(CountingTool {
+                calls: Arc::new(AtomicU64::new(0)),
+            })],
+        )
+        .with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("look at @{hero}"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        let system = request.system.clone().unwrap_or_default();
+        assert!(system.contains("<project_cheat_sheet>"));
+        assert!(system.contains("cheat sheet text"));
+        let text = text_blocks(request).join("\n");
+        assert!(text.contains("<project_data"));
+        assert!(text.contains("\"id\":\"hero\""));
+        assert!(text.contains("look at @{hero}"));
+        assert!(!text.contains("{{mention:"));
+    }
+    assert_eq!(spy.freeze_count(), 1);
+}
+
+#[tokio::test]
+async fn frozen_context_is_reused_after_compaction() {
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "first answer".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "s1".to_owned(),
+                text: "summary".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t2".to_owned(),
+                text: "second answer".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let runtime = AgentRuntime::new(
+        dependencies(model.clone(), Vec::new()).with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let compact = match runtime
+        .apply(
+            &session,
+            AgentCommand::Compact {
+                instructions: None,
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        CommandOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected compact outcome"),
+    };
+    compact.start().unwrap();
+    assert!(matches!(compact.completion().await, RunOutcome::Completed));
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("second"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    let last = requests.last().expect("second run request");
+    let text = text_blocks(last).join("\n");
+    assert!(text.contains("<project_data"));
+    assert!(text.contains("\"id\":\"hero\""));
+    assert_eq!(spy.freeze_count(), 2);
+}
+
+#[tokio::test]
+async fn reply_diagnostics_are_persisted_with_raw_text() {
+    let model = Arc::new(ScriptedModel::new(vec![vec![
+        providers::TextEvent::TextDelta {
+            block_id: "t1".to_owned(),
+            text: "see @{hero/missing}".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]]));
+    let spy = Arc::new(ProjectContextSpy {
+        annotations: Mutex::new(Some(json!([
+            {"code": "project_model.unknown_reference", "message": "missing"}
+        ]))),
+        ..ProjectContextSpy::default()
+    });
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(
+        dependencies_with_sessions(model, Vec::new(), sessions.clone())
+            .with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("diagnose"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    assert_eq!(
+        spy.diagnoses.lock().expect("diagnoses").clone(),
+        vec!["see @{hero/missing}".to_owned()]
+    );
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(stored.contains("openflowReplyDiagnostics"));
+    assert!(stored.contains("project_model.unknown_reference"));
+    assert!(stored.contains("see @{hero/missing}"));
+}
+
+#[tokio::test]
+async fn tool_details_are_persisted_and_visible_to_the_model() {
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "detailed".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(dependencies_with_sessions(
+        model.clone(),
+        vec![Arc::new(DetailedTool { fail: true })],
+        sessions.clone(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("details"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    let text = text_blocks(requests.last().expect("post tool request")).join("\n");
+    assert!(text.contains("详情"));
+    assert!(text.contains("project_model.broken_ref"));
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(stored.contains("\"details\""));
+    assert!(stored.contains("project_model.broken_ref"));
+    assert!(stored.contains("\"isError\":true"));
+}
+
+#[tokio::test]
+async fn project_data_and_cheat_sheet_respect_byte_budgets() {
+    let cards = (0..30)
+        .map(|index| {
+            json!({
+                "id": format!("card-{index}"),
+                "description": "x".repeat(200),
+            })
+        })
+        .collect::<Vec<_>>();
+    let frozen = FrozenProjectContext::new(
+        "c".repeat(1_000),
+        json!({"description": "汉".repeat(600)}),
+        cards,
+    );
+    let model = Arc::new(RecordingModel::new(vec![vec![
+        providers::TextEvent::TextDelta {
+            block_id: "t1".to_owned(),
+            text: "done".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]]));
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen));
+    let runtime =
+        AgentRuntime::new(dependencies(model.clone(), Vec::new()).with_project_context(spy))
+            .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("raw reference @{hero}"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    let request = requests.first().expect("request");
+    let system = request.system.clone().unwrap_or_default();
+    let cheat = system
+        .split("<project_cheat_sheet>")
+        .nth(1)
+        .and_then(|text| text.split("</project_cheat_sheet>").next())
+        .unwrap_or_default()
+        .trim();
+    assert!(cheat.len() <= 320);
+    let text = text_blocks(request).join("\n");
+    assert!(text.contains("raw reference @{hero}"));
+    let overview = text
+        .split("<overview>")
+        .nth(1)
+        .and_then(|value| value.split("</overview>").next())
+        .expect("overview");
+    let cards = text
+        .split("<cards>")
+        .nth(1)
+        .and_then(|value| value.split("</cards>").next())
+        .expect("cards");
+    let parsed_cards: Vec<Value> = serde_json::from_str(cards).expect("cards json");
+    assert!(parsed_cards.len() <= 20);
+    let overview_size =
+        serde_json::to_string(&serde_json::from_str::<Value>(overview).expect("overview json"))
+            .map(|value| value.len())
+            .unwrap_or(usize::MAX);
+    let cards_size = serde_json::to_string(&Value::Array(parsed_cards))
+        .map(|value| value.len())
+        .unwrap_or(usize::MAX);
+    assert!(overview_size + cards_size <= 2_000);
+}
+
+#[tokio::test]
+async fn tool_context_carries_the_logical_turn_id() {
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "turn_id".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        vec![Arc::new(TurnIdTool { ids: ids.clone() })],
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("turn"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let user = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    assert_eq!(ids.lock().expect("ids").clone(), vec![Some(user)]);
 }

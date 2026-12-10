@@ -475,6 +475,45 @@ impl ModelStream for ScriptedModel {
     }
 }
 
+struct ProjectContextSpy {
+    finishes: Mutex<Vec<String>>,
+}
+
+impl ProjectContextSpy {
+    fn new() -> Self {
+        Self {
+            finishes: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl ProjectAgentContext for ProjectContextSpy {
+    fn freeze<'a>(
+        &'a self,
+        _session: SessionHandle,
+        _message: UserMessage,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Option<FrozenProjectContext>, AgentError>> {
+        Box::pin(async {
+            Ok(Some(FrozenProjectContext::new(
+                "cheat".to_owned(),
+                serde_json::json!({"name": "Project"}),
+                vec![serde_json::json!({"id": "hero"})],
+            )))
+        })
+    }
+
+    fn finish_turn<'a>(
+        &'a self,
+        _session: SessionHandle,
+        _run: types::RunId,
+        message_id: String,
+    ) -> futures::future::BoxFuture<'a, Result<(), AgentError>> {
+        self.finishes.lock().unwrap().push(message_id);
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct EchoTool;
 
 impl Tool for EchoTool {
@@ -1072,4 +1111,41 @@ async fn cancelled_stream_records_no_timing() {
     assert!(custom_entries(&entries, "openflowTiming").is_empty());
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
     assert!(snapshot.stats.tokens_per_second.is_none());
+}
+
+#[tokio::test]
+async fn frozen_project_context_is_reused_across_retries() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![network_error()],
+        vec![text("b1", "recovered"), stop()],
+    ]));
+    let spy = Arc::new(ProjectContextSpy::new());
+    let runtime = AgentRuntime::new(
+        dependencies(
+            model.clone(),
+            Arc::new(clock),
+            Vec::new(),
+            Arc::new(MemorySessions::new()),
+        )
+        .with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = prepared(&runtime, &session, "hi").await;
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(
+            request
+                .system
+                .as_deref()
+                .unwrap_or_default()
+                .contains("project_cheat_sheet")
+        );
+        assert!(request_contains(request, "<project_data"));
+    }
+    assert_eq!(spy.finishes.lock().unwrap().len(), 1);
 }

@@ -481,21 +481,18 @@ impl Tool for ApplyPatchTool {
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("patch".to_owned()))?;
             let patch = patch::parse(input)?;
-            let environment = self
-                .host
-                .environment(
-                    ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope),
-                    context.cancel.clone(),
-                )
+            let request =
+                ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope);
+            let prepared = patch
+                .prepare(self.host.as_ref(), request.clone(), context.cancel.clone())
                 .await?;
-            let files = self
-                .host
-                .files(self.workspace.clone(), context.cancel.clone())
-                .await?;
-            let sandboxed = SandboxedFiles::new(files, environment);
+            let views = prepared
+                .as_ref()
+                .map(|prepared| prepared.views.clone())
+                .unwrap_or_else(|| patch.views());
             if self.scope != ToolScope::Scheduled {
                 let approval =
-                    ApprovalRequest::Patch(PatchApproval::new(call.call_id.clone(), patch.views()));
+                    ApprovalRequest::Patch(PatchApproval::new(call.call_id.clone(), views.clone()));
                 match self
                     .questions
                     .approve(approval, context.cancel.clone())
@@ -508,6 +505,43 @@ impl Tool for ApplyPatchTool {
                     ApprovalDecision::Abort => return Err(ToolError::Cancelled),
                 }
             }
+            if let Some(prepared) = prepared {
+                match self
+                    .host
+                    .apply_managed_patch(
+                        request.clone(),
+                        context.clone(),
+                        call.call_id.clone(),
+                        prepared.edits,
+                    )
+                    .await
+                {
+                    Ok(Some(output)) => {
+                        let mut details = output
+                            .details
+                            .clone()
+                            .and_then(|details| details.as_object().cloned())
+                            .unwrap_or_default();
+                        details
+                            .entry("files".to_owned())
+                            .or_insert_with(|| json!(views));
+                        return Ok(output.with_details(Value::Object(details)));
+                    }
+                    Ok(None) => {
+                        return Err(ToolError::Failed("托管补丁不可用".to_owned()));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let environment = self
+                .host
+                .environment(request, context.cancel.clone())
+                .await?;
+            let files = self
+                .host
+                .files(self.workspace.clone(), context.cancel.clone())
+                .await?;
+            let sandboxed = SandboxedFiles::new(files, environment);
             patch.apply(&sandboxed).await?;
             Ok(ToolOutput::text("补丁已应用").with_details(json!({"files": patch.views()})))
         })
@@ -1080,7 +1114,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn test_context(questions: Arc<dyn crate::contracts::QuestionSink>) -> ToolContext {
         ToolContext::new(
             types::RunId::new(),
@@ -1239,5 +1272,296 @@ mod tests {
         ) -> BoxFuture<'_, Result<crate::contracts::QuestionAnswer, AgentError>> {
             Box::pin(async { Ok(crate::contracts::QuestionAnswer::default()) })
         }
+    }
+
+    struct ApprovingQuestions;
+
+    impl crate::contracts::QuestionSink for ApprovingQuestions {
+        fn ask(
+            &self,
+            _request: crate::contracts::QuestionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<crate::contracts::QuestionAnswer, AgentError>> {
+            Box::pin(async { Ok(crate::contracts::QuestionAnswer::default()) })
+        }
+
+        fn approve<'a>(
+            &'a self,
+            _request: ApprovalRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::contracts::ApprovalDecision, AgentError>> {
+            Box::pin(async { Ok(crate::contracts::ApprovalDecision::Approved) })
+        }
+    }
+
+    struct ManagedPatchHost {
+        applied: Arc<Mutex<Vec<crate::contracts::WorkspaceFileEdit>>>,
+    }
+
+    impl ExecutionHost for ManagedPatchHost {
+        fn environment<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::contracts::ExecutionEnvironment, AgentError>> {
+            Box::pin(async { Err(AgentError::SandboxUnavailable) })
+        }
+
+        fn files<'a>(
+            &'a self,
+            _workspace: crate::contracts::WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Arc<dyn crate::contracts::WorkspaceFiles>, AgentError>> {
+            Box::pin(async { Err(AgentError::SessionNotFound) })
+        }
+
+        fn read_managed<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            paths: Vec<String>,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Option<Vec<crate::contracts::ManagedFileSnapshot>>, AgentError>>
+        {
+            Box::pin(async move {
+                Ok(Some(
+                    paths
+                        .into_iter()
+                        .map(|path| {
+                            crate::contracts::ManagedFileSnapshot::new(
+                                path,
+                                b"old\n".to_vec(),
+                                "rev-1",
+                            )
+                        })
+                        .collect(),
+                ))
+            })
+        }
+
+        fn apply_managed_patch<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _context: ToolContext,
+            _call_id: String,
+            changes: Vec<crate::contracts::WorkspaceFileEdit>,
+        ) -> BoxFuture<'a, Result<Option<ToolOutput>, ToolError>> {
+            let applied = self.applied.clone();
+            Box::pin(async move {
+                applied.lock().expect("applied").extend(changes);
+                Ok(Some(ToolOutput::text("托管补丁已应用").with_details(
+                    json!({"diagnostics": [{"code": "project_model.ok"}]}),
+                )))
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct MemoryFiles {
+        files: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    }
+
+    impl crate::contracts::WorkspaceFiles for MemoryFiles {
+        fn read(&self, path: PathBuf) -> BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+            Box::pin(async move {
+                self.files
+                    .lock()
+                    .expect("files")
+                    .get(&path)
+                    .cloned()
+                    .ok_or(AgentError::SessionNotFound)
+            })
+        }
+
+        fn write(&self, path: PathBuf, bytes: Vec<u8>) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async move {
+                self.files.lock().expect("files").insert(path, bytes);
+                Ok(())
+            })
+        }
+
+        fn metadata(
+            &self,
+            path: PathBuf,
+        ) -> BoxFuture<'_, Result<crate::contracts::WorkspaceFileMetadata, AgentError>> {
+            Box::pin(async move {
+                let size = self
+                    .files
+                    .lock()
+                    .expect("files")
+                    .get(&path)
+                    .map(|bytes| bytes.len() as u64)
+                    .ok_or(AgentError::SessionNotFound)?;
+                Ok(crate::contracts::WorkspaceFileMetadata {
+                    is_directory: false,
+                    is_file: true,
+                    is_symlink: false,
+                    size,
+                    modified_at_ms: 0,
+                })
+            })
+        }
+
+        fn create_directory(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn remove_file(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async move {
+                self.files.lock().expect("files").remove(&path);
+                Ok(())
+            })
+        }
+
+        fn remove_directory(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn copy(&self, from: PathBuf, to: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async move {
+                let mut files = self.files.lock().expect("files");
+                let bytes = files
+                    .get(&from)
+                    .cloned()
+                    .ok_or(AgentError::SessionNotFound)?;
+                files.insert(to, bytes);
+                Ok(())
+            })
+        }
+
+        fn list(
+            &self,
+            _path: PathBuf,
+        ) -> BoxFuture<'_, Result<Vec<crate::contracts::WorkspaceDirectoryEntry>, AgentError>>
+        {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    struct LegacyPatchHost {
+        root: PathBuf,
+        files: Arc<MemoryFiles>,
+    }
+
+    impl ExecutionHost for LegacyPatchHost {
+        fn environment<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::contracts::ExecutionEnvironment, AgentError>> {
+            let environment = crate::contracts::ExecutionEnvironment::new(
+                self.root.clone(),
+                Vec::new(),
+                self.root.clone(),
+            );
+            Box::pin(async move { Ok(environment) })
+        }
+
+        fn files<'a>(
+            &'a self,
+            _workspace: crate::contracts::WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Arc<dyn crate::contracts::WorkspaceFiles>, AgentError>> {
+            let files = self.files.clone();
+            Box::pin(async move { Ok(files as Arc<dyn crate::contracts::WorkspaceFiles>) })
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_patch_branch_skips_the_legacy_file_port() {
+        let applied = Arc::new(Mutex::new(Vec::new()));
+        let host = Arc::new(ManagedPatchHost {
+            applied: applied.clone(),
+        });
+        let tool = ApplyPatchTool::new(
+            host,
+            Arc::new(ApprovingQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: json!({
+                        "patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch"
+                    }),
+                },
+                test_context(Arc::new(ApprovingQuestions)),
+            )
+            .await
+            .expect("execute");
+        assert!(!output.failed);
+        assert!(output.text_content().contains("托管补丁已应用"));
+        assert_eq!(
+            output
+                .details
+                .as_ref()
+                .and_then(|details| details.get("diagnostics")),
+            Some(&json!([{"code": "project_model.ok"}]))
+        );
+        assert!(
+            output
+                .details
+                .as_ref()
+                .and_then(|details| details.get("files"))
+                .is_some()
+        );
+        let edits = applied.lock().expect("applied");
+        assert_eq!(edits.len(), 1);
+        assert!(matches!(
+            edits.first(),
+            Some(crate::contracts::WorkspaceFileEdit::Replace { path, .. }) if path == "a.txt"
+        ));
+    }
+
+    #[tokio::test]
+    async fn legacy_patch_branch_still_writes_through_workspace_files() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let files = Arc::new(MemoryFiles::default());
+        files
+            .files
+            .lock()
+            .expect("files")
+            .insert(root.path().join("a.txt"), b"old\n".to_vec());
+        let host = Arc::new(LegacyPatchHost {
+            root: root.path().to_path_buf(),
+            files: files.clone(),
+        });
+        let tool = ApplyPatchTool::new(
+            host,
+            Arc::new(ApprovingQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: json!({
+                        "patch": format!(
+                            "*** Begin Patch\n*** Update File: {}\n@@\n-old\n+new\n*** End Patch",
+                            root.path().join("a.txt").display()
+                        )
+                    }),
+                },
+                test_context(Arc::new(ApprovingQuestions)),
+            )
+            .await
+            .expect("execute");
+        assert!(!output.failed);
+        assert_eq!(output.text_content(), "补丁已应用");
+        assert_eq!(
+            files
+                .files
+                .lock()
+                .expect("files")
+                .get(&root.path().join("a.txt"))
+                .cloned(),
+            Some(b"new\n".to_vec())
+        );
     }
 }
