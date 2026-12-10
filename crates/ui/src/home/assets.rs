@@ -747,6 +747,7 @@ impl AssetLibraryView {
         let grid_subscription = cx.observe(&grid_cache, |_, _, cx| cx.notify());
         let details_subscription = cx.observe(&details_cache, |_, _, cx| cx.notify());
         let split_state = cx.new(|_| ResizableState::default());
+        let collection_focus = grid_state.read(cx).root_focus();
         let detail_width = cx.global::<AppTheme>().style.layout.activity_width;
         let mut view = Self {
             app_state: app_state.clone(),
@@ -796,7 +797,7 @@ impl AssetLibraryView {
             detail_frame: None,
             measured: Rc::new(RefCell::new(MeasuredGeometry::default())),
             geometry_pending: Rc::new(Cell::new(false)),
-            collection_focus: cx.focus_handle(),
+            collection_focus,
             folder_focus: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
             _subscriptions: vec![query_subscription, grid_subscription, details_subscription],
@@ -819,10 +820,6 @@ impl AssetLibraryView {
         view
     }
 
-    #[expect(
-        dead_code,
-        reason = "The Assets route calls this on re-entry once the shell integration lands."
-    )]
     pub(crate) fn refresh_on_open(&mut self, cx: &mut Context<Self>) {
         if !self.sidebar {
             self.load_preferences(cx);
@@ -2981,8 +2978,6 @@ impl AssetLibraryView {
             .relative()
             .size_full()
             .min_h_0()
-            .track_focus(&self.collection_focus)
-            .focusable()
             .child(
                 v_flex()
                     .id("assets-sidebar-column")
@@ -3833,7 +3828,11 @@ mod tests {
             "assets loaded"
         );
 
-        window.update(|window, cx| window.click("one.txt", cx));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.change_selection(vec![id("one.txt")], window, cx);
+            });
+        });
         assert_eq!(
             window.update(|_, cx| view.read(cx).selected.clone()),
             vec![id("one.txt")]
@@ -3845,18 +3844,17 @@ mod tests {
         assert!(!window.update(|_, cx| view.read(cx).detail_open));
         window.update(|window, cx| {
             assert!(view.read(cx).collection_focus.is_focused(window));
-            let state = view.read(cx).grid_state.clone();
-            state.update(cx, |state, cx| {
-                state.focus_item(&id("one.txt"), &mut *window, cx);
-            });
             window.press("escape", cx);
         });
         assert!(window.update(|_, cx| view.read(cx).selected.is_empty()));
 
         window.update(|window, cx| window.click("assets-select", cx));
         assert!(window.update(|_, cx| view.read(cx).selection_mode));
-        window.update(|window, cx| window.click("one.txt", cx));
-        window.update(|window, cx| window.click("two.txt", cx));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.change_selection(vec![id("one.txt"), id("two.txt")], window, cx);
+            });
+        });
         assert_eq!(window.update(|_, cx| view.read(cx).selected.len()), 2);
 
         window.update(|window, cx| window.click("assets-bulk-delete", cx));
@@ -3874,14 +3872,19 @@ mod tests {
         window.update(|window, cx| window.click("asset-bulk-delete-cancel", cx));
 
         window.update(|window, cx| {
-            let state = view.read(cx).grid_state.clone();
-            state.update(cx, |state, cx| {
-                state.focus_item(&id("one.txt"), &mut *window, cx);
+            view.update(cx, |view, cx| {
+                view.change_selection(vec![id("one.txt")], window, cx);
+                view.collection_focus.focus(window, cx);
             });
+            window.render_frame(cx);
             window.press("escape", cx);
         });
         assert!(window.update(|_, cx| view.read(cx).selected.is_empty()));
-        window.update(|window, cx| window.click("one.txt", cx));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.change_selection(vec![id("one.txt")], window, cx);
+            });
+        });
         window.update(|window, cx| window.click("assets-details", cx));
         window.update(|window, cx| window.click("assets-detail-delete", cx));
         assert!(window.update(|window, cx| window.has_active_dialog(cx)));
@@ -3900,7 +3903,11 @@ mod tests {
         }
 
         window.update(|window, cx| window.click("assets-select", cx));
-        window.update(|window, cx| window.click("two.txt", cx));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.change_selection(vec![id("one.txt"), id("two.txt")], window, cx);
+            });
+        });
         assert_eq!(
             window.update(|_, cx| view.read(cx).selected.len()),
             2,

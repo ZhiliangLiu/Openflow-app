@@ -22,7 +22,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render,
     RenderImage, Role, ScrollEvent, ScrollStrategy, SharedString, Size as GeometrySize,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    WeakFocusHandle, Window, div, img, px,
+    TestSupportExt as _, WeakFocusHandle, Window, div, img, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
@@ -2865,6 +2865,7 @@ impl Render for MediaViewer {
                 slot.child(
                     div()
                         .id("media-viewer-prev-tooltip")
+                        .test_support()
                         .tooltip(move |window, cx| {
                             Tooltip::new(prev_tooltip.clone()).build(window, cx)
                         })
@@ -2900,6 +2901,7 @@ impl Render for MediaViewer {
                 slot.child(
                     div()
                         .id("media-viewer-next-tooltip")
+                        .test_support()
                         .tooltip(move |window, cx| {
                             Tooltip::new(next_tooltip.clone()).build(window, cx)
                         })
@@ -3390,9 +3392,9 @@ mod tests {
 
     use super::super::frame::{MediaSource, MediaState};
     use super::*;
-    use gpui::Modifiers;
     use gpui::TestAppContext;
     use gpui::test::TestWindowExt as _;
+    use gpui::{Modifiers, point};
     use theme::{ThemePreference, ThemeRegistry};
 
     fn install_theme(cx: &mut App) {
@@ -3794,11 +3796,16 @@ mod tests {
             })
         };
         assert!(visible());
-        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| {
+            window.simulate_mouse_move(point(px(640.), px(400.)), cx);
+            window.render_frame(cx);
+        });
+        app.run_until_parked();
         window
             .background_executor
             .advance_clock(Duration::from_millis(3000));
-        window.run_until_parked();
+        app.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
         assert!(!visible());
         window.update(|window, cx| window.press("i", cx));
         assert!(visible());
@@ -3813,6 +3820,7 @@ mod tests {
             let clicks = self.clicks.clone();
             div()
                 .id("viewer-background")
+                .test_support()
                 .size_full()
                 .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
         }

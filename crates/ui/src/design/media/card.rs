@@ -8,7 +8,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, TestSupportExt as _, Window, div, px,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
@@ -379,7 +379,8 @@ impl RenderOnce for MediaCard {
                             handler(&!selected, window, cx);
                         }
                     })
-                    .child(Icon::new(icon).size(px(12.))),
+                    .child(Icon::new(icon).size(px(12.)))
+                    .test_support(),
             );
         }
         let tooltip_text = tooltip_copy(&self.entry);
@@ -398,7 +399,7 @@ impl RenderOnce for MediaCard {
         let click_change = on_change.clone();
         surface
             .on_click(move |event, window, cx| {
-                if disabled {
+                if disabled || matches!(event, ClickEvent::Keyboard(_)) {
                     return;
                 }
                 cx.stop_propagation();
@@ -433,6 +434,7 @@ impl RenderOnce for MediaCard {
                 }
             })
             .shadow(theme.shadow(Elevation::Node))
+            .test_support()
     }
 }
 
@@ -462,6 +464,15 @@ mod tests {
 
     use super::super::frame::{MediaSource, MediaState};
     use super::*;
+
+    fn activate(window: &mut gpui::VisualTestContext) {
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+    }
 
     fn install_theme(cx: &mut App) {
         gpui::init(cx);
@@ -509,53 +520,57 @@ mod tests {
         let opens = Rc::new(Cell::new(0));
         let changes = Rc::new(Cell::new(0));
         let (_, window) = cx.add_window_view(|_, cx| CardHost {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             opens: opens.clone(),
             changes: changes.clone(),
             disabled: false,
             selection_mode: false,
         });
+        activate(window);
         window.update(|window, cx| {
-            window.render_frame(cx);
             window.focus_next(cx);
             window.render_frame(cx);
-            window.press("enter", cx);
         });
+        window.update(|window, cx| window.press("enter", cx));
         assert_eq!(opens.get(), 1);
         window.update(|window, cx| {
             window.press("space", cx);
         });
         assert_eq!(opens.get(), 2);
-        assert_eq!(changes.get(), 0);
+        assert_eq!(
+            changes.get(),
+            0,
+            "space must not change selection outside selection mode"
+        );
         let selection_changes = Rc::new(Cell::new(0));
         let (_, selection_window) = cx.add_window_view(|_, cx| CardHost {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             opens: Rc::new(Cell::new(0)),
             changes: selection_changes.clone(),
             disabled: false,
             selection_mode: true,
         });
+        activate(selection_window);
         selection_window.update(|window, cx| {
-            window.render_frame(cx);
             window.focus_next(cx);
             window.render_frame(cx);
-            window.press("space", cx);
         });
+        selection_window.update(|window, cx| window.press("space", cx));
         assert_eq!(selection_changes.get(), 1);
         let disabled_opens = Rc::new(Cell::new(0));
         let (_, disabled_window) = cx.add_window_view(|_, cx| CardHost {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             opens: disabled_opens.clone(),
             changes: Rc::new(Cell::new(0)),
             disabled: true,
             selection_mode: false,
         });
+        activate(disabled_window);
         disabled_window.update(|window, cx| {
-            window.render_frame(cx);
             window.focus_next(cx);
             window.render_frame(cx);
-            window.press("enter", cx);
         });
+        disabled_window.update(|window, cx| window.press("enter", cx));
         assert_eq!(disabled_opens.get(), 0);
     }
 
@@ -565,7 +580,7 @@ mod tests {
         let opens = Rc::new(Cell::new(0));
         let changes = Rc::new(Cell::new(0));
         let (_, window) = cx.add_window_view(|_, cx| CardHost {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             opens: opens.clone(),
             changes: changes.clone(),
             disabled: false,
@@ -573,10 +588,12 @@ mod tests {
         });
         let check =
             ElementId::NamedChild(Arc::new(ElementId::Name("card".into())), "select".into());
-        window.update(|window, cx| {
-            window.render_frame(cx);
-            window.click(check, cx);
-        });
+        activate(window);
+        assert!(
+            window.update(|window, _| window.try_find("card").is_some()),
+            "card root not observed"
+        );
+        window.update(|window, cx| window.click(check, cx));
         assert_eq!(changes.get(), 1);
         assert_eq!(opens.get(), 0);
     }

@@ -547,6 +547,7 @@ impl ThumbnailCache {
                     existing.bytes = decoded.bytes;
                     existing.metadata = decoded.metadata;
                     existing.ready_at = cx.background_executor().now();
+                    self.bytes_used = self.bytes_used.saturating_add(existing.bytes);
                 } else {
                     let resident = Resident {
                         image: decoded.image,
@@ -672,6 +673,7 @@ impl ThumbnailCache {
             existing.bytes = bytes;
             existing.image = image;
             existing.metadata = metadata;
+            self.bytes_used = self.bytes_used.saturating_add(existing.bytes);
         } else {
             self.resident.insert(
                 key.clone(),

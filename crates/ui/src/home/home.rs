@@ -2199,8 +2199,8 @@ impl Render for TrumanMapHomeView {
 
 fn preview_size(available_width: f32, viewport_height: f32, ratio: f32) -> (f32, f32) {
     let max_height = viewport_height * 0.5;
-    let width = available_width.min(max_height * ratio).max(1.);
-    (width, width / ratio)
+    let width = (max_height * ratio).min(available_width).max(1.);
+    (width, (width / ratio).min(max_height))
 }
 
 fn duration_label(duration: PreviewDuration) -> String {
@@ -2611,7 +2611,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn home_open_project_card_activates_once(cx: &mut TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("test runtime");
@@ -2651,7 +2651,9 @@ mod tests {
             if loaded {
                 break;
             }
-            runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(5)));
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
             window.run_until_parked();
         }
         let card_id = format!("home-project-{}", directory.display());
@@ -2677,7 +2679,9 @@ mod tests {
                 opened = true;
                 break;
             }
-            runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(5)));
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
             window.run_until_parked();
         }
         assert!(

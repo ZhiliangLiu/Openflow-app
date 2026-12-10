@@ -498,7 +498,7 @@ impl Render for NewProjectDialog {
                 let text = reason.clone();
                 body.child(
                     typography(
-                        div().id("new-project-disabled-reason"),
+                        div().id("new-project-disabled-reason").test_support(),
                         TypographyRole::Caption,
                         size,
                         cx,
