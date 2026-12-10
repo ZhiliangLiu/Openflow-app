@@ -14,9 +14,6 @@ assets.action.preview:
 assets.action.add_to_canvas:
   en: 'Add to canvas'
   zh-CN: '添加到画布'
-assets.action.open:
-  en: 'Open'
-  zh-CN: '打开'
 assets.action.reveal:
   en: 'Reveal in Finder'
   zh-CN: '在访达中显示'
@@ -29,6 +26,27 @@ assets.action.undo:
 assets.action.load_more:
   en: 'Load more'
   zh-CN: '加载更多'
+assets.action.clear_filters:
+  en: 'Clear filters'
+  zh-CN: '清除筛选'
+assets.action.show_details:
+  en: 'Show details'
+  zh-CN: '显示详情'
+assets.action.select:
+  en: 'Select assets'
+  zh-CN: '选择素材'
+assets.action.compare:
+  en: 'Compare images'
+  zh-CN: '对比图像'
+assets.compare.requires_two:
+  en: 'Select exactly two images to compare'
+  zh-CN: '请选择两张图像进行对比'
+assets.action.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+assets.action.view_failures:
+  en: 'View failures'
+  zh-CN: '查看失败项'
 assets.filter.all:
   en: 'All'
   zh-CN: '全部'
@@ -53,12 +71,6 @@ assets.filter.other:
 assets.filter.folder:
   en: 'Folder'
   zh-CN: '文件夹'
-assets.filter.with_count:
-  en: '%{label} (%{count})'
-  zh-CN: '%{label}（%{count}）'
-assets.sort.label:
-  en: 'Sort'
-  zh-CN: '排序'
 assets.sort.name:
   en: 'Name'
   zh-CN: '名称'
@@ -68,51 +80,93 @@ assets.sort.modified:
 assets.sort.size:
   en: 'Size'
   zh-CN: '大小'
+assets.sort.type:
+  en: 'Type'
+  zh-CN: '类型'
+assets.sort.extent:
+  en: 'Dimensions'
+  zh-CN: '尺寸'
+assets.view.grid:
+  en: 'Grid'
+  zh-CN: '网格'
+assets.view.rows:
+  en: 'Rows'
+  zh-CN: '等高行'
+assets.view.list:
+  en: 'List'
+  zh-CN: '列表'
+assets.density.label:
+  en: 'Density'
+  zh-CN: '密度'
+assets.density.compact:
+  en: 'Compact'
+  zh-CN: '紧凑'
+assets.density.standard:
+  en: 'Standard'
+  zh-CN: '标准'
+assets.density.comfortable:
+  en: 'Comfortable'
+  zh-CN: '宽松'
 assets.count.items:
   en: '%{count} items'
   zh-CN: '%{count} 项'
 assets.count.items_one:
   en: '%{count} item'
   zh-CN: '%{count} 项'
+assets.count.loaded:
+  en: 'Counts reflect loaded assets'
+  zh-CN: '计数仅包含已加载的素材'
+assets.count.truncated:
+  en: 'This folder has more assets. Search to narrow the results.'
+  zh-CN: '此文件夹还有更多素材。请使用搜索缩小范围。'
 assets.empty:
-  en: 'Nothing here yet'
-  zh-CN: '这里还没有内容'
+  en: 'No assets yet'
+  zh-CN: '暂无素材'
+assets.empty.drop:
+  en: 'Drag images, videos, or audio here to import them.'
+  zh-CN: '将图像、视频或音频拖到这里导入。'
+assets.empty.filtered:
+  en: 'No matching assets'
+  zh-CN: '没有符合条件的素材'
+assets.loading:
+  en: 'Loading assets…'
+  zh-CN: '正在加载素材…'
+assets.list.failed:
+  en: 'Couldn’t load assets'
+  zh-CN: '无法加载素材'
+assets.folders.title:
+  en: 'Folders'
+  zh-CN: '文件夹'
+assets.folders.failed:
+  en: 'Couldn’t load folders'
+  zh-CN: '无法加载文件夹'
 assets.detail.empty:
   en: 'Select an asset to see its details'
   zh-CN: '选择一项素材查看详情'
-assets.detail.type:
-  en: 'Type'
-  zh-CN: '类型'
-assets.detail.size:
-  en: 'Size'
-  zh-CN: '大小'
-assets.detail.modified:
-  en: 'Last modified'
-  zh-CN: '最近修改'
-assets.detail.location:
-  en: 'Location'
-  zh-CN: '位置'
-assets.size.bytes:
-  en: '%{value} B'
-  zh-CN: '%{value} B'
-assets.size.kb:
-  en: '%{value} KB'
-  zh-CN: '%{value} KB'
-assets.size.mb:
-  en: '%{value} MB'
-  zh-CN: '%{value} MB'
-assets.size.gb:
-  en: '%{value} GB'
-  zh-CN: '%{value} GB'
-assets.detail.drag_hint:
-  en: 'Drag assets onto an open canvas'
-  zh-CN: '可将素材拖入已打开的画布'
-assets.notice.added:
-  en: 'Added to canvas'
-  zh-CN: '已添加到画布'
-assets.save_dialog.title:
-  en: 'Save to asset library'
-  zh-CN: '保存到素材库'
+assets.detail.file_required:
+  en: 'Select a file to add to the canvas'
+  zh-CN: '选择要添加到画布的文件'
+assets.detail.no_canvas:
+  en: 'Open a canvas to add assets'
+  zh-CN: '打开画布后即可添加素材'
+assets.import.picker_failed:
+  en: 'Couldn’t open the file picker'
+  zh-CN: '无法打开文件选择器'
+assets.import.skipped:
+  en: 'Some items couldn’t be imported'
+  zh-CN: '部分项目无法导入'
+assets.preferences.failed:
+  en: 'Couldn’t save the asset library view'
+  zh-CN: '无法保存素材库视图'
+assets.viewer.unavailable:
+  en: 'Image preview is unavailable'
+  zh-CN: '无法预览图像'
+assets.viewer.video_unavailable:
+  en: 'Video preview is unavailable.'
+  zh-CN: '无法预览此视频。'
+assets.viewer.reveal:
+  en: 'Reveal in Finder'
+  zh-CN: '在访达中显示'
 assets.delete.title:
   en: 'Permanently delete "%{name}"?'
   zh-CN: '永久删除“%{name}”？'
@@ -120,41 +174,38 @@ assets.delete.folder_body:
   en: 'This permanently deletes the folder and everything in it.'
   zh-CN: '这将永久删除该文件夹及其中的全部内容。'
 assets.delete.body:
-  en: 'This removes the selected asset.'
-  zh-CN: '将删除所选素材。'
+  en: 'This permanently deletes the asset.'
+  zh-CN: '这将永久删除该素材。'
+assets.delete.bulk_title:
+  en: 'Permanently delete %{count} assets?'
+  zh-CN: '永久删除 %{count} 个素材？'
+assets.delete.bulk_body:
+  en: 'This permanently deletes the listed assets. You can’t undo it.'
+  zh-CN: '这将永久删除下列素材，且无法撤销。'
+assets.delete.hold:
+  en: 'Hold to delete %{count} assets'
+  zh-CN: '按住以删除 %{count} 个素材'
+assets.delete.success:
+  en: 'Deleted %{count} assets'
+  zh-CN: '已删除 %{count} 个素材'
+assets.delete.partial:
+  en: 'Deleted %{deleted}. Failed to delete %{failed}.'
+  zh-CN: '已删除 %{deleted} 个素材，%{failed} 个删除失败。'
+assets.delete.failures:
+  en: 'Assets that couldn’t be deleted'
+  zh-CN: '无法删除的素材'
+assets.delete.files_only:
+  en: 'Folders can’t be deleted in a bulk action'
+  zh-CN: '批量操作无法删除文件夹'
 assets.search.placeholder:
   en: 'Search assets'
   zh-CN: '搜索素材'
 assets.folder.new_name:
   en: 'Folder'
   zh-CN: '文件夹'
-assets.viewer.title:
-  en: 'Asset preview'
-  zh-CN: '素材预览'
-assets.viewer.previous:
-  en: 'Previous'
-  zh-CN: '上一项'
-assets.viewer.next:
-  en: 'Next'
-  zh-CN: '下一项'
-assets.viewer.position:
-  en: '%{index} / %{total}'
-  zh-CN: '%{index} / %{total}'
-assets.viewer.zoom_in:
-  en: 'Zoom in'
-  zh-CN: '放大'
-assets.viewer.zoom_out:
-  en: 'Zoom out'
-  zh-CN: '缩小'
-assets.viewer.fit:
-  en: 'Fit'
-  zh-CN: '适配'
-assets.viewer.close:
-  en: 'Close'
-  zh-CN: '关闭'
-assets.viewer.reveal:
-  en: 'Reveal in Finder'
-  zh-CN: '在访达中显示'
-assets.viewer.video_unavailable:
-  en: 'Video preview is unavailable.'
-  zh-CN: '无法预览此视频。'
+assets.notice.added:
+  en: 'Added to canvas'
+  zh-CN: '已添加到画布'
+assets.notice.added_partial:
+  en: '%{failed} assets couldn’t be added to the canvas'
+  zh-CN: '%{failed} 个素材无法添加到画布'

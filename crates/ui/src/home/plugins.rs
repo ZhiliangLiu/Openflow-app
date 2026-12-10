@@ -1,23 +1,21 @@
-use gpui_kit::assets::IconName;
-use gpui_kit::base::v_flex;
 use gpui_kit::component::Icon;
-use gpui_kit::component::Sizable;
-use gpui_kit::component::empty::{
-    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
-};
-use gpui_kit::component::label::Label;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
 
-use crate::design::typography;
-use crate::shell::root::Navigate;
+use crate::design::icons::{Concept, concept};
+use crate::design::{InlineAlert, PageScaffold, PageWidth, StatusTone, action_button};
+use crate::shell::root::{Navigate, Route, SettingsSection};
 
-pub struct PluginsView;
+pub struct PluginsView {
+    region: FocusHandle,
+}
 
 impl PluginsView {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            region: cx.focus_handle(),
+        }
     }
 }
 
@@ -25,56 +23,90 @@ impl gpui_kit::EventEmitter<Navigate> for PluginsView {}
 
 impl Render for PluginsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let style = &theme.style;
-        let size = style.default_size;
-        v_flex()
-            .id("plugins-page")
+        let connectors = action_button("plugins-connectors", true, cx)
+            .ghost()
+            .icon(Icon::new(concept(Concept::Connector)))
+            .label(t!("plugins.connectors"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(Navigate(Route::Settings(SettingsSection::Connectors)));
+            }));
+        div()
+            .id("plugins-region")
             .size_full()
-            .overflow_y_scroll()
-            .pt(px(48.))
-            .px(px(48.))
-            .pb(px(40.))
-            .gap(px(20.))
-            .child(typography(
-                Label::new(t!("plugins.title")),
-                TypographyRole::PageTitle,
-                size,
-                cx,
-            ))
+            .track_focus(&self.region)
+            .focusable()
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(1000.))
-                    .h(px(402.))
-                    .items_center()
-                    .justify_center()
-                    .bg(colors.surface.panel)
-                    .border(style.border.width)
-                    .border_color(colors.border.default)
-                    .rounded(style.radius.lg)
+                PageScaffold::new("plugins-page")
+                    .width(PageWidth::Wide)
+                    .title(t!("plugins.title"))
                     .child(
-                        Empty::new().border_0().header(
-                            EmptyHeader::new()
-                                .media(
-                                    EmptyMedia::new()
-                                        .with_variant(EmptyMediaVariant::Icon)
-                                        .child(Icon::new(IconName::Puzzle).small()),
-                                )
-                                .description(
-                                    EmptyDescription::new().child(
-                                        typography(
-                                            Label::new(t!("plugins.unavailable")),
-                                            TypographyRole::Caption,
-                                            size,
-                                            cx,
-                                        )
-                                        .text_color(colors.text.muted),
-                                    ),
-                                ),
-                        ),
+                        InlineAlert::new("plugins-unavailable", t!("plugins.unavailable"))
+                            .tone(StatusTone::Info)
+                            .action(connectors),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Subscription,
+        TestAppContext, Window, div,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::PluginsView;
+    use crate::shell::root::Navigate;
+
+    struct Host {
+        plugins: Entity<PluginsView>,
+        _subscription: Subscription,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.plugins.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn plugins_unavailable_action_opens_connectors(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let opens = Rc::new(Cell::new(0));
+        let counted = opens.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let plugins = cx.new(|cx| PluginsView::new(window, cx));
+            let host = {
+                let counted = counted.clone();
+                let subscribed = plugins.clone();
+                cx.new(move |cx| {
+                    let subscription = cx.subscribe(&subscribed, move |_, _, _: &Navigate, _| {
+                        counted.set(counted.get() + 1);
+                    });
+                    Host {
+                        plugins: subscribed.clone(),
+                        _subscription: subscription,
+                    }
+                })
+            };
+            Root::new(host, window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("plugins-connectors", cx);
+        });
+        assert_eq!(opens.get(), 1);
     }
 }

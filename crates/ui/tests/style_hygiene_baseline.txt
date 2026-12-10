@@ -43,15 +43,6 @@ src/design.rs theme_read 4
 src/document/panel.rs duration 1
 src/document/panel.rs theme_read 3
 src/document/panel.rs type_size 5
-src/home/asset_viewer.rs icon_concept 1
-src/home/asset_viewer.rs image 3
-src/home/assets.rs clickable 3
-src/home/assets.rs color_named 1
-src/home/assets.rs duration 1
-src/home/assets.rs file_picker 1
-src/home/assets.rs format 3
-src/home/assets.rs icon_concept 9
-src/home/assets.rs state_style 6
 src/home/home.rs clickable 2
 src/home/home.rs file_picker 1
 src/home/home.rs format 1
@@ -59,7 +50,6 @@ src/home/home.rs icon_concept 12
 src/home/home.rs state_style 2
 src/home/new_project.rs file_picker 2
 src/home/new_project.rs icon_concept 1
-src/home/plugins.rs icon_concept 1
 src/home/projects.rs clickable 1
 src/home/projects.rs file_picker 1
 src/home/projects.rs icon_concept 6
