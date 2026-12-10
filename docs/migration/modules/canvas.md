@@ -2,12 +2,12 @@
 
 > Priority: P0　Owning agent: unassigned　Type: business crate　Location: `crates/canvas/`
 
-目标画布协议见 [project-model](project-model.md#画布数据与投影)，以下保留既有布局、查询和会话命令作为接线参考。标记为旧版本的存储、运行和撤销路径在语义切换时移除。
+The target canvas protocol is in [project-model](project-model.md#画布数据与投影); the existing layout, query and session commands are kept below as wiring reference. Storage, run and undo paths marked as legacy are removed at the semantic cutover.
 
 ## Responsibilities
 
-- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，以根内 `name` 和可选别名显示画布，文件名使用项目内唯一的 ASCII 画布 ID。文档保存视图节点和组；视口保存在项目的 `.openflow/state.json`。画布不保存连线，显示的连线由 `app` 从语义快照投影。
-- 布局命令产生可校验的字段补丁；编辑修订由会话维持，撤销、重做及事务由 `app` 管理。
+- Parse, validate and output version 2 `openflowCanvas` JSON, display the canvas by the root `name` and an optional alias, and use a project-unique ASCII canvas ID as the file name. The document stores view nodes and groups; the viewport is stored in the project's `.openflow/state.json`. The canvas stores no edges; the displayed edges are projected by `app` from the semantic snapshot.
+- Layout commands produce verifiable field patches; the session maintains the edit revision, and `app` manages undo, redo and transactions.
 - Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node and edge queries.
 - Provide read-only documents to `app` through a copy-on-write shared snapshot so that view refreshes and saves do not deep-copy the canvas.
 
@@ -54,7 +54,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Document model
 
-以 [画布数据与投影](project-model.md#画布数据与投影) 为数据契约。`CanvasDocument` 保留节点顺序、按 ID 索引及共享快照。保留 `parentNode` 相对坐标及现有编组手势。旧画布和未知节点类型拒绝打开；未编辑时可保留原始字节。
+[Canvas data and projection](project-model.md#画布数据与投影) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Keep the `parentNode` relative coordinates and the existing grouping gestures. Legacy canvases and unknown node types are refused on open; the original bytes are kept when the document is unedited.
 
 ### Shared snapshot
 
@@ -62,30 +62,30 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Number representation
 
-几何和视口是有限的 `f64`，用 `serde_json` 的最短往返形式写出；非有限值和溢出字面量（如 `1e400`）使整个画布以 `Json` 错误拒绝。旧版按 JavaScript 数值兼容的读写规则随旧格式一起删除。
+Geometry and the viewport are finite `f64` values written in `serde_json`'s shortest round-trip form; non-finite values and overflowing literals (such as `1e400`) reject the whole canvas with a `Json` error. The legacy read and write rules that matched JavaScript numbers are removed together with the legacy format.
 
 ### Commands and undo
 
-命令仍提供成组、解组、排列、移动、调整尺寸和视口变更。每次操作生成一组按 ID 定位的可逆字段补丁，持久操作经 `app` 提交。批处理先校验后发布，失败不更新修订；视口修订与内容修订可独立用于查询缓存。画布会话撤销/重做栈退出。
+Commands still provide group, ungroup, arrange, move, resize and viewport changes. Each operation produces a set of reversible field patches located by ID, and persistent operations are submitted through `app`. A batch validates before publishing and does not update the revision on failure; the viewport revision and the content revision can be used independently for query caching. The canvas session undo/redo stack is removed.
 
 ### Validation
 
-固定版本、类型和字段由 [画布协议](project-model.md#画布数据与投影) 验证。要求唯一节点 ID、有限几何和合法父组。引用语义和投影由 `app` 使用语义快照解析。
+The pinned version, types and fields are validated by the [canvas protocol](project-model.md#画布数据与投影). Node IDs must be unique, geometry finite and parent groups valid. Reference semantics and projection are resolved by `app` from the semantic snapshot.
 
 ### Arrangement
 
-- 整图排列所用的连线由 `app` 传入的投影连线提供。Whole-graph arrangement commits only the positions of root nodes; child nodes keep their relative coordinates. Edges across roots are projected onto the root nodes, components are traversed stably in source document order, and internally a left-to-right layering with top alignment is used. `nodesep = clamp(median height of upper ranks / 4, 96, 160)`, `ranksep = clamp(median width of upper ranks / 2, 160, 320)`, `edgesep = 32`. Component spacing is 1.5 times the larger of the two node spacings; the row width is computed from the aspect ratio of the unscaled available area (clamped to 0.75 to 2, 1.6 when missing) and the component areas including spacing. The row width floor is the widest component, and the origin is the per-axis minimum of the original node coordinates.
+- The edges used for whole-graph arrangement are the projected edges passed in by `app`. Whole-graph arrangement commits only the positions of root nodes; child nodes keep their relative coordinates. Edges across roots are projected onto the root nodes, components are traversed stably in source document order, and internally a left-to-right layering with top alignment is used. `nodesep = clamp(median height of upper ranks / 4, 96, 160)`, `ranksep = clamp(median width of upper ranks / 2, 160, 320)`, `edgesep = 32`. Component spacing is 1.5 times the larger of the two node spacings; the row width is computed from the aspect ratio of the unscaled available area (clamped to 0.75 to 2, 1.6 when missing) and the component areas including spacing. The row width floor is the widest component, and the origin is the per-axis minimum of the original node coordinates.
 - Selection arrangement in horizontal, vertical and grid modes follows the old position order, maximum width per column, maximum height per row and 80 px spacing. Horizontal mode centers vertically within the row, vertical mode centers horizontally within the column, and grid mode uses `ceil(sqrt(root count))` columns. Positions are restored to parent-group coordinates and fitted to affected ancestors; membership is never changed by arrangement. Fewer than two selection roots means no change. Fitting changes both the affected group's `position` and the relative coordinates of its direct children, so the arrangement result must include those position changes and must not commit only group sizes.
-- `measured` 必须覆盖参与排列的节点：整图排列为所有根节点；选区排列为每个根节点加上被适配组的直接子节点；编组为每个选区根；合并为每个选区根组；拖拽结束为被移动的根、所有可见的 `group` 节点和受影响组的直接子节点。缺少所需尺寸时返回 `MissingDimensions`。
-- Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the grouping and edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. 布局命令记入一个结构历史项。语义项目的适配视图更新本地状态中的视口。
+- `measured` must cover every node that takes part in the arrangement: all root nodes for whole-graph arrangement; every root node plus the direct children of the fitted groups for selection arrangement; each selection root for grouping; each selection root group for merging; the moved root, all visible `group` nodes and the direct children of the affected groups at the end of a drag. When a required size is missing, return `MissingDimensions`.
+- Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the grouping and edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. A layout command records one structural history item. Fit view in a semantic project updates the viewport in local state.
 
 ### Clipboard
 
-剪贴板只保存选中的视图节点和来源项目身份。同项目粘贴为已有符号创建新挂载，生成新节点 ID 并重映射 `parentNode`。跨项目只粘贴纯文本和媒体文件，`ref` 卡跨项目粘贴被拒绝。投影连线不进剪贴板，也不写入画布文件。
+The clipboard stores only the selected view nodes and the source project identity. Pasting within the same project creates a new mount for an existing symbol, generates a new node ID and remaps `parentNode`. Cross-project paste handles only plain text and media files; pasting a `ref` card across projects is rejected. Projected edges are not put on the clipboard and are not written to the canvas file.
 
 ### References and assets
 
-`ref` 只保存规范目标与视图状态；`media` 指向授权项目路径。删除挂载通过项目事务提交，媒体回收由 `app` 按引用根判断。
+`ref` stores only the canonical target and view state; `media` points at an authorized project path. Deleting a mount is committed through the project transaction, and media reclamation is decided by `app` from the reference roots.
 
 ### Queries
 
@@ -97,7 +97,7 @@ A normal page holds at most 52 KiB of data, a complete response at most 64 KiB, 
 
 ### Provided
 
-下列类型和命令提供现有入口定位。切换时保留布局和共享快照接口，采用新格式验证及有前置条件的视图补丁，移除独立历史及旧数据接线。
+The types and commands below locate the existing entry points. The cutover keeps the layout and shared snapshot interfaces, adopts the new format validation and preconditioned view patches, and removes the standalone history and the legacy data wiring.
 
 The public surface is re-exported from `src/contracts.rs`. The private-field types below are shown as signatures.
 
@@ -345,13 +345,13 @@ None. This module receives external input through bytes and plain data. `app` ca
 | `HistoryConflict` | `canvas.history_conflict` | An undo or redo record is inconsistent with the current document and the pre-check failed; history and the document stay unchanged |
 | `SourceChanged` | `canvas.source_changed` | The content revision carried by `DuplicateNodes` differs from the current one and the source nodes may have changed |
 
-切换后删除 `DanglingEdge`、`EdgeNotFound`、`AmbiguousEdgeId` 和 `HistoryConflict`：画布不再有持久连线和自己的撤销历史。
+The cutover deletes `DanglingEdge`, `EdgeNotFound`, `AmbiguousEdgeId` and `HistoryConflict`: the canvas no longer has persistent edges or its own undo history.
 
 `app` records one structured event where the error is handled. Command submission, undo, redo and arrangement completion log the fixed operation name, count and duration at `debug`, reusing the session span supplied by the caller. When there is no retry or fallback for a failure, the error is returned directly, and logging never affects the command result. Business crates produce no interface text; the copy for the error codes is in [ui](ui.md#localization).
 
 ### Data formats
 
-目标格式只读写版本 2，见 [画布协议](project-model.md#画布数据与投影)。不接受历史画布。旧 `CanvasSession::undo/redo`、旧剪贴板及旧节点运行字段的接口仅用于识别切换时的删除点。
+The target format reads and writes only version 2; see the [canvas protocol](project-model.md#画布数据与投影). Historical canvases are not accepted. The old `CanvasSession::undo/redo`, old clipboard and old node run-field interfaces only identify what to delete at the cutover.
 
 ### Concurrency and threading
 
@@ -359,11 +359,11 @@ None. This module receives external input through bytes and plain data. `app` ca
 
 ### Stability
 
-Business commands, errors, queries and arrangement scope enums may gain variants. 持久格式遵循版本化视图协议，内部句柄和查询游标不落盘。
+Business commands, errors, queries and arrangement scope enums may gain variants. Persistent formats follow the versioned view protocol; internal handles and query cursors are never written to disk.
 
 ## Requirements on other modules
 
-切换后，原 `Connect` 和删边手势由 `app` 转换为对生成节点 `<inputs>` 的项目事务；撤销、重做由 `app` 的项目栈负责。以下条目描述切换前的接线。
+After the cutover, `app` converts the former `Connect` and edge-deletion gestures into project transactions on the generation node's `<inputs>`; undo and redo belong to the `app` project stack. The items below describe the wiring before the cutover.
 
 - `ui` submits one completed gesture and updates the projection from `CanvasChange`. For drag-copy, `app` puts `DuplicateNodes` and `FinishGroupDrag` into the same `Batch`. The save state is determined by `app` from the revision numbers. Node UI measurement, temporary media nodes and viewport previews are separate from persistent data.
 - `app` binds the canvas session identity, the edit revision and the workspace disk revision. After a snapshot is written successfully, only the corresponding edit revision is marked. An unmodified session can skip the write and thereby keep the original file bytes. See also [Saving and conflicts](app.md#saving-and-conflicts).
@@ -375,13 +375,13 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 | Scenario | Acceptance |
 |---|---|
-| 新格式往返 | 安全拒绝旧样本；覆盖 `ref`、`media`、`note`、`group`、`trumanmap` 和视口，未编辑时保留原始字节。 |
+| New format round trip | Reject old samples safely; cover `ref`, `media`, `note`, `group`, `trumanmap` and the viewport, and keep the original bytes when unedited. |
 | Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs. Cover reordered root keys, a truncated file header and a nested fake marker. |
-| 命令与补丁 | 批量命令原子生效、失败时回滚、一次拖拽一个补丁、仅视口变化单独保存；补丁可由 `app` 逆向应用。 |
-| 剪贴板与复制 | 父子关系重映射、运行时字段清理、粘贴位置；`app` 测试跨项目拒绝、令牌和删除授权。 |
-| 补丁与共享快照 | 验证 canvas 补丁在项目事务中全批成功或全批拒绝，已发出的共享快照保持原内容，编辑不深拷贝无关节点。 |
-| 数值表示 | 有限数往返不变；`1e400` 和非有限值返回 `Json`；未编辑时字节不变。 |
-| 复制、补丁与样式 | `DuplicateNodes` 的偏移、副本 ID、名称后缀和 `SourceChanged`；与 `FinishGroupDrag` 同批时为一个补丁；`PatchNodeData` 只改列出的键；`SetNodeStyle` 只改组样式键。 |
+| Commands and patches | Batch commands take effect atomically, roll back on failure, a drag produces one patch, and a viewport-only change is saved separately; `app` can apply patches in reverse. |
+| Clipboard and copying | Parent-child remapping, runtime field cleanup, paste position; `app` tests cross-project rejection, tokens and delete authorization. |
+| Patches and shared snapshots | Verify that a canvas patch succeeds or is rejected as a whole batch in the project transaction, that issued shared snapshots keep their original content, and that edits do not deep-copy unrelated nodes. |
+| Number representation | Finite numbers round-trip unchanged; `1e400` and non-finite values return `Json`; the bytes are unchanged when unedited. |
+| Copying, patches and styles | `DuplicateNodes` offset, copy ID, name suffix and `SourceChanged`; one patch when batched with `FinishGroupDrag`; `PatchNodeData` changes only the listed keys; `SetNodeStyle` changes only group style keys. |
 | Group ordering | After `FinishGroupDrag` changes a parent, the list is parent-first depth-first, and undo restores the original order; no reordering happens when no parent changed; the group from `MergeGroups` is placed before its first child. |
 | Arrangement | With heterogeneous sizes, cross-group edges and several components, compare layering, top alignment, spacing, row breaking and absence of overlap against the old graph, not point-by-point coordinates. Cover the three selection modes, fitting of group positions and child positions, stale submissions and missing sizes. |
 | Queries | Snapshot fixed legacy-format responses. Cover empty pages, stale and bad cursors, cursors still valid after viewport changes, restricted ports, nested values, text segmentation, array and object budgets, and truncation information. |
