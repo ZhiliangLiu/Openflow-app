@@ -500,6 +500,10 @@ pub fn wrap_text(text: &str, role: TypographyRole, size: Size, width: Pixels, cx
     lines.join("\n")
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The user's font scale lives only on the Kit theme, so this shared length scaler reads its runtime font size."
+)]
 fn scaled(length: Pixels, cx: &App) -> Pixels {
     let base_size = cx.global::<AppTheme>().style.font.size_md;
     length * (Theme::global(cx).font_size / base_size)
