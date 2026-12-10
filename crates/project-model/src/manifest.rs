@@ -30,6 +30,8 @@ const ROOT_KEYS: [&str; 10] = [
     "model_defaults",
 ];
 
+const APP_OWNED_FIELDS: [&str; 4] = ["schema_version", "id", "created_at", "created_with"];
+
 const CREATIVE_KEYS: [&str; 4] = ["aspect_ratio", "resolution", "fps", "language"];
 
 const MODEL_KEYS: [&str; 8] = [
@@ -145,6 +147,265 @@ pub fn update_manifest(
             manifest,
         }),
         (None, diagnostics) => Err(ManifestUpdateError::ResultInvalid(diagnostics)),
+    }
+}
+
+pub fn check_manifest_agent_write(
+    before: &str,
+    after: &str,
+    revision: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    let (before_body, before_offset) = split_bom(before);
+    let (after_body, after_offset) = split_bom(after);
+    let before_document = match Document::parse(before_body) {
+        Ok(document) => document,
+        Err(error) => {
+            return Err(verification_failure_diagnostics(
+                &error,
+                before_body,
+                before_offset,
+                revision,
+                "app-owned-fields-verifiable",
+            ));
+        }
+    };
+    let before_root = before_document.as_table();
+    let before_values = match AppOwnedValues::read(before_root) {
+        Ok(values) => values,
+        Err(issue) => {
+            return Err(vec![app_owned_diagnostic(
+                issue.field,
+                app_owned_range(before_root, issue.field, before_body, before_offset),
+                revision,
+                issue.expected,
+            )]);
+        }
+    };
+    if before_values.schema_version != MANIFEST_SCHEMA_VERSION.to_string() {
+        return Err(vec![app_owned_diagnostic(
+            "schema_version",
+            app_owned_range(before_root, "schema_version", before_body, before_offset),
+            revision,
+            "current-schema-version",
+        )]);
+    }
+    let after_document = match Document::parse(after_body) {
+        Ok(document) => document,
+        Err(error) => {
+            if let Some(diagnostic) =
+                app_owned_duplicate_diagnostic(&error, after_body, after_offset, revision)
+            {
+                return Err(vec![diagnostic]);
+            }
+            return Err(verification_failure_diagnostics(
+                &error,
+                after_body,
+                after_offset,
+                revision,
+                "protected-values-cannot-be-established",
+            ));
+        }
+    };
+    let after_root = after_document.as_table();
+    let mut diagnostics = Vec::new();
+    collect_nested_app_owned_diagnostics(after_root, after_offset, revision, &mut diagnostics);
+    for field in APP_OWNED_FIELDS {
+        let Some(before_value) = before_values.get(field) else {
+            continue;
+        };
+        match app_owned_value(after_root, field) {
+            Err(issue) => diagnostics.push(app_owned_diagnostic(
+                issue.field,
+                app_owned_range(after_root, issue.field, after_body, after_offset),
+                revision,
+                issue.expected,
+            )),
+            Ok(value) if value != before_value => diagnostics.push(app_owned_diagnostic(
+                field,
+                app_owned_range(after_root, field, after_body, after_offset),
+                revision,
+                "app-owned-field-unchanged",
+            )),
+            Ok(_) => {}
+        }
+    }
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(diagnostics)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AppOwnedValues {
+    schema_version: String,
+    id: String,
+    created_at: String,
+    created_with: String,
+}
+
+impl AppOwnedValues {
+    fn read(table: &dyn TableLike) -> Result<Self, AppOwnedIssue> {
+        Ok(Self {
+            schema_version: app_owned_value(table, "schema_version")?,
+            id: app_owned_value(table, "id")?,
+            created_at: app_owned_value(table, "created_at")?,
+            created_with: app_owned_value(table, "created_with")?,
+        })
+    }
+
+    fn get(&self, field: &str) -> Option<&str> {
+        match field {
+            "schema_version" => Some(&self.schema_version),
+            "id" => Some(&self.id),
+            "created_at" => Some(&self.created_at),
+            "created_with" => Some(&self.created_with),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AppOwnedIssue {
+    field: &'static str,
+    expected: &'static str,
+}
+
+fn app_owned_value(table: &dyn TableLike, field: &'static str) -> Result<String, AppOwnedIssue> {
+    let issue = |expected| AppOwnedIssue { field, expected };
+    let Some(item) = table.get(field) else {
+        return Err(issue("app-owned-field-present"));
+    };
+    match field {
+        "schema_version" => item
+            .as_integer()
+            .map(|value| value.to_string())
+            .ok_or_else(|| issue("integer")),
+        "id" => item
+            .as_str()
+            .and_then(|text| ProjectId::parse(text).ok())
+            .map(|id| id.as_str().to_owned())
+            .ok_or_else(|| issue("lowercase-uuid-v7")),
+        "created_at" => item
+            .as_str()
+            .and_then(normalized_created_at)
+            .ok_or_else(|| issue("rfc3339-timestamp")),
+        "created_with" => item
+            .as_str()
+            .filter(|text| created_with_issue(text).is_none())
+            .map(str::to_owned)
+            .ok_or_else(|| issue("application-version")),
+        _ => Err(issue("known-app-owned-field")),
+    }
+}
+
+fn app_owned_range(root: &Table, field: &str, body: &str, offset: usize) -> Range<usize> {
+    match root.get(field) {
+        Some(item) => item_value_range(item, offset),
+        None => {
+            let point = root_insertion_offset(root, body, offset);
+            point..point
+        }
+    }
+}
+
+fn app_owned_diagnostic(
+    field: &str,
+    range: Range<usize>,
+    revision: &str,
+    expected: &str,
+) -> Diagnostic {
+    Diagnostic::new(
+        DiagnosticCode::READ_ONLY_FIELD,
+        Severity::Error,
+        range,
+        revision,
+    )
+    .with_field(field)
+    .with_expected(expected)
+}
+
+fn app_owned_duplicate_diagnostic(
+    error: &TomlError,
+    body: &str,
+    offset: usize,
+    revision: &str,
+) -> Option<Diagnostic> {
+    if !error.message().contains("duplicate key") {
+        return None;
+    }
+    let span = error.span()?;
+    let text = body.get(span.clone())?;
+    let key = text.trim().trim_matches(['"', '\'']);
+    if !APP_OWNED_FIELDS.contains(&key) {
+        return None;
+    }
+    Some(app_owned_diagnostic(
+        key,
+        shift(span, offset),
+        revision,
+        "app-owned-field-defined-once",
+    ))
+}
+
+fn verification_failure_diagnostics(
+    error: &TomlError,
+    body: &str,
+    offset: usize,
+    revision: &str,
+    expected: &str,
+) -> Vec<Diagnostic> {
+    let toml_diagnostic = syntax_diagnostic(error, body, offset, revision);
+    let mut verification = Diagnostic::new(
+        DiagnosticCode::READ_ONLY_FIELD,
+        Severity::Error,
+        toml_diagnostic.range().clone(),
+        revision,
+    )
+    .with_expected(expected);
+    if let Some(span) = error.span() {
+        let path = syntax_path(body, span.start);
+        if !path.is_empty() {
+            verification = verification.with_field(path);
+        }
+    }
+    vec![toml_diagnostic, verification]
+}
+
+fn collect_nested_app_owned_diagnostics(
+    root: &Table,
+    offset: usize,
+    revision: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for (key, item) in root.iter() {
+        if let Some(table) = item.as_table_like() {
+            collect_nested_app_owned_table(table, key, offset, revision, diagnostics);
+        }
+    }
+}
+
+fn collect_nested_app_owned_table(
+    table: &dyn TableLike,
+    prefix: &str,
+    offset: usize,
+    revision: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for (key, item) in table.iter() {
+        let path = format!("{prefix}.{key}");
+        if APP_OWNED_FIELDS.contains(&key) {
+            diagnostics.push(app_owned_diagnostic(
+                &path,
+                key_range(table, key, offset),
+                revision,
+                "root-level-app-owned-field",
+            ));
+            continue;
+        }
+        if let Some(inner) = item.as_table_like() {
+            collect_nested_app_owned_table(inner, &path, offset, revision, diagnostics);
+        }
     }
 }
 

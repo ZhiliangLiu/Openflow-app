@@ -6,7 +6,8 @@ use insta::assert_snapshot;
 use project_model::{
     CreativeDefaults, Diagnostic, DiagnosticCode, MANIFEST_SCHEMA_VERSION, ManifestDraft,
     ManifestEdit, ManifestField, ManifestUpdateError, ManifestValue, ModelDefaults, ModelTask,
-    Parsed, ProjectId, ProjectManifest, parse_manifest, update_manifest,
+    Parsed, ProjectId, ProjectManifest, check_manifest_agent_write, parse_manifest,
+    update_manifest,
 };
 use serde::Deserialize;
 
@@ -1305,4 +1306,184 @@ fn stable_manifest_error_codes_are_exposed() {
         DiagnosticCode::IDENTITY_CHANGED.as_str(),
         "manifest.identity_changed"
     );
+}
+
+#[test]
+fn agent_writes_reject_changed_app_owned_fields() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let cases = [
+        (
+            "schema_version = 2",
+            "schema_version = 3",
+            "schema_version",
+            "3",
+        ),
+        (
+            "id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"",
+            "id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a3\"",
+            "id",
+            "01a25f49-c5c0-7012-8b56-4f90d9b941a3",
+        ),
+        (
+            "created_at = \"2026-12-10T09:30:00Z\"",
+            "created_at = \"2026-12-11T09:30:00Z\"",
+            "created_at",
+            "2026-12-11T09:30:00Z",
+        ),
+        (
+            "created_with = \"0.1.0\"",
+            "created_with = \"0.2.0\"",
+            "created_with",
+            "0.2.0",
+        ),
+    ];
+    for (before_text, after_text, field, value) in cases {
+        let after = source.replacen(before_text, after_text, 1);
+        let diagnostics = check_manifest_agent_write(&source, &after, "revision-1")
+            .err()
+            .ok_or_else(|| format!("the write to {field} was accepted"))?;
+        let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+        assert_eq!(diagnostic.code(), DiagnosticCode::READ_ONLY_FIELD);
+        assert_eq!(diagnostic.field(), Some(field));
+        assert!(diagnostic.range().end > diagnostic.range().start);
+        let text = after.get(diagnostic.range().clone()).unwrap_or_default();
+        assert!(
+            text.contains(value),
+            "span {text:?} does not contain {value:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_writes_reject_removed_app_owned_fields() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let cases = [
+        ("schema_version = 2\n", "schema_version"),
+        ("id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\n", "id"),
+        ("created_at = \"2026-12-10T09:30:00Z\"\n", "created_at"),
+        ("created_with = \"0.1.0\"\n", "created_with"),
+    ];
+    for (line, field) in cases {
+        let after = source.replacen(line, "", 1);
+        let diagnostics = check_manifest_agent_write(&source, &after, "revision-1")
+            .err()
+            .ok_or_else(|| format!("removing {field} was accepted"))?;
+        let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+        assert_eq!(diagnostic.code(), DiagnosticCode::READ_ONLY_FIELD);
+        assert_eq!(diagnostic.field(), Some(field));
+        assert!(diagnostic.range().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_writes_reject_duplicated_app_owned_fields() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let cases = [
+        ("schema_version = 2", "schema_version"),
+        ("id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"", "id"),
+        ("created_at = \"2026-12-10T09:30:00Z\"", "created_at"),
+        ("created_with = \"0.1.0\"", "created_with"),
+    ];
+    for (line, field) in cases {
+        let after = source.replacen(
+            "[creative_defaults]\n",
+            &format!("{line}\n[creative_defaults]\n"),
+            1,
+        );
+        let diagnostics = check_manifest_agent_write(&source, &after, "revision-1")
+            .err()
+            .ok_or_else(|| format!("duplicating {field} was accepted"))?;
+        let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+        assert_eq!(diagnostic.code(), DiagnosticCode::READ_ONLY_FIELD);
+        assert_eq!(diagnostic.field(), Some(field));
+        assert!(diagnostic.range().end > diagnostic.range().start);
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_writes_reject_nested_shadowed_app_owned_fields() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    for (field, line) in [
+        ("schema_version", "schema_version = 2\n"),
+        ("id", "id = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\n"),
+        ("created_at", "created_at = \"2026-12-10T09:30:00Z\"\n"),
+        ("created_with", "created_with = \"0.1.0\"\n"),
+    ] {
+        let after = source.replacen(
+            "[creative_defaults]\n",
+            &format!("[creative_defaults]\n{line}"),
+            1,
+        );
+        let diagnostics = check_manifest_agent_write(&source, &after, "revision-1")
+            .err()
+            .ok_or_else(|| format!("nested {field} was accepted"))?;
+        let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+        assert_eq!(diagnostic.code(), DiagnosticCode::READ_ONLY_FIELD);
+        assert_eq!(
+            diagnostic.field(),
+            Some(format!("creative_defaults.{field}").as_str())
+        );
+        let text = after.get(diagnostic.range().clone()).unwrap_or_default();
+        assert_eq!(text, field);
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_writes_accept_invalid_editable_changes_with_manifest_diagnostics()
+-> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let after = source
+        .replacen(
+            "created_with = \"0.1.0\"\n",
+            "created_with = \"0.1.0\"\nmood = \"rain\"\n",
+            1,
+        )
+        .replacen("fps = 24", "fps = 0", 1)
+        .replacen("text_model = \"script-preview\"\n", "", 1);
+    check_manifest_agent_write(&source, &after, "revision-1")
+        .map_err(|diagnostics| format!("unexpected diagnostics: {diagnostics:?}"))?;
+    let parsed = parse_manifest(&after, "revision-1");
+    let codes = parsed
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&DiagnosticCode::UNKNOWN_KEY));
+    assert!(codes.contains(&DiagnosticCode::INVALID_VALUE));
+    assert!(codes.contains(&DiagnosticCode::MODEL_PAIR));
+    Ok(())
+}
+
+#[test]
+fn agent_writes_compare_created_at_by_instant() -> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let after = source.replacen("2026-12-10T09:30:00Z", "2026-12-10T10:30:00+01:00", 1);
+    check_manifest_agent_write(&source, &after, "revision-1")
+        .map_err(|diagnostics| format!("unexpected diagnostics: {diagnostics:?}"))?;
+    Ok(())
+}
+
+#[test]
+fn agent_writes_fail_closed_when_protected_values_cannot_be_established()
+-> Result<(), Box<dyn Error>> {
+    let source = fixture("valid.toml")?;
+    let after = source.replacen("name = \"客栈\"", "name = \"客栈", 1);
+    let diagnostics = check_manifest_agent_write(&source, &after, "revision-1")
+        .err()
+        .ok_or("the unparseable write was accepted")?;
+    let first = diagnostics.first().ok_or("missing syntax diagnostic")?;
+    assert_eq!(first.code(), DiagnosticCode::INVALID_MANIFEST);
+    let second = diagnostics
+        .get(1)
+        .ok_or("missing verification diagnostic")?;
+    assert_eq!(second.code(), DiagnosticCode::READ_ONLY_FIELD);
+    assert_eq!(
+        second.expected(),
+        Some("protected-values-cannot-be-established")
+    );
+    Ok(())
 }

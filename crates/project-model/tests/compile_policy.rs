@@ -3,8 +3,8 @@ use project_model::{
     MarkdownAnchor, MarkdownField, MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView,
     MediaFactEntry, MediaFacts, ModelSchema, ParameterRule, ParameterValueType, PromptPart,
     ResolvedTarget, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolId, Target,
-    TextPromptPolicy, compile, complete, definition, hover, parse_source, plan_rename, plan_run,
-    reference_effect, resolve, update_snapshot,
+    TextPromptPolicy, compile, complete, definition, hover, parse_source, plan_reference_repair,
+    plan_rename, plan_run, reference_effect, resolve, update_snapshot,
 };
 use std::sync::Arc;
 
@@ -1734,4 +1734,115 @@ fn media_fact_results_re_resolve_raw_media_references() {
             .iter()
             .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.media_missing")
     );
+}
+
+#[test]
+fn reference_repair_rewrites_broken_roots_and_preserves_selectors() {
+    let node = r#"<image-gen id="frame" name="帧">
+  <params provider="studio" model="image-preview" />
+  <inputs>
+    <ref role="reference-image" target="linxiao/elder" />
+  </inputs>
+  <prompt>@{linxiao} 与 @{linxiao/default/clip#last}</prompt>
+</image-gen>
+"#;
+    let initial = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("nodes/frame.xml", node)),
+    );
+    let renamed = entity_xml().replacen("<entity id=\"linxiao\"", "<entity id=\"hero\"", 1);
+    let snapshot = update_snapshot(
+        Some(&initial),
+        SemanticUpdate::new().with_file(file_delta("entities/linxiao.xml", &renamed)),
+    );
+    assert!(
+        snapshot
+            .diagnostics("nodes/frame.xml")
+            .iter()
+            .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.root_missing")
+    );
+    let files = plan_reference_repair(&snapshot, &symbol("linxiao"), &symbol("hero"))
+        .expect("the repaired references resolve");
+    assert_eq!(files.len(), 1);
+    let file = files.first().expect("the reference file is present");
+    assert_eq!(file.path(), "nodes/frame.xml");
+    let mut updated = node.to_owned();
+    for edit in file.edits() {
+        updated.replace_range(edit.range().clone(), edit.replacement());
+    }
+    assert!(!updated.contains("linxiao"));
+    assert!(updated.contains("@{hero}"));
+    assert!(updated.contains("@{hero/default/clip#last}"));
+    assert!(updated.contains("target=\"hero/elder\""));
+}
+
+#[test]
+fn reference_repair_refuses_an_ambiguous_target_root() {
+    let node = r#"<image-gen id="frame" name="帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao}</prompt>
+</image-gen>
+"#;
+    let initial = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("nodes/frame.xml", node)),
+    );
+    let renamed = entity_xml().replacen("<entity id=\"linxiao\"", "<entity id=\"hero\"", 1);
+    let snapshot = update_snapshot(
+        Some(&initial),
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", &renamed))
+            .with_file(file_delta("entities/hero-copy.xml", &renamed)),
+    );
+    let error = plan_reference_repair(&snapshot, &symbol("linxiao"), &symbol("hero"))
+        .expect_err("the ambiguous root is refused");
+    assert_eq!(error.code().as_str(), "project_model.ref.root_ambiguous");
+}
+
+#[test]
+fn member_rename_leaves_sibling_branches_with_the_same_member_untouched() {
+    let entity = r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+    <media id="clip" src="media/imports/young.mp4" name="雨夜片段" />
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>须发花白。</desc>
+    <media id="clip" src="media/imports/elder.mp4" name="晚年片段" />
+  </variant>
+</entity>
+"#;
+    let node = r#"<image-gen id="frame" name="帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao/default/clip#image} 与 @{linxiao/elder/clip#image}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity))
+            .with_file(file_delta("nodes/frame.xml", node)),
+    );
+    let plan = plan_rename(
+        &snapshot,
+        &project_model::RenameSubject::Reference(target("linxiao/default/clip")),
+        &symbol("trailer"),
+    )
+    .expect("the member rename is valid");
+    let file = plan
+        .files()
+        .iter()
+        .find(|file| file.path() == "nodes/frame.xml")
+        .expect("the reference file is rewritten");
+    assert_eq!(file.edits().len(), 1);
+    let mut updated = node.to_owned();
+    for edit in file.edits() {
+        updated.replace_range(edit.range().clone(), edit.replacement());
+    }
+    assert!(updated.contains("@{linxiao/default/trailer#image}"));
+    assert!(updated.contains("@{linxiao/elder/clip#image}"));
 }
