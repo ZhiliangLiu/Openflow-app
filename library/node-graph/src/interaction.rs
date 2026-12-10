@@ -139,7 +139,7 @@ enum PressTarget {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct DraggingNodes {
+pub(crate) struct DraggingNodes {
     primary: NodeId,
     start_world: Point,
     nodes: Vec<(NodeId, Point)>,
@@ -776,7 +776,7 @@ fn begin_gesture(
             let mut candidates = if inputs.selection.contains_node(&id) {
                 inputs.selection.nodes().to_vec()
             } else {
-                vec![id]
+                vec![id.clone()]
             };
             if candidates.is_empty() {
                 return;
@@ -1141,7 +1141,7 @@ pub(crate) fn resolve_port(
         from,
         world,
         world_connection_radius(inputs),
-        inputs.validator.as_deref(),
+        inputs.validator.as_ref(),
     )
 }
 

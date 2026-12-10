@@ -24,7 +24,7 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
 use crate::design::media::generation::GenerationStatus;
 use crate::design::status::StatusDot;
 use crate::design::typography;
-use crate::design::{HoldToConfirmButton, IconButton, IconButtonVariant};
+use crate::design::HoldToConfirmButton;
 
 const THUMBNAIL_CACHE_CAPACITY: usize = 64;
 const WORLD_UNITS_PER_REM: f32 = 16.0;
@@ -373,6 +373,7 @@ impl NodeCardRenderer {
                     )
                     .child(
                         local_text(TypographyRole::Body, cx)
+                            .id(ElementId::Name(format!("node-title-{id}").into()))
                             .flex_1()
                             .min_w_0()
                             .truncate()

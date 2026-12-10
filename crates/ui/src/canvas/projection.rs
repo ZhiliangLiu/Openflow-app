@@ -67,6 +67,7 @@ pub fn status_tone(state: Option<&NodeRunState>) -> StatusTone {
         Some(NodeRunState::Waiting)
         | Some(NodeRunState::Cancelled)
         | Some(NodeRunState::Skipped)
+        | Some(_)
         | None => StatusTone::Neutral,
     }
 }
@@ -82,7 +83,7 @@ pub fn generation_status(
         Some(NodeRunState::Failed(_)) => Some(GenerationStatus::Failed),
         Some(NodeRunState::ResultUnknown { .. }) => Some(GenerationStatus::ResultUnknown),
         Some(NodeRunState::Cancelled) => Some(GenerationStatus::Cancelled),
-        Some(NodeRunState::Blocked) | Some(NodeRunState::Skipped) => None,
+        Some(NodeRunState::Blocked) | Some(NodeRunState::Skipped) | Some(_) => None,
         None if has_result => Some(GenerationStatus::Succeeded),
         None => None,
     }
@@ -488,21 +489,27 @@ impl CanvasProjection {
             if !touched.contains(id) {
                 continue;
             }
-            let previous = self.nodes.get(id);
-            if previous.is_some_and(|previous| previous.node.fields() == node.fields()) {
-                continue;
-            }
             let measured = self.measured.get(id).copied();
             let graph_node = graph_node(node, measured, self.port_inset);
-            if previous.is_none_or(|previous| previous.graph != graph_node) {
+            let (previous_run_state, geometry_moved) = {
+                let previous = self.nodes.get(id);
+                if previous.is_some_and(|previous| previous.node.fields() == node.fields()) {
+                    continue;
+                }
+                (
+                    previous.map(|previous| previous.view.run_state.clone()),
+                    previous.is_none_or(|previous| previous.graph != graph_node),
+                )
+            };
+            if geometry_moved {
                 geometry_changed = true;
             }
             rebuilt += 1;
             self.counters.node_view_model_rebuilt();
             let revision = self.next_revision();
             let mut view = view_model(node, revision);
-            if let Some(previous) = previous {
-                view.run_state = previous.view.run_state.clone();
+            if let Some(run_state) = previous_run_state {
+                view.run_state = run_state;
                 view.generation = generation_status(
                     view.run_state.as_ref(),
                     view.media.as_ref().is_some_and(|media| media.has_result),

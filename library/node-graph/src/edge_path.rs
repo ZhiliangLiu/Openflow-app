@@ -3,7 +3,6 @@ use crate::contracts::{EdgeStyle, GraphPort, Point, PortSide, Rect, Size};
 const SAMPLE_INTERVALS: usize = 24;
 const MIN_CONTROL_EXTENT: f32 = 1.0;
 const CONTROL_EXTENT_RATIO: f32 = 0.40;
-const LEAD_RULE_RATIO: f32 = 0.40;
 const CORNER_RADIUS: f32 = 8.0;
 const CORNER_KAPPA: f32 = 0.5522848;
 const DETOUR_LEAD_RATIO: f32 = 3.0;
@@ -45,6 +44,7 @@ pub(crate) struct EdgeGeometry {
 }
 
 impl EdgeGeometry {
+    #[cfg(test)]
     pub(crate) fn compute(
         style: EdgeStyle,
         from: Point,
@@ -356,6 +356,9 @@ fn segment_distance(point: Point, start: Point, end: Point) -> f32 {
     };
     point_distance(point, Point::new(start.x + t * dx, start.y + t * dy))
 }
+
+#[cfg(test)]
+const LEAD_RULE_RATIO: f32 = 0.40;
 
 #[cfg(test)]
 pub(crate) fn lead_rule_satisfied(geometry: &EdgeGeometry) -> bool {

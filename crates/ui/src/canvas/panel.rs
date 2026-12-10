@@ -1079,13 +1079,13 @@ impl CanvasPanel {
             .on_key_down(cx.listener(|this, event, window, cx| {
                 this.handle_key(event, window, cx);
             }))
-            .on_key_up(cx.listener(|this, event, window, cx| {
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 if event.keystroke.key == "space" {
                     this.controller.set_space_pan(false, window);
                     cx.notify();
                 }
             }))
-            .on_modifiers_changed(cx.listener(|this, event, window, cx| {
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                 this.controller
                     .update_drag_modifiers(event.modifiers.alt, window, cx);
             }))

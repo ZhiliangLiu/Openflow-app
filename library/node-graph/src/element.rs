@@ -50,6 +50,7 @@ use crate::contracts::EdgePresentation;
 use crate::contracts::GraphConfig;
 use crate::contracts::GraphEvent;
 use crate::contracts::GraphNode;
+use crate::contracts::GraphPort;
 use crate::contracts::GraphTool;
 use crate::contracts::NodeId;
 use crate::contracts::Point;
@@ -1225,6 +1226,18 @@ fn preview_edge_geometry(
         Some(Rect::new(from_position, from_size)),
         Some(Rect::new(to_position, to_size)),
     ))
+}
+
+fn port_screen(
+    position: Point,
+    size: Option<Size>,
+    port: &GraphPort,
+    origin: PixelPoint,
+    viewport: Viewport,
+) -> PixelPoint {
+    let anchor = port_anchor(position, size.unwrap_or_default(), port);
+    let screen = world_to_screen(viewport, anchor);
+    point(origin.x + px(screen.x), origin.y + px(screen.y))
 }
 
 fn port_hovered(
