@@ -152,6 +152,7 @@ impl RenderOnce for BrandBackdrop {
             .flex()
             .flex_col()
             .w_full()
+            .h_full()
             .overflow_hidden()
             .child(div().absolute().top_0().left_0().size_full().bg(wash[0]))
             .child(div().absolute().top_0().left_0().size_full().bg(wash[1]))
