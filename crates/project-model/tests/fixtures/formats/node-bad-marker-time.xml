@@ -1,0 +1,7 @@
+<video-gen id="shot02" name="转身">
+  <params provider="studio" model="video-preview" />
+  <prompt>Hi</prompt>
+  <markers>
+    <marker id="m1" name="点" t="1.2345s" />
+  </markers>
+</video-gen>

@@ -1,0 +1,3 @@
+<image-gen id="poster" name="海报">
+  <params provider="studio" model="image-preview" />
+</image-gen>

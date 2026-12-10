@@ -1,0 +1,4 @@
+<image-gen id="poster" name="海报">
+  <params provider="studio" />
+  <prompt>@{linxiao}</prompt>
+</image-gen>

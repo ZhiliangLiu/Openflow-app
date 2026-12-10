@@ -1,0 +1,15 @@
+<video-gen id="shot02" name="转身">
+  <alias>Turn</alias>
+  <params aspect-ratio="16:9" duration="5" fps="24" model="video-preview" provider="studio" />
+  <inputs>
+    <ref role="first-frame" target="shot01#first" />
+    <ref role="last-frame" target="media:imports/a.mp4#first" />
+  </inputs>
+  <prompt>延续 @{script/s02}，@{linxiao/elder} 缓缓转身 &amp; 回头。</prompt>
+  <markers>
+    <marker id="turn-end" name="转身定格" t="3800ms" />
+    <marker id="turn-clip" name="转身片段" start="500ms" end="2000ms">
+      <alias>Turn clip</alias>
+    </marker>
+  </markers>
+</video-gen>

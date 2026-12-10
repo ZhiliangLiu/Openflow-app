@@ -1,0 +1,7 @@
+<video-gen id="shot02" name="转身">
+  <params provider="studio" model="video-preview" />
+  <inputs>
+    <ref role="first-frame" />
+  </inputs>
+  <prompt>Hi</prompt>
+</video-gen>

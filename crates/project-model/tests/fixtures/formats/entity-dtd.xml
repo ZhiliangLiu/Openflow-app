@@ -1,0 +1,6 @@
+<!DOCTYPE entity [<!ENTITY hero "x">]>
+<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+  </variant>
+</entity>

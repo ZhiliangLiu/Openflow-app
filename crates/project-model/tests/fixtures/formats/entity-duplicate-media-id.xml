@@ -1,0 +1,7 @@
+<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+    <media id="front" src="media/imports/young.png" />
+    <media id="front" src="media/imports/old.png" />
+  </variant>
+</entity>

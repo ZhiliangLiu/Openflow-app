@@ -1,0 +1,7 @@
+<entity id="linxiao" kind="character" name="林霄">
+  <alias>Lin Xiao</alias>
+  <alias>lin xiao</alias>
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+  </variant>
+</entity>
