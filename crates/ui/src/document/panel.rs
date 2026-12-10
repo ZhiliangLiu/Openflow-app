@@ -27,6 +27,8 @@ fn toolbar_height(style: &StyleTokens) -> Pixels {
     style.space.control_height + style.font.size_lg
 }
 
+const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentViewMode {
     RichText,
@@ -234,9 +236,7 @@ impl DocumentPanel {
             return;
         }
         self.autosave_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(400))
-                .await;
+            cx.background_executor().timer(AUTOSAVE_DEBOUNCE).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
                     if panel.dirty && !panel.conflict && panel.document.is_some() {

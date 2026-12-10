@@ -12,7 +12,7 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::AppTheme;
+use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::AgentPanel;
 use crate::canvas::panel::CanvasPanel;
@@ -22,7 +22,7 @@ use crate::canvas::save_status::{
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, OverlayPanel, SplitPanel, StatusDot, StatusTone,
-    TaskCenterPopover, action_button, icon_button, tab_style,
+    TaskCenterPopover, action_button, icon_button, tab_style, typography,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
 use crate::i18n::localize_count;
@@ -759,9 +759,13 @@ impl WorkspaceShell {
             | CanvasSaveBadgeState::Saving => None,
         };
         let dot = StatusDot::new(tone);
-        let label = Label::new(badge.label.clone())
-            .text_xs()
-            .text_color(dot_color);
+        let label = typography(
+            Label::new(badge.label.clone()),
+            TypographyRole::Caption,
+            theme.style.default_size,
+            cx,
+        )
+        .text_color(dot_color);
         match interactive_variant {
             Some(variant) => action_button("workspace-save-badge", true, cx)
                 .with_variant(variant)
@@ -1459,17 +1463,49 @@ impl Render for WorkspaceShell {
                     .gap_1()
                     .items_center()
                     .when(has_node_metrics, |row| {
-                        row.child(Label::new(nodes_edges.clone()).text_xs().text_color(muted))
+                        row.child(
+                            typography(
+                                Label::new(nodes_edges.clone()),
+                                TypographyRole::Caption,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .text_color(muted),
+                        )
                     })
                     .when_some(document_type, |row, kind| {
                         row.when(has_node_metrics, |row| {
-                            row.child(Label::new(STATUS_SEPARATOR).text_xs().text_color(muted))
+                            row.child(
+                                typography(
+                                    Label::new(STATUS_SEPARATOR),
+                                    TypographyRole::Caption,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(muted),
+                            )
                         })
-                        .child(Label::new(kind).text_xs().text_color(muted))
+                        .child(
+                            typography(
+                                Label::new(kind),
+                                TypographyRole::Caption,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .text_color(muted),
+                        )
                     })
                     .when(degraded_count > 0, |row| {
                         row.when(has_node_metrics || has_document_type, |row| {
-                            row.child(Label::new(STATUS_SEPARATOR).text_xs().text_color(muted))
+                            row.child(
+                                typography(
+                                    Label::new(STATUS_SEPARATOR),
+                                    TypographyRole::Caption,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(muted),
+                            )
                         })
                         .child(
                             icon_button(
@@ -1527,9 +1563,13 @@ impl Render for WorkspaceShell {
             .child(status_bar)
             .when_some(self.error.as_ref(), |view, error| {
                 view.child(
-                    Label::new(crate::i18n::localize_error(error).message)
-                        .text_xs()
-                        .text_color(theme.colors.status.danger),
+                    typography(
+                        Label::new(crate::i18n::localize_error(error).message),
+                        TypographyRole::Caption,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.status.danger),
                 )
             })
     }

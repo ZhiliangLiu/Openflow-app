@@ -7,9 +7,9 @@ use gpui_kit::{
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Toggled, Window, div, px,
 };
-use theme::{AppTheme, Interaction, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, Interaction, TypographyRole};
 
-use super::{focus_ring, focusable_row, typography};
+use super::{focusable_row, typography};
 
 const CHECK_ICON_PATH: &str = "icons/check.svg";
 
@@ -236,7 +236,11 @@ impl RenderOnce for ColorSwatch {
                 Toggled::False
             })
             .cursor_default()
-            .focus_visible(|style| style.shadow(vec![focus_ring(theme, false)]));
+            .focus_visible(|style| {
+                style.shadow(
+                    theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel),
+                )
+            });
         if self.disabled {
             swatch = swatch.opacity(theme.style.disabled_opacity());
         } else {

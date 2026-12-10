@@ -134,7 +134,7 @@ impl AppState {
         self.flush_scheduled = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(0))
+                .timer(std::time::Duration::ZERO)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |state, cx| {

@@ -121,6 +121,10 @@ impl ParentElement for Celebration {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "The celebration glow animates an accent-coloured drop shadow, and no AppTheme shadow helper accepts a runtime opacity."
+)]
 impl RenderOnce for Celebration {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let reduced = cx.reduce_motion();

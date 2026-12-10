@@ -75,6 +75,10 @@ pub struct DesktopDialogs {
     bridge: Arc<UiPortBridge>,
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "The platform dialogs are the single owner of rfd; every other module reaches system dialogs through the Dialogs port."
+)]
 impl Dialogs for DesktopDialogs {
     fn select_directory(&self) -> PortFuture<'_, Option<PathBuf>> {
         Box::pin(async {
@@ -118,6 +122,10 @@ impl Dialogs for DesktopDialogs {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "The platform dialogs are the single owner of rfd; every other module reaches system dialogs through the Dialogs port."
+)]
 impl DesktopDialogs {
     pub async fn select_files(&self) -> Option<Vec<PathBuf>> {
         AsyncFileDialog::new().pick_files().await.map(|handles| {
