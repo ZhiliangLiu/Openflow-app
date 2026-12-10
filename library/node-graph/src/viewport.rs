@@ -167,6 +167,100 @@ pub(crate) fn snap_point(point: Point, grid: Option<f32>) -> Point {
     }
 }
 
+pub(crate) const DRAG_SNAP_GRID: f32 = 8.0;
+pub(crate) const ALIGNMENT_TOLERANCE: f32 = 4.0;
+
+pub(crate) fn snap_for_drag(config_snap: Option<f32>, alt: bool) -> Option<f32> {
+    match (config_snap, alt) {
+        (Some(grid), false) => Some(grid),
+        (Some(_), true) => None,
+        (None, false) => None,
+        (None, true) => Some(DRAG_SNAP_GRID),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuideAxis {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AlignmentGuide {
+    pub(crate) axis: GuideAxis,
+    pub(crate) start: Point,
+    pub(crate) end: Point,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AlignmentCandidate {
+    pub(crate) rect: Rect,
+    pub(crate) sequence: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Alignment {
+    pub(crate) x: Option<(f32, f32)>,
+    pub(crate) y: Option<(f32, f32)>,
+}
+
+fn axis_features(origin: f32, length: f32) -> [f32; 3] {
+    [origin, origin + length / 2.0, origin + length]
+}
+
+fn axis_alignment(
+    moving: [f32; 3],
+    stationaries: &[AlignmentCandidate],
+    vertical: bool,
+) -> Option<(f32, f32)> {
+    let mut best: Option<((f32, u8, u32, u8, u8), f32, f32)> = None;
+    for candidate in stationaries {
+        let (origin, length) = if vertical {
+            (candidate.rect.origin.y, candidate.rect.size.height)
+        } else {
+            (candidate.rect.origin.x, candidate.rect.size.width)
+        };
+        let stationary = axis_features(origin, length);
+        for (moving_index, moving_value) in moving.iter().enumerate() {
+            for (target_index, stationary_value) in stationary.iter().enumerate() {
+                let difference = *stationary_value - *moving_value;
+                if difference.abs() > ALIGNMENT_TOLERANCE + f32::EPSILON {
+                    continue;
+                }
+                let moving_index = moving_index as u8;
+                let target_index = target_index as u8;
+                let feature_matches = u8::from(moving_index != target_index);
+                let key = (
+                    difference.abs(),
+                    feature_matches,
+                    candidate.sequence,
+                    moving_index,
+                    target_index,
+                );
+                if best.as_ref().is_none_or(|(best_key, _, _)| key < *best_key) {
+                    best = Some((key, difference, *stationary_value));
+                }
+            }
+        }
+    }
+    best.map(|(_, difference, guide)| (difference, guide))
+}
+
+pub(crate) fn alignment_for(moving: Rect, stationaries: &[AlignmentCandidate]) -> Alignment {
+    Alignment {
+        x: axis_alignment(
+            axis_features(moving.origin.x, moving.size.width),
+            stationaries,
+            false,
+        ),
+        y: axis_alignment(
+            axis_features(moving.origin.y, moving.size.height),
+            stationaries,
+            true,
+        ),
+    }
+}
+
 pub(crate) fn wheel_zoom_factor(pixel_delta_y: Option<f32>, line_delta_y: Option<f32>) -> f32 {
     if let Some(delta) = pixel_delta_y {
         2f32.powf(delta * 0.002)
@@ -351,6 +445,77 @@ mod tests {
         assert_eq!(snap_point(Point::new(-8.0, -8.0), Some(16.0)).x, 0.0);
         assert_eq!(snap_point(Point::new(-8.1, -8.1), Some(16.0)).x, -16.0);
         assert_eq!(snap_point(Point::new(7.9, 8.0), None), Point::new(7.9, 8.0));
+    }
+
+    #[test]
+    fn grid_toggle_and_alt_preserve_group_offsets() {
+        assert_eq!(snap_for_drag(Some(8.0), false), Some(8.0));
+        assert_eq!(snap_for_drag(Some(8.0), true), None);
+        assert_eq!(snap_for_drag(None, false), None);
+        assert_eq!(snap_for_drag(None, true), Some(DRAG_SNAP_GRID));
+
+        let primary_start = Point::new(5.0, 3.0);
+        let raw = Point::new(13.0, -5.0);
+        let snapped = snap_point(raw, snap_for_drag(Some(8.0), false));
+        assert_eq!(snapped, Point::new(16.0, -8.0));
+        let second_start = Point::new(7.0, 4.0);
+        let delta = Point::new(snapped.x - primary_start.x, snapped.y - primary_start.y);
+        assert_eq!(
+            Point::new(second_start.x + delta.x, second_start.y + delta.y),
+            Point::new(18.0, -7.0)
+        );
+        assert_eq!(snap_point(raw, snap_for_drag(None, false)), raw);
+        assert_eq!(snap_point(raw, snap_for_drag(Some(8.0), true)), raw);
+        assert_eq!(
+            snap_point(raw, snap_for_drag(None, true)),
+            Point::new(16.0, -8.0)
+        );
+    }
+
+    #[test]
+    fn alignment_overrides_grid_on_one_axis_with_stable_ties() {
+        let moving = Rect::new(Point::new(13.0, 100.0), Size::new(100.0, 50.0));
+        let exact = AlignmentCandidate {
+            rect: Rect::new(Point::new(117.0, 400.0), Size::new(80.0, 20.0)),
+            sequence: 0,
+        };
+        let inclusive = alignment_for(moving, &[exact]);
+        assert_eq!(inclusive.x, Some((4.0, 117.0)));
+        assert_eq!(inclusive.y, None);
+
+        let beyond = AlignmentCandidate {
+            rect: Rect::new(Point::new(117.01, 400.0), Size::new(80.0, 20.0)),
+            sequence: 0,
+        };
+        assert_eq!(alignment_for(moving, &[beyond]).x, None);
+
+        let mismatched = AlignmentCandidate {
+            rect: Rect::new(Point::new(113.0, 400.0), Size::new(80.0, 20.0)),
+            sequence: 0,
+        };
+        let matched = AlignmentCandidate {
+            rect: Rect::new(Point::new(13.0, 400.0), Size::new(80.0, 20.0)),
+            sequence: 9,
+        };
+        assert_eq!(
+            alignment_for(moving, &[mismatched, matched]).x,
+            Some((0.0, 13.0))
+        );
+
+        let selected = AlignmentCandidate {
+            rect: Rect::new(Point::new(0.0, 154.0), Size::new(10.0, 0.0)),
+            sequence: 2,
+        };
+        let draw_order = AlignmentCandidate {
+            rect: Rect::new(Point::new(0.0, 146.0), Size::new(10.0, 0.0)),
+            sequence: 1,
+        };
+        assert_eq!(
+            alignment_for(moving, &[selected, draw_order]).y,
+            Some((4.0, 146.0))
+        );
+
+        assert_eq!(alignment_for(moving, &[]), Alignment::default());
     }
 
     #[test]

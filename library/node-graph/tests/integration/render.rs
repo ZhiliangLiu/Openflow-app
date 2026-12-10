@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -300,168 +301,115 @@ fn edge_presentation_controls_visibility_and_keeps_highlighted_edges(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn edge_flow_animation_requests_frames_only_when_active_and_idle(cx: &mut TestAppContext) {
+fn run_dot_requests_frames_only_inside_one_visible_pulse(cx: &mut TestAppContext) {
     let (nodes, edges) = edge_fixture();
     let (host, cx) = open_host(cx, nodes, edges);
-    let highlight = Arc::new(HashSet::from([EdgeId::new("e")]));
-    let (_, events) = capture(|| {
-        set_presentation(
-            &host,
-            cx,
-            EdgePresentation::new().with_highlighted_edges(highlight.clone()),
-        );
-        frame(cx);
-    });
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
-
-    let (_, events) = capture(|| {
-        set_presentation(&host, cx, EdgePresentation::new().with_animated(true));
-        frame(cx);
-    });
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
-
-    let (_, events) = capture(|| {
-        set_presentation(
-            &host,
-            cx,
-            EdgePresentation::new()
-                .with_animated(true)
-                .with_highlighted_edges(highlight.clone()),
-        );
-        frame(cx);
-    });
-    assert!(count(&events, "edge flow frame requested") >= 1);
-    assert_eq!(count(&events, "edge path skipped"), 0);
-
-    let (_, events) = capture(|| {
-        set_presentation(
-            &host,
-            cx,
-            EdgePresentation::new()
-                .with_animated(true)
-                .with_reduced_motion(true)
-                .with_highlighted_edges(highlight.clone()),
-        );
-        frame(cx);
-    });
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
-
-    let (_, events) = capture(|| {
-        set_presentation(&host, cx, EdgePresentation::new().with_animated(true));
-        frame(cx);
-    });
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
-
+    let edge = EdgeId::new("e");
+    let running = Arc::new(HashSet::from([edge.clone()]));
+    let start = cx.background_executor.now();
     set_presentation(
         &host,
         cx,
         EdgePresentation::new()
             .with_animated(true)
-            .with_highlighted_edges(highlight.clone()),
+            .with_running_edges(running.clone())
+            .with_run_starts(Arc::new(HashMap::from([(edge.clone(), start)]))),
     );
-    host.update(cx, |host, cx| {
-        host.viewport = make_viewport(Point::new(40.0, 30.0), 1.0);
-        cx.notify();
-    });
-    frame(cx);
+    let (_, events) = capture(|| frame(cx));
+    assert!(count(&events, "run glow painted") >= 1);
+    assert_eq!(count(&events, "run dot frame requested"), 1);
+
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(count(&events, "run dot frame requested"), 1);
+
+    cx.background_executor
+        .advance_clock(Duration::from_millis(400));
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(count(&events, "run dot frame requested"), 0);
+    assert!(count(&events, "run glow painted") >= 1);
+
+    let start = cx.background_executor.now();
     set_presentation(
         &host,
         cx,
         EdgePresentation::new()
             .with_animated(true)
             .with_reduced_motion(true)
-            .with_highlighted_edges(highlight.clone()),
+            .with_running_edges(running.clone())
+            .with_run_starts(Arc::new(HashMap::from([(edge.clone(), start)]))),
     );
-    frame(cx);
-    let (_, events) = capture(|| {
-        cx.background_executor
-            .advance_clock(Duration::from_millis(120));
-        cx.run_until_parked();
-    });
-    assert_eq!(count(&events, "node graph frame"), 0);
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(count(&events, "run dot frame requested"), 0);
+    assert!(count(&events, "run glow painted") >= 1);
 
-    set_presentation(&host, cx, EdgePresentation::new().with_animated(true));
+    let start = cx.background_executor.now();
+    set_presentation(
+        &host,
+        cx,
+        EdgePresentation::new()
+            .with_running_edges(running.clone())
+            .with_run_starts(Arc::new(HashMap::from([(edge.clone(), start)]))),
+    );
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(count(&events, "run dot frame requested"), 0);
+
     host.update(cx, |host, cx| {
-        host.viewport = make_viewport(Point::new(80.0, 60.0), 1.0);
+        host.viewport = make_viewport(Point::new(-2400.0, -1600.0), 0.2);
         cx.notify();
     });
-    frame(cx);
-    let (_, events) = capture(|| {
-        cx.background_executor
-            .advance_clock(Duration::from_millis(120));
-        cx.run_until_parked();
-    });
-    assert_eq!(count(&events, "node graph frame"), 0);
-}
-
-#[gpui_kit::test]
-fn edge_flow_animation_pauses_during_pan_zoom_and_drag_and_resumes_after_settle(
-    cx: &mut TestAppContext,
-) {
-    let (nodes, edges) = edge_fixture();
-    let (host, cx) = open_host(cx, nodes, edges);
-    let highlight = Arc::new(HashSet::from([EdgeId::new("e")]));
+    cx.run_until_parked();
+    let start = cx.background_executor.now();
     set_presentation(
         &host,
         cx,
         EdgePresentation::new()
             .with_animated(true)
-            .with_highlighted_edges(highlight.clone()),
+            .with_running_edges(running.clone())
+            .with_run_starts(Arc::new(HashMap::from([(edge.clone(), start)]))),
     );
-    frame(cx);
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(count(&events, "run dot frame requested"), 0);
+}
 
-    let (_, events) = capture(|| {
-        host.update(cx, |host, cx| {
-            host.viewport = make_viewport(Point::new(10.0, 20.0), 1.0);
-            cx.notify();
-        });
-        frame(cx);
-    });
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
-
-    let (_, events) = capture(|| {
-        host.update(cx, |host, cx| {
-            host.viewport = make_viewport(Point::new(10.0, 20.0), 2.0);
-            cx.notify();
-        });
-        frame(cx);
-    });
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
-
-    let (_, events) = capture(|| {
-        cx.background_executor
-            .advance_clock(Duration::from_millis(120));
-        cx.run_until_parked();
-        frame(cx);
-    });
-    assert!(count(&events, "edge flow frame requested") >= 1);
-
-    cx.simulate_mouse_down(
-        host_point(100.0, 100.0),
-        MouseButton::Left,
-        Modifiers::default(),
+#[gpui_kit::test]
+fn run_dot_is_consumed_by_pause_and_glow_stays_static(cx: &mut TestAppContext) {
+    let (nodes, edges) = edge_fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    let edge = EdgeId::new("e");
+    let running = Arc::new(HashSet::from([edge.clone()]));
+    let start = cx.background_executor.now();
+    set_presentation(
+        &host,
+        cx,
+        EdgePresentation::new()
+            .with_animated(true)
+            .with_reduced_motion(true)
+            .with_running_edges(running.clone())
+            .with_run_starts(Arc::new(HashMap::from([(edge.clone(), start)]))),
     );
-    cx.simulate_mouse_move(
-        host_point(140.0, 140.0),
-        Some(MouseButton::Left),
-        Modifiers::default(),
-    );
-    let (_, events) = capture(|| {
-        frame(cx);
-    });
-    assert_eq!(count(&events, "edge flow frame requested"), 0);
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(count(&events, "run dot frame requested"), 0);
+    assert!(count(&events, "run glow painted") >= 1);
 
-    let (_, events) = capture(|| {
-        cx.simulate_mouse_up(
-            host_point(140.0, 140.0),
-            MouseButton::Left,
-            Modifiers::default(),
-        );
-        cx.background_executor
-            .advance_clock(Duration::from_millis(120));
-        cx.run_until_parked();
-        frame(cx);
-    });
-    assert!(count(&events, "edge flow frame requested") >= 1);
+    set_presentation(
+        &host,
+        cx,
+        EdgePresentation::new()
+            .with_animated(true)
+            .with_running_edges(running.clone())
+            .with_run_starts(Arc::new(HashMap::from([(edge.clone(), start)]))),
+    );
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(
+        count(&events, "run dot frame requested"),
+        0,
+        "a start suppressed by a pause is consumed"
+    );
+    assert!(count(&events, "run glow painted") >= 1);
+
+    cx.background_executor
+        .advance_clock(Duration::from_millis(400));
+    let (_, events) = capture(|| frame(cx));
+    assert_eq!(count(&events, "run dot frame requested"), 0);
+    assert!(count(&events, "run glow painted") >= 1);
 }

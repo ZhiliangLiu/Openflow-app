@@ -911,3 +911,78 @@ fn removing_hovered_node_clears_hover_to_none(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(hover_events(&host, cx), vec![None]);
 }
+
+fn alt() -> Modifiers {
+    Modifiers {
+        alt: true,
+        ..Default::default()
+    }
+}
+
+#[gpui_kit::test]
+fn drag_alt_while_still_release_and_escape_commit_correctly(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.config.snap = Some(16.0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    cx.simulate_mouse_down(
+        host_point(100.0, 50.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        host_point(140.0, 80.0),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        host_point(140.0, 80.0),
+        Some(MouseButton::Left),
+        alt(),
+    );
+    cx.simulate_mouse_up(host_point(140.0, 80.0), MouseButton::Left, alt());
+    let moved: Vec<Vec<(NodeId, Point)>> = events(&host, cx)
+        .iter()
+        .filter_map(|event| match event {
+            GraphEvent::NodesMoved(positions) => Some(positions.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved.len(), 1, "one commit per drag");
+    assert_eq!(moved[0], vec![(NodeId::new("a"), Point::new(40.0, 30.0))]);
+    let host_events = events(&host, cx);
+    assert!(
+        !host_events
+            .iter()
+            .any(|event| matches!(event, GraphEvent::NodeResized(_, _))),
+        "alt inverts the grid instead of resizing"
+    );
+
+    clear_events(&host, cx);
+    cx.simulate_mouse_down(
+        host_point(100.0, 50.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        host_point(160.0, 110.0),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(host_point(160.0, 110.0), None, Modifiers::default());
+    cx.simulate_mouse_up(
+        host_point(160.0, 110.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(
+        !events(&host, cx)
+            .iter()
+            .any(|event| matches!(event, GraphEvent::NodesMoved(_))),
+        "a lost button discards the drag"
+    );
+}

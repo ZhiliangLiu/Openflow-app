@@ -189,6 +189,16 @@ impl PortGrid {
         radius: f32,
         exclude: Option<&PortRef>,
     ) -> Option<PortHit> {
+        self.nearest_if(point, radius, exclude, |_| true)
+    }
+
+    pub(crate) fn nearest_if(
+        &self,
+        point: Point,
+        radius: f32,
+        exclude: Option<&PortRef>,
+        predicate: impl Fn(&PortRef) -> bool,
+    ) -> Option<PortHit> {
         if !radius.is_finite() || radius < 0.0 {
             return None;
         }
@@ -206,6 +216,9 @@ impl PortGrid {
                     if let Some(excluded) = exclude
                         && excluded == &entry.port
                     {
+                        continue;
+                    }
+                    if !predicate(&entry.port) {
                         continue;
                     }
                     let dx = entry.position.x - point.x;

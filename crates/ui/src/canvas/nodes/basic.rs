@@ -1,38 +1,41 @@
 use gpui_kit::base::v_flex;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::AppTheme;
 
-use crate::canvas::projection::{NodeViewModel, ZoomTier};
+use crate::canvas::projection::NodeViewModel;
 
-pub fn render(node_type: &str, view: &NodeViewModel, tier: ZoomTier, cx: &mut App) -> AnyElement {
-    if tier != ZoomTier::Full {
-        return div().into_any_element();
-    }
-    if node_type == "canvasGroup" {
-        return v_flex()
-            .p_2()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().accent.opacity(0.2))
-            .child(Label::new(view.title.clone()).text_sm())
-            .into_any_element();
-    }
-    if node_type.contains("image") {
-        return v_flex()
-            .gap_1()
-            .child(Label::new(t!("node.empty.upload")).text_xs())
-            .child(Label::new(t!("node.empty.pick_asset")).text_xs())
-            .into_any_element();
-    }
+pub fn body(view: &NodeViewModel, cx: &App) -> AnyElement {
     v_flex()
+        .w_full()
+        .min_w_0()
         .gap_1()
-        .child(Label::new(view.summary.clone()).text_xs())
+        .child(summary(view, cx))
         .into_any_element()
 }
 
-pub struct TextNodeView;
+pub fn image_placeholder(view: &NodeViewModel, cx: &App) -> AnyElement {
+    let muted = cx.global::<AppTheme>().colors.text.muted;
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .child(summary(view, cx))
+        .child(Label::new(t!("node.empty.upload")).text_xs().text_color(muted))
+        .child(
+            Label::new(t!("node.empty.pick_asset"))
+                .text_xs()
+                .text_color(muted),
+        )
+        .into_any_element()
+}
 
-pub struct ImageNodeView;
-
-pub struct GroupNodeView;
+fn summary(view: &NodeViewModel, cx: &App) -> AnyElement {
+    let muted = cx.global::<AppTheme>().colors.text.muted;
+    Label::new(view.summary.clone())
+        .text_sm()
+        .text_color(muted)
+        .truncate()
+        .into_any_element()
+}

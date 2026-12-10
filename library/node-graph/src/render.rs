@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::BorderStyle;
 use gpui_kit::Bounds;
+use gpui_kit::ContentMask;
 use gpui_kit::Corners;
 use gpui_kit::FillOptions;
 use gpui_kit::FillRule;
@@ -17,11 +18,13 @@ use gpui_kit::px;
 use gpui_kit::quad;
 use gpui_kit::transparent_black;
 use theme::AppTheme;
+use theme::Category;
 use theme::Elevation;
 
 use crate::contracts::EdgeStyle;
 use crate::contracts::GridStyle;
 use crate::contracts::Point;
+use crate::contracts::PortRef;
 use crate::contracts::PortSide;
 use crate::contracts::Rect;
 use crate::contracts::Size;
@@ -29,6 +32,8 @@ use crate::contracts::Viewport;
 use crate::edge_path::EdgeGeometry;
 use crate::interaction::ConnectionPreview;
 use crate::spatial::PortHit;
+use crate::viewport::AlignmentGuide;
+use crate::viewport::GuideAxis;
 use crate::viewport::screen_to_world;
 use crate::viewport::world_to_screen;
 
@@ -36,14 +41,15 @@ type PixelPoint = gpui_kit::Point<Pixels>;
 pub(crate) type FrameBatches = BTreeMap<Hsla, Vec<Bounds<Pixels>>>;
 
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
-const PORT_DIAMETER_PX: f32 = 9.0;
-const PORT_BORDER_PX: f32 = 1.5;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
 pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.35;
-pub(crate) const EDGE_FLOW_DASH_PX: f32 = 8.0;
-pub(crate) const EDGE_FLOW_GAP_PX: f32 = 6.0;
-pub(crate) const EDGE_FLOW_PERIOD_PX: f32 = EDGE_FLOW_DASH_PX + EDGE_FLOW_GAP_PX;
-pub(crate) const EDGE_FLOW_SPEED_PX_PER_SEC: f32 = 28.0;
+pub(crate) const INACTIVE_EDGE_OPACITY: f32 = 0.70;
+pub(crate) const RUN_GLOW_WIDTH_PX: f32 = 8.0;
+pub(crate) const RUN_DOT_DIAMETER_PX: f32 = 4.0;
+pub(crate) const NODE_STRIP_HEIGHT_PX: f32 = 2.0;
+pub(crate) const SELECTION_OUTLINE_PX: f32 = 2.0;
+pub(crate) const MARQUEE_OUTLINE_PX: f32 = 1.0;
+pub(crate) const GUIDE_WIDTH_PX: f32 = 1.0;
 
 pub(crate) fn grid_spacing(grid_size: f32, zoom: f32) -> f32 {
     if !grid_size.is_finite() || grid_size <= 0.0 {
@@ -209,14 +215,24 @@ fn append_edge(
     builder.move_to(screen_point(*first, viewport, origin));
     match geometry.style {
         EdgeStyle::Bezier => {
-            let [_, control_a, control_b, end] = geometry.points.as_slice() else {
-                return false;
-            };
-            builder.cubic_bezier_to(
-                screen_point(*end, viewport, origin),
-                screen_point(*control_a, viewport, origin),
-                screen_point(*control_b, viewport, origin),
-            );
+            let mut index = 1;
+            while geometry.points.len() >= index + 3 {
+                let Some(control_a) = geometry.points.get(index) else {
+                    return false;
+                };
+                let Some(control_b) = geometry.points.get(index + 1) else {
+                    return false;
+                };
+                let Some(end) = geometry.points.get(index + 2) else {
+                    return false;
+                };
+                builder.cubic_bezier_to(
+                    screen_point(*end, viewport, origin),
+                    screen_point(*control_a, viewport, origin),
+                    screen_point(*control_b, viewport, origin),
+                );
+                index += 3;
+            }
         }
         EdgeStyle::Polyline => {
             for sample in geometry.points.iter().skip(1) {
@@ -227,131 +243,182 @@ fn append_edge(
     true
 }
 
-pub(crate) fn dash_segments(
-    samples: &[Point],
-    viewport: Viewport,
-    dash_px: f32,
-    gap_px: f32,
-    phase_px: f32,
-) -> Vec<Vec<Point>> {
-    let period = dash_px + gap_px;
-    if !dash_px.is_finite()
-        || !gap_px.is_finite()
-        || !phase_px.is_finite()
-        || dash_px <= 0.0
-        || gap_px < 0.0
-        || period <= 0.0
-    {
-        return Vec::new();
-    }
-    if samples.len() < 2 {
-        return Vec::new();
-    }
-    let points: Vec<Point> = samples
-        .iter()
-        .map(|sample| world_to_screen(viewport, *sample))
-        .collect();
-    if points
-        .iter()
-        .any(|point| !point.x.is_finite() || !point.y.is_finite())
-    {
-        return Vec::new();
-    }
-    let mut segments = Vec::new();
-    let mut current = Vec::new();
-    let mut travelled = 0.0;
-    for pair in points.windows(2) {
-        let start = pair[0];
-        let end = pair[1];
-        let length = ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt();
-        if !length.is_finite() {
-            return Vec::new();
-        }
-        if length <= 0.0 {
-            continue;
-        }
-        let segment_end = travelled + length;
-        let mut cursor = travelled;
-        while cursor < segment_end {
-            let phase = (cursor - phase_px).rem_euclid(period);
-            let solid = phase < dash_px;
-            let step = if solid {
-                (dash_px - phase).max(0.0)
-            } else {
-                period - phase
-            };
-            let next = (cursor + step).min(segment_end);
-            if next <= cursor {
-                break;
-            }
-            if solid {
-                if current.is_empty() {
-                    current.push(interpolate(start, end, (cursor - travelled) / length));
-                }
-                current.push(interpolate(start, end, (next - travelled) / length));
-            } else if !current.is_empty() {
-                segments.push(std::mem::take(&mut current));
-            }
-            cursor = next;
-        }
-        travelled = segment_end;
-    }
-    if !current.is_empty() {
-        segments.push(current);
-    }
-    segments
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PortEmphasis {
+    #[default]
+    Idle,
+    Highlighted,
+    Focused,
+    Incompatible,
 }
 
-pub(crate) fn paint_edge_dashed(
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PortPaint {
+    pub(crate) position: PixelPoint,
+    pub(crate) port: PortRef,
+    pub(crate) category: Option<Category>,
+    pub(crate) emphasis: PortEmphasis,
+}
+
+pub(crate) const PORT_HIGHLIGHT_DIAMETER_PX: f32 = 9.0;
+pub(crate) const PORT_HIGHLIGHT_STROKE_PX: f32 = 1.5;
+pub(crate) const PORT_IDLE_OPACITY: f32 = 0.40;
+pub(crate) const PORT_INCOMPATIBLE_OPACITY: f32 = 0.35;
+
+pub(crate) fn port_diameter(zoom: f32) -> f32 {
+    if !zoom.is_finite() {
+        return 4.0;
+    }
+    (6.0 * zoom).clamp(4.0, 8.0)
+}
+
+pub(crate) fn port_drag_style(emphasis: PortEmphasis) -> (f32, f32, f32) {
+    match emphasis {
+        PortEmphasis::Idle => (0.0, 0.0, PORT_IDLE_OPACITY),
+        PortEmphasis::Highlighted | PortEmphasis::Focused => {
+            (PORT_HIGHLIGHT_DIAMETER_PX, PORT_HIGHLIGHT_STROKE_PX, 1.0)
+        }
+        PortEmphasis::Incompatible => (
+            PORT_HIGHLIGHT_DIAMETER_PX,
+            PORT_HIGHLIGHT_STROKE_PX,
+            PORT_INCOMPATIBLE_OPACITY,
+        ),
+    }
+}
+
+fn port_color(port: &PortPaint, theme: &AppTheme) -> Hsla {
+    match port.emphasis {
+        PortEmphasis::Focused => theme.colors.canvas.edge_active,
+        PortEmphasis::Idle | PortEmphasis::Highlighted | PortEmphasis::Incompatible => port
+            .category
+            .map_or(theme.colors.canvas.port, |category| theme.category(category)),
+    }
+}
+
+pub(crate) fn paint_ports(
+    ports: &[PortPaint],
+    zoom: f32,
+    theme: &AppTheme,
+    window: &mut Window,
+) {
+    let diameter = port_diameter(zoom);
+    let radius = diameter / 2.0;
+    for port in ports {
+        let (highlight_diameter, stroke, opacity) = port_drag_style(port.emphasis);
+        let color = port_color(port, theme);
+        if highlight_diameter == 0.0 {
+            let bounds = Bounds::new(
+                point(port.position.x - px(radius), port.position.y - px(radius)),
+                PixelSize::new(px(diameter), px(diameter)),
+            );
+            window.paint_quad(
+                fill(bounds, color.opacity(PORT_IDLE_OPACITY))
+                    .corner_radii(px(diameter / 2.0)),
+            );
+            continue;
+        }
+        let ring = highlight_diameter / 2.0;
+        let bounds = Bounds::new(
+            point(port.position.x - px(ring), port.position.y - px(ring)),
+            PixelSize::new(px(highlight_diameter), px(highlight_diameter)),
+        );
+        if port.emphasis != PortEmphasis::Incompatible {
+            window.paint_quad(fill(bounds, theme.colors.surface.node).corner_radii(ring));
+        }
+        window.paint_quad(
+            fill(bounds, transparent_black())
+                .corner_radii(ring)
+                .border_widths(px(stroke))
+                .border_color(color.opacity(opacity)),
+        );
+    }
+}
+
+pub(crate) fn arc_sample(samples: &[Point], progress: f32) -> Option<Point> {
+    if samples.len() < 2 || !progress.is_finite() {
+        return samples.first().copied();
+    }
+    let lengths: Vec<f32> = samples
+        .windows(2)
+        .map(|pair| {
+            let dx = pair[1].x - pair[0].x;
+            let dy = pair[1].y - pair[0].y;
+            (dx * dx + dy * dy).sqrt()
+        })
+        .collect();
+    let total: f32 = lengths.iter().sum();
+    if !total.is_finite() || total <= 0.0 {
+        return samples.first().copied();
+    }
+    let target = progress.clamp(0.0, 1.0) * total;
+    let mut travelled = 0.0;
+    for (index, length) in lengths.iter().enumerate() {
+        if *length <= 0.0 {
+            continue;
+        }
+        if travelled + length >= target {
+            let start = samples[index];
+            let end = samples[index + 1];
+            let t = (target - travelled) / length;
+            return Some(Point::new(
+                start.x + (end.x - start.x) * t,
+                start.y + (end.y - start.y) * t,
+            ));
+        }
+        travelled += length;
+    }
+    samples.last().copied()
+}
+
+pub(crate) fn paint_edge_glow(
     geometry: &EdgeGeometry,
     viewport: Viewport,
     origin: PixelPoint,
-    width: Pixels,
     color: Hsla,
-    phase_px: f32,
     window: &mut Window,
 ) -> bool {
-    let phase_px = phase_px.rem_euclid(EDGE_FLOW_PERIOD_PX);
-    let segments = dash_segments(
-        &geometry.samples,
+    paint_edge_batch(
+        std::iter::once(geometry),
         viewport,
-        EDGE_FLOW_DASH_PX,
-        EDGE_FLOW_GAP_PX,
-        phase_px,
-    );
-    if segments.is_empty() {
-        return paint_edge(geometry, viewport, origin, width, color, window);
-    }
-    let mut builder = PathBuilder::stroke(width);
-    for segment in &segments {
-        let Some(first) = segment.first() else {
-            continue;
-        };
-        builder.move_to(point(origin.x + px(first.x), origin.y + px(first.y)));
-        for sample in segment.iter().skip(1) {
-            builder.line_to(point(origin.x + px(sample.x), origin.y + px(sample.y)));
-        }
-    }
-    match builder.build() {
-        Ok(path) => {
-            window.paint_path(path, color);
-            true
-        }
-        Err(_) => false,
-    }
+        origin,
+        px(RUN_GLOW_WIDTH_PX),
+        color,
+        window,
+    )
 }
 
-fn interpolate(start: Point, end: Point, t: f32) -> Point {
-    Point::new(
-        start.x + (end.x - start.x) * t,
-        start.y + (end.y - start.y) * t,
-    )
+pub(crate) fn paint_run_dot(
+    geometry: &EdgeGeometry,
+    progress: f32,
+    viewport: Viewport,
+    origin: PixelPoint,
+    color: Hsla,
+    window: &mut Window,
+) -> bool {
+    let Some(sample) = arc_sample(&geometry.samples, progress) else {
+        return false;
+    };
+    let center = screen_point(sample, viewport, origin);
+    let radius = RUN_DOT_DIAMETER_PX / 2.0;
+    let bounds = Bounds::new(
+        point(center.x - px(radius), center.y - px(radius)),
+        PixelSize::new(px(RUN_DOT_DIAMETER_PX), px(RUN_DOT_DIAMETER_PX)),
+    );
+    window.paint_quad(fill(bounds, color).corner_radii(px(radius)));
+    true
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NodeFrameStyle {
+    pub(crate) selected: bool,
+    pub(crate) hovered: bool,
+    pub(crate) category: Option<Category>,
 }
 
 pub(crate) fn paint_node_frame(
     bounds: Bounds<Pixels>,
     zoom: f32,
-    selected: bool,
+    style: NodeFrameStyle,
     theme: &AppTheme,
     window: &mut Window,
 ) {
@@ -361,31 +428,62 @@ pub(crate) fn paint_node_frame(
     window.paint_drop_shadows(bounds, corners, &shadows);
     window.paint_quad(fill(bounds, theme.colors.surface.node).corner_radii(corners));
     window.paint_inset_shadows(bounds, corners, &shadows);
-    let (border_width, border_color) = if selected {
-        (theme.style.focus_ring_width(), theme.colors.border.focus)
+    if let Some(category) = style.category {
+        let strip = Bounds::new(
+            bounds.origin,
+            PixelSize::new(bounds.size.width, px(NODE_STRIP_HEIGHT_PX)),
+        );
+        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
+            window.paint_quad(
+                fill(bounds, theme.category(category)).corner_radii(corners),
+            );
+        });
+    }
+    if style.selected {
+        let outline = px(SELECTION_OUTLINE_PX);
+        let blur = px(f32::from(theme.style.elevation.node_blur).max(SELECTION_OUTLINE_PX * 2.0));
+        let halo = gpui_kit::BoxShadow::new(px(0.0), px(0.0), theme.accent_glow())
+            .blur_radius(blur)
+            .spread_radius(outline);
+        window.paint_drop_shadows(bounds, corners, &[halo]);
+        window.paint_quad(
+            fill(bounds, transparent_black())
+                .corner_radii(corners)
+                .border_widths(outline)
+                .border_color(theme.colors.accent.default),
+        );
+        return;
+    }
+    let border_color = if style.hovered {
+        theme.border_strong()
     } else {
-        (theme.style.border.width, theme.colors.border.default)
+        theme.colors.border.default
     };
     window.paint_quad(
         fill(bounds, transparent_black())
             .corner_radii(corners)
-            .border_widths(border_width)
+            .border_widths(theme.style.border.width)
             .border_color(border_color),
     );
 }
 
-pub(crate) fn paint_ports(ports: &[PixelPoint], theme: &AppTheme, window: &mut Window) {
-    let radius = px(PORT_DIAMETER_PX / 2.0);
-    for port in ports {
-        let bounds = Bounds::new(
-            point(port.x - radius, port.y - radius),
-            PixelSize::new(px(PORT_DIAMETER_PX), px(PORT_DIAMETER_PX)),
-        );
+pub(crate) fn paint_block(
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+    selected: bool,
+    zoom: f32,
+    theme: &AppTheme,
+    window: &mut Window,
+) {
+    let radius = px(f32::from(theme.style.radius.md) * zoom);
+    let corners = Corners::all(radius);
+    window.paint_quad(fill(bounds, color).corner_radii(corners));
+    if selected {
         window.paint_quad(
-            fill(bounds, theme.colors.surface.node)
-                .corner_radii(radius)
-                .border_widths(px(PORT_BORDER_PX))
-                .border_color(theme.colors.canvas.port),
+            fill(bounds, transparent_black())
+                .corner_radii(corners)
+                .border_widths(px(SELECTION_OUTLINE_PX))
+                .border_color(theme.colors.accent.default),
         );
     }
 }
@@ -402,7 +500,8 @@ pub(crate) fn group_frames_by_color(
 
 pub(crate) fn paint_node_batches(
     frames: &FrameBatches,
-    ports: &[PixelPoint],
+    ports: &[PortPaint],
+    zoom: f32,
     theme: &AppTheme,
     window: &mut Window,
 ) -> bool {
@@ -427,22 +526,7 @@ pub(crate) fn paint_node_batches(
         }
     }
     if !ports.is_empty() {
-        let mut border_builder = batch_fill();
-        let mut fill_builder = batch_fill();
-        let radius = PORT_DIAMETER_PX / 2.0;
-        let outline = dot_outline(radius);
-        let inset = dot_outline(radius - PORT_BORDER_PX);
-        for port in ports {
-            add_dot(&mut border_builder, *port, &outline);
-            add_dot(&mut fill_builder, *port, &inset);
-        }
-        if let (Ok(border), Ok(fill)) = (border_builder.build(), fill_builder.build()) {
-            window.paint_path(border, theme.colors.canvas.port);
-            window.paint_path(fill, theme.colors.surface.node);
-        } else {
-            all_paths_built = false;
-            paint_ports(ports, theme, window);
-        }
+        paint_ports(ports, zoom, theme, window);
     }
     all_paths_built
 }
@@ -478,6 +562,36 @@ pub(crate) fn paint_connection_preview(
     )
 }
 
+pub(crate) fn paint_guides(
+    guides: &[AlignmentGuide],
+    viewport: Viewport,
+    origin: PixelPoint,
+    theme: &AppTheme,
+    window: &mut Window,
+) {
+    for guide in guides {
+        let start = screen_point(guide.start, viewport, origin);
+        let end = screen_point(guide.end, viewport, origin);
+        let (start, end) = match guide.axis {
+            GuideAxis::Vertical => (
+                point(px(f32::from(start.x).round()), start.y),
+                point(px(f32::from(end.x).round()), end.y),
+            ),
+            GuideAxis::Horizontal => (
+                point(start.x, px(f32::from(start.y).round())),
+                point(end.x, px(f32::from(end.y).round())),
+            ),
+        };
+        let mut builder = PathBuilder::stroke(px(GUIDE_WIDTH_PX));
+        builder.move_to(start);
+        builder.line_to(end);
+        match builder.build() {
+            Ok(path) => window.paint_path(path, theme.colors.accent.default),
+            Err(_) => {}
+        }
+    }
+}
+
 pub(crate) fn paint_marquee(
     marquee: Rect,
     viewport: Viewport,
@@ -494,13 +608,13 @@ pub(crate) fn paint_marquee(
             px(bottom_right.y - top_left.y),
         ),
     );
-    window.paint_quad(fill(bounds, theme.colors.state.selected));
+    window.paint_quad(fill(bounds, theme.colors.accent.subtle));
     window.paint_quad(quad(
         bounds,
         0.0,
         transparent_black(),
-        px(1.0),
-        theme.colors.canvas.edge_active,
+        px(MARQUEE_OUTLINE_PX),
+        theme.colors.accent.default,
         BorderStyle::Solid,
     ));
 }
@@ -522,20 +636,6 @@ fn screen_point(world: Point, viewport: Viewport, origin: PixelPoint) -> PixelPo
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn assert_close(actual: f32, expected: f32, epsilon: f32) {
-        assert!(
-            (actual - expected).abs() <= epsilon,
-            "expected {expected}, got {actual}"
-        );
-    }
-
-    fn segment_length(points: &[Point]) -> f32 {
-        points
-            .windows(2)
-            .map(|pair| ((pair[1].x - pair[0].x).powi(2) + (pair[1].y - pair[0].y).powi(2)).sqrt())
-            .sum()
-    }
 
     #[test]
     fn grid_spacing_doubles_below_minimum() {
@@ -616,58 +716,41 @@ mod tests {
     }
 
     #[test]
-    fn dash_segments_split_polyline_and_advance_with_phase() {
-        let viewport = Viewport::default();
-        let samples = [Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
-        let segments = dash_segments(&samples, viewport, 10.0, 10.0, 0.0);
-        assert_eq!(segments.len(), 5);
-        for segment in &segments {
-            assert_eq!(segment.len(), 2);
-            assert_close(segment_length(segment), 10.0, 1e-3);
-        }
+    fn port_diameter_clamps_and_drag_dimming_is_independent_of_zoom() {
+        assert_eq!(port_diameter(0.2), 4.0);
+        assert_eq!(port_diameter(0.56), 4.0);
+        assert_eq!(port_diameter(1.0), 6.0);
+        assert_eq!(port_diameter(8.0), 8.0);
+        assert_eq!(port_diameter(f32::NAN), 4.0);
+        let (diameter, stroke, opacity) = port_drag_style(PortEmphasis::Incompatible);
+        assert_eq!(diameter, PORT_HIGHLIGHT_DIAMETER_PX);
+        assert_eq!(stroke, PORT_HIGHLIGHT_STROKE_PX);
+        assert!((opacity - PORT_INCOMPATIBLE_OPACITY).abs() < f32::EPSILON);
         assert_eq!(
-            dash_segments(&samples, viewport, 10.0, 10.0, 20.0),
-            segments
+            port_drag_style(PortEmphasis::Highlighted),
+            (PORT_HIGHLIGHT_DIAMETER_PX, PORT_HIGHLIGHT_STROKE_PX, 1.0)
         );
-        let advanced = dash_segments(&samples, viewport, 10.0, 10.0, 5.0);
-        let first = advanced.first().and_then(|segment| segment.first());
-        assert!(first.is_some_and(|point| (point.x - 5.0).abs() < 1e-3));
-        let corner = [
-            Point::new(0.0, 0.0),
-            Point::new(50.0, 0.0),
-            Point::new(50.0, 50.0),
-        ];
-        let corner_segments = dash_segments(&corner, viewport, 60.0, 10.0, 0.0);
-        assert_eq!(corner_segments.len(), 2);
-        assert_eq!(corner_segments[0].len(), 3);
-        assert_close(corner_segments[0][1].x, 50.0, 1e-3);
-        assert_close(corner_segments[0][1].y, 0.0, 1e-3);
-        assert_close(corner_segments[0][2].x, 50.0, 1e-3);
-        assert_close(corner_segments[0][2].y, 10.0, 1e-3);
-        let second_start = corner_segments[1].first().copied().unwrap_or_default();
-        assert_close(second_start.x, 50.0, 1e-3);
-        assert_close(second_start.y, 20.0, 1e-3);
+        assert_eq!(
+            port_drag_style(PortEmphasis::Idle),
+            (0.0, 0.0, PORT_IDLE_OPACITY)
+        );
     }
 
     #[test]
-    fn dash_segments_handle_degenerate_and_invalid_inputs() {
-        let viewport = Viewport::default();
-        assert!(dash_segments(&[], viewport, 10.0, 10.0, 0.0).is_empty());
-        assert!(dash_segments(&[Point::default()], viewport, 10.0, 10.0, 0.0).is_empty());
-        assert!(
-            dash_segments(
-                &[Point::new(5.0, 5.0), Point::new(5.0, 5.0)],
-                viewport,
-                10.0,
-                10.0,
-                0.0
-            )
-            .is_empty()
-        );
-        let samples = [Point::new(0.0, 0.0), Point::new(10.0, 0.0)];
-        for (dash, gap) in [(0.0, 10.0), (-1.0, 10.0), (10.0, -1.0), (5.0, -5.0)] {
-            assert!(dash_segments(&samples, viewport, dash, gap, 0.0).is_empty());
-        }
-        assert!(dash_segments(&samples, viewport, f32::NAN, 10.0, 0.0).is_empty());
+    fn arc_distance_skips_zero_length_samples() {
+        let samples = [
+            Point::new(0.0, 0.0),
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+        ];
+        assert_eq!(arc_sample(&samples, 0.0), Some(Point::new(0.0, 0.0)));
+        let midpoint = arc_sample(&samples, 0.5).expect("midpoint");
+        assert!(midpoint.x.is_finite() && midpoint.y.is_finite());
+        assert!((midpoint.x - 5.0).abs() < 1e-4);
+        assert!(midpoint.y.abs() < 1e-4);
+        assert_eq!(arc_sample(&samples, 1.0), Some(Point::new(10.0, 0.0)));
+        let zero = [Point::new(4.0, 4.0), Point::new(4.0, 4.0)];
+        assert_eq!(arc_sample(&zero, 0.5), Some(Point::new(4.0, 4.0)));
+        assert_eq!(arc_sample(&[], 0.5), None);
     }
 }

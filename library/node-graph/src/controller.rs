@@ -12,6 +12,7 @@ use crate::contracts::GraphEvent;
 use crate::contracts::NodeId;
 use crate::contracts::Point;
 use crate::contracts::Size;
+use crate::interaction;
 use crate::interaction::FrameInputs;
 use crate::interaction::event_count;
 use crate::interaction::event_name;
@@ -137,6 +138,40 @@ impl GraphController {
             screen.x + f32::from(inputs.bounds.origin.x),
             screen.y + f32::from(inputs.bounds.origin.y),
         )
+    }
+
+    pub fn cancel_gesture(&self, window: &mut Window) -> bool {
+        let Some(interaction) = self.inputs().and_then(|inputs| inputs.live_interaction()) else {
+            return false;
+        };
+        interaction::cancel_gesture(&interaction, window)
+    }
+
+    pub fn update_drag_modifiers(&self, alt: bool, window: &mut Window, cx: &App) {
+        let Some(inputs) = self.inputs() else {
+            return;
+        };
+        let Some(interaction) = inputs.live_interaction() else {
+            return;
+        };
+        interaction::update_drag_modifiers(&inputs, &interaction, alt, window, cx);
+    }
+
+    pub fn set_space_pan(&self, held: bool, window: &mut Window) {
+        let Some(interaction) = self.inputs().and_then(|inputs| inputs.live_interaction()) else {
+            return;
+        };
+        interaction::set_space_pan(&interaction, held, window);
+    }
+
+    pub fn nudge_selection(&self, delta: Point, window: &mut Window, cx: &mut App) -> bool {
+        let Some(inputs) = self.inputs() else {
+            return false;
+        };
+        let Some(interaction) = inputs.live_interaction() else {
+            return false;
+        };
+        interaction::nudge_selection(&inputs, &interaction, delta, window, cx)
     }
 }
 
