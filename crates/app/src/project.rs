@@ -151,12 +151,14 @@ impl AppHandle {
             state.emit(AppEvent::ProjectsChanged);
             if let Some(semantic) = &semantic {
                 let snapshot = semantic.snapshot();
+                let symbols = crate::semantic::snapshot_symbols(&snapshot);
                 let project = semantic.epoch().project().clone();
                 state.emit(AppEvent::SemanticSnapshotChanged {
                     project: project.clone(),
                     version: snapshot.version(),
                     snapshot,
                     paths: Vec::new(),
+                    symbols,
                 });
                 state.emit(AppEvent::ProjectHistoryChanged {
                     project,

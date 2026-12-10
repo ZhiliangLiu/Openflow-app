@@ -36,7 +36,7 @@ pub use project_transaction::{
     ProjectEpoch, ProjectPatch, ProjectTransaction, TransactionId, TransactionReceipt,
 };
 pub use runtime::AppHandle;
-pub use semantic::{ProjectLocalState, SemanticSnapshot, SemanticSource, SemanticSourceKind};
+pub use semantic::{ProjectLocalState, SemanticSnapshot};
 pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;

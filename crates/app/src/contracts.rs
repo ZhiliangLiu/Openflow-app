@@ -38,7 +38,8 @@ pub use connectors::{
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
 pub use project_model::{
     CreativeDefaults, Diagnostic, ManifestEdit, ManifestField, ManifestValue, ModelDefaults,
-    ModelTask, ProjectId, ProjectManifest,
+    ModelTask, ProjectId, ProjectManifest, SymbolCategory, SymbolId, SymbolRow, code_actions,
+    complete, definition, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
@@ -744,6 +745,7 @@ pub enum AppEvent {
         version: u64,
         snapshot: Arc<crate::semantic::SemanticSnapshot>,
         paths: Vec<WorkspacePath>,
+        symbols: Vec<SymbolId>,
     },
     ProjectHistoryChanged {
         project: ProjectId,

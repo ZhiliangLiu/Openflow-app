@@ -656,27 +656,20 @@ impl AppHandle {
             .iter()
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
-        let (snapshot_version, version, can_undo, can_redo) = semantic.complete_snapshot_update(
+        let outcome = semantic.complete_snapshot_update(
             transaction.as_str().to_owned(),
             &files,
             HistoryOutcome::Record,
         )?;
-        self.after_transaction(
-            project_id,
-            &semantic,
-            &files,
-            version,
-            snapshot_version,
-            paths,
-        )
-        .await?;
+        self.after_transaction(project_id, &semantic, &files, &outcome, paths)
+            .await?;
         Ok(TransactionReceipt {
             transaction,
-            version,
-            snapshot_version,
+            version: outcome.history_version,
+            snapshot_version: outcome.snapshot.version(),
             paths: files.iter().map(|file| file.path.clone()).collect(),
-            can_undo,
-            can_redo,
+            can_undo: outcome.can_undo,
+            can_redo: outcome.can_redo,
         })
     }
 
@@ -732,28 +725,21 @@ impl AppHandle {
         } else {
             HistoryOutcome::Undo
         };
-        let (snapshot_version, version, can_undo, can_redo) =
+        let outcome =
             semantic.complete_snapshot_update(transaction.as_str().to_owned(), &files, outcome)?;
         let paths = files
             .iter()
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
-        self.after_transaction(
-            project_id,
-            &semantic,
-            &files,
-            version,
-            snapshot_version,
-            paths.clone(),
-        )
-        .await?;
+        self.after_transaction(project_id, &semantic, &files, &outcome, paths.clone())
+            .await?;
         Ok(Some(TransactionReceipt {
             transaction,
-            version,
-            snapshot_version,
+            version: outcome.history_version,
+            snapshot_version: outcome.snapshot.version(),
             paths,
-            can_undo,
-            can_redo,
+            can_undo: outcome.can_undo,
+            can_redo: outcome.can_redo,
         }))
     }
 
@@ -955,22 +941,21 @@ impl AppHandle {
         project_id: u64,
         semantic: &Arc<crate::semantic::SemanticProject>,
         files: &[StepFile],
-        version: u64,
-        snapshot_version: u64,
+        outcome: &crate::semantic::SnapshotOutcome,
         paths: Vec<WorkspacePath>,
     ) -> Result<(), AppError> {
-        let snapshot = semantic.snapshot();
         {
             let mut state = self.state();
             state.emit(AppEvent::SemanticSnapshotChanged {
                 project: semantic.epoch().project().clone(),
-                version: snapshot_version,
-                snapshot,
+                version: outcome.snapshot.version(),
+                snapshot: Arc::clone(&outcome.snapshot),
                 paths,
+                symbols: outcome.symbols.clone(),
             });
             state.emit(AppEvent::ProjectHistoryChanged {
                 project: semantic.epoch().project().clone(),
-                version,
+                version: outcome.history_version,
                 can_undo: semantic.can_undo(),
                 can_redo: semantic.can_redo(),
             });
