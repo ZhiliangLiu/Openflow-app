@@ -757,6 +757,12 @@ impl SemanticProject {
         let mut update = SemanticUpdate::new();
         let mut changed_paths = Vec::new();
         for file in files {
+            if let Some(from) = &file.moved_from
+                && source_kind(from).is_some()
+            {
+                changed_paths.push(from.clone());
+                update = update.remove_file(from.as_str());
+            }
             let Some(kind) = source_kind(&file.path) else {
                 continue;
             };
@@ -790,6 +796,12 @@ impl SemanticProject {
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         let mut removed = Vec::new();
         for file in files {
+            if let Some(from) = &file.moved_from
+                && source_kind(from).is_some()
+                && data.sources.remove(from.as_str()).is_some()
+            {
+                removed.push(from.clone());
+            }
             if source_kind(&file.path).is_none() {
                 continue;
             }
@@ -1741,6 +1753,10 @@ async fn load_local_state(
         }
         _ => Ok((ProjectLocalState::new(project_id), None, true)),
     }
+}
+
+pub(crate) fn is_semantic_source_path(path: &WorkspacePath) -> bool {
+    source_kind(path).is_some()
 }
 
 pub(crate) fn source_kind(path: &WorkspacePath) -> Option<SemanticSourceKind> {
