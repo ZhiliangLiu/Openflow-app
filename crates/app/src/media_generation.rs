@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "test-support"), allow(dead_code))]
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
@@ -5,9 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use futures::future::BoxFuture;
 use providers::{
-    CheckpointAsset, CheckpointFile, GeneratedMedia, MediaCheckpoint, MediaClient,
-    MediaProviderPlugin, MediaSource, MediaType, ProviderError, ProviderTaskData, SubmissionStage,
+    CheckpointAsset, CheckpointFile, GeneratedMedia, InlineAssetDelivery, MediaCheckpoint,
+    MediaClient, MediaProviderConfig, MediaProviderPlugin, MediaSource, MediaType, ProviderError,
+    ProviderRegistry, ProviderTaskData, SubmissionStage, TaskCheckpointSink, TextClient, TextEvent,
+    TextRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -25,11 +30,24 @@ use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
 use crate::adapters::task_checkpoint_sink::MediaTaskCheckpointSink;
+#[cfg(feature = "test-support")]
+use crate::semantic_run::RunQuoteBinding;
+use crate::semantic_run::{
+    SemanticAttempt, SemanticFileBaseline, SemanticProviderIdentity, SemanticProviderRequest,
+    SemanticReadToken, SemanticRunScope,
+};
 use crate::tasks::{TaskDescriptor, TaskRetryInput};
+use crate::{
+    AdoptSemanticTake, CandidateCost, CandidateTake, CandidateTakeId, CandidateTakePreview,
+    MediaRequest, ModelSelection, ProjectId, ProjectPatch, ProjectTransaction, SymbolId,
+    TransactionReceipt,
+};
 use crate::{
     AppHandle, AssetType, CanvasId, GenerationOutput, GenerationRequest, NodeId, TaskHandle,
     TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType, app_error,
 };
+#[cfg(feature = "test-support")]
+use crate::{RunId, RunQuote, RunQuoteEntry, RunQuoteReason, RunQuoteState};
 
 const MEDIA_TASKS_V2_DIR: &str = "mediaTasks/v2";
 const GENERATED_ASSETS_DIR: &str = "assets/generated";
@@ -305,6 +323,7 @@ struct CoordinatorState {
     in_flight_resumes: HashMap<TaskId, InFlightResume>,
     in_flight_writes: HashMap<u64, usize>,
     observed_checkpoints: HashMap<TaskId, MediaCheckpoint>,
+    semantic_claims: HashSet<TaskId>,
     plugins: Vec<Arc<dyn MediaProviderPlugin>>,
 }
 
@@ -2537,6 +2556,2016 @@ fn now_microseconds() -> i64 {
         .unwrap_or(0)
 }
 
+const SEMANTIC_TASKS_DIRECTORY: &str = ".openflow/tasks";
+const SEMANTIC_CANDIDATES_DIRECTORY: &str = ".openflow/tasks/candidates";
+const SEMANTIC_RECORD_VERSION: u32 = 1;
+const SEMANTIC_RECORD_LIMIT: u64 = 4 * 1024 * 1024;
+const SEMANTIC_TEXT_LIMIT: u64 = 32 * 1024 * 1024;
+const SEMANTIC_CANDIDATE_RETENTION_DAYS: i64 = 7;
+const SEMANTIC_EXCERPT_CHARACTERS: usize = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SemanticTaskState {
+    Fenced,
+    Running,
+    Ready,
+    Adopted,
+    Failed,
+    Cancelled,
+    ResultUnknown,
+}
+
+impl SemanticTaskState {
+    fn is_terminal(self) -> bool {
+        match self {
+            Self::Fenced | Self::Running => false,
+            Self::Ready | Self::Adopted | Self::Failed | Self::Cancelled | Self::ResultUnknown => {
+                true
+            }
+        }
+    }
+
+    fn exposes_candidates(self) -> bool {
+        matches!(self, Self::Ready | Self::Adopted)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredProviderIdentity {
+    provider_id: String,
+    adapter_identity: String,
+    connection_revision: String,
+}
+
+impl StoredProviderIdentity {
+    fn from_identity(identity: &SemanticProviderIdentity) -> Self {
+        Self {
+            provider_id: identity.provider_id().to_owned(),
+            adapter_identity: identity.adapter_identity().to_owned(),
+            connection_revision: identity.connection_revision().to_owned(),
+        }
+    }
+
+    fn matches(&self, identity: &SemanticProviderIdentity) -> bool {
+        self.provider_id == identity.provider_id()
+            && self.adapter_identity == identity.adapter_identity()
+            && self.connection_revision == identity.connection_revision()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSemanticBaseline {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
+}
+
+impl StoredSemanticBaseline {
+    fn from_baseline(baseline: &SemanticFileBaseline) -> Self {
+        Self {
+            path: baseline.path().as_str().to_owned(),
+            revision: baseline
+                .revision()
+                .map(|revision| revision.as_str().to_owned()),
+            digest: baseline.digest().map(str::to_owned),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSemanticCandidate {
+    index: u32,
+    path: String,
+    #[serde(default)]
+    mime_type: String,
+    media_type: MediaType,
+    size: u64,
+    #[serde(default)]
+    hash: String,
+    created_at_milliseconds: i64,
+    expires_at_milliseconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_price: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_characters: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_excerpt: Option<String>,
+}
+
+impl StoredSemanticCandidate {
+    fn is_expired(&self, now_milliseconds: i64) -> bool {
+        self.expires_at_milliseconds <= now_milliseconds
+    }
+
+    fn take(&self, record: &SemanticTaskRecord, project: &ProjectId) -> Option<CandidateTake> {
+        let task = TaskId::parse(&record.task_id).ok()?;
+        let node = SymbolId::parse(&record.node).ok()?;
+        let id = CandidateTakeId::new(task, self.index);
+        let preview = match (&self.text_path, self.text_characters, &self.text_excerpt) {
+            (Some(_), Some(characters), Some(excerpt)) => {
+                CandidateTakePreview::text(characters, excerpt.clone())
+            }
+            _ => CandidateTakePreview::media(self.media_type, self.mime_type.clone(), self.size),
+        };
+        let created_at_milliseconds = u64::try_from(self.created_at_milliseconds).unwrap_or(0);
+        let mut take =
+            CandidateTake::new(id, project.clone(), node, preview, created_at_milliseconds)
+                .with_trash_expiry(self.expires_at_milliseconds);
+        if let Some(cost_price) = &self.cost_price {
+            take = take.with_cost(CandidateCost::new(self.cost_total, cost_price.clone()));
+        }
+        Some(take)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StoredSemanticEngine {
+    Media,
+    Text,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSubmissionFence {
+    granted_at_milliseconds: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SemanticTaskRecord {
+    version: u32,
+    project_id: String,
+    task_id: String,
+    run_id: String,
+    node: String,
+    fingerprint: String,
+    provider: StoredProviderIdentity,
+    model: String,
+    engine: StoredSemanticEngine,
+    state: SemanticTaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    created_at_milliseconds: i64,
+    updated_at_milliseconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fence: Option<StoredSubmissionFence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<MediaCheckpoint>,
+    #[serde(default)]
+    sources: Vec<StoredSemanticBaseline>,
+    #[serde(default)]
+    outputs: Vec<StoredSemanticBaseline>,
+    #[serde(default)]
+    candidates: Vec<StoredSemanticCandidate>,
+}
+
+#[derive(Clone, Debug)]
+struct LoadedSemanticRecord {
+    record: SemanticTaskRecord,
+    revision: FileRevision,
+    entry_key: WorkspaceEntryKey,
+}
+
+struct SemanticTaskStore {
+    workspace: Workspace,
+    project: ProjectId,
+    task_id: TaskId,
+    runtime_id: u64,
+    coordinator: Arc<MediaCoordinator>,
+    path: WorkspacePath,
+    inner: AsyncMutex<SemanticTaskStoreState>,
+}
+
+struct SemanticTaskStoreState {
+    record: SemanticTaskRecord,
+    revision: FileRevision,
+    entry_key: WorkspaceEntryKey,
+}
+
+struct SemanticClaimGuard {
+    coordinator: Arc<MediaCoordinator>,
+    task_id: TaskId,
+}
+
+impl Drop for SemanticClaimGuard {
+    fn drop(&mut self) {
+        self.coordinator.release_semantic_claim(&self.task_id);
+    }
+}
+
+fn now_milliseconds() -> i64 {
+    now_microseconds() / 1000
+}
+
+fn semantic_candidate_expiry(created_at_milliseconds: i64) -> i64 {
+    let seconds = SEMANTIC_CANDIDATE_RETENTION_DAYS.saturating_mul(24 * 60 * 60);
+    created_at_milliseconds.saturating_add(seconds.saturating_mul(1000))
+}
+
+fn canonical_task_stem(task_id: &TaskId) -> Result<String, AppError> {
+    let parsed =
+        Uuid::parse_str(task_id.as_str()).map_err(|_| app_error("app.task_not_resumable"))?;
+    let canonical = parsed.hyphenated().to_string().to_ascii_lowercase();
+    if canonical != task_id.as_str() {
+        return Err(app_error("app.task_not_resumable"));
+    }
+    Ok(canonical)
+}
+
+fn semantic_task_record_path(task_id: &TaskId) -> Result<WorkspacePath, AppError> {
+    let stem = canonical_task_stem(task_id)?;
+    WorkspacePath::parse(&format!("{SEMANTIC_TASKS_DIRECTORY}/{stem}.json")).map_err(AppError::from)
+}
+
+fn semantic_candidate_path(
+    task_id: &TaskId,
+    index: u32,
+    extension: &str,
+) -> Result<WorkspacePath, AppError> {
+    let stem = canonical_task_stem(task_id)?;
+    WorkspacePath::parse(&format!(
+        "{SEMANTIC_CANDIDATES_DIRECTORY}/{stem}-{index}.{extension}"
+    ))
+    .map_err(AppError::from)
+}
+
+fn semantic_text_candidate_path(task_id: &TaskId) -> Result<WorkspacePath, AppError> {
+    let stem = canonical_task_stem(task_id)?;
+    WorkspacePath::parse(&format!("{SEMANTIC_CANDIDATES_DIRECTORY}/{stem}-0.md"))
+        .map_err(AppError::from)
+}
+
+async fn read_semantic_record(
+    workspace: &Workspace,
+    project_id: &str,
+    task_id: &TaskId,
+) -> Result<Option<LoadedSemanticRecord>, AppError> {
+    let path = semantic_task_record_path(task_id)?;
+    let content = match workspace
+        .read_limited(&path, SEMANTIC_RECORD_LIMIT, &CancellationToken::new())
+        .await
+    {
+        Ok(content) => content,
+        Err(WorkspaceError::NotFound) => return Ok(None),
+        Err(WorkspaceError::FileTooLarge) => return Err(app_error("app.task_not_resumable")),
+        Err(error) => return Err(error.into()),
+    };
+    let entry_key = content.entry_key().clone();
+    let (bytes, revision) = content.into_parts();
+    let record: SemanticTaskRecord =
+        serde_json::from_slice(&bytes).map_err(|_| app_error("app.task_not_resumable"))?;
+    validate_semantic_record(project_id, task_id, &record)?;
+    Ok(Some(LoadedSemanticRecord {
+        record,
+        revision,
+        entry_key,
+    }))
+}
+
+fn validate_semantic_record(
+    project_id: &str,
+    task_id: &TaskId,
+    record: &SemanticTaskRecord,
+) -> Result<(), AppError> {
+    if record.version != SEMANTIC_RECORD_VERSION {
+        return Err(app_error("app.task_not_resumable"));
+    }
+    if record.project_id != project_id {
+        return Err(app_error("app.task_not_resumable"));
+    }
+    let canonical = canonical_task_stem(task_id)?;
+    if record.task_id != canonical {
+        return Err(app_error("app.task_not_resumable"));
+    }
+    SymbolId::parse(&record.node).map_err(|_| app_error("app.task_not_resumable"))?;
+    if record.run_id.is_empty() || record.fingerprint.is_empty() {
+        return Err(app_error("app.task_not_resumable"));
+    }
+    if record.provider.provider_id.is_empty() || record.provider.adapter_identity.is_empty() {
+        return Err(app_error("app.task_not_resumable"));
+    }
+    let mut indices = BTreeSet::new();
+    for candidate in &record.candidates {
+        if !indices.insert(candidate.index) {
+            return Err(app_error("app.task_not_resumable"));
+        }
+        let expected = match &candidate.text_path {
+            Some(text_path) => {
+                let expected = semantic_text_candidate_path(task_id)?;
+                if text_path != expected.as_str() {
+                    return Err(app_error("app.task_not_resumable"));
+                }
+                expected
+            }
+            None => {
+                let extension = extension_for_mime(&candidate.mime_type);
+                let expected = semantic_candidate_path(task_id, candidate.index, extension)?;
+                if candidate.path != expected.as_str() {
+                    return Err(app_error("app.task_not_resumable"));
+                }
+                expected
+            }
+        };
+        if candidate.size == 0 || candidate.hash.len() != 64 {
+            return Err(app_error("app.task_not_resumable"));
+        }
+        if !expected.as_str().starts_with(SEMANTIC_CANDIDATES_DIRECTORY) {
+            return Err(app_error("app.task_not_resumable"));
+        }
+    }
+    Ok(())
+}
+
+impl SemanticTaskStore {
+    async fn create(
+        workspace: Workspace,
+        runtime_id: u64,
+        coordinator: Arc<MediaCoordinator>,
+        project: ProjectId,
+        task_id: TaskId,
+        record: SemanticTaskRecord,
+    ) -> Result<Arc<Self>, AppError> {
+        let path = semantic_task_record_path(&task_id)?;
+        let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY).map_err(AppError::from)?;
+        workspace.create_directory(&directory).await?;
+        let encoded =
+            serde_json::to_vec_pretty(&record).map_err(|_| app_error("app.worker_failed"))?;
+        let _write_guard = coordinator
+            .begin_write(runtime_id)
+            .map_err(AppError::from)?;
+        workspace
+            .write_with_options(
+                &path,
+                &encoded,
+                WriteMode::CreateNew,
+                WriteOptions::default().owner_only(),
+            )
+            .await?;
+        let loaded = read_semantic_record(&workspace, &record.project_id, &task_id)
+            .await?
+            .ok_or_else(|| app_error("app.worker_failed"))?;
+        Ok(Arc::new(Self {
+            workspace,
+            project,
+            task_id,
+            runtime_id,
+            coordinator,
+            path,
+            inner: AsyncMutex::new(SemanticTaskStoreState {
+                record: loaded.record,
+                revision: loaded.revision,
+                entry_key: loaded.entry_key,
+            }),
+        }))
+    }
+
+    async fn open_for_submission(
+        workspace: Workspace,
+        runtime_id: u64,
+        coordinator: Arc<MediaCoordinator>,
+        project: ProjectId,
+        task_id: TaskId,
+        record: SemanticTaskRecord,
+    ) -> Result<Arc<Self>, AppError> {
+        match Self::create(
+            workspace.clone(),
+            runtime_id,
+            Arc::clone(&coordinator),
+            project.clone(),
+            task_id.clone(),
+            record.clone(),
+        )
+        .await
+        {
+            Ok(store) => Ok(store),
+            Err(_) => {
+                let loaded = read_semantic_record(&workspace, &record.project_id, &task_id)
+                    .await?
+                    .ok_or_else(|| AppError::from(ProviderError::NotSubmitted))?;
+                if loaded.record.node != record.node
+                    || loaded.record.fingerprint != record.fingerprint
+                    || loaded.record.provider != record.provider
+                {
+                    return Err(app_error("app.task_not_resumable"));
+                }
+                if !definitely_not_submitted(&loaded.record) {
+                    return Err(ProviderError::ResultUnknown {
+                        remote_id: loaded
+                            .record
+                            .checkpoint
+                            .as_ref()
+                            .and_then(|checkpoint| checkpoint.provider_data.as_ref())
+                            .and_then(|data| data.remote_id.clone()),
+                    }
+                    .into());
+                }
+                let store =
+                    Self::restore(workspace, runtime_id, coordinator, project, task_id, loaded)?;
+                store.reauthorize().await?;
+                Ok(store)
+            }
+        }
+    }
+
+    async fn reauthorize(&self) -> Result<(), AppError> {
+        let mut state = self.inner.lock().await;
+        if !definitely_not_submitted(&state.record) {
+            return Err(ProviderError::ResultUnknown {
+                remote_id: state
+                    .record
+                    .checkpoint
+                    .as_ref()
+                    .and_then(|checkpoint| checkpoint.provider_data.as_ref())
+                    .and_then(|data| data.remote_id.clone()),
+            }
+            .into());
+        }
+        state.record.state = SemanticTaskState::Fenced;
+        state.record.error_code = None;
+        state.record.fence = Some(StoredSubmissionFence {
+            granted_at_milliseconds: now_milliseconds(),
+        });
+        self.persist_locked(&mut state, &CancellationToken::new())
+            .await
+    }
+
+    fn restore(
+        workspace: Workspace,
+        runtime_id: u64,
+        coordinator: Arc<MediaCoordinator>,
+        project: ProjectId,
+        task_id: TaskId,
+        loaded: LoadedSemanticRecord,
+    ) -> Result<Arc<Self>, AppError> {
+        let path = semantic_task_record_path(&task_id)?;
+        Ok(Arc::new(Self {
+            workspace,
+            project,
+            task_id,
+            runtime_id,
+            coordinator,
+            path,
+            inner: AsyncMutex::new(SemanticTaskStoreState {
+                record: loaded.record,
+                revision: loaded.revision,
+                entry_key: loaded.entry_key,
+            }),
+        }))
+    }
+
+    async fn persist_locked(
+        &self,
+        state: &mut SemanticTaskStoreState,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        state.record.updated_at_milliseconds = now_milliseconds();
+        let encoded =
+            serde_json::to_vec_pretty(&state.record).map_err(|_| app_error("app.worker_failed"))?;
+        let _write_guard = self
+            .coordinator
+            .begin_write(self.runtime_id)
+            .map_err(AppError::from)?;
+        self.workspace
+            .write_with_options(
+                &self.path,
+                &encoded,
+                WriteMode::Overwrite {
+                    expected: Some(state.revision.clone()),
+                },
+                WriteOptions::default()
+                    .owner_only()
+                    .with_expected_entry(state.entry_key.clone())
+                    .with_cancel(cancel.clone()),
+            )
+            .await
+            .map_err(|error| match error {
+                WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
+                    app_error("project_model.revision_conflict")
+                }
+                error => error.into(),
+            })?;
+        let content = self
+            .workspace
+            .read(&self.path, cancel)
+            .await
+            .map_err(AppError::from)?;
+        state.entry_key = content.entry_key().clone();
+        let (_, revision) = content.into_parts();
+        state.revision = revision;
+        Ok(())
+    }
+
+    async fn save_checkpoint(
+        &self,
+        task_id: &TaskId,
+        checkpoint: &MediaCheckpoint,
+    ) -> Result<(), ProviderError> {
+        if task_id != &self.task_id {
+            return Err(checkpoint_write_failed());
+        }
+        let mut state = self.inner.lock().await;
+        let merged = merge_semantic_checkpoint(state.record.checkpoint.as_ref(), checkpoint);
+        state.record.checkpoint = Some(merged);
+        if matches!(state.record.state, SemanticTaskState::Fenced) {
+            state.record.state = SemanticTaskState::Running;
+        }
+        self.persist_locked(&mut state, &CancellationToken::new())
+            .await
+            .map_err(|_| checkpoint_write_failed())
+    }
+
+    async fn stage_assets(
+        &self,
+        cancel: &CancellationToken,
+        assets: &[GeneratedMedia],
+    ) -> Result<(), ProviderError> {
+        let mut state = self.inner.lock().await;
+        let mut ordered: Vec<&GeneratedMedia> = assets.iter().collect();
+        ordered.sort_by_key(|asset| asset.index);
+        let created_at_milliseconds = now_milliseconds();
+        for asset in ordered {
+            let index = u32::try_from(asset.index)
+                .map_err(|_| ProviderError::bad_response("asset index"))?;
+            let existing = state
+                .record
+                .candidates
+                .iter()
+                .find(|candidate| candidate.index == index)
+                .cloned();
+            let extension = extension_for_mime(&asset.mime_type);
+            let path = semantic_candidate_path(&self.task_id, index, extension)
+                .map_err(|_| ProviderError::bad_response("asset path"))?;
+            match &asset.source {
+                MediaSource::Bytes(bytes) => {
+                    if let Some(existing) = &existing {
+                        let content = self
+                            .workspace
+                            .read(&path, cancel)
+                            .await
+                            .map_err(|_| checkpoint_write_failed())?;
+                        let (stored, _) = content.into_parts();
+                        if stored.len() as u64 == existing.size && stored == *bytes {
+                            continue;
+                        }
+                        return Err(ProviderError::bad_response(
+                            "candidate payload does not match its recorded identity",
+                        ));
+                    }
+                    let directory = WorkspacePath::parse(SEMANTIC_CANDIDATES_DIRECTORY)
+                        .map_err(|_| checkpoint_write_failed())?;
+                    self.workspace
+                        .create_directory(&directory)
+                        .await
+                        .map_err(|_| checkpoint_write_failed())?;
+                    match self
+                        .workspace
+                        .write_with_options(
+                            &path,
+                            bytes,
+                            WriteMode::CreateNew,
+                            WriteOptions::default().owner_only(),
+                        )
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(WorkspaceError::AlreadyExists | WorkspaceError::Conflict) => {
+                            let content = self
+                                .workspace
+                                .read(&path, cancel)
+                                .await
+                                .map_err(|_| checkpoint_write_failed())?;
+                            let (stored, _) = content.into_parts();
+                            if stored != *bytes {
+                                return Err(ProviderError::bad_response(
+                                    "candidate path already holds different content",
+                                ));
+                            }
+                        }
+                        Err(_) => return Err(checkpoint_write_failed()),
+                    }
+                    let digest = self
+                        .workspace
+                        .digest_file(&path, cancel)
+                        .await
+                        .map_err(|_| checkpoint_write_failed())?;
+                    state.record.candidates.push(StoredSemanticCandidate {
+                        index,
+                        path: path.as_str().to_owned(),
+                        mime_type: asset.mime_type.clone(),
+                        media_type: asset.kind,
+                        size: digest.size(),
+                        hash: digest.blake3().to_owned(),
+                        created_at_milliseconds,
+                        expires_at_milliseconds: semantic_candidate_expiry(created_at_milliseconds),
+                        cost_total: None,
+                        cost_price: None,
+                        text_path: None,
+                        text_characters: None,
+                        text_excerpt: None,
+                    });
+                }
+                MediaSource::Url(_) => {
+                    if existing.is_none() {
+                        return Err(ProviderError::bad_response(
+                            "a remote candidate was not downloaded before delivery",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(ProviderError::bad_response(
+                        "candidate source is not supported",
+                    ));
+                }
+            }
+        }
+        self.persist_locked(&mut state, cancel)
+            .await
+            .map_err(|_| checkpoint_write_failed())
+    }
+
+    async fn stage_text(
+        &self,
+        cancel: &CancellationToken,
+        body: &str,
+        cost: Option<CandidateCost>,
+    ) -> Result<(), AppError> {
+        let mut state = self.inner.lock().await;
+        let path = semantic_text_candidate_path(&self.task_id)?;
+        let directory =
+            WorkspacePath::parse(SEMANTIC_CANDIDATES_DIRECTORY).map_err(AppError::from)?;
+        self.workspace.create_directory(&directory).await?;
+        match self
+            .workspace
+            .write_with_options(
+                &path,
+                body.as_bytes(),
+                WriteMode::CreateNew,
+                WriteOptions::default().owner_only(),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(WorkspaceError::AlreadyExists | WorkspaceError::Conflict) => {
+                let content = self.workspace.read(&path, cancel).await?;
+                let (stored, _) = content.into_parts();
+                if stored != body.as_bytes() {
+                    return Err(app_error("app.conflict"));
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let digest = self.workspace.digest_file(&path, cancel).await?;
+        let characters = body.chars().count();
+        let excerpt = body
+            .chars()
+            .take(SEMANTIC_EXCERPT_CHARACTERS)
+            .collect::<String>();
+        let created_at_milliseconds = now_milliseconds();
+        let (cost_total, cost_price) = match cost {
+            Some(cost) => (cost.total(), Some(cost.price().to_owned())),
+            None => (None, None),
+        };
+        state.record.candidates = vec![StoredSemanticCandidate {
+            index: 0,
+            path: path.as_str().to_owned(),
+            mime_type: "text/markdown".to_owned(),
+            media_type: MediaType::Image,
+            size: digest.size(),
+            hash: digest.blake3().to_owned(),
+            created_at_milliseconds,
+            expires_at_milliseconds: semantic_candidate_expiry(created_at_milliseconds),
+            cost_total,
+            cost_price,
+            text_path: Some(path.as_str().to_owned()),
+            text_characters: Some(characters),
+            text_excerpt: Some(excerpt),
+        }];
+        self.persist_locked(&mut state, cancel).await
+    }
+
+    async fn mark_ready(
+        &self,
+        cancel: &CancellationToken,
+        cost: Option<CandidateCost>,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let mut state = self.inner.lock().await;
+        if state.record.candidates.is_empty() {
+            return Err(ProviderError::bad_response("provider returned no candidate").into());
+        }
+        if let Some(cost) = cost {
+            for candidate in &mut state.record.candidates {
+                candidate.cost_total = cost.total();
+                candidate.cost_price = Some(cost.price().to_owned());
+            }
+        }
+        state.record.state = SemanticTaskState::Ready;
+        state.record.error_code = None;
+        self.persist_locked(&mut state, cancel).await?;
+        Ok(stored_candidate_takes(
+            &state.record,
+            now_milliseconds(),
+            &self.project,
+        ))
+    }
+
+    async fn mark_terminal(
+        &self,
+        cancel: &CancellationToken,
+        terminal_state: SemanticTaskState,
+        error_code: Option<&str>,
+    ) -> Result<(), AppError> {
+        let mut state = self.inner.lock().await;
+        if state.record.state.is_terminal()
+            && !matches!(state.record.state, SemanticTaskState::ResultUnknown)
+        {
+            return Ok(());
+        }
+        if matches!(terminal_state, SemanticTaskState::Ready) {
+            return Err(app_error("app.worker_failed"));
+        }
+        state.record.state = terminal_state;
+        state.record.error_code = error_code.map(str::to_owned);
+        self.persist_locked(&mut state, cancel).await
+    }
+
+    async fn checkpoint(&self) -> Option<MediaCheckpoint> {
+        self.inner.lock().await.record.checkpoint.clone()
+    }
+
+    async fn state(&self) -> SemanticTaskState {
+        self.inner.lock().await.record.state
+    }
+
+    async fn candidates(&self) -> Vec<CandidateTake> {
+        let state = self.inner.lock().await;
+        stored_candidate_takes(&state.record, now_milliseconds(), &self.project)
+    }
+}
+
+impl TaskCheckpointSink for SemanticTaskStore {
+    fn save<'a>(
+        &'a self,
+        task_id: &'a TaskId,
+        checkpoint: &'a MediaCheckpoint,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async move { self.save_checkpoint(task_id, checkpoint).await })
+    }
+}
+
+impl InlineAssetDelivery for SemanticTaskStore {
+    fn stage<'a>(
+        &'a self,
+        task_id: &'a TaskId,
+        assets: &'a [GeneratedMedia],
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async move {
+            if task_id != &self.task_id {
+                return Err(checkpoint_write_failed());
+            }
+            self.stage_assets(&CancellationToken::new(), assets).await
+        })
+    }
+}
+
+fn definitely_not_submitted(record: &SemanticTaskRecord) -> bool {
+    matches!(
+        record.state,
+        SemanticTaskState::Failed | SemanticTaskState::Cancelled
+    ) && record
+        .checkpoint
+        .as_ref()
+        .is_none_or(|checkpoint| !checkpoint_has_acceptance(checkpoint.clone()))
+}
+
+fn submission_stage_rank(stage: SubmissionStage) -> u8 {
+    match stage {
+        SubmissionStage::Prepared => 0,
+        SubmissionStage::Accepted => 1,
+        SubmissionStage::ResultsAvailable => 2,
+        _ => 3,
+    }
+}
+
+fn merge_semantic_checkpoint(
+    previous: Option<&MediaCheckpoint>,
+    incoming: &MediaCheckpoint,
+) -> MediaCheckpoint {
+    let mut merged = merge_checkpoint(previous, incoming);
+    let stage = match (previous.and_then(|previous| previous.stage), incoming.stage) {
+        (Some(previous_stage), Some(incoming_stage)) => {
+            if submission_stage_rank(previous_stage) >= submission_stage_rank(incoming_stage) {
+                Some(previous_stage)
+            } else {
+                Some(incoming_stage)
+            }
+        }
+        (Some(previous_stage), None) => Some(previous_stage),
+        (None, incoming_stage) => incoming_stage,
+    };
+    merged.stage = stage;
+    merged
+}
+
+fn stored_candidate_takes(
+    record: &SemanticTaskRecord,
+    now_milliseconds: i64,
+    project: &ProjectId,
+) -> Vec<CandidateTake> {
+    record
+        .candidates
+        .iter()
+        .filter(|candidate| !candidate.is_expired(now_milliseconds))
+        .filter_map(|candidate| candidate.take(record, project))
+        .collect()
+}
+
+fn record_project_id(scope: &SemanticRunScope) -> String {
+    scope.epoch().project().as_str().to_owned()
+}
+
+fn record_provider_identity(request: &SemanticProviderRequest) -> SemanticProviderIdentity {
+    match request {
+        SemanticProviderRequest::Media { identity, .. } => identity.clone(),
+        SemanticProviderRequest::Text { selection, .. } => SemanticProviderIdentity::new(
+            selection.provider_id.clone(),
+            selection.protocol.as_str(),
+            selection.connection_revision.clone(),
+        ),
+    }
+}
+
+fn attempt_cost(attempt: &SemanticAttempt) -> Option<CandidateCost> {
+    let entry = attempt
+        .approved_quote()
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == attempt.node())?;
+    let price = entry.quote().price()?;
+    Some(CandidateCost::new(price.total_amount, price.price.clone()))
+}
+
+fn semantic_record(
+    scope: &SemanticRunScope,
+    attempt: &SemanticAttempt,
+    identity: &SemanticProviderIdentity,
+    model: String,
+    engine: StoredSemanticEngine,
+) -> SemanticTaskRecord {
+    let now = now_milliseconds();
+    SemanticTaskRecord {
+        version: SEMANTIC_RECORD_VERSION,
+        project_id: record_project_id(scope),
+        task_id: attempt.attempt_id().as_str().to_owned(),
+        run_id: attempt.run_id().as_str().to_owned(),
+        node: attempt.node().as_str().to_owned(),
+        fingerprint: attempt.fingerprint().to_owned(),
+        provider: StoredProviderIdentity::from_identity(identity),
+        model,
+        engine,
+        state: SemanticTaskState::Fenced,
+        error_code: None,
+        created_at_milliseconds: now,
+        updated_at_milliseconds: now,
+        fence: Some(StoredSubmissionFence {
+            granted_at_milliseconds: now,
+        }),
+        checkpoint: None,
+        sources: attempt
+            .source_baselines()
+            .iter()
+            .map(StoredSemanticBaseline::from_baseline)
+            .collect(),
+        outputs: attempt
+            .output_baselines()
+            .iter()
+            .map(StoredSemanticBaseline::from_baseline)
+            .collect(),
+        candidates: Vec::new(),
+    }
+}
+
+async fn compare_baselines(
+    workspace: &Workspace,
+    baselines: &[StoredSemanticBaseline],
+    cancel: &CancellationToken,
+) -> Result<bool, AppError> {
+    for baseline in baselines {
+        let path = WorkspacePath::parse(&baseline.path)?;
+        let revision = match workspace
+            .read_limited(&path, SEMANTIC_TEXT_LIMIT, cancel)
+            .await
+        {
+            Ok(content) => {
+                let (_, revision) = content.into_parts();
+                Some(revision)
+            }
+            Err(WorkspaceError::NotFound) => None,
+            Err(WorkspaceError::FileTooLarge) => Some(FileRevision::from_bytes(b"too-large")),
+            Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+            Err(error) => return Err(error.into()),
+        };
+        let actual = revision.map(|revision| revision.as_str().to_owned());
+        if baseline.revision != actual {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Serialize)]
+struct SemanticOutputRecord<'a> {
+    version: u32,
+    node: &'a str,
+    src: &'a str,
+}
+
+fn output_record_bytes(node: &str, source: &str) -> Result<Vec<u8>, AppError> {
+    let mut bytes = serde_json::to_vec_pretty(&SemanticOutputRecord {
+        version: 2,
+        node,
+        src: source,
+    })
+    .map_err(|_| app_error("app.worker_failed"))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+async fn read_output_source(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Option<(String, String, FileRevision)>, AppError> {
+    let content = match workspace
+        .read_limited(path, SEMANTIC_RECORD_LIMIT, cancel)
+        .await
+    {
+        Ok(content) => content,
+        Err(WorkspaceError::NotFound) => return Ok(None),
+        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+        Err(error) => return Err(error.into()),
+    };
+    let (bytes, revision) = content.into_parts();
+    let value: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => return Ok(None),
+    };
+    let source = value.get("src").and_then(Value::as_str);
+    let owner = value.get("node").and_then(Value::as_str);
+    match (source, owner) {
+        (Some(source), Some(owner)) => Ok(Some((source.to_owned(), owner.to_owned(), revision))),
+        (Some(_), None) | (None, Some(_)) | (None, None) => Ok(None),
+    }
+}
+
+async fn output_owner_conflict(
+    workspace: &Workspace,
+    node: &str,
+    source: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, AppError> {
+    let directory = WorkspacePath::parse("results")?;
+    let entries = match workspace.list(&directory).await {
+        Ok(entries) => entries,
+        Err(WorkspaceError::NotFound) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        let path = entry.path();
+        if !path.as_str().ends_with(".json") {
+            continue;
+        }
+        let Some((other_source, other_node, _)) =
+            read_output_source(workspace, path, cancel).await?
+        else {
+            continue;
+        };
+        if other_source != source {
+            continue;
+        }
+        let Some(file_name) = path.as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(owner) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        if owner != other_node || owner != node {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl MediaCoordinator {
+    fn claim_semantic_attempt(self: &Arc<Self>, task_id: &TaskId) -> Option<SemanticClaimGuard> {
+        let mut state = self.lock_state();
+        if !state.semantic_claims.insert(task_id.clone()) {
+            return None;
+        }
+        Some(SemanticClaimGuard {
+            coordinator: Arc::clone(self),
+            task_id: task_id.clone(),
+        })
+    }
+
+    fn release_semantic_claim(&self, task_id: &TaskId) {
+        self.lock_state().semantic_claims.remove(task_id);
+    }
+}
+
+impl AppHandle {
+    fn semantic_media_registry(
+        &self,
+        identity: &SemanticProviderIdentity,
+    ) -> Result<ProviderRegistry, AppError> {
+        let provider = self
+            .0
+            .ports
+            .semantic_media_provider()
+            .cloned()
+            .ok_or_else(|| app_error("providers.model_unavailable"))?;
+        if provider.descriptor().id != identity.provider_id() {
+            return Err(app_error("providers.model_unavailable"));
+        }
+        let mut registry = ProviderRegistry::new();
+        let config =
+            MediaProviderConfig::new(identity.provider_id(), identity.connection_revision());
+        registry
+            .register_plugin(config, provider)
+            .map_err(AppError::from)?;
+        Ok(registry)
+    }
+
+    fn semantic_media_client_from_registry(
+        registry: ProviderRegistry,
+        store: &Arc<SemanticTaskStore>,
+    ) -> Result<MediaClient, AppError> {
+        let sink: Arc<dyn TaskCheckpointSink> = Arc::clone(store) as Arc<dyn TaskCheckpointSink>;
+        let delivery: Arc<dyn InlineAssetDelivery> =
+            Arc::clone(store) as Arc<dyn InlineAssetDelivery>;
+        let client = MediaClient::new(registry, sink).map_err(AppError::from)?;
+        Ok(client.with_inline_asset_delivery(delivery))
+    }
+
+    async fn semantic_media_client(
+        &self,
+        identity: &SemanticProviderIdentity,
+        store: &Arc<SemanticTaskStore>,
+    ) -> Result<MediaClient, AppError> {
+        let registry = self.semantic_media_registry(identity)?;
+        Self::semantic_media_client_from_registry(registry, store)
+    }
+
+    async fn semantic_text_client(
+        &self,
+        selection: &ModelSelection,
+    ) -> Result<TextClient, AppError> {
+        let values = crate::adapters::model_stream::provider_values_from_settings(self);
+        let mut matched = None;
+        for value in &values {
+            let (config, secret) =
+                providers::provider_config_from_value(value).map_err(AppError::from)?;
+            if config.id != selection.provider_id {
+                continue;
+            }
+            let revision =
+                crate::adapters::model_resolver::connection_digest(&config, secret.expose());
+            if !selection.connection_revision.is_empty()
+                && revision != selection.connection_revision
+            {
+                return Err(app_error("providers.invalid_config"));
+            }
+            matched = Some((config, secret));
+            break;
+        }
+        let (mut config, secret) =
+            matched.ok_or_else(|| app_error("providers.model_unavailable"))?;
+        config.protocol = selection.protocol;
+        TextClient::new(config, secret).map_err(AppError::from)
+    }
+
+    async fn execute_semantic_text(
+        &self,
+        scope: &SemanticRunScope,
+        attempt: &SemanticAttempt,
+        request: TextRequest,
+        selection: ModelSelection,
+        cancel: CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        if attempt.node().as_str().is_empty() {
+            return Err(app_error("app.task_not_resumable"));
+        }
+        let identity = SemanticProviderIdentity::new(
+            selection.provider_id.clone(),
+            selection.protocol.as_str(),
+            selection.connection_revision.clone(),
+        );
+        let client = self.semantic_text_client(&selection).await?;
+        let record = semantic_record(
+            scope,
+            attempt,
+            &identity,
+            selection.model_id.clone(),
+            StoredSemanticEngine::Text,
+        );
+        let store = SemanticTaskStore::open_for_submission(
+            scope.workspace().clone(),
+            scope.runtime_id(),
+            Arc::clone(&self.0.media),
+            scope.epoch().project().clone(),
+            attempt.attempt_id().clone(),
+            record,
+        )
+        .await
+        .map_err(|error| match error.code().as_str() {
+            "providers.result_unknown" | "app.task_not_resumable" => error,
+            _ => AppError::from(ProviderError::NotSubmitted),
+        })?;
+        let mut stream = client.stream(request, cancel.clone()).await?;
+        let mut body = String::new();
+        let cost = attempt_cost(attempt);
+        loop {
+            let next = poll_fn(|context| stream.as_mut().poll_next(context)).await;
+            let Some(event) = next else {
+                let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
+                if let Err(error) = store
+                    .mark_terminal(
+                        &cancel,
+                        SemanticTaskState::ResultUnknown,
+                        Some(unknown.code().as_str()),
+                    )
+                    .await
+                {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "semantic task terminal record update failed"
+                    );
+                }
+                return Err(unknown);
+            };
+            match event {
+                Ok(TextEvent::TextDelta { text, .. }) => body.push_str(&text),
+                Ok(TextEvent::Finished { .. }) => {
+                    store.stage_text(&cancel, &body, cost).await?;
+                    return store.mark_ready(&cancel, None).await;
+                }
+                Ok(
+                    TextEvent::ThinkingDelta { .. }
+                    | TextEvent::ReasoningReplay { .. }
+                    | TextEvent::ToolCallStarted { .. }
+                    | TextEvent::ToolCallArguments { .. }
+                    | TextEvent::ToolCallFinished { .. }
+                    | TextEvent::Usage(_),
+                ) => {}
+                Ok(_) => {}
+                Err(error) => {
+                    let ambiguous = !error.is_local();
+                    let app_error: AppError = error.into();
+                    let state = if ambiguous {
+                        SemanticTaskState::ResultUnknown
+                    } else {
+                        SemanticTaskState::Failed
+                    };
+                    store
+                        .mark_terminal(&cancel, state, Some(app_error.code().as_str()))
+                        .await?;
+                    return Err(app_error);
+                }
+            }
+        }
+    }
+
+    async fn execute_semantic_media(
+        &self,
+        scope: &SemanticRunScope,
+        attempt: &SemanticAttempt,
+        request: MediaRequest,
+        identity: SemanticProviderIdentity,
+        cancel: CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let registry = self.semantic_media_registry(&identity)?;
+        let record = semantic_record(
+            scope,
+            attempt,
+            &identity,
+            request.selection().model.clone(),
+            StoredSemanticEngine::Media,
+        );
+        let store = SemanticTaskStore::open_for_submission(
+            scope.workspace().clone(),
+            scope.runtime_id(),
+            Arc::clone(&self.0.media),
+            scope.epoch().project().clone(),
+            attempt.attempt_id().clone(),
+            record,
+        )
+        .await
+        .map_err(|error| match error.code().as_str() {
+            "providers.result_unknown" | "app.task_not_resumable" => error,
+            _ => AppError::from(ProviderError::NotSubmitted),
+        })?;
+        let client = Self::semantic_media_client_from_registry(registry, &store)?;
+        let cost = attempt_cost(attempt);
+        let mut stream = client.generate(attempt.attempt_id().clone(), request, cancel.clone());
+        self.consume_semantic_media_stream(store, &cancel, cost, |context| {
+            stream.as_mut().poll_next(context)
+        })
+        .await
+    }
+
+    async fn resume_semantic_media(
+        &self,
+        scope: &SemanticRunScope,
+        task_id: TaskId,
+        loaded: LoadedSemanticRecord,
+        cancel: CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let store = SemanticTaskStore::restore(
+            scope.workspace().clone(),
+            scope.runtime_id(),
+            Arc::clone(&self.0.media),
+            scope.epoch().project().clone(),
+            task_id.clone(),
+            loaded,
+        )?;
+        let state = store.state().await;
+        if state.exposes_candidates() {
+            return Ok(store.candidates().await);
+        }
+        let checkpoint = store.checkpoint().await;
+        let accepted = checkpoint.as_ref().is_some_and(|checkpoint| {
+            checkpoint_has_acceptance(checkpoint.clone()) || !checkpoint.assets.is_empty()
+        });
+        if !accepted {
+            let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
+            if let Err(error) = store
+                .mark_terminal(
+                    &cancel,
+                    SemanticTaskState::ResultUnknown,
+                    Some(unknown.code().as_str()),
+                )
+                .await
+            {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "semantic task terminal record update failed"
+                );
+            }
+            return Err(unknown);
+        }
+        let Some(checkpoint) = checkpoint else {
+            return Err(app_error("app.task_not_resumable"));
+        };
+        let identity = SemanticProviderIdentity::new(
+            checkpoint.provider_id.clone(),
+            checkpoint.adapter_identity.clone(),
+            checkpoint.connection_revision.clone(),
+        );
+        let client = match self.semantic_media_client(&identity, &store).await {
+            Ok(client) => client,
+            Err(error) => {
+                let unknown: AppError = ProviderError::ResultUnknown {
+                    remote_id: checkpoint
+                        .provider_data
+                        .as_ref()
+                        .and_then(|data| data.remote_id.clone()),
+                }
+                .into();
+                if let Err(error) = store
+                    .mark_terminal(
+                        &cancel,
+                        SemanticTaskState::ResultUnknown,
+                        Some(unknown.code().as_str()),
+                    )
+                    .await
+                {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "semantic task terminal record update failed"
+                    );
+                }
+                logging::warn!(
+                    error.code = %error.code(),
+                    "semantic media resume refused remote query"
+                );
+                return Err(unknown);
+            }
+        };
+        let verified = store
+            .inner
+            .lock()
+            .await
+            .record
+            .candidates
+            .iter()
+            .filter_map(|candidate| usize::try_from(candidate.index).ok())
+            .collect::<BTreeSet<_>>();
+        let cost = None;
+        let mut stream = client.resume(task_id, checkpoint, verified, cancel.clone());
+        self.consume_semantic_media_stream(store, &cancel, cost, |context| {
+            stream.as_mut().poll_next(context)
+        })
+        .await
+    }
+
+    async fn consume_semantic_media_stream(
+        &self,
+        store: Arc<SemanticTaskStore>,
+        cancel: &CancellationToken,
+        cost: Option<CandidateCost>,
+        mut poll_next: impl FnMut(
+            &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<TaskEvent<Vec<GeneratedMedia>>>>,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        while let Some(event) = poll_fn(&mut poll_next).await {
+            match event {
+                TaskEvent::Started { .. } | TaskEvent::Progress(_) => {}
+                TaskEvent::Succeeded { output, .. } => {
+                    store
+                        .stage_assets(cancel, &output)
+                        .await
+                        .map_err(AppError::from)?;
+                    return store.mark_ready(cancel, cost).await;
+                }
+                TaskEvent::ResultUnknown { error, .. } => {
+                    store
+                        .mark_terminal(
+                            cancel,
+                            SemanticTaskState::ResultUnknown,
+                            Some(error.code().as_str()),
+                        )
+                        .await?;
+                    return Err(error);
+                }
+                TaskEvent::Failed { error, .. } => {
+                    let checkpoint = store.checkpoint().await;
+                    let had_acceptance = checkpoint
+                        .as_ref()
+                        .is_some_and(|checkpoint| checkpoint_has_acceptance(checkpoint.clone()));
+                    if had_acceptance && is_ambiguous_after_accept(&error) {
+                        let unknown: AppError = ProviderError::ResultUnknown {
+                            remote_id: checkpoint.and_then(|checkpoint| {
+                                checkpoint.provider_data.and_then(|data| data.remote_id)
+                            }),
+                        }
+                        .into();
+                        store
+                            .mark_terminal(
+                                cancel,
+                                SemanticTaskState::ResultUnknown,
+                                Some(unknown.code().as_str()),
+                            )
+                            .await?;
+                        return Err(unknown);
+                    }
+                    let state = if had_acceptance {
+                        SemanticTaskState::ResultUnknown
+                    } else {
+                        SemanticTaskState::Failed
+                    };
+                    let returned = if matches!(state, SemanticTaskState::Failed) {
+                        error.clone()
+                    } else {
+                        AppError::from(ProviderError::ResultUnknown { remote_id: None })
+                    };
+                    store
+                        .mark_terminal(cancel, state, Some(returned.code().as_str()))
+                        .await?;
+                    return Err(returned);
+                }
+                TaskEvent::Cancelled { .. } => {
+                    let checkpoint = store.checkpoint().await;
+                    let had_acceptance = checkpoint
+                        .as_ref()
+                        .is_some_and(|checkpoint| checkpoint_has_acceptance(checkpoint.clone()));
+                    if had_acceptance {
+                        let unknown: AppError =
+                            ProviderError::ResultUnknown { remote_id: None }.into();
+                        store
+                            .mark_terminal(
+                                cancel,
+                                SemanticTaskState::ResultUnknown,
+                                Some(unknown.code().as_str()),
+                            )
+                            .await?;
+                        return Err(unknown);
+                    }
+                    store
+                        .mark_terminal(cancel, SemanticTaskState::Cancelled, Some("app.cancelled"))
+                        .await?;
+                    return Err(app_error("app.cancelled"));
+                }
+                TaskEvent::Interrupted { error, .. } => {
+                    let unknown: AppError = error.unwrap_or_else(|| {
+                        AppError::from(ProviderError::ResultUnknown { remote_id: None })
+                    });
+                    store
+                        .mark_terminal(
+                            cancel,
+                            SemanticTaskState::ResultUnknown,
+                            Some(unknown.code().as_str()),
+                        )
+                        .await?;
+                    return Err(unknown);
+                }
+                _ => {}
+            }
+        }
+        let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
+        store
+            .mark_terminal(
+                cancel,
+                SemanticTaskState::ResultUnknown,
+                Some(unknown.code().as_str()),
+            )
+            .await?;
+        Err(unknown)
+    }
+}
+impl AppHandle {
+    pub(crate) async fn execute_semantic_generation(
+        &self,
+        scope: &SemanticRunScope,
+        attempt: SemanticAttempt,
+        request: SemanticProviderRequest,
+        cancel: CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let Some(_claim) = self.0.media.claim_semantic_attempt(attempt.attempt_id()) else {
+            return Err(app_error("app.task_already_running"));
+        };
+        let project_id = scope.epoch().project().as_str().to_owned();
+        let task_id = attempt.attempt_id().clone();
+        let identity = record_provider_identity(&request);
+        let existing = read_semantic_record(scope.workspace(), &project_id, &task_id)
+            .await
+            .map_err(|error| {
+                if matches!(
+                    error.code().as_str(),
+                    "app.task_not_resumable" | "workspace.unsupported_entry"
+                ) {
+                    AppError::from(ProviderError::NotSubmitted)
+                } else {
+                    error
+                }
+            })?;
+        if let Some(existing) = existing {
+            if existing.record.node != attempt.node().as_str()
+                || existing.record.fingerprint != attempt.fingerprint()
+                || !existing.record.provider.matches(&identity)
+            {
+                return Err(app_error("app.task_not_resumable"));
+            }
+            if existing.record.state.exposes_candidates() {
+                let project = scope.epoch().project().clone();
+                return Ok(stored_candidate_takes(
+                    &existing.record,
+                    now_milliseconds(),
+                    &project,
+                ));
+            }
+            if !definitely_not_submitted(&existing.record) {
+                let remote_id = existing
+                    .record
+                    .checkpoint
+                    .as_ref()
+                    .and_then(|checkpoint| checkpoint.provider_data.as_ref())
+                    .and_then(|data| data.remote_id.clone());
+                let unknown: AppError = ProviderError::ResultUnknown { remote_id }.into();
+                if matches!(
+                    existing.record.state,
+                    SemanticTaskState::Fenced | SemanticTaskState::Running
+                ) {
+                    let store = SemanticTaskStore::restore(
+                        scope.workspace().clone(),
+                        scope.runtime_id(),
+                        Arc::clone(&self.0.media),
+                        scope.epoch().project().clone(),
+                        task_id,
+                        existing,
+                    )?;
+                    store
+                        .mark_terminal(
+                            &cancel,
+                            SemanticTaskState::ResultUnknown,
+                            Some(unknown.code().as_str()),
+                        )
+                        .await?;
+                }
+                return Err(unknown);
+            }
+        }
+        match request {
+            SemanticProviderRequest::Media { request, identity } => {
+                self.execute_semantic_media(scope, &attempt, request, identity, cancel)
+                    .await
+            }
+            SemanticProviderRequest::Text { request, selection } => {
+                self.execute_semantic_text(scope, &attempt, request, selection, cancel)
+                    .await
+            }
+        }
+    }
+
+    pub(crate) async fn semantic_candidate_takes_inner(
+        &self,
+        node: SymbolId,
+        cancel: CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let project = semantic.manifest().id().clone();
+        let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
+        let entries = match workspace.list(&directory).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut takes = Vec::new();
+        for entry in entries {
+            if entry.entry_type() != EntryType::File {
+                continue;
+            }
+            let path = entry.path();
+            let Some(file_name) = path.as_str().rsplit('/').next() else {
+                continue;
+            };
+            let Some(stem) = file_name.strip_suffix(".json") else {
+                continue;
+            };
+            let Ok(task_id) = TaskId::parse(stem) else {
+                continue;
+            };
+            let Ok(Some(loaded)) =
+                read_semantic_record(&workspace, project.as_str(), &task_id).await
+            else {
+                continue;
+            };
+            if loaded.record.node != node.as_str() || !loaded.record.state.exposes_candidates() {
+                continue;
+            }
+            takes.extend(stored_candidate_takes(
+                &loaded.record,
+                now_milliseconds(),
+                &project,
+            ));
+        }
+        takes.sort_by(|left, right| {
+            left.created_at_milliseconds()
+                .cmp(&right.created_at_milliseconds())
+                .then_with(|| left.id().to_string().cmp(&right.id().to_string()))
+        });
+        Ok(takes)
+    }
+
+    pub(crate) async fn resume_semantic_generation_inner(
+        &self,
+        task: TaskId,
+        cancel: CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let runtime_id = {
+            let state = self.state();
+            state.available()?;
+            state.project()?.id
+        };
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let project = semantic.manifest().id().clone();
+        let Some(loaded) = read_semantic_record(&workspace, project.as_str(), &task).await? else {
+            return Err(app_error("app.task_not_resumable"));
+        };
+        let project_id = semantic.snapshot().project_id().to_owned();
+        let scope = SemanticRunScope::new(
+            semantic.epoch().clone(),
+            runtime_id,
+            workspace,
+            SemanticReadToken::new(semantic.snapshot().version(), semantic.watch_generation()),
+            semantic.snapshot(),
+        );
+        if loaded.record.project_id != project_id {
+            return Err(app_error("app.task_not_resumable"));
+        }
+        if loaded.record.state.exposes_candidates() {
+            return Ok(stored_candidate_takes(
+                &loaded.record,
+                now_milliseconds(),
+                &project,
+            ));
+        }
+        let Some(_claim) = self.0.media.claim_semantic_attempt(&task) else {
+            return Err(app_error("app.task_already_running"));
+        };
+        if matches!(loaded.record.engine, StoredSemanticEngine::Text) {
+            let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
+            let store = SemanticTaskStore::restore(
+                scope.workspace().clone(),
+                scope.runtime_id(),
+                Arc::clone(&self.0.media),
+                scope.epoch().project().clone(),
+                task,
+                loaded,
+            )?;
+            store
+                .mark_terminal(
+                    &cancel,
+                    SemanticTaskState::ResultUnknown,
+                    Some(unknown.code().as_str()),
+                )
+                .await?;
+            return Err(unknown);
+        }
+        self.resume_semantic_media(&scope, task, loaded, cancel)
+            .await
+    }
+
+    pub(crate) async fn adopt_semantic_take_inner(
+        &self,
+        request: AdoptSemanticTake,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let runtime_id = {
+            let state = self.state();
+            state.available()?;
+            state.project()?.id
+        };
+        let (workspace, semantic) = self.semantic_workspace()?;
+        if request.epoch().project() != semantic.epoch().project()
+            || request.epoch().session() != semantic.epoch().session()
+        {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let project = semantic.manifest().id().clone();
+        let task_id = request.take().task().clone();
+        let Some(loaded) = read_semantic_record(&workspace, project.as_str(), &task_id).await?
+        else {
+            return Err(app_error("app.task_not_resumable"));
+        };
+        if loaded.record.node != request.node().as_str() {
+            return Err(app_error("app.task_not_resumable"));
+        }
+        if !loaded.record.state.exposes_candidates() {
+            return Err(app_error("app.task_not_resumable"));
+        }
+        let index = request.take().output_index();
+        let candidate = loaded
+            .record
+            .candidates
+            .iter()
+            .find(|candidate| candidate.index == index)
+            .cloned()
+            .ok_or_else(|| app_error("project_model.media_purged"))?;
+        if candidate.is_expired(now_milliseconds()) {
+            return Err(app_error("project_model.media_purged"));
+        }
+        let snapshot = semantic.snapshot();
+        if snapshot.version() != request.expected_snapshot_version() {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let stale_confirmed = match request.stale_confirmation() {
+            Some(confirmed) => {
+                if confirmed != request.expected_snapshot_version() {
+                    return Err(app_error("project_model.stale_plan"));
+                }
+                true
+            }
+            None => false,
+        };
+        if !stale_confirmed {
+            if !compare_baselines(&workspace, &loaded.record.sources, &cancel).await? {
+                return Err(app_error("project_model.stale_plan"));
+            }
+            if !compare_baselines(&workspace, &loaded.record.outputs, &cancel).await? {
+                return Err(app_error("project_model.stale_plan"));
+            }
+        }
+        let row = snapshot
+            .row(request.node().as_str())
+            .ok_or_else(|| app_error("app.not_found"))?;
+        if row.generation_kind().is_none() {
+            return Err(app_error("app.not_found"));
+        }
+        if row.generation_locked() {
+            return Err(app_error("app.node_locked"));
+        }
+        let node = request.node().as_str().to_owned();
+        let result_json = WorkspacePath::parse(&format!("results/{node}.json"))?;
+        let result_markdown = WorkspacePath::parse(&format!("results/{node}.md"))?;
+        let mut patches = Vec::new();
+        if candidate.text_path.is_some() {
+            let staged = WorkspacePath::parse(&candidate.path)?;
+            let body = workspace
+                .read_limited(&staged, SEMANTIC_TEXT_LIMIT, &cancel)
+                .await
+                .map_err(|error| match error {
+                    WorkspaceError::NotFound => app_error("project_model.media_purged"),
+                    error => error.into(),
+                })?;
+            let (bytes, _) = body.into_parts();
+            verify_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+            let expected = current_revision(&workspace, &result_markdown, &cancel).await?;
+            patches.push(ProjectPatch::write(
+                result_markdown.clone(),
+                bytes,
+                expected,
+            ));
+            if let Some(revision) = current_revision(&workspace, &result_json, &cancel).await? {
+                patches.push(ProjectPatch::delete(result_json, revision));
+            }
+        } else {
+            let staged = WorkspacePath::parse(&candidate.path)?;
+            verify_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+            let bytes = workspace.read(&staged, &cancel).await?;
+            let (bytes, _) = bytes.into_parts();
+            let extension = extension_for_mime(&candidate.mime_type);
+            let hash_prefix = candidate.hash.get(..12).unwrap_or(candidate.hash.as_str());
+            let output_path =
+                WorkspacePath::parse(&format!("media/outputs/{node}-{hash_prefix}.{extension}"))?;
+            if output_owner_conflict(&workspace, &node, output_path.as_str(), &cancel).await? {
+                return Err(app_error("project_model.output_owner_conflict"));
+            }
+            match workspace.read(&output_path, &cancel).await {
+                Ok(content) => {
+                    let (existing, _) = content.into_parts();
+                    if existing != bytes {
+                        return Err(app_error("app.conflict"));
+                    }
+                }
+                Err(WorkspaceError::NotFound) => {
+                    patches.push(ProjectPatch::write(output_path.clone(), bytes, None));
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let expected = current_revision(&workspace, &result_json, &cancel).await?;
+            patches.push(ProjectPatch::write(
+                result_json.clone(),
+                output_record_bytes(&node, output_path.as_str())?,
+                expected,
+            ));
+            if let Some(revision) = current_revision(&workspace, &result_markdown, &cancel).await? {
+                patches.push(ProjectPatch::delete(result_markdown, revision));
+            }
+        }
+        let transaction = ProjectTransaction::new(request.epoch().clone()).with_patches(patches);
+        let receipt = self
+            .commit_project_edit(transaction, cancel.clone())
+            .await?;
+        let store = SemanticTaskStore::restore(
+            workspace,
+            runtime_id,
+            Arc::clone(&self.0.media),
+            project.clone(),
+            task_id,
+            loaded.clone(),
+        )?;
+        log_semantic_terminal(store.mark_adopted(&cancel).await);
+        Ok(receipt)
+    }
+}
+
+fn log_semantic_terminal(result: Result<(), AppError>) {
+    if let Err(error) = result {
+        logging::warn!(
+            error.code = %error.code(),
+            "semantic task record update failed"
+        );
+    }
+}
+
+async fn verify_candidate_bytes(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    candidate: &StoredSemanticCandidate,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let digest = workspace
+        .digest_file(path, cancel)
+        .await
+        .map_err(|error| match error {
+            WorkspaceError::NotFound => app_error("project_model.media_purged"),
+            error => error.into(),
+        })?;
+    if digest.size() != candidate.size || digest.blake3() != candidate.hash {
+        return Err(app_error("app.conflict"));
+    }
+    Ok(())
+}
+
+async fn current_revision(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Option<FileRevision>, AppError> {
+    match workspace.stat(path).await {
+        Ok(Some(info)) if info.entry_type() == EntryType::File => {}
+        Ok(_) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let content = workspace.read(path, cancel).await?;
+    let (_, revision) = content.into_parts();
+    Ok(Some(revision))
+}
+
+impl SemanticTaskStore {
+    async fn mark_adopted(&self, cancel: &CancellationToken) -> Result<(), AppError> {
+        let mut state = self.inner.lock().await;
+        if matches!(state.record.state, SemanticTaskState::Adopted) {
+            return Ok(());
+        }
+        state.record.state = SemanticTaskState::Adopted;
+        state.record.error_code = None;
+        self.persist_locked(&mut state, cancel).await
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl AppHandle {
+    pub async fn semantic_generation_execute_media_for_test(
+        &self,
+        node: SymbolId,
+        attempt_id: TaskId,
+        request: MediaRequest,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let runtime_id = {
+            let state = self.state();
+            state.available()?;
+            state.project()?.id
+        };
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let snapshot = semantic.snapshot();
+        let row = snapshot
+            .row(node.as_str())
+            .ok_or_else(|| app_error("app.not_found"))?;
+        if row.generation_kind().is_none() {
+            return Err(app_error("app.not_found"));
+        }
+        let source_path = WorkspacePath::parse(row.file())?;
+        let source_revision = semantic.source_revision(&source_path);
+        let sources = vec![SemanticFileBaseline::new(
+            source_path,
+            source_revision,
+            None,
+        )];
+        let mut outputs = Vec::new();
+        for path in [
+            WorkspacePath::parse(&format!("results/{node}.json"))?,
+            WorkspacePath::parse(&format!("results/{node}.md"))?,
+        ] {
+            let baseline = match workspace.read(&path, &CancellationToken::new()).await {
+                Ok(content) => {
+                    let (bytes, revision) = content.into_parts();
+                    let digest = FileRevision::from_bytes(&bytes);
+                    SemanticFileBaseline::new(
+                        path,
+                        Some(revision),
+                        Some(digest.as_str().to_owned()),
+                    )
+                }
+                Err(WorkspaceError::NotFound) => SemanticFileBaseline::absent(path),
+                Err(error) => return Err(error.into()),
+            };
+            outputs.push(baseline);
+        }
+        let provider = self
+            .0
+            .ports
+            .semantic_media_provider()
+            .cloned()
+            .ok_or_else(|| app_error("providers.model_unavailable"))?;
+        let descriptor = provider.descriptor();
+        let identity = SemanticProviderIdentity::new(
+            descriptor.id,
+            provider.adapter_identity().to_owned(),
+            format!("test-{}", provider.adapter_identity()),
+        );
+        let epoch = semantic.epoch().clone();
+        let binding = RunQuoteBinding::new(
+            vec![node.clone()],
+            vec![node.clone()],
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            None,
+        );
+        let entry = RunQuoteEntry::new(
+            node.clone(),
+            RunQuoteReason::Scheduled {
+                prerequisite: false,
+            },
+            snapshot.version(),
+            RunQuoteState::Unknown,
+        );
+        let quote = RunQuote::new(
+            TaskId::new(),
+            epoch.clone(),
+            snapshot.version(),
+            vec![vec![node.clone()]],
+            vec![entry],
+            binding,
+        );
+        let attempt = SemanticAttempt::new(
+            RunId::new(),
+            attempt_id,
+            node,
+            row.revision().to_owned(),
+            quote,
+            sources,
+            outputs,
+        );
+        let scope = SemanticRunScope::new(
+            epoch,
+            runtime_id,
+            workspace,
+            SemanticReadToken::new(snapshot.version(), semantic.watch_generation()),
+            snapshot,
+        );
+        self.execute_semantic_generation(
+            &scope,
+            attempt,
+            SemanticProviderRequest::Media { request, identity },
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub async fn semantic_generation_record_for_test(
+        &self,
+        task: &TaskId,
+    ) -> Result<Option<Value>, AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let project = semantic.manifest().id().clone();
+        let Some(loaded) = read_semantic_record(&workspace, project.as_str(), task).await? else {
+            return Ok(None);
+        };
+        serde_json::to_value(&loaded.record)
+            .map(Some)
+            .map_err(|_| app_error("app.worker_failed"))
+    }
+
+    pub async fn semantic_generation_write_record_for_test(
+        &self,
+        task: &TaskId,
+        value: Value,
+    ) -> Result<(), AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let project = semantic.manifest().id().clone();
+        let record: SemanticTaskRecord =
+            serde_json::from_value(value).map_err(|_| app_error("app.task_not_resumable"))?;
+        validate_semantic_record(project.as_str(), task, &record)?;
+        let path = semantic_task_record_path(task)?;
+        let encoded =
+            serde_json::to_vec_pretty(&record).map_err(|_| app_error("app.worker_failed"))?;
+        let _write_guard = self
+            .0
+            .media
+            .begin_write(semantic.epoch().session())
+            .map_err(AppError::from)?;
+        let existing = match workspace.read(&path, &CancellationToken::new()).await {
+            Ok(content) => {
+                let entry = content.entry_key().clone();
+                let (_, revision) = content.into_parts();
+                Some((revision, entry))
+            }
+            Err(WorkspaceError::NotFound) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let (mode, options) = match existing {
+            Some((revision, entry)) => (
+                WriteMode::Overwrite {
+                    expected: Some(revision),
+                },
+                WriteOptions::default()
+                    .owner_only()
+                    .with_expected_entry(entry),
+            ),
+            None => (WriteMode::CreateNew, WriteOptions::default().owner_only()),
+        };
+        workspace
+            .write_with_options(&path, &encoded, mode, options)
+            .await?;
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

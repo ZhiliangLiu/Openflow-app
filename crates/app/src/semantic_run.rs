@@ -594,14 +594,4 @@ impl AppHandle {
     ) -> Result<SemanticProviderRequest, AppError> {
         Err(generation_not_ready())
     }
-
-    pub(crate) async fn execute_semantic_generation(
-        &self,
-        _scope: &SemanticRunScope,
-        _attempt: SemanticAttempt,
-        _request: SemanticProviderRequest,
-        _cancel: CancellationToken,
-    ) -> Result<Vec<CandidateTake>, AppError> {
-        Err(generation_not_ready())
-    }
 }

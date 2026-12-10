@@ -1,0 +1,943 @@
+#![cfg(feature = "test-support")]
+
+mod common;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app::{
+    AdoptSemanticTake, App, AppConfig, AppHandle, CreativeDefaults, GeneratedMedia, ImageRequest,
+    MediaRequest, MediaSelection, MediaSource, MediaType, NewSemanticProject, PlatformPorts,
+    ProjectLocation, ProjectPatch, ProjectTransaction, ProviderBalance, ProviderDescriptor,
+    ProviderModel, ProviderModelType, ProviderPrice, SymbolId, TaskId, WorkspacePath,
+};
+use futures::future::BoxFuture;
+use logging::LogConfig;
+use providers::{
+    MediaCancel, MediaPoll, MediaProviderPlugin, MediaSubmission, PluginContext, PriceRequest,
+    ProviderError, ProviderTaskData,
+};
+use types::CancellationToken;
+
+const PROVIDER: &str = "scripted-ledger";
+const MODEL: &str = "image-1";
+const NODE: &str = "hero";
+
+enum GenerateAction {
+    Complete(Vec<u8>),
+    Accepted(String),
+    Block(Arc<tokio::sync::Notify>),
+}
+
+enum ResumeAction {
+    Complete(Vec<u8>),
+    Block(Arc<tokio::sync::Notify>),
+}
+
+struct ScriptedLedgerProvider {
+    descriptor: ProviderDescriptor,
+    generate_actions: Mutex<VecDeque<GenerateAction>>,
+    resume_actions: Mutex<VecDeque<ResumeAction>>,
+    generate_calls: AtomicUsize,
+    resume_calls: AtomicUsize,
+    generate_entered: Arc<tokio::sync::Notify>,
+    resume_entered: Arc<tokio::sync::Notify>,
+}
+
+impl ScriptedLedgerProvider {
+    fn new() -> Self {
+        let mut descriptor = ProviderDescriptor::new(PROVIDER, "Scripted ledger", "1");
+        descriptor
+            .models
+            .push(ProviderModel::new(MODEL, "Image", ProviderModelType::Image));
+        Self {
+            descriptor,
+            generate_actions: Mutex::new(VecDeque::new()),
+            resume_actions: Mutex::new(VecDeque::new()),
+            generate_calls: AtomicUsize::new(0),
+            resume_calls: AtomicUsize::new(0),
+            generate_entered: Arc::new(tokio::sync::Notify::new()),
+            resume_entered: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn push_generate(&self, action: GenerateAction) {
+        self.generate_actions
+            .lock()
+            .expect("generate actions")
+            .push_back(action);
+    }
+
+    fn push_resume(&self, action: ResumeAction) {
+        self.resume_actions
+            .lock()
+            .expect("resume actions")
+            .push_back(action);
+    }
+
+    fn generate_calls(&self) -> usize {
+        self.generate_calls.load(Ordering::SeqCst)
+    }
+
+    fn resume_calls(&self) -> usize {
+        self.resume_calls.load(Ordering::SeqCst)
+    }
+}
+
+fn generated(bytes: Vec<u8>) -> Vec<GeneratedMedia> {
+    vec![GeneratedMedia::new(
+        0,
+        MediaType::Image,
+        MediaSource::Bytes(bytes),
+        "image/png",
+    )]
+}
+
+impl MediaProviderPlugin for ScriptedLedgerProvider {
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "scripted-ledger-1"
+    }
+
+    fn generate(
+        &self,
+        _request: MediaRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        self.generate_calls.fetch_add(1, Ordering::SeqCst);
+        let action = self
+            .generate_actions
+            .lock()
+            .expect("generate actions")
+            .pop_front();
+        let entered = Arc::clone(&self.generate_entered);
+        Box::pin(async move {
+            match action {
+                Some(GenerateAction::Complete(bytes)) => {
+                    Ok(MediaSubmission::Complete(generated(bytes)))
+                }
+                Some(GenerateAction::Accepted(remote_id)) => {
+                    Ok(MediaSubmission::Accepted(ProviderTaskData::new(remote_id)))
+                }
+                Some(GenerateAction::Block(gate)) => {
+                    entered.notify_one();
+                    gate.notified().await;
+                    Ok(MediaSubmission::Accepted(ProviderTaskData::new("late")))
+                }
+                None => Err(ProviderError::unsupported("no scripted generation")),
+            }
+        })
+    }
+
+    fn resume(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        self.resume_calls.fetch_add(1, Ordering::SeqCst);
+        let action = self
+            .resume_actions
+            .lock()
+            .expect("resume actions")
+            .pop_front();
+        let entered = Arc::clone(&self.resume_entered);
+        Box::pin(async move {
+            match action {
+                Some(ResumeAction::Complete(bytes)) => Ok(MediaPoll::Complete(generated(bytes))),
+                Some(ResumeAction::Block(gate)) => {
+                    entered.notify_one();
+                    gate.notified().await;
+                    Ok(MediaPoll::Complete(generated(b"late result".to_vec())))
+                }
+                None => Err(ProviderError::unsupported("no scripted resume")),
+            }
+        })
+    }
+
+    fn cancel(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+    }
+
+    fn price(
+        &self,
+        _request: PriceRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn balance(
+        &self,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        Box::pin(async {
+            Ok(ProviderBalance::new(
+                0.0,
+                "credits",
+                providers::KeyBalance::Unlimited,
+            ))
+        })
+    }
+}
+
+async fn start_app_with_provider(
+    temp: &tempfile::TempDir,
+    provider: Arc<ScriptedLedgerProvider>,
+) -> (App, AppHandle) {
+    let data = temp.path().join("data");
+    let install = temp.path().join("install");
+    std::fs::create_dir_all(&data).expect("data dir");
+    std::fs::create_dir_all(&install).expect("install dir");
+    let config = AppConfig::new(
+        data,
+        install,
+        LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
+    )
+    .with_runtime(tokio::runtime::Handle::current())
+    .with_credential_store(Arc::new(common::MemoryCredentials::default()));
+    let ports = PlatformPorts::default().with_semantic_media_provider(provider);
+    let app = App::start(config, ports).await.expect("start app");
+    let handle = app.handle();
+    (app, handle)
+}
+
+async fn create_project(
+    handle: &AppHandle,
+    temp: &tempfile::TempDir,
+    name: &str,
+) -> (PathBuf, String) {
+    let directory = temp.path().join(name);
+    std::fs::create_dir_all(&directory).expect("project directory");
+    let summary = handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.clone(), name)
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    (
+        directory,
+        summary.project_id().expect("project id").to_owned(),
+    )
+}
+
+async fn write_node(handle: &AppHandle, node: &str, prompt: &str) {
+    let epoch = handle.project_epoch().expect("epoch");
+    let xml = format!(
+        "<image-gen id=\"{node}\" name=\"{node}\"><params provider=\"{PROVIDER}\" model=\"{MODEL}\" /><prompt>{prompt}</prompt></image-gen>"
+    );
+    let path = WorkspacePath::parse(&format!("nodes/{node}.xml")).expect("node path");
+    let expected = handle
+        .semantic_source_revision(&path)
+        .expect("source revision lookup");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                path,
+                xml.into_bytes(),
+                expected,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write node");
+}
+
+fn image_request() -> MediaRequest {
+    MediaRequest::Image(ImageRequest::new(
+        MediaSelection::new(PROVIDER, MODEL),
+        "a painted hero",
+    ))
+}
+
+fn task_path(directory: &Path, task: &TaskId) -> PathBuf {
+    directory
+        .join(".openflow/tasks")
+        .join(format!("{}.json", task.as_str()))
+}
+
+async fn record_value(handle: &AppHandle, task: &TaskId) -> serde_json::Value {
+    handle
+        .semantic_generation_record_for_test(task)
+        .await
+        .expect("record read")
+        .expect("record exists")
+}
+
+async fn write_record_value(handle: &AppHandle, task: &TaskId, value: serde_json::Value) {
+    handle
+        .semantic_generation_write_record_for_test(task, value)
+        .await
+        .expect("record write");
+}
+
+fn copy_project_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("copy target");
+    for entry in std::fs::read_dir(from).expect("read source") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_project_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy file");
+        }
+    }
+}
+
+fn candidate_path(record: &serde_json::Value) -> String {
+    record["candidates"][0]["path"]
+        .as_str()
+        .expect("candidate path")
+        .to_owned()
+}
+
+fn candidate_hash(record: &serde_json::Value) -> String {
+    record["candidates"][0]["hash"]
+        .as_str()
+        .expect("candidate hash")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn take_ownership_is_bound_to_project_node_and_content() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"owner image one".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, original_project) = create_project(&handle, &temp, "owner").await;
+    write_node(&handle, NODE, "first prompt").await;
+    write_node(&handle, "hero-copy", "first prompt").await;
+    let task = TaskId::new();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(
+            SymbolId::parse(NODE).expect("node"),
+            task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let epoch = handle.project_epoch().expect("epoch");
+    let version = handle.semantic_snapshot().expect("snapshot").version();
+    let take_id = takes[0].id().clone();
+
+    let wrong_node = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                epoch.clone(),
+                SymbolId::parse("hero-copy").expect("copy node"),
+                take_id.clone(),
+                version,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("take ownership is bound to its node");
+    assert_eq!(wrong_node.code().as_str(), "app.task_not_resumable");
+
+    let record = record_value(&handle, &task).await;
+    let staged = candidate_path(&record);
+    std::fs::write(directory.join(&staged), b"tampered bytes").expect("tamper candidate");
+    let changed_content = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                epoch.clone(),
+                SymbolId::parse(NODE).expect("node"),
+                take_id.clone(),
+                version,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("edited candidate content loses verification");
+    assert_eq!(changed_content.code().as_str(), "app.conflict");
+    std::fs::write(directory.join(&staged), b"owner image one").expect("restore candidate");
+
+    let mut forged = record.clone();
+    forged["candidates"][0]["path"] = serde_json::Value::String("media/outputs/forged.png".into());
+    std::fs::write(
+        task_path(&directory, &task),
+        serde_json::to_vec_pretty(&forged).expect("forged record"),
+    )
+    .expect("write forged record");
+    assert!(
+        handle
+            .semantic_candidate_takes(SymbolId::parse(NODE).expect("node"))
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("candidates")
+            .is_empty()
+    );
+    std::fs::write(
+        task_path(&directory, &task),
+        serde_json::to_vec_pretty(&record).expect("record"),
+    )
+    .expect("restore record");
+
+    handle.close_project().await.expect("close owner");
+    let copy_directory = temp.path().join("owner-copy");
+    copy_project_directory(&directory, &copy_directory);
+    let moved = temp.path().join("owner-moved");
+    std::fs::rename(&directory, &moved).expect("move project");
+    handle
+        .relocate_semantic_project(&directory, ProjectLocation::new(moved.clone()))
+        .await
+        .expect("open relocated project");
+    let relocated = handle
+        .semantic_candidate_takes(SymbolId::parse(NODE).expect("node"))
+        .expect("candidate task")
+        .result()
+        .await
+        .expect("relocated candidates");
+    assert_eq!(relocated.len(), 1);
+    let receipt = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                SymbolId::parse(NODE).expect("node"),
+                take_id.clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("relocated adoption");
+    assert!(
+        receipt
+            .paths()
+            .iter()
+            .any(|path| path.as_str().contains("results/hero"))
+    );
+    let result_text = std::fs::read_to_string(moved.join("results/hero.json")).expect("result");
+    assert!(result_text.contains("\"node\": \"hero\""));
+
+    handle.close_project().await.expect("close relocated");
+    let copied = handle
+        .open_semantic_project_as_copy(ProjectLocation::new(copy_directory))
+        .await
+        .expect("open copy");
+    assert_ne!(
+        copied.project_id().expect("copy id"),
+        original_project.as_str()
+    );
+    assert!(
+        handle
+            .semantic_candidate_takes(SymbolId::parse(NODE).expect("node"))
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("copy candidates")
+            .is_empty()
+    );
+    let copied_adoption = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                SymbolId::parse(NODE).expect("node"),
+                take_id,
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a copy never inherits take ownership");
+    assert_eq!(copied_adoption.code().as_str(), "app.task_not_resumable");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn candidate_arrival_is_durable_and_never_changes_results() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    provider.push_generate(GenerateAction::Accepted("remote-durable".to_owned()));
+    provider.push_resume(ResumeAction::Block(Arc::clone(&gate)));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "durable").await;
+    write_node(&handle, NODE, "durable prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let task = TaskId::new();
+
+    let execute = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), provider.resume_entered.notified())
+        .await
+        .expect("provider accepted the paid submission");
+    assert!(!directory.join("results/hero.json").exists());
+    assert!(
+        handle
+            .semantic_candidate_takes(node.clone())
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("candidates")
+            .is_empty()
+    );
+    let accepted = record_value(&handle, &task).await;
+    assert_eq!(accepted["state"], "running");
+    assert_eq!(accepted["checkpoint"]["stage"], "accepted");
+    gate.notify_one();
+    let takes = execute.await.expect("execute task").expect("execution");
+    assert_eq!(takes.len(), 1);
+    assert!(!directory.join("results/hero.json").exists());
+    let ready = record_value(&handle, &task).await;
+    assert_eq!(ready["state"], "ready");
+    assert_eq!(
+        handle
+            .semantic_candidate_takes(node.clone())
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("candidates")
+            .len(),
+        1
+    );
+
+    let receipt = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("adopt candidate");
+    let result_path = WorkspacePath::parse("results/hero.json").expect("result path");
+    assert!(receipt.paths().contains(&result_path));
+    assert!(directory.join("results/hero.json").is_file());
+    let adopted = std::fs::read_to_string(directory.join("results/hero.json")).expect("result");
+    assert!(adopted.contains("media/outputs/hero-"));
+    let adopted_source = adopted
+        .split('"')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .find(|part| part.starts_with("media/outputs/hero-"))
+        .expect("adopted source");
+    assert!(directory.join(adopted_source).is_file());
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert!(!directory.join("results/hero.json").exists());
+    assert!(!directory.join(adopted_source).exists());
+    assert_eq!(
+        handle
+            .semantic_candidate_takes(node.clone())
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("candidates after undo")
+            .len(),
+        1
+    );
+    handle
+        .redo_project()
+        .await
+        .expect("redo")
+        .expect("redo step");
+    assert!(directory.join("results/hero.json").is_file());
+
+    let mut expired = record_value(&handle, &task).await;
+    expired["candidates"][0]["expiresAtMilliseconds"] = serde_json::json!(1);
+    write_record_value(&handle, &task, expired).await;
+    assert!(
+        handle
+            .semantic_candidate_takes(node.clone())
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("expired candidates")
+            .is_empty()
+    );
+    let purged = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("expired take is unavailable");
+    assert_eq!(purged.code().as_str(), "project_model.media_purged");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn concurrent_run_and_restart_never_submit_a_paid_attempt_twice() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"single paid image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "concurrent").await;
+    write_node(&handle, NODE, "concurrent prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+
+    let task = TaskId::new();
+    let first = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("first submission");
+    let second = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("repeated delivery is idempotent");
+    assert_eq!(provider.generate_calls(), 1);
+    assert_eq!(first, second);
+
+    let raced_task = TaskId::new();
+    provider.push_generate(GenerateAction::Complete(b"raced paid image".to_vec()));
+    let before_race = provider.generate_calls();
+    let left = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = raced_task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    let right = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = raced_task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    let left = left.await.expect("left join");
+    let right = right.await.expect("right join");
+    assert!(left.is_ok() || right.is_ok());
+    assert_eq!(provider.generate_calls(), before_race + 1);
+
+    let blocked_task = TaskId::new();
+    let blocked_path = task_path(&directory, &blocked_task);
+    std::fs::create_dir_all(&blocked_path).expect("block fence path");
+    let before_block = provider.generate_calls();
+    let not_submitted = handle
+        .semantic_generation_execute_media_for_test(
+            node.clone(),
+            blocked_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect_err("a failed fence grants no submission");
+    assert_eq!(not_submitted.code().as_str(), "providers.not_submitted");
+    assert_eq!(provider.generate_calls(), before_block);
+    std::fs::remove_dir(&blocked_path).expect("remove fence blocker");
+    provider.push_generate(GenerateAction::Complete(b"after fence retry".to_vec()));
+    handle
+        .semantic_generation_execute_media_for_test(node.clone(), blocked_task, image_request())
+        .await
+        .expect("fresh authorization after a definite failure");
+
+    let fenced_task = TaskId::new();
+    let fence = Arc::new(tokio::sync::Notify::new());
+    provider.push_generate(GenerateAction::Block(Arc::clone(&fence)));
+    let before_fenced = provider.generate_calls();
+    let in_flight = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = fenced_task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        provider.generate_entered.notified(),
+    )
+    .await
+    .expect("submission fence written before the provider call");
+    in_flight.abort();
+    if let Err(error) = in_flight.await {
+        assert!(error.is_cancelled());
+    }
+    assert_eq!(provider.generate_calls(), before_fenced + 1);
+    let fenced_record = record_value(&handle, &fenced_task).await;
+    assert!(fenced_record["fence"].is_object());
+    assert!(matches!(
+        fenced_record["state"].as_str(),
+        Some("fenced") | Some("running")
+    ));
+    let ambiguous = handle
+        .semantic_generation_execute_media_for_test(
+            node.clone(),
+            fenced_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect_err("fenced attempt stays ambiguous");
+    assert_eq!(ambiguous.code().as_str(), "providers.result_unknown");
+    assert_eq!(provider.generate_calls(), before_fenced + 1);
+
+    let accepted_task = TaskId::new();
+    let poll_gate = Arc::new(tokio::sync::Notify::new());
+    provider.push_generate(GenerateAction::Accepted("remote-accepted".to_owned()));
+    provider.push_resume(ResumeAction::Block(Arc::clone(&poll_gate)));
+    let before_accepted = provider.generate_calls();
+    let accepted = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = accepted_task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), provider.resume_entered.notified())
+        .await
+        .expect("provider accepted the paid submission");
+    accepted.abort();
+    if let Err(error) = accepted.await {
+        assert!(error.is_cancelled());
+    }
+    assert_eq!(provider.generate_calls(), before_accepted + 1);
+    let accepted_record = record_value(&handle, &accepted_task).await;
+    assert_eq!(accepted_record["checkpoint"]["stage"], "accepted");
+    let refused = handle
+        .semantic_generation_execute_media_for_test(
+            node.clone(),
+            accepted_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect_err("an accepted attempt is never resubmitted");
+    assert_eq!(refused.code().as_str(), "providers.result_unknown");
+    assert_eq!(provider.generate_calls(), before_accepted + 1);
+
+    provider.push_resume(ResumeAction::Complete(b"recovered result".to_vec()));
+    let resume_calls_before = provider.resume_calls();
+    let recovered = handle
+        .resume_semantic_generation(accepted_task.clone())
+        .expect("resume task")
+        .result()
+        .await
+        .expect("resume by remote polling");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(provider.generate_calls(), before_accepted + 1);
+    assert_eq!(provider.resume_calls(), resume_calls_before + 1);
+    let repeated = handle
+        .resume_semantic_generation(accepted_task)
+        .expect("resume task")
+        .result()
+        .await
+        .expect("candidate delivery is idempotent");
+    assert_eq!(repeated, recovered);
+    assert_eq!(provider.resume_calls(), resume_calls_before + 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"baseline image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "baseline").await;
+    write_node(&handle, NODE, "baseline prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let task = TaskId::new();
+    let launch_version = handle.semantic_snapshot().expect("snapshot").version();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("execute");
+    let take = takes[0].id().clone();
+    let epoch = handle.project_epoch().expect("epoch");
+
+    let changed_version = {
+        write_node(&handle, NODE, "baseline prompt changed").await;
+        handle.semantic_snapshot().expect("snapshot").version()
+    };
+    assert_ne!(launch_version, changed_version);
+    let stale = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), launch_version),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a changed snapshot rejects checked adoption");
+    assert_eq!(stale.code().as_str(), "project_model.stale_plan");
+    let changed_baseline = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), changed_version),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("the launch baseline and recipe are rechecked");
+    assert_eq!(changed_baseline.code().as_str(), "project_model.stale_plan");
+    let unbound = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), launch_version)
+                .with_stale_confirmation(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("stale confirmation is bound to the displayed version");
+    assert_eq!(unbound.code().as_str(), "project_model.stale_plan");
+
+    let record = record_value(&handle, &task).await;
+    let hash = candidate_hash(&record);
+    let target = format!("media/outputs/{NODE}-{}.png", &hash[..12]);
+    let other_path = WorkspacePath::parse("results/other.json").expect("other path");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::write(
+                other_path.clone(),
+                format!(
+                    "{{\n  \"version\": 2,\n  \"node\": \"other\",\n  \"src\": \"{target}\"\n}}\n"
+                )
+                .into_bytes(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("external output record");
+    let conflict_version = handle.semantic_snapshot().expect("snapshot").version();
+    let conflict = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), conflict_version)
+                .with_stale_confirmation(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("another owner of the output path conflicts");
+    assert_eq!(
+        conflict.code().as_str(),
+        "project_model.output_owner_conflict"
+    );
+    assert!(!directory.join(&target).exists());
+    assert!(!directory.join("results/hero.json").exists());
+    let other_bytes = std::fs::read(directory.join("results/other.json")).expect("other record");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch.clone()).with_patch(ProjectPatch::delete(
+                other_path,
+                app::FileRevision::from_bytes(&other_bytes),
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("remove external output record");
+
+    let confirmed_version = handle.semantic_snapshot().expect("snapshot").version();
+    let confirmed = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), confirmed_version)
+                .with_stale_confirmation(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("confirmed stale adoption is revision-bound");
+    assert!(
+        confirmed
+            .paths()
+            .iter()
+            .any(|path| path.as_str() == "results/hero.json")
+    );
+    let first_source =
+        std::fs::read_to_string(directory.join("results/hero.json")).expect("first adoption");
+    let first_source = first_source
+        .split('"')
+        .find(|part| part.starts_with("media/outputs/hero-"))
+        .expect("first source")
+        .to_owned();
+    assert!(directory.join(&first_source).is_file());
+
+    handle
+        .checkpoint_project("adopted baseline".to_owned())
+        .expect("checkpoint task")
+        .result()
+        .await
+        .expect("checkpoint")
+        .expect("commit");
+
+    provider.push_generate(GenerateAction::Complete(b"second baseline image".to_vec()));
+    let second_task = TaskId::new();
+    let second_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), second_task, image_request())
+        .await
+        .expect("second execute");
+    assert_ne!(second_takes[0].id(), &take);
+    let second_version = handle.semantic_snapshot().expect("snapshot").version();
+    let second = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                epoch.clone(),
+                node.clone(),
+                second_takes[0].id().clone(),
+                second_version,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("second checked adoption");
+    assert!(
+        second
+            .paths()
+            .iter()
+            .any(|path| path.as_str() == "results/hero.json")
+    );
+    let second_text =
+        std::fs::read_to_string(directory.join("results/hero.json")).expect("second adoption");
+    assert_ne!(
+        second_text
+            .split('"')
+            .find(|part| part.starts_with("media/outputs/hero-")),
+        Some(first_source.as_str())
+    );
+    assert!(
+        directory.join(&first_source).is_file(),
+        "HEAD-referenced media stays in place"
+    );
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    let undone = std::fs::read_to_string(directory.join("results/hero.json")).expect("undone");
+    assert!(undone.contains(&first_source));
+    handle
+        .redo_project()
+        .await
+        .expect("redo")
+        .expect("redo step");
+    let redone = std::fs::read_to_string(directory.join("results/hero.json")).expect("redone");
+    assert!(redone.contains("media/outputs/hero-"));
+    app.shutdown().await.expect("shutdown");
+}
