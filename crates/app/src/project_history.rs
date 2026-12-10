@@ -72,7 +72,10 @@ impl CheckpointOrigin {
     }
 
     pub fn is_automatic(&self) -> bool {
-        matches!(self, Self::Automatic)
+        match self {
+            Self::Automatic => true,
+            Self::Initialize | Self::Manual | Self::Restore | Self::External => false,
+        }
     }
 }
 
@@ -168,7 +171,10 @@ pub enum RestoreScope {
 
 impl RestoreScope {
     pub fn is_project(&self) -> bool {
-        matches!(self, Self::Project)
+        match self {
+            Self::Project => true,
+            Self::Paths(_) => false,
+        }
     }
 }
 
@@ -517,11 +523,14 @@ pub(crate) async fn managed_texts(
         match workspace.read_limited(&path, TEXT_READ_LIMIT, cancel).await {
             Ok(content) => {
                 let (bytes, _) = content.into_parts();
-                if let Ok(text) = String::from_utf8(bytes) {
-                    texts.push(text);
-                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| app_error("app.media_reference_pending"))?;
+                texts.push(text);
             }
-            Err(WorkspaceError::NotFound | WorkspaceError::FileTooLarge) => {}
+            Err(WorkspaceError::NotFound) => {}
+            Err(WorkspaceError::FileTooLarge) => {
+                return Err(app_error("app.media_reference_pending"));
+            }
             Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
             Err(error) => return Err(error.into()),
         }
@@ -694,6 +703,7 @@ impl AppHandle {
         let handle = self.clone();
         let cancel = CancellationToken::new();
         let future = async move {
+            handle.settle_project_operations().await?;
             let _lane = semantic.lane.lock().await;
             handle
                 .checkpoint_locked(
@@ -727,6 +737,10 @@ impl AppHandle {
         if !semantic.history.cascade_due() {
             return Ok(None);
         }
+        if let Err(error) = self.settle_project_operations().await {
+            semantic.history.reset_cascade();
+            return Err(error);
+        }
         let _lane = semantic.lane.lock().await;
         if cancel.is_cancelled() {
             semantic.history.reset_cascade();
@@ -755,6 +769,7 @@ impl AppHandle {
         if !semantic.history.idle_due(idle_for) {
             return Ok(None);
         }
+        self.settle_project_operations().await?;
         let cancel = CancellationToken::new();
         let _lane = semantic.lane.lock().await;
         self.checkpoint_locked(
@@ -777,6 +792,7 @@ impl AppHandle {
         if let Some(epoch) = epoch {
             validate_checkpoint_epoch(&semantic, epoch)?;
         }
+        self.settle_project_operations().await?;
         let _lane = semantic.lane.lock().await;
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
@@ -1022,6 +1038,9 @@ impl AppHandle {
         let mut changes = Vec::new();
         let mut target_texts = Vec::new();
         for entry in &tree {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             if let Some(selected) = &selected
                 && !selected.contains(entry.path().as_str())
             {
@@ -1135,42 +1154,66 @@ impl AppHandle {
         let stored = stored_trash_entries(workspace, cancel).await?;
         let mut media = Vec::new();
         for text in paths {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let Ok(path) = WorkspacePath::parse(&text) else {
                 continue;
             };
-            let stored_entry = stored
+            let matching = stored
                 .iter()
                 .filter(|stored| stored.entry.original_path() == &path)
-                .max_by_key(|stored| stored.entry.removed_at());
+                .collect::<Vec<_>>();
+            let stored_entry = matching.first().copied();
+            let entry = stored_entry.map(|stored| stored.entry.id().clone());
             match workspace.stat(&path).await? {
                 Some(info) if info.entry_type() == EntryType::File => {
+                    let status = match stored_entry {
+                        Some(stored) => match workspace.read(&path, cancel).await {
+                            Ok(content) => {
+                                let (bytes, _) = content.into_parts();
+                                if blake3::hash(&bytes).to_hex().as_str() == stored.entry.blake3() {
+                                    RestoreMediaStatus::Present
+                                } else {
+                                    RestoreMediaStatus::Conflicted
+                                }
+                            }
+                            Err(WorkspaceError::NotFound) => RestoreMediaStatus::Missing,
+                            Err(error) => return Err(error.into()),
+                        },
+                        None => RestoreMediaStatus::Present,
+                    };
                     media.push(RestoreMedia {
                         path,
-                        entry: stored_entry.map(|stored| stored.entry.id().clone()),
-                        status: RestoreMediaStatus::Present,
+                        entry,
+                        status,
                     });
                 }
                 Some(_) => media.push(RestoreMedia {
                     path,
-                    entry: stored_entry.map(|stored| stored.entry.id().clone()),
+                    entry,
                     status: RestoreMediaStatus::Conflicted,
                 }),
                 None => {
-                    let status = match stored_entry {
-                        Some(stored) => match trash_file_path(&stored.entry) {
-                            Ok(file) => match workspace.stat(&file).await? {
-                                Some(info) if info.entry_type() == EntryType::File => {
-                                    RestoreMediaStatus::FromTrash
-                                }
-                                Some(_) | None => RestoreMediaStatus::Missing,
+                    let status = if matching.len() > 1 {
+                        RestoreMediaStatus::Conflicted
+                    } else {
+                        match stored_entry {
+                            Some(stored) => match trash_file_path(&stored.entry) {
+                                Ok(file) => match workspace.stat(&file).await? {
+                                    Some(info) if info.entry_type() == EntryType::File => {
+                                        RestoreMediaStatus::FromTrash
+                                    }
+                                    Some(_) | None => RestoreMediaStatus::Missing,
+                                },
+                                Err(_) => RestoreMediaStatus::Missing,
                             },
-                            Err(_) => RestoreMediaStatus::Missing,
-                        },
-                        None => RestoreMediaStatus::Missing,
+                            None => RestoreMediaStatus::Missing,
+                        }
                     };
                     media.push(RestoreMedia {
                         path,
-                        entry: stored_entry.map(|stored| stored.entry.id().clone()),
+                        entry,
                         status,
                     });
                 }
@@ -1235,10 +1278,9 @@ impl AppHandle {
                 .find(|stored| stored.entry.id() == &entry_id)
                 .ok_or_else(|| app_error("project_model.media_purged"))?;
             let (bytes, revision) = read_trash_file(&workspace, &stored, &cancel).await?;
-            if revision.as_str() != stored.entry.hash() {
-                return Err(app_error("project_model.media_purged"));
-            }
-            if bytes.len() as u64 != stored.entry.size() {
+            if blake3::hash(&bytes).to_hex().as_str() != stored.entry.blake3()
+                || bytes.len() as u64 != stored.entry.size()
+            {
                 return Err(app_error("project_model.media_purged"));
             }
             let file = trash_file_path(&stored.entry)?;
@@ -1289,11 +1331,37 @@ pub(crate) fn collect_media_paths(text: &str, destination: &mut BTreeSet<String>
         let tail = &text[start..];
         let end = tail
             .find(|character: char| {
-                !(character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | '/'))
+                character.is_whitespace()
+                    || matches!(
+                        character,
+                        '"' | '\''
+                            | '`'
+                            | '<'
+                            | '>'
+                            | '('
+                            | ')'
+                            | '['
+                            | ']'
+                            | '{'
+                            | '}'
+                            | '|'
+                            | '*'
+                            | '?'
+                            | '#'
+                            | ','
+                            | ';'
+                            | ':'
+                    )
             })
             .unwrap_or(tail.len());
         if end > "media/".len() {
-            let path = &tail[..end];
+            let mut path = &tail[..end];
+            while let Some(last) = path.chars().last() {
+                if last.is_alphanumeric() || matches!(last, '_' | '-' | '.' | '/') {
+                    break;
+                }
+                path = &path[..path.len() - last.len_utf8()];
+            }
             if (path.starts_with("media/imports/") || path.starts_with("media/outputs/"))
                 && WorkspacePath::parse(path).is_ok()
             {
