@@ -324,7 +324,7 @@ async fn frozen_project_context_persists_and_reuses_on_retry() {
     let temp = TempDir::new().expect("temp");
     let server = FakeProviderServer::start(vec![
         sse_text_response("First answer about @{hero}."),
-        sse_text_response("Compacted summary."),
+        sse_text_response("Retried answer about @{hero}."),
     ]);
     let (mut app, handle) = common::start_app(&temp).await;
     let selection = configure_test_provider(&handle, &server.base_url).await;

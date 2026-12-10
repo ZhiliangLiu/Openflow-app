@@ -30,20 +30,8 @@ use crate::project_transaction::{
 use crate::{AppError, AppHandle, CanvasId, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 const MAXIMUM_AGENT_DIAGNOSTICS: usize = 20;
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 const MAXIMUM_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 const MAXIMUM_FIX_TEXT_BYTES: usize = 1_000;
 
 #[derive(Default)]
@@ -87,10 +75,6 @@ impl ExecutionTemporaries {
 }
 
 impl AppHandle {
-    #[allow(
-        dead_code,
-        reason = "the semantic workspace tools call the shared batch writer"
-    )]
     pub(crate) async fn apply_agent_file_batch(
         &self,
         epoch: ProjectEpoch,
@@ -108,12 +92,19 @@ impl AppHandle {
                 .map_err(|error| agent_tool_error(&error))?;
             return Ok(agent_unchanged_output(&snapshot));
         }
+        let workspace = self
+            .semantic_workspace()
+            .map(|(workspace, _)| workspace)
+            .map_err(|error| agent_tool_error(&error))?;
         let transaction = ProjectTransaction::new(epoch).with_patches(patches);
         match self
             .commit_agent_edit(turn, transaction, cancel.clone())
             .await
         {
-            Ok((receipt, snapshot)) => self.agent_batch_output(&receipt, &snapshot, &cancel).await,
+            Ok((receipt, snapshot)) => {
+                self.agent_batch_output(&workspace, &receipt, &snapshot, &cancel)
+                    .await
+            }
             Err(AgentEditError::Conflict(conflict)) => Ok(agent_conflict_output(&conflict)),
             Err(AgentEditError::Manifest(diagnostics)) => Ok(agent_manifest_output(&diagnostics)),
             Err(AgentEditError::Error(error)) => {
@@ -126,12 +117,9 @@ impl AppHandle {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "the semantic workspace tools call the shared batch writer"
-    )]
     async fn agent_batch_output(
         &self,
+        workspace: &Workspace,
         receipt: &crate::project_transaction::TransactionReceipt,
         snapshot: &Arc<crate::semantic::SemanticSnapshot>,
         cancel: &CancellationToken,
@@ -139,9 +127,6 @@ impl AppHandle {
         if receipt.paths().is_empty() {
             return Ok(agent_unchanged_output(snapshot));
         }
-        let (workspace, _) = self
-            .semantic_workspace()
-            .map_err(|error| agent_tool_error(&error))?;
         let changed: BTreeSet<String> = receipt
             .paths()
             .iter()
@@ -182,7 +167,7 @@ impl AppHandle {
         let mut diagnostic_bytes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
         for entry in selected {
             if !diagnostic_bytes.contains_key(&entry.path) {
-                let bytes = read_agent_file(&workspace, &entry.path, cancel).await?;
+                let bytes = read_agent_file(workspace, &entry.path, cancel).await?;
                 diagnostic_bytes.insert(entry.path.clone(), bytes);
             }
         }
@@ -223,10 +208,6 @@ impl AppHandle {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_file_patches(edits: Vec<WorkspaceFileEdit>) -> Result<Vec<ProjectPatch>, ToolError> {
     let mut patches = Vec::with_capacity(edits.len());
     for edit in edits {
@@ -288,18 +269,10 @@ fn agent_file_patches(edits: Vec<WorkspaceFileEdit>) -> Result<Vec<ProjectPatch>
     Ok(patches)
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_workspace_path(text: &str) -> Result<WorkspacePath, ToolError> {
     WorkspacePath::parse(text).map_err(|_| ToolError::InvalidArguments("path".to_owned()))
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_revision(base: &[u8], observed: &str) -> Result<FileRevision, ToolError> {
     let revision = FileRevision::from_bytes(base);
     if revision.as_str() != observed {
@@ -308,10 +281,6 @@ fn agent_revision(base: &[u8], observed: &str) -> Result<FileRevision, ToolError
     Ok(revision)
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_tool_error(error: &AppError) -> ToolError {
     if error.code().as_str().ends_with("cancelled") {
         ToolError::Cancelled
@@ -320,10 +289,6 @@ fn agent_tool_error(error: &AppError) -> ToolError {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_workspace_tool_error(error: WorkspaceError) -> ToolError {
     match error {
         WorkspaceError::Cancelled => ToolError::Cancelled,
@@ -331,10 +296,6 @@ fn agent_workspace_tool_error(error: WorkspaceError) -> ToolError {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_unchanged_output(snapshot: &crate::semantic::SemanticSnapshot) -> ToolOutput {
     ToolOutput::text("No changes.").with_details(json!({
         "status": "unchanged",
@@ -345,10 +306,6 @@ fn agent_unchanged_output(snapshot: &crate::semantic::SemanticSnapshot) -> ToolO
     }))
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_failure_output(error: &AppError) -> ToolOutput {
     let code = error.code().as_str().to_owned();
     ToolOutput::failure(format!("Write rejected: {code}.")).with_details(json!({
@@ -357,10 +314,6 @@ fn agent_failure_output(error: &AppError) -> ToolOutput {
     }))
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_manifest_output(diagnostics: &[Diagnostic]) -> ToolOutput {
     let values: Vec<Value> = diagnostics
         .iter()
@@ -387,10 +340,6 @@ fn agent_manifest_output(diagnostics: &[Diagnostic]) -> ToolOutput {
     }))
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_conflict_output(conflict: &AgentEditConflict) -> ToolOutput {
     let latest = conflict.latest();
     let mut ranges = Vec::with_capacity(conflict.ranges().len());
@@ -444,19 +393,11 @@ fn agent_conflict_output(conflict: &AgentEditConflict) -> ToolOutput {
     }))
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 struct AgentDiagnosticEntry {
     path: String,
     diagnostic: Diagnostic,
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn collect_agent_diagnostics(
     snapshot: &crate::semantic::SemanticSnapshot,
     changed: &BTreeSet<String>,
@@ -511,10 +452,6 @@ fn collect_agent_diagnostics(
     entries
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_diagnostic_value(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8]>) -> Value {
     let (line, column) = bytes
         .map(|bytes| agent_text_position(bytes, diagnostic.range().start))
@@ -564,10 +501,6 @@ fn agent_diagnostic_value(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u
     value
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_diagnostic_line(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8]>) -> String {
     let (line, column) = bytes
         .map(|bytes| agent_text_position(bytes, diagnostic.range().start))
@@ -579,10 +512,6 @@ fn agent_diagnostic_line(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8
     )
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_diagnostic_message(diagnostic: &Diagnostic) -> String {
     match (diagnostic.field(), diagnostic.expected()) {
         (Some(field), Some(expected)) => format!("{field} expects {expected}"),
@@ -597,10 +526,6 @@ fn agent_diagnostic_message(diagnostic: &Diagnostic) -> String {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn agent_text_position(bytes: &[u8], offset: usize) -> (usize, usize) {
     let offset = offset.min(bytes.len());
     let line_start = bytes[..offset]
@@ -620,10 +545,6 @@ fn agent_text_position(bytes: &[u8], offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 fn bound_agent_text(text: &str, maximum: usize) -> (String, bool) {
     if text.len() <= maximum {
         return (text.to_owned(), false);
@@ -635,10 +556,6 @@ fn bound_agent_text(text: &str, maximum: usize) -> (String, bool) {
     (text[..end].to_owned(), true)
 }
 
-#[allow(
-    dead_code,
-    reason = "the semantic workspace tools call the shared batch writer"
-)]
 async fn read_agent_file(
     workspace: &Workspace,
     path: &str,
