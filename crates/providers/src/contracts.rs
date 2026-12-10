@@ -930,6 +930,7 @@ pub struct ImageRequest {
     pub negative_prompt: Option<String>,
     pub images: Vec<MediaInput>,
     pub mask: Option<MediaInput>,
+    pub slots: Vec<InputSlot>,
     pub n: Option<u32>,
     pub ratio: Option<String>,
     pub size: Option<String>,
@@ -945,6 +946,7 @@ impl ImageRequest {
             negative_prompt: None,
             images: Vec::new(),
             mask: None,
+            slots: Vec::new(),
             n: None,
             ratio: None,
             size: None,
@@ -980,7 +982,15 @@ impl ReferenceMode {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum ReferenceSlot {
-    Media { media_type: MediaType, index: usize },
+    Media {
+        media_type: MediaType,
+        index: usize,
+    },
+    Role {
+        role: ReferenceRole,
+        media_type: MediaType,
+        index: usize,
+    },
     FirstFrame,
     LastFrame,
     Text,
@@ -1000,6 +1010,7 @@ pub struct VideoRequest {
     pub first_frame: Option<MediaInput>,
     pub last_frame: Option<MediaInput>,
     pub duration: Option<f64>,
+    pub frame_rate: Option<f64>,
     pub ratio: Option<String>,
     pub resolution: Option<String>,
     pub generate_audio: Option<bool>,
@@ -1020,6 +1031,7 @@ impl VideoRequest {
             first_frame: None,
             last_frame: None,
             duration: None,
+            frame_rate: None,
             ratio: None,
             resolution: None,
             generate_audio: None,
@@ -1036,6 +1048,7 @@ pub struct AudioRequest {
     pub prompt: Option<String>,
     pub audios: Vec<AudioReference>,
     pub images: Vec<MediaInput>,
+    pub slots: Vec<InputSlot>,
     pub voice: Option<String>,
     pub speed: Option<f64>,
     pub volume: Option<f64>,
@@ -1066,6 +1079,7 @@ impl AudioRequest {
             prompt,
             audios: Vec::new(),
             images: Vec::new(),
+            slots: Vec::new(),
             voice: None,
             speed: None,
             volume: None,
@@ -1144,6 +1158,18 @@ impl ReferenceRole {
             Self::SystemContext | Self::Attachment => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum InputSlot {
+    Media {
+        role: ReferenceRole,
+        media_type: MediaType,
+        index: usize,
+    },
+    Mask,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1272,7 +1298,12 @@ fn enumeration_matches(candidate: &Value, value: &Value) -> bool {
 fn scalar_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
+        Value::Number(number) => Some(
+            number
+                .as_i64()
+                .map(|integer| integer.to_string())
+                .unwrap_or_else(|| number.to_string()),
+        ),
         Value::Bool(value) => Some(value.to_string()),
         Value::Null | Value::Array(_) | Value::Object(_) => None,
     }
@@ -1530,6 +1561,84 @@ impl ModelParameterSchema {
         }
         resolved
     }
+
+    pub fn validate_generation_request(&self, request: &MediaRequest) -> Vec<SchemaDiagnostic> {
+        let mut diagnostics = Vec::new();
+        validate_slot_references(request, &mut diagnostics);
+        let provided = request_parameter_values(request);
+        for (key, value) in &provided {
+            match self.parameter(key) {
+                Some(parameter) => {
+                    if parameter.value_type.normalize(value).is_none() {
+                        diagnostics.push(SchemaDiagnostic::new(
+                            SchemaDiagnosticCode::InvalidValue,
+                            key.clone(),
+                            format!("params.{key}"),
+                        ));
+                    }
+                }
+                None if self.allow_unknown_parameters => {}
+                None => diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::UnknownParameter,
+                    key.clone(),
+                    format!("params.{key}"),
+                )),
+            }
+        }
+        for parameter in &self.parameters {
+            if parameter.required && !provided.contains_key(&parameter.key) {
+                diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::MissingParameter,
+                    parameter.key.clone(),
+                    format!("params.{}", parameter.key),
+                ));
+            }
+        }
+        if request
+            .negative_prompt()
+            .is_some_and(|text| !text.trim().is_empty())
+            && !self.supports_negative_prompt
+        {
+            diagnostics.push(SchemaDiagnostic::new(
+                SchemaDiagnosticCode::NegativePromptUnsupported,
+                "negative-prompt",
+                "prompt.negative",
+            ));
+        }
+        let mut counts: BTreeMap<ReferenceRole, u16> = BTreeMap::new();
+        for (role, media_type) in request_slot_media_types(request) {
+            let Some(specification) = self.input_role(role) else {
+                diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::SlotUnavailable,
+                    role.as_str(),
+                    "prompt.slots",
+                ));
+                continue;
+            };
+            if let Some(expected) = specification.media_type
+                && media_type != Some(expected)
+            {
+                diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::MediaTypeMismatch,
+                    role.as_str(),
+                    "prompt.slots",
+                ));
+            }
+            let count = counts.entry(role).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        for specification in &self.input_roles {
+            let count = counts.get(&specification.role).copied().unwrap_or(0);
+            if count < specification.minimum || count > specification.maximum {
+                diagnostics.push(SchemaDiagnostic::new(
+                    SchemaDiagnosticCode::SlotCount,
+                    specification.role.as_str(),
+                    "prompt.slots",
+                ));
+            }
+        }
+        diagnostics
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1729,14 +1838,20 @@ pub fn render_generation(
     selection: MediaSelection,
     neutral: NeutralRequest,
 ) -> Result<RenderedGeneration, RenderFailure> {
-    let resolved = schema.resolve(&neutral.creative, &neutral.overrides);
+    let NeutralRequest {
+        parts,
+        negative_prompt,
+        creative,
+        overrides,
+    } = neutral;
+    let resolved = schema.resolve(&creative, &overrides);
     let mut diagnostics = resolved.diagnostics;
     let mut prompt = String::new();
     let mut media = Vec::new();
-    for part in &neutral.parts {
+    for part in parts {
         match part {
-            PromptPart::Text(text) => prompt.push_str(text),
-            PromptPart::Media { role, input } => media.push((*role, input.clone())),
+            PromptPart::Text(text) => prompt.push_str(&text),
+            PromptPart::Media { role, input } => media.push((role, input)),
         }
     }
     if schema.media_type != MediaType::Audio && schema.requires_prompt && prompt.trim().is_empty() {
@@ -1746,9 +1861,7 @@ pub fn render_generation(
             "prompt",
         ));
     }
-    let negative_prompt = neutral
-        .negative_prompt
-        .filter(|text| !text.trim().is_empty());
+    let negative_prompt = negative_prompt.filter(|text| !text.trim().is_empty());
     if negative_prompt.is_some() && !schema.supports_negative_prompt {
         diagnostics.push(SchemaDiagnostic::new(
             SchemaDiagnosticCode::NegativePromptUnsupported,
@@ -1778,13 +1891,12 @@ pub fn render_generation(
         let count = role_counts.entry(*role).or_insert(0);
         *count = count.saturating_add(1);
     }
-    for (role, count) in &role_counts {
-        if let Some(specification) = schema.input_role(*role)
-            && (*count < specification.minimum || *count > specification.maximum)
-        {
+    for specification in &schema.input_roles {
+        let count = role_counts.get(&specification.role).copied().unwrap_or(0);
+        if count < specification.minimum || count > specification.maximum {
             diagnostics.push(SchemaDiagnostic::new(
                 SchemaDiagnosticCode::SlotCount,
-                role.as_str(),
+                specification.role.as_str(),
                 "prompt.slots",
             ));
         }
@@ -1799,7 +1911,7 @@ pub fn render_generation(
             selection,
             prompt,
             negative_prompt,
-            &media,
+            media,
             &mut values,
             &mut diagnostics,
         )),
@@ -1807,14 +1919,14 @@ pub fn render_generation(
             selection,
             prompt,
             negative_prompt,
-            &media,
+            media,
             &mut values,
             &mut diagnostics,
         )),
         MediaType::Audio => MediaRequest::Audio(render_audio_request(
             selection,
             prompt,
-            &media,
+            media,
             &mut values,
             &mut diagnostics,
         )),
@@ -1832,20 +1944,35 @@ fn render_image_request(
     selection: MediaSelection,
     prompt: String,
     negative_prompt: Option<String>,
-    media: &[(ReferenceRole, MediaInput)],
+    media: Vec<(ReferenceRole, MediaInput)>,
     values: &mut Map<String, Value>,
     diagnostics: &mut Vec<SchemaDiagnostic>,
 ) -> ImageRequest {
     let mut images = Vec::new();
     let mut mask = None;
+    let mut slots = Vec::new();
     for (role, input) in media {
         match role {
             ReferenceRole::ReferenceImage
             | ReferenceRole::StyleReference
             | ReferenceRole::ControlDepth
-            | ReferenceRole::ControlPose => images.push(input.clone()),
+            | ReferenceRole::ControlPose => {
+                slots.push(InputSlot::Media {
+                    role,
+                    media_type: MediaType::Image,
+                    index: images.len(),
+                });
+                images.push(input);
+            }
             ReferenceRole::Attachment => match input.kind() {
-                Some(MediaType::Image) => images.push(input.clone()),
+                Some(MediaType::Image) => {
+                    slots.push(InputSlot::Media {
+                        role,
+                        media_type: MediaType::Image,
+                        index: images.len(),
+                    });
+                    images.push(input);
+                }
                 Some(MediaType::Video) | Some(MediaType::Audio) | None => {
                     diagnostics.push(SchemaDiagnostic::new(
                         SchemaDiagnosticCode::MediaTypeMismatch,
@@ -1854,7 +1981,10 @@ fn render_image_request(
                     ));
                 }
             },
-            ReferenceRole::InpaintMask => mask = Some(input.clone()),
+            ReferenceRole::InpaintMask => {
+                mask = Some(input);
+                slots.push(InputSlot::Mask);
+            }
             ReferenceRole::FirstFrame
             | ReferenceRole::LastFrame
             | ReferenceRole::ReferenceVideo
@@ -1872,20 +2002,13 @@ fn render_image_request(
     let mut request = ImageRequest::new(selection, prompt);
     request.images = images;
     request.mask = mask;
+    request.slots = slots;
     request.negative_prompt = negative_prompt;
     request.ratio = take_string(values, "aspect-ratio");
     request.size = take_string(values, "resolution");
     request.quality = take_string(values, "quality");
     request.output_format = take_string(values, "output-format");
     request.n = take_u32(values, "image-count");
-    copy_named_parameter(values, "seed", &mut request.selection.other);
-    copy_named_parameter(values, "watermark", &mut request.selection.other);
-    if let Some(value) = values.remove("response-format") {
-        request
-            .selection
-            .other
-            .insert("response_format".to_owned(), value);
-    }
     request.selection.other.extend(std::mem::take(values));
     request
 }
@@ -1894,7 +2017,7 @@ fn render_video_request(
     selection: MediaSelection,
     prompt: String,
     negative_prompt: Option<String>,
-    media: &[(ReferenceRole, MediaInput)],
+    media: Vec<(ReferenceRole, MediaInput)>,
     values: &mut Map<String, Value>,
     diagnostics: &mut Vec<SchemaDiagnostic>,
 ) -> VideoRequest {
@@ -1906,34 +2029,45 @@ fn render_video_request(
     let mut reference_order = Vec::new();
     for (role, input) in media {
         match role {
-            ReferenceRole::ReferenceImage | ReferenceRole::StyleReference => {
+            ReferenceRole::ReferenceImage => {
                 reference_order.push(ReferenceSlot::Media {
                     media_type: MediaType::Image,
                     index: images.len(),
                 });
-                images.push(input.clone());
+                images.push(input);
+            }
+            ReferenceRole::StyleReference => {
+                reference_order.push(ReferenceSlot::Role {
+                    role,
+                    media_type: MediaType::Image,
+                    index: images.len(),
+                });
+                images.push(input);
             }
             ReferenceRole::Attachment => match input.kind() {
                 Some(MediaType::Image) => {
-                    reference_order.push(ReferenceSlot::Media {
+                    reference_order.push(ReferenceSlot::Role {
+                        role,
                         media_type: MediaType::Image,
                         index: images.len(),
                     });
-                    images.push(input.clone());
+                    images.push(input);
                 }
                 Some(MediaType::Video) => {
-                    reference_order.push(ReferenceSlot::Media {
+                    reference_order.push(ReferenceSlot::Role {
+                        role,
                         media_type: MediaType::Video,
                         index: videos.len(),
                     });
-                    videos.push(input.clone());
+                    videos.push(input);
                 }
                 Some(MediaType::Audio) => {
-                    reference_order.push(ReferenceSlot::Media {
+                    reference_order.push(ReferenceSlot::Role {
+                        role,
                         media_type: MediaType::Audio,
                         index: audios.len(),
                     });
-                    audios.push(input.clone());
+                    audios.push(input);
                 }
                 None => diagnostics.push(SchemaDiagnostic::new(
                     SchemaDiagnosticCode::MediaTypeMismatch,
@@ -1946,25 +2080,32 @@ fn render_video_request(
                     media_type: MediaType::Video,
                     index: videos.len(),
                 });
-                videos.push(input.clone());
+                videos.push(input);
             }
-            ReferenceRole::AudioReference
-            | ReferenceRole::VoiceReference
-            | ReferenceRole::BackgroundAudio
-            | ReferenceRole::LipSyncAudio => {
+            ReferenceRole::AudioReference => {
                 reference_order.push(ReferenceSlot::Media {
                     media_type: MediaType::Audio,
                     index: audios.len(),
                 });
-                audios.push(input.clone());
+                audios.push(input);
+            }
+            ReferenceRole::VoiceReference
+            | ReferenceRole::BackgroundAudio
+            | ReferenceRole::LipSyncAudio => {
+                reference_order.push(ReferenceSlot::Role {
+                    role,
+                    media_type: MediaType::Audio,
+                    index: audios.len(),
+                });
+                audios.push(input);
             }
             ReferenceRole::FirstFrame => {
                 reference_order.push(ReferenceSlot::FirstFrame);
-                first_frame = Some(input.clone());
+                first_frame = Some(input);
             }
             ReferenceRole::LastFrame => {
                 reference_order.push(ReferenceSlot::LastFrame);
-                last_frame = Some(input.clone());
+                last_frame = Some(input);
             }
             ReferenceRole::InpaintMask
             | ReferenceRole::ControlDepth
@@ -2010,11 +2151,12 @@ fn render_video_request(
     request.last_frame = last_frame;
     request.negative_prompt = negative_prompt;
     request.duration = take_f64(values, "duration");
-    request.ratio = take_string(values, "aspect-ratio");
+    request.frame_rate = take_f64(values, "fps");
+    let ratio = take_string(values, "aspect-ratio");
+    request.ratio = if has_frames { None } else { ratio };
     request.resolution = take_string(values, "resolution");
     request.generate_audio = take_bool(values, "generate-audio");
     request.watermark = take_bool(values, "watermark");
-    copy_named_parameter(values, "seed", &mut request.selection.other);
     request.selection.other.extend(std::mem::take(values));
     request
 }
@@ -2022,27 +2164,43 @@ fn render_video_request(
 fn render_audio_request(
     selection: MediaSelection,
     prompt: String,
-    media: &[(ReferenceRole, MediaInput)],
+    media: Vec<(ReferenceRole, MediaInput)>,
     values: &mut Map<String, Value>,
     diagnostics: &mut Vec<SchemaDiagnostic>,
 ) -> AudioRequest {
     let mut audios = Vec::new();
     let mut images = Vec::new();
+    let mut slots = Vec::new();
     for (role, input) in media {
         match role {
             ReferenceRole::VoiceReference
             | ReferenceRole::AudioReference
             | ReferenceRole::BackgroundAudio
-            | ReferenceRole::LipSyncAudio => audios.push(AudioReference {
-                input: input.clone(),
-                text: None,
-            }),
+            | ReferenceRole::LipSyncAudio => {
+                slots.push(InputSlot::Media {
+                    role,
+                    media_type: MediaType::Audio,
+                    index: audios.len(),
+                });
+                audios.push(AudioReference { input, text: None });
+            }
             ReferenceRole::Attachment => match input.kind() {
-                Some(MediaType::Audio) => audios.push(AudioReference {
-                    input: input.clone(),
-                    text: None,
-                }),
-                Some(MediaType::Image) => images.push(input.clone()),
+                Some(MediaType::Audio) => {
+                    slots.push(InputSlot::Media {
+                        role,
+                        media_type: MediaType::Audio,
+                        index: audios.len(),
+                    });
+                    audios.push(AudioReference { input, text: None });
+                }
+                Some(MediaType::Image) => {
+                    slots.push(InputSlot::Media {
+                        role,
+                        media_type: MediaType::Image,
+                        index: images.len(),
+                    });
+                    images.push(input);
+                }
                 Some(MediaType::Video) => diagnostics.push(SchemaDiagnostic::new(
                     SchemaDiagnosticCode::MediaTypeMismatch,
                     role.as_str(),
@@ -2071,12 +2229,18 @@ fn render_audio_request(
     }
     let mode = take_string(values, "mode");
     let is_speech = mode.as_deref() == Some("tts");
+    let (text, prompt) = if is_speech {
+        (Some(prompt), None)
+    } else {
+        (None, Some(prompt))
+    };
     let mut request = AudioRequest {
         selection,
-        text: is_speech.then_some(prompt.clone()),
-        prompt: (!is_speech).then_some(prompt),
+        text,
+        prompt,
         audios,
         images,
+        slots,
         voice: take_string(values, "voice"),
         speed: take_f64(values, "speed"),
         volume: take_f64(values, "volume"),
@@ -2156,21 +2320,7 @@ fn take_u32(values: &mut Map<String, Value>, key: &str) -> Option<u32> {
     }
 }
 
-fn copy_named_parameter(
-    values: &mut Map<String, Value>,
-    key: &str,
-    target: &mut Map<String, Value>,
-) {
-    if let Some(value) = values.remove(key) {
-        target.insert(key.to_owned(), value);
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the public contract keeps media request variants unboxed"
-)]
 #[non_exhaustive]
 pub enum MediaRequest {
     Image(ImageRequest),
@@ -2204,6 +2354,351 @@ impl MediaRequest {
                 .as_deref()
                 .or(request.text.as_deref())
                 .unwrap_or(""),
+        }
+    }
+
+    pub fn negative_prompt(&self) -> Option<&str> {
+        match self {
+            Self::Image(request) => request.negative_prompt.as_deref(),
+            Self::Video(request) => request.negative_prompt.as_deref(),
+            Self::Audio(_) => None,
+        }
+    }
+}
+
+fn request_parameter_values(request: &MediaRequest) -> Map<String, Value> {
+    let mut values = request.selection().other.clone();
+    match request {
+        MediaRequest::Image(image) => {
+            if let Some(ratio) = &image.ratio {
+                values.insert("aspect-ratio".to_owned(), Value::String(ratio.clone()));
+            }
+            if let Some(size) = &image.size {
+                values.insert("resolution".to_owned(), Value::String(size.clone()));
+            }
+            if let Some(quality) = &image.quality {
+                values.insert("quality".to_owned(), Value::String(quality.clone()));
+            }
+            if let Some(output_format) = &image.output_format {
+                values.insert(
+                    "output-format".to_owned(),
+                    Value::String(output_format.clone()),
+                );
+            }
+            if let Some(n) = image.n {
+                values.insert("image-count".to_owned(), Value::from(n));
+            }
+        }
+        MediaRequest::Video(video) => {
+            if let Some(ratio) = &video.ratio {
+                values.insert("aspect-ratio".to_owned(), Value::String(ratio.clone()));
+            }
+            if let Some(resolution) = &video.resolution {
+                values.insert("resolution".to_owned(), Value::String(resolution.clone()));
+            }
+            if let Some(duration) = video.duration {
+                values.insert("duration".to_owned(), Value::from(duration));
+            }
+            if let Some(frame_rate) = video.frame_rate {
+                values.insert("fps".to_owned(), Value::from(frame_rate));
+            }
+            if let Some(generate_audio) = video.generate_audio {
+                values.insert("generate-audio".to_owned(), Value::Bool(generate_audio));
+            }
+            if let Some(watermark) = video.watermark {
+                values.insert("watermark".to_owned(), Value::Bool(watermark));
+            }
+        }
+        MediaRequest::Audio(audio) => {
+            if let Some(voice) = &audio.voice {
+                values.insert("voice".to_owned(), Value::String(voice.clone()));
+            }
+            if let Some(speed) = audio.speed {
+                values.insert("speed".to_owned(), Value::from(speed));
+            }
+            if let Some(volume) = audio.volume {
+                values.insert("volume".to_owned(), Value::from(volume));
+            }
+            if let Some(pitch) = audio.pitch {
+                values.insert("pitch".to_owned(), Value::from(pitch));
+            }
+            if let Some(emotion) = &audio.emotion {
+                values.insert("emotion".to_owned(), Value::String(emotion.clone()));
+            }
+            if let Some(language) = &audio.language {
+                values.insert("language".to_owned(), Value::String(language.clone()));
+            }
+            if let Some(normalize_text) = audio.normalize_text {
+                values.insert("normalize-text".to_owned(), Value::Bool(normalize_text));
+            }
+            if let Some(format) = &audio.format {
+                values.insert("format".to_owned(), Value::String(format.clone()));
+            }
+            if let Some(sample_rate) = audio.sample_rate {
+                values.insert("sample-rate".to_owned(), Value::from(sample_rate));
+            }
+            if let Some(bitrate_kbps) = audio.bitrate_kbps {
+                values.insert("bitrate-kbps".to_owned(), Value::from(bitrate_kbps));
+            }
+        }
+    }
+    values
+}
+
+fn request_slot_media_types(request: &MediaRequest) -> Vec<(ReferenceRole, Option<MediaType>)> {
+    match request {
+        MediaRequest::Image(image) => {
+            if image.slots.is_empty() {
+                let mut slots = image
+                    .images
+                    .iter()
+                    .map(|input| (ReferenceRole::ReferenceImage, input.kind()))
+                    .collect::<Vec<_>>();
+                if let Some(mask) = &image.mask {
+                    slots.push((ReferenceRole::InpaintMask, mask.kind()));
+                }
+                return slots;
+            }
+            image
+                .slots
+                .iter()
+                .filter_map(|slot| match slot {
+                    InputSlot::Media {
+                        role,
+                        media_type,
+                        index,
+                    } => {
+                        let input = match media_type {
+                            MediaType::Image => image.images.get(*index),
+                            MediaType::Video | MediaType::Audio => return None,
+                        }?;
+                        Some((*role, input.kind()))
+                    }
+                    InputSlot::Mask => image
+                        .mask
+                        .as_ref()
+                        .map(|input| (ReferenceRole::InpaintMask, input.kind())),
+                })
+                .collect()
+        }
+        MediaRequest::Video(video) => {
+            if !video.reference_order.is_empty() {
+                return video
+                    .reference_order
+                    .iter()
+                    .filter_map(|slot| match slot {
+                        ReferenceSlot::Media { media_type, index } => {
+                            let input = match media_type {
+                                MediaType::Image => video.images.get(*index),
+                                MediaType::Video => video.videos.get(*index),
+                                MediaType::Audio => video.audios.get(*index),
+                            }?;
+                            let role = match media_type {
+                                MediaType::Image => ReferenceRole::ReferenceImage,
+                                MediaType::Video => ReferenceRole::ReferenceVideo,
+                                MediaType::Audio => ReferenceRole::AudioReference,
+                            };
+                            Some((role, input.kind()))
+                        }
+                        ReferenceSlot::Role {
+                            role,
+                            media_type,
+                            index,
+                        } => {
+                            let input = match media_type {
+                                MediaType::Image => video.images.get(*index),
+                                MediaType::Video => video.videos.get(*index),
+                                MediaType::Audio => video.audios.get(*index),
+                            }?;
+                            Some((*role, input.kind()))
+                        }
+                        ReferenceSlot::FirstFrame => video
+                            .first_frame
+                            .as_ref()
+                            .map(|frame| (ReferenceRole::FirstFrame, frame.kind())),
+                        ReferenceSlot::LastFrame => video
+                            .last_frame
+                            .as_ref()
+                            .map(|frame| (ReferenceRole::LastFrame, frame.kind())),
+                        ReferenceSlot::Text => None,
+                    })
+                    .collect();
+            }
+            let mut slots = Vec::new();
+            for input in &video.images {
+                slots.push((ReferenceRole::ReferenceImage, input.kind()));
+            }
+            for input in &video.videos {
+                slots.push((ReferenceRole::ReferenceVideo, input.kind()));
+            }
+            for input in &video.audios {
+                slots.push((ReferenceRole::AudioReference, input.kind()));
+            }
+            if let Some(frame) = &video.first_frame {
+                slots.push((ReferenceRole::FirstFrame, frame.kind()));
+            }
+            if let Some(frame) = &video.last_frame {
+                slots.push((ReferenceRole::LastFrame, frame.kind()));
+            }
+            slots
+        }
+        MediaRequest::Audio(audio) => {
+            if audio.slots.is_empty() {
+                let mut slots = audio
+                    .audios
+                    .iter()
+                    .map(|reference| (ReferenceRole::AudioReference, reference.input.kind()))
+                    .collect::<Vec<_>>();
+                for input in &audio.images {
+                    slots.push((ReferenceRole::Attachment, input.kind()));
+                }
+                return slots;
+            }
+            audio
+                .slots
+                .iter()
+                .filter_map(|slot| match slot {
+                    InputSlot::Media {
+                        role,
+                        media_type,
+                        index,
+                    } => {
+                        let input = match media_type {
+                            MediaType::Audio => {
+                                audio.audios.get(*index).map(|reference| &reference.input)
+                            }
+                            MediaType::Image => audio.images.get(*index),
+                            MediaType::Video => return None,
+                        }?;
+                        Some((*role, input.kind()))
+                    }
+                    InputSlot::Mask => None,
+                })
+                .collect()
+        }
+    }
+}
+
+fn validate_slot_references(request: &MediaRequest, diagnostics: &mut Vec<SchemaDiagnostic>) {
+    match request {
+        MediaRequest::Image(image) => {
+            for slot in &image.slots {
+                match slot {
+                    InputSlot::Media {
+                        role,
+                        media_type,
+                        index,
+                    } if *media_type == MediaType::Image => {
+                        if *index >= image.images.len() {
+                            diagnostics.push(SchemaDiagnostic::new(
+                                SchemaDiagnosticCode::SlotUnavailable,
+                                role.as_str(),
+                                "prompt.slots",
+                            ));
+                        }
+                    }
+                    InputSlot::Media { role, .. } => diagnostics.push(SchemaDiagnostic::new(
+                        SchemaDiagnosticCode::SlotUnavailable,
+                        role.as_str(),
+                        "prompt.slots",
+                    )),
+                    InputSlot::Mask => {
+                        if image.mask.is_none() {
+                            diagnostics.push(SchemaDiagnostic::new(
+                                SchemaDiagnosticCode::SlotUnavailable,
+                                ReferenceRole::InpaintMask.as_str(),
+                                "prompt.slots",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        MediaRequest::Video(video) => {
+            for slot in &video.reference_order {
+                match slot {
+                    ReferenceSlot::Media { media_type, index } => {
+                        let missing = match media_type {
+                            MediaType::Image => *index >= video.images.len(),
+                            MediaType::Video => *index >= video.videos.len(),
+                            MediaType::Audio => *index >= video.audios.len(),
+                        };
+                        if missing {
+                            diagnostics.push(SchemaDiagnostic::new(
+                                SchemaDiagnosticCode::SlotUnavailable,
+                                media_type.as_str(),
+                                "prompt.slots",
+                            ));
+                        }
+                    }
+                    ReferenceSlot::Role {
+                        role,
+                        media_type,
+                        index,
+                    } => {
+                        let missing = match media_type {
+                            MediaType::Image => *index >= video.images.len(),
+                            MediaType::Video => *index >= video.videos.len(),
+                            MediaType::Audio => *index >= video.audios.len(),
+                        };
+                        if missing {
+                            diagnostics.push(SchemaDiagnostic::new(
+                                SchemaDiagnosticCode::SlotUnavailable,
+                                role.as_str(),
+                                "prompt.slots",
+                            ));
+                        }
+                    }
+                    ReferenceSlot::FirstFrame => {
+                        if video.first_frame.is_none() {
+                            diagnostics.push(SchemaDiagnostic::new(
+                                SchemaDiagnosticCode::SlotUnavailable,
+                                ReferenceRole::FirstFrame.as_str(),
+                                "prompt.slots",
+                            ));
+                        }
+                    }
+                    ReferenceSlot::LastFrame => {
+                        if video.last_frame.is_none() {
+                            diagnostics.push(SchemaDiagnostic::new(
+                                SchemaDiagnosticCode::SlotUnavailable,
+                                ReferenceRole::LastFrame.as_str(),
+                                "prompt.slots",
+                            ));
+                        }
+                    }
+                    ReferenceSlot::Text => {}
+                }
+            }
+        }
+        MediaRequest::Audio(audio) => {
+            for slot in &audio.slots {
+                match slot {
+                    InputSlot::Media {
+                        role,
+                        media_type,
+                        index,
+                    } => {
+                        let missing = match media_type {
+                            MediaType::Audio => *index >= audio.audios.len(),
+                            MediaType::Image => *index >= audio.images.len(),
+                            MediaType::Video => true,
+                        };
+                        if missing {
+                            diagnostics.push(SchemaDiagnostic::new(
+                                SchemaDiagnosticCode::SlotUnavailable,
+                                role.as_str(),
+                                "prompt.slots",
+                            ));
+                        }
+                    }
+                    InputSlot::Mask => diagnostics.push(SchemaDiagnostic::new(
+                        SchemaDiagnosticCode::SlotUnavailable,
+                        ReferenceRole::InpaintMask.as_str(),
+                        "prompt.slots",
+                    )),
+                }
+            }
         }
     }
 }

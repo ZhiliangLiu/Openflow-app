@@ -21,9 +21,13 @@ const ASSET_TTL_MILLIS: i64 = 24 * 60 * 60 * 1000;
 const DECLARES_REFERENCE_ORDER: bool = true;
 const VIDEO_RATIOS: [&str; 7] = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"];
 const VIDEO_RESOLUTIONS: [&str; 4] = ["480p", "720p", "1080p", "4k"];
-const VIDEO_DURATIONS: [u64; 9] = [4, 5, 6, 8, 10, 12, 15, 20, 30];
+const VIDEO_FRAME_RATES: [u64; 1] = [24];
+const VIDEO_OUTPUT_FORMATS: [&str; 2] = ["mp4", "mov"];
 const IMAGE_RATIOS: [&str; 8] = ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"];
 const IMAGE_SIZES: [&str; 3] = ["1K", "1.5K", "2K"];
+const IMAGE_TIER_1K_MAX_SHORT_SIDE: u32 = 960;
+const IMAGE_TIER_1_5K_MAX_SHORT_SIDE: u32 = 1344;
+const IMAGE_TIER_2K_MAX_SHORT_SIDE: u32 = 2048;
 
 pub(crate) fn create_builtin(
     config: &MediaProviderConfig,
@@ -172,6 +176,7 @@ impl VolcengineAdapter {
         let output_format = request
             .output_format
             .clone()
+            .or_else(|| string_other(&request.selection.other, "output-format"))
             .or_else(|| string_other(&request.selection.other, "output_format"))
             .unwrap_or_else(|| "png".to_owned());
         if !matches!(output_format.as_str(), "png" | "jpeg") {
@@ -180,39 +185,39 @@ impl VolcengineAdapter {
             ));
         }
         let mut body = request.selection.other.clone();
+        for key in [
+            "response-format",
+            "output-format",
+            "aspect-ratio",
+            "resolution",
+            "image-count",
+        ] {
+            body.remove(key);
+        }
         body.insert(
             "model".to_owned(),
             Value::String(request.selection.model.clone()),
         );
         body.insert("prompt".to_owned(), Value::String(request.prompt.clone()));
-        body.insert(
-            "size".to_owned(),
-            Value::String(
-                request
-                    .size
-                    .clone()
-                    .or_else(|| string_other(&request.selection.other, "size"))
-                    .unwrap_or_else(|| "2K".to_owned()),
-            ),
-        );
-        if let Some(ratio) = request
+        let size = request
+            .size
+            .clone()
+            .or_else(|| string_other(&request.selection.other, "size"))
+            .unwrap_or_else(|| "2K".to_owned());
+        let ratio = request
             .ratio
             .clone()
-            .or_else(|| string_other(&request.selection.other, "ratio"))
-        {
-            body.insert("ratio".to_owned(), Value::String(ratio));
-        }
+            .or_else(|| string_other(&request.selection.other, "ratio"));
+        let size = image_pixel_size(&size, ratio.as_deref())?.unwrap_or(size);
+        body.insert("size".to_owned(), Value::String(size));
         body.insert(
             "output_format".to_owned(),
             Value::String(output_format.clone()),
         );
-        body.insert(
-            "response_format".to_owned(),
-            Value::String(
-                string_other(&request.selection.other, "response_format")
-                    .unwrap_or_else(|| "url".to_owned()),
-            ),
-        );
+        let response_format = string_other(&request.selection.other, "response-format")
+            .or_else(|| string_other(&request.selection.other, "response_format"))
+            .unwrap_or_else(|| "url".to_owned());
+        body.insert("response_format".to_owned(), Value::String(response_format));
         body.insert(
             "watermark".to_owned(),
             Value::Bool(
@@ -340,6 +345,7 @@ impl VolcengineAdapter {
         if request.prompt.trim().is_empty() {
             return Err(ProviderError::invalid_config("video prompt is empty"));
         }
+        validate_reference_markers(&request.prompt, request.reference_order.len())?;
         let has_frames = request.first_frame.is_some() || request.last_frame.is_some();
         if has_frames
             && (!request.images.is_empty()
@@ -361,6 +367,18 @@ impl VolcengineAdapter {
             None => -1,
         };
         let mut body = request.selection.other.clone();
+        for key in ["output-format", "aspect-ratio", "generate-audio", "fps"] {
+            body.remove(key);
+        }
+        if let Some(output_format) = request
+            .selection
+            .other
+            .get("output-format")
+            .or_else(|| request.selection.other.get("output_format"))
+            .cloned()
+        {
+            body.insert("output_format".to_owned(), output_format);
+        }
         body.insert(
             "model".to_owned(),
             Value::String(request.selection.model.clone()),
@@ -597,7 +615,10 @@ fn video_content(request: &VideoRequest, has_frames: bool) -> Result<Vec<Value>,
                         used_last_frame = true;
                     }
                 }
-                ReferenceSlot::Media { media_type, index } => match media_type {
+                ReferenceSlot::Media { media_type, index }
+                | ReferenceSlot::Role {
+                    media_type, index, ..
+                } => match media_type {
                     MediaType::Image => {
                         let image = request.images.get(*index).ok_or_else(|| {
                             ProviderError::invalid_config(
@@ -753,12 +774,86 @@ fn push_frame(
     Ok(())
 }
 
+fn image_pixel_size(size: &str, ratio: Option<&str>) -> Result<Option<String>, ProviderError> {
+    let Some(ratio) = ratio else {
+        return Ok(None);
+    };
+    let total_pixels = match size {
+        "1K" => 1_048_576.0,
+        "1.5K" => 2_359_296.0,
+        "2K" => 4_194_304.0,
+        _ => return Ok(None),
+    };
+    let (width_units, height_units) = aspect_ratio_units(ratio)?;
+    let width = (total_pixels * width_units / height_units).sqrt();
+    let height = width * height_units / width_units;
+    let width = round_to_16(width);
+    let height = round_to_16(height);
+    let pixels = width * height;
+    if !(921_600..=8_294_400).contains(&pixels) {
+        return Err(ProviderError::invalid_config(
+            "image size is outside the model bounds",
+        ));
+    }
+    Ok(Some(format!("{width}x{height}")))
+}
+
+fn aspect_ratio_units(ratio: &str) -> Result<(f64, f64), ProviderError> {
+    let Some((width, height)) = ratio.split_once(':') else {
+        return Err(ProviderError::invalid_config("aspect ratio is not a pair"));
+    };
+    let width = width.trim().parse::<u64>().map_err(|_| {
+        ProviderError::invalid_config("aspect ratio width is not a positive integer")
+    })?;
+    let height = height.trim().parse::<u64>().map_err(|_| {
+        ProviderError::invalid_config("aspect ratio height is not a positive integer")
+    })?;
+    if width == 0 || height == 0 {
+        return Err(ProviderError::invalid_config(
+            "aspect ratio terms must be positive",
+        ));
+    }
+    let value = width as f64 / height as f64;
+    if !(1.0 / 16.0..=16.0).contains(&value) {
+        return Err(ProviderError::invalid_config(
+            "aspect ratio is outside the model bounds",
+        ));
+    }
+    Ok((width as f64, height as f64))
+}
+
+fn round_to_16(value: f64) -> u64 {
+    ((value / 16.0).round() as u64).saturating_mul(16).max(16)
+}
+
+fn validate_reference_markers(prompt: &str, slots: usize) -> Result<(), ProviderError> {
+    let mut remainder = prompt;
+    while let Some(start) = remainder.find("{{ref ") {
+        let opened = &remainder[start + "{{ref ".len()..];
+        let Some(end) = opened.find("}}") else {
+            return Err(ProviderError::invalid_config(
+                "video prompt has an unterminated reference marker",
+            ));
+        };
+        let marker = opened[..end].trim();
+        let Ok(index) = marker.parse::<usize>() else {
+            return Err(ProviderError::invalid_config(
+                "video prompt has an invalid reference marker",
+            ));
+        };
+        if index == 0 || index > slots {
+            return Err(ProviderError::invalid_config(
+                "video prompt references a slot that does not exist",
+            ));
+        }
+        remainder = &opened[end + "}}".len()..];
+    }
+    Ok(())
+}
+
 fn seedance_schema(provider_id: &str, model: &str) -> ModelParameterSchema {
     ModelParameterSchema::new(provider_id, model, "seedance", MediaType::Video)
-        .with_parameter(ParameterSpec::new(
-            "duration",
-            number_enumeration(&VIDEO_DURATIONS),
-        ))
+        .with_parameter(ParameterSpec::new("duration", video_duration_enumeration()))
         .with_parameter(
             ParameterSpec::new("aspect-ratio", string_enumeration(&VIDEO_RATIOS))
                 .with_default(Value::String("adaptive".to_owned()))
@@ -770,6 +865,11 @@ fn seedance_schema(provider_id: &str, model: &str) -> ModelParameterSchema {
                 .with_creative(CreativeField::Resolution),
         )
         .with_parameter(
+            ParameterSpec::new("fps", number_enumeration(&VIDEO_FRAME_RATES))
+                .with_default(Value::from(24u64))
+                .with_creative(CreativeField::FramesPerSecond),
+        )
+        .with_parameter(
             ParameterSpec::new("generate-audio", ParameterValueType::Boolean)
                 .with_default(Value::Bool(true)),
         )
@@ -777,16 +877,13 @@ fn seedance_schema(provider_id: &str, model: &str) -> ModelParameterSchema {
             ParameterSpec::new("watermark", ParameterValueType::Boolean)
                 .with_default(Value::Bool(false)),
         )
-        .with_parameter(ParameterSpec::new(
-            "seed",
-            ParameterValueType::Integer {
-                minimum: Some(0),
-                maximum: Some(4_294_967_295),
-            },
-        ))
-        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 10))
-        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 3))
-        .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 3))
+        .with_parameter(
+            ParameterSpec::new("output-format", string_enumeration(&VIDEO_OUTPUT_FORMATS))
+                .with_default(Value::String("mp4".to_owned())),
+        )
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 30))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 10))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 10))
         .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
         .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame))
 }
@@ -801,12 +898,7 @@ fn seedream_schema(provider_id: &str, model: &str) -> ModelParameterSchema {
             ParameterSpec::new("resolution", string_enumeration(&IMAGE_SIZES))
                 .with_default(Value::String("2K".to_owned()))
                 .with_creative(CreativeField::Resolution)
-                .with_value_map(enumeration_value_map(&[
-                    ("480p", "1K"),
-                    ("720p", "1K"),
-                    ("1080p", "1.5K"),
-                    ("1440p", "2K"),
-                ])),
+                .with_value_map(image_size_value_map()),
         )
         .with_parameter(
             ParameterSpec::new("output-format", string_enumeration(&["png", "jpeg"]))
@@ -830,14 +922,13 @@ fn seedream_schema(provider_id: &str, model: &str) -> ModelParameterSchema {
             ParameterSpec::new("watermark", ParameterValueType::Boolean)
                 .with_default(Value::Bool(false)),
         )
-        .with_parameter(ParameterSpec::new(
-            "seed",
-            ParameterValueType::Integer {
-                minimum: Some(0),
-                maximum: Some(4_294_967_295),
-            },
-        ))
         .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 10))
+}
+
+fn video_duration_enumeration() -> ParameterValueType {
+    let mut values = vec![Value::from(-1i64)];
+    values.extend((4u64..=30).map(Value::from));
+    ParameterValueType::Enumeration { values }
 }
 
 fn string_enumeration(values: &[&str]) -> ParameterValueType {
@@ -855,10 +946,18 @@ fn number_enumeration(values: &[u64]) -> ParameterValueType {
     }
 }
 
-fn enumeration_value_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    pairs
-        .iter()
-        .map(|(source, target)| ((*source).to_owned(), (*target).to_owned()))
+fn image_size_value_map() -> BTreeMap<String, String> {
+    (1u32..=IMAGE_TIER_2K_MAX_SHORT_SIDE)
+        .map(|short_side| {
+            let tier = if short_side <= IMAGE_TIER_1K_MAX_SHORT_SIDE {
+                "1K"
+            } else if short_side <= IMAGE_TIER_1_5K_MAX_SHORT_SIDE {
+                "1.5K"
+            } else {
+                "2K"
+            };
+            (format!("{short_side}p"), tier.to_owned())
+        })
         .collect()
 }
 
@@ -1134,4 +1233,40 @@ fn error_message(body: &str, secret: &str) -> String {
         Err(_) => body.to_owned(),
     };
     crate::redact::sanitize(&text, secret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_pixel_size_converts_tiers_at_the_creative_ratio() {
+        assert_eq!(
+            image_pixel_size("1.5K", Some("16:9")).unwrap(),
+            Some("2048x1152".to_owned())
+        );
+        assert_eq!(
+            image_pixel_size("2K", Some("21:9")).unwrap(),
+            Some("3136x1344".to_owned())
+        );
+        assert_eq!(image_pixel_size("1K", None).unwrap(), None);
+        assert_eq!(image_pixel_size("1024x1024", Some("16:9")).unwrap(), None);
+    }
+
+    #[test]
+    fn image_pixel_size_rejects_unexpressible_ratios() {
+        assert!(image_pixel_size("2K", Some("32:1")).is_err());
+        assert!(image_pixel_size("2K", Some("16:0")).is_err());
+        assert!(image_pixel_size("2K", Some("wide")).is_err());
+    }
+
+    #[test]
+    fn reference_markers_must_resolve_to_declared_slots() {
+        assert!(validate_reference_markers("use {{ref 1}} and {{ref 2}}", 2).is_ok());
+        assert!(validate_reference_markers("no markers", 0).is_ok());
+        assert!(validate_reference_markers("use {{ref 3}}", 2).is_err());
+        assert!(validate_reference_markers("use {{ref 0}}", 2).is_err());
+        assert!(validate_reference_markers("use {{ref one}}", 2).is_err());
+        assert!(validate_reference_markers("use {{ref 1", 2).is_err());
+    }
 }

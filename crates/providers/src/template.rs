@@ -1314,6 +1314,7 @@ fn template_request_value(request: &MediaRequest) -> Result<Value, ProviderError
                 map.insert("lastFrame".to_owned(), media_input(frame)?);
             }
             insert_option(&mut map, "duration", request.duration.map(Value::from));
+            insert_option(&mut map, "frameRate", request.frame_rate.map(Value::from));
             insert_option(&mut map, "ratio", request.ratio.clone().map(Value::String));
             insert_option(
                 &mut map,

@@ -156,8 +156,8 @@ fn model_defaults_yield_to_creative_values_then_to_override_values() {
     assert_eq!(inherited.values.get("resolution"), Some(&json!("1080p")));
     assert_eq!(inherited.values.get("generate-audio"), Some(&json!(true)));
     assert_eq!(inherited.values.get("watermark"), Some(&json!(false)));
+    assert_eq!(inherited.values.get("fps"), Some(&json!(24)));
     assert!(!inherited.values.contains_key("duration"));
-    assert!(!inherited.values.contains_key("fps"));
 
     let overridden = schema.resolve(
         &creative,
@@ -179,16 +179,46 @@ fn model_defaults_yield_to_creative_values_then_to_override_values() {
 fn image_resolution_tier_maps_to_the_model_size_scale() {
     let registry = builtin_registry();
     let schema = registry.model_schema(PROVIDER_ID, IMAGE_MODEL).unwrap();
+
+    for (creative, tier) in [
+        ("480p", "1K"),
+        ("720p", "1K"),
+        ("900p", "1K"),
+        ("1080p", "1.5K"),
+        ("1200p", "1.5K"),
+        ("1440p", "2K"),
+        ("2048p", "2K"),
+    ] {
+        let resolved = schema.resolve(
+            &CreativeValues::new().with_resolution(creative),
+            &Map::new(),
+        );
+        assert!(
+            resolved.diagnostics.is_empty(),
+            "{creative} should map to a model size"
+        );
+        assert_eq!(resolved.values.get("resolution"), Some(&json!(tier)));
+    }
+
     let creative = CreativeValues::new()
         .with_aspect_ratio("16:9")
         .with_resolution("1080p");
-
     let resolved = schema.resolve(&creative, &Map::new());
     assert!(resolved.diagnostics.is_empty());
     assert_eq!(resolved.values.get("resolution"), Some(&json!("1.5K")));
     assert_eq!(resolved.values.get("aspect-ratio"), Some(&json!("16:9")));
     assert_eq!(resolved.values.get("output-format"), Some(&json!("png")));
     assert_eq!(resolved.values.get("image-count"), Some(&json!(1)));
+
+    let too_large = schema.resolve(&CreativeValues::new().with_resolution("2160p"), &Map::new());
+    assert_eq!(
+        too_large.diagnostics,
+        vec![SchemaDiagnostic::new(
+            SchemaDiagnosticCode::InvalidValue,
+            "resolution",
+            "creative_defaults.resolution",
+        )]
+    );
 }
 
 #[test]
@@ -243,6 +273,33 @@ fn unknown_and_invalid_overrides_are_located_at_the_node_parameter() {
 }
 
 #[test]
+fn a_required_parameter_must_be_supplied_by_some_layer() {
+    let schema = ModelParameterSchema::new("test", "model", "family", MediaType::Image)
+        .with_parameter(
+            ParameterSpec::new(
+                "steps",
+                ParameterValueType::Integer {
+                    minimum: Some(1),
+                    maximum: Some(100),
+                },
+            )
+            .with_required(),
+        );
+    let missing = schema.resolve(&CreativeValues::new(), &Map::new());
+    assert_eq!(
+        missing.diagnostics,
+        vec![SchemaDiagnostic::new(
+            SchemaDiagnosticCode::MissingParameter,
+            "steps",
+            "params.steps",
+        )]
+    );
+    let supplied = schema.resolve(&CreativeValues::new(), &overrides(json!({ "steps": 20 })));
+    assert!(supplied.diagnostics.is_empty());
+    assert_eq!(supplied.values.get("steps"), Some(&json!(20)));
+}
+
+#[test]
 fn an_invalid_declared_default_is_diagnosed_instead_of_used() {
     let schema = ModelParameterSchema::new("test", "model", "family", MediaType::Video)
         .with_parameter(
@@ -277,6 +334,19 @@ fn an_invalid_declared_default_is_diagnosed_instead_of_used() {
     );
     assert!(!resolved.values.contains_key("duration"));
     assert_eq!(resolved.values.get("seed"), Some(&json!(5)));
+}
+
+#[test]
+fn a_required_slot_must_be_bound() {
+    let schema = ModelParameterSchema::new("test", "model", "family", MediaType::Video)
+        .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame).with_minimum(1));
+    let failure = render_generation(
+        &schema,
+        MediaSelection::new("test", "model"),
+        NeutralRequest::new().with_part(PromptPart::text("move")),
+    )
+    .unwrap_err();
+    assert_eq!(diagnostic_codes(&failure), vec!["providers.slot_count"]);
 }
 
 #[test]
@@ -392,7 +462,8 @@ fn video_fragments_render_first_and_last_frame_slots() {
     let neutral = NeutralRequest::new()
         .with_part(PromptPart::text("morph between the frames"))
         .with_part(PromptPart::media(ReferenceRole::FirstFrame, image("first")))
-        .with_part(PromptPart::media(ReferenceRole::LastFrame, image("last")));
+        .with_part(PromptPart::media(ReferenceRole::LastFrame, image("last")))
+        .with_creative(CreativeValues::new().with_aspect_ratio("16:9"));
 
     let rendered = render_generation(
         &schema,
@@ -406,11 +477,52 @@ fn video_fragments_render_first_and_last_frame_slots() {
     assert!(request.first_frame.is_some());
     assert!(request.last_frame.is_some());
     assert!(request.images.is_empty());
+    assert_eq!(request.ratio, None);
     assert_eq!(
         request.reference_order,
         vec![ReferenceSlot::FirstFrame, ReferenceSlot::LastFrame]
     );
     assert_eq!(request.mode, None);
+}
+
+#[test]
+fn video_role_slots_carry_style_and_lip_sync_roles() {
+    let schema = ModelParameterSchema::new("test", "model", "family", MediaType::Video)
+        .with_input_role(InputRoleSpec::new(ReferenceRole::StyleReference, 2))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::LipSyncAudio, 1));
+    let rendered = render_generation(
+        &schema,
+        MediaSelection::new("test", "model"),
+        NeutralRequest::new()
+            .with_part(PromptPart::text("speak in this style"))
+            .with_part(PromptPart::media(
+                ReferenceRole::StyleReference,
+                image("style"),
+            ))
+            .with_part(PromptPart::media(
+                ReferenceRole::LipSyncAudio,
+                audio("voice"),
+            )),
+    )
+    .unwrap();
+    let MediaRequest::Video(request) = rendered.request else {
+        panic!("expected a video request");
+    };
+    assert_eq!(
+        request.reference_order,
+        vec![
+            ReferenceSlot::Role {
+                role: ReferenceRole::StyleReference,
+                media_type: MediaType::Image,
+                index: 0,
+            },
+            ReferenceSlot::Role {
+                role: ReferenceRole::LipSyncAudio,
+                media_type: MediaType::Audio,
+                index: 0,
+            },
+        ]
+    );
 }
 
 #[test]
@@ -526,6 +638,253 @@ fn declared_plugin_models_render_negative_prompts_and_extra_parameters() {
     };
     assert_eq!(request.negative_prompt.as_deref(), Some("blurry"));
     assert_eq!(request.selection.other.get("guidance"), Some(&json!(7)));
+}
+
+#[test]
+fn video_durations_accept_every_whole_second_in_range() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
+
+    for duration in [-1, 4, 7, 15, 30] {
+        let resolved = schema.resolve(
+            &CreativeValues::new(),
+            &overrides(json!({ "duration": duration })),
+        );
+        assert!(
+            resolved.diagnostics.is_empty(),
+            "duration {duration} should be accepted"
+        );
+        assert_eq!(
+            resolved.values.get("duration").and_then(Value::as_i64),
+            Some(duration)
+        );
+    }
+
+    for duration in [0, 3, 31] {
+        let resolved = schema.resolve(
+            &CreativeValues::new(),
+            &overrides(json!({ "duration": duration })),
+        );
+        assert_eq!(
+            resolved.diagnostics,
+            vec![SchemaDiagnostic::new(
+                SchemaDiagnosticCode::InvalidValue,
+                "duration",
+                "params.duration",
+            )]
+        );
+    }
+}
+
+#[test]
+fn video_frame_rate_inherits_the_creative_default_and_rejects_other_rates() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
+
+    let inherited = schema.resolve(
+        &CreativeValues::new().with_frames_per_second(24),
+        &Map::new(),
+    );
+    assert!(inherited.diagnostics.is_empty());
+    assert_eq!(inherited.values.get("fps"), Some(&json!(24)));
+
+    let rejected = schema.resolve(
+        &CreativeValues::new().with_frames_per_second(30),
+        &Map::new(),
+    );
+    assert_eq!(
+        rejected.diagnostics,
+        vec![SchemaDiagnostic::new(
+            SchemaDiagnosticCode::InvalidValue,
+            "fps",
+            "creative_defaults.fps",
+        )]
+    );
+}
+
+#[test]
+fn image_slots_keep_role_order_across_images_and_the_mask() {
+    let schema = ModelParameterSchema::new("test", "model", "family", MediaType::Image)
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::StyleReference, 2))
+        .with_input_role(InputRoleSpec::single(ReferenceRole::InpaintMask));
+    let rendered = render_generation(
+        &schema,
+        MediaSelection::new("test", "model"),
+        NeutralRequest::new()
+            .with_part(PromptPart::text("edit"))
+            .with_part(PromptPart::media(
+                ReferenceRole::ReferenceImage,
+                image("reference"),
+            ))
+            .with_part(PromptPart::media(
+                ReferenceRole::StyleReference,
+                image("style"),
+            ))
+            .with_part(PromptPart::media(ReferenceRole::InpaintMask, image("mask"))),
+    )
+    .unwrap();
+    let MediaRequest::Image(request) = rendered.request else {
+        panic!("expected an image request");
+    };
+    assert_eq!(
+        request.slots,
+        vec![
+            InputSlot::Media {
+                role: ReferenceRole::ReferenceImage,
+                media_type: MediaType::Image,
+                index: 0,
+            },
+            InputSlot::Media {
+                role: ReferenceRole::StyleReference,
+                media_type: MediaType::Image,
+                index: 1,
+            },
+            InputSlot::Mask,
+        ]
+    );
+    assert_eq!(request.images.len(), 2);
+    assert!(request.mask.is_some());
+}
+
+#[test]
+fn audio_fragments_render_prompt_voice_and_mode() {
+    let schema = ModelParameterSchema::new("test", "voice", "family", MediaType::Audio)
+        .with_parameter(ParameterSpec::new(
+            "mode",
+            ParameterValueType::Enumeration {
+                values: ["tts", "music", "sfx"]
+                    .into_iter()
+                    .map(|value| json!(value))
+                    .collect(),
+            },
+        ))
+        .with_input_role(InputRoleSpec::single(ReferenceRole::VoiceReference))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 4))
+        .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 4));
+    let rendered = render_generation(
+        &schema,
+        MediaSelection::new("test", "voice"),
+        NeutralRequest::new()
+            .with_part(PromptPart::text("rain on a tin roof"))
+            .with_part(PromptPart::media(
+                ReferenceRole::VoiceReference,
+                audio("voice"),
+            ))
+            .with_part(PromptPart::media(
+                ReferenceRole::AudioReference,
+                audio("texture"),
+            ))
+            .with_override("mode", json!("sfx")),
+    )
+    .unwrap();
+    let MediaRequest::Audio(request) = rendered.request else {
+        panic!("expected an audio request");
+    };
+    assert_eq!(request.text, None);
+    assert_eq!(request.prompt.as_deref(), Some("rain on a tin roof"));
+    assert_eq!(request.audios.len(), 2);
+    assert_eq!(
+        request.slots,
+        vec![
+            InputSlot::Media {
+                role: ReferenceRole::VoiceReference,
+                media_type: MediaType::Audio,
+                index: 0,
+            },
+            InputSlot::Media {
+                role: ReferenceRole::AudioReference,
+                media_type: MediaType::Audio,
+                index: 1,
+            },
+        ]
+    );
+    assert_eq!(request.selection.other.get("mode"), Some(&json!("sfx")));
+}
+
+#[test]
+fn slot_references_must_point_to_existing_media() {
+    let registry = builtin_registry();
+    let image_schema = registry.model_schema(PROVIDER_ID, IMAGE_MODEL).unwrap();
+    let mut image_request =
+        ImageRequest::new(MediaSelection::new(PROVIDER_ID, IMAGE_MODEL), "portrait");
+    image_request.images = vec![image("only")];
+    image_request.slots = vec![InputSlot::Media {
+        role: ReferenceRole::ReferenceImage,
+        media_type: MediaType::Image,
+        index: 1,
+    }];
+    let codes = image_schema
+        .validate_generation_request(&MediaRequest::Image(image_request))
+        .into_iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(codes, vec!["providers.slot_unavailable"]);
+
+    let video_schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
+    let mut video_request =
+        VideoRequest::new(MediaSelection::new(PROVIDER_ID, VIDEO_MODEL), "move");
+    video_request.reference_order = vec![ReferenceSlot::FirstFrame];
+    let codes = video_schema
+        .validate_generation_request(&MediaRequest::Video(video_request))
+        .into_iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(codes, vec!["providers.slot_unavailable"]);
+}
+
+#[tokio::test]
+async fn direct_requests_are_checked_against_the_model_schema() {
+    let client = MediaClient::new(builtin_registry(), Arc::new(Sink)).unwrap();
+    let mut invalid_size =
+        ImageRequest::new(MediaSelection::new(PROVIDER_ID, IMAGE_MODEL), "portrait");
+    invalid_size.size = Some("8k".to_owned());
+    let events = client
+        .generate(
+            TaskId::new(),
+            MediaRequest::Image(invalid_size),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<TaskEvent<Vec<GeneratedMedia>>>>()
+        .await;
+    let Some(TaskEvent::Failed { error, .. }) = events.last() else {
+        panic!("expected a failed terminal event");
+    };
+    assert_eq!(error.code().as_str(), "providers.invalid_config");
+
+    let mut unknown_parameter =
+        ImageRequest::new(MediaSelection::new(PROVIDER_ID, IMAGE_MODEL), "portrait");
+    unknown_parameter
+        .selection
+        .other
+        .insert("steps".to_owned(), json!(4));
+    let events = client
+        .generate(
+            TaskId::new(),
+            MediaRequest::Image(unknown_parameter),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<TaskEvent<Vec<GeneratedMedia>>>>()
+        .await;
+    let Some(TaskEvent::Failed { error, .. }) = events.last() else {
+        panic!("expected a failed terminal event");
+    };
+    assert_eq!(error.code().as_str(), "providers.invalid_config");
+}
+
+#[tokio::test]
+async fn an_undeclared_model_cannot_be_quoted() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = plugin_registry(calls);
+    let client = MediaClient::new(registry, Arc::new(Sink)).unwrap();
+    let error = client
+        .price(
+            PriceRequest::new("declared", "missing-image"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "providers.unsupported");
 }
 
 #[tokio::test]
