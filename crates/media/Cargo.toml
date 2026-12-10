@@ -15,5 +15,10 @@ types.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = { version = "=0.24.5", features = ["v1_20"] }
+gstreamer-app = { version = "=0.24.5", features = ["v1_20"] }
+gstreamer-audio = { version = "=0.24.5", features = ["v1_20"] }
+gstreamer-pbutils = { version = "=0.24.5", features = ["v1_20"] }
+gstreamer-video = { version = "=0.24.5", features = ["v1_20"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
