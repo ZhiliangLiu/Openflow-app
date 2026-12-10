@@ -764,6 +764,62 @@ async fn complete_local_artifacts_recover_offline_with_zero_remote_calls() {
 }
 
 #[tokio::test]
+async fn legacy_parameter_shape_generates_against_the_builtin_schema() {
+    let server_state = FakeServerState::new();
+    let (base_url, _server) = spawn_fake_provider_server(Arc::clone(&server_state)).await;
+
+    let temp = tempfile::tempdir().expect("temp");
+    let data_dir = temp.path().join("data");
+    write_settings(
+        &data_dir,
+        &volcengine_settings(&base_url, "secret-key-legacy", "dark"),
+    );
+
+    let (mut app, handle) = start_app_with_project(
+        data_dir,
+        temp.path().join("install"),
+        temp.path().join("logs"),
+        temp.path().join("project"),
+    )
+    .await;
+
+    let mut image = ImageRequest::new(
+        MediaSelection::new("volcengine", VOLC_IMAGE_MODEL),
+        "a red lantern",
+    );
+    image.n = Some(1);
+    image.ratio = Some("16:9".to_owned());
+    image.size = Some("2K".to_owned());
+    let output = handle
+        .generate(GenerationRequest::new(MediaRequest::Image(image)))
+        .expect("start image")
+        .result()
+        .await
+        .expect("image succeeded");
+    assert_eq!(output.media().len(), 1);
+
+    let mut video = VideoRequest::new(
+        MediaSelection::new("volcengine", VOLC_VIDEO_MODEL),
+        "waves at sunset",
+    );
+    video.duration = Some(5.0);
+    video.ratio = Some("16:9".to_owned());
+    video.resolution = Some("720p".to_owned());
+    video.generate_audio = Some(true);
+    video.watermark = Some(false);
+    let output = handle
+        .generate(GenerationRequest::new(MediaRequest::Video(video)))
+        .expect("start video")
+        .result()
+        .await
+        .expect("video succeeded");
+    assert_eq!(output.media().len(), 1);
+    assert_eq!(server_state.submit_count.load(Ordering::SeqCst), 2);
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn partial_local_artifacts_pass_verified_indices_to_resume() {
     let server_state = FakeServerState::new();
     let (base_url, _server) = spawn_fake_provider_server(Arc::clone(&server_state)).await;

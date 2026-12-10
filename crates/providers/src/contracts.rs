@@ -1298,12 +1298,19 @@ fn enumeration_matches(candidate: &Value, value: &Value) -> bool {
 fn scalar_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(
-            number
-                .as_i64()
-                .map(|integer| integer.to_string())
-                .unwrap_or_else(|| number.to_string()),
-        ),
+        Value::Number(number) => {
+            let integer = number.as_i64().or_else(|| {
+                let value = number.as_f64()?;
+                if !value.is_finite()
+                    || value.fract() != 0.0
+                    || !(i64::MIN as f64..=i64::MAX as f64).contains(&value)
+                {
+                    return None;
+                }
+                Some(value as i64)
+            });
+            Some(integer.map_or_else(|| number.to_string(), |value| value.to_string()))
+        }
         Value::Bool(value) => Some(value.to_string()),
         Value::Null | Value::Array(_) | Value::Object(_) => None,
     }

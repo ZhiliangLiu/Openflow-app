@@ -833,6 +833,23 @@ fn slot_references_must_point_to_existing_media() {
     assert_eq!(codes, vec!["providers.slot_unavailable"]);
 }
 
+#[test]
+fn legacy_direct_video_fields_pass_validation() {
+    let registry = builtin_registry();
+    let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
+    let mut video = VideoRequest::new(
+        MediaSelection::new(PROVIDER_ID, VIDEO_MODEL),
+        "waves at sunset",
+    );
+    video.duration = Some(5.0);
+    video.ratio = Some("16:9".to_owned());
+    video.resolution = Some("720p".to_owned());
+    video.generate_audio = Some(true);
+    video.watermark = Some(false);
+    let diagnostics = schema.validate_generation_request(&MediaRequest::Video(video));
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
 #[tokio::test]
 async fn direct_requests_are_checked_against_the_model_schema() {
     let client = MediaClient::new(builtin_registry(), Arc::new(Sink)).unwrap();
