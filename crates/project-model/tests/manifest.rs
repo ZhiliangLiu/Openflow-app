@@ -1487,3 +1487,65 @@ fn agent_writes_fail_closed_when_protected_values_cannot_be_established()
     );
     Ok(())
 }
+
+#[test]
+fn agent_writes_keep_original_offsets_in_bom_and_crlf_manifests() -> Result<(), Box<dyn Error>> {
+    let source = format!("\u{feff}{}", fixture("valid.toml")?.replace('\n', "\r\n"));
+    check_manifest_agent_write(&source, &source, "revision-1")
+        .map_err(|diagnostics| format!("unchanged manifest rejected: {diagnostics:?}"))?;
+    let editable = source
+        .replacen("name = \"客栈\"", "name = \"客栈二\"", 1)
+        .replacen("fps = 24", "fps = 0", 1);
+    check_manifest_agent_write(&source, &editable, "revision-1")
+        .map_err(|diagnostics| format!("editable changes rejected: {diagnostics:?}"))?;
+
+    let changed = source.replacen(
+        "created_at = \"2026-12-10T09:30:00Z\"",
+        "created_at = \"2026-12-11T09:30:00Z\"",
+        1,
+    );
+    let diagnostics = check_manifest_agent_write(&source, &changed, "revision-1")
+        .err()
+        .ok_or("the changed timestamp was accepted")?;
+    let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+    assert_eq!(diagnostic.code(), DiagnosticCode::READ_ONLY_FIELD);
+    assert_eq!(diagnostic.field(), Some("created_at"));
+    assert_eq!(
+        changed.get(diagnostic.range().clone()),
+        Some("\"2026-12-11T09:30:00Z\"")
+    );
+
+    let removed = source.replacen("created_with = \"0.1.0\"\r\n", "", 1);
+    let diagnostics = check_manifest_agent_write(&source, &removed, "revision-1")
+        .err()
+        .ok_or("the removed field was accepted")?;
+    let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+    assert_eq!(diagnostic.field(), Some("created_with"));
+    assert!(diagnostic.range().is_empty());
+
+    let nested = source.replacen(
+        "[creative_defaults]\r\n",
+        "[creative_defaults]\r\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\r\n",
+        1,
+    );
+    let diagnostics = check_manifest_agent_write(&source, &nested, "revision-1")
+        .err()
+        .ok_or("the nested field was accepted")?;
+    let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+    assert_eq!(diagnostic.code(), DiagnosticCode::READ_ONLY_FIELD);
+    assert_eq!(diagnostic.field(), Some("creative_defaults.id"));
+    assert_eq!(nested.get(diagnostic.range().clone()), Some("id"));
+
+    let duplicate = source.replacen(
+        "[creative_defaults]\r\n",
+        "[creative_defaults]\r\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\r\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a3\"\r\n",
+        1,
+    );
+    let diagnostics = check_manifest_agent_write(&source, &duplicate, "revision-1")
+        .err()
+        .ok_or("the duplicated nested field was accepted")?;
+    let diagnostic = diagnostics.first().ok_or("missing diagnostic")?;
+    assert_eq!(diagnostic.code(), DiagnosticCode::READ_ONLY_FIELD);
+    assert_eq!(diagnostic.field(), Some("creative_defaults.id"));
+    Ok(())
+}

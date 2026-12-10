@@ -916,6 +916,17 @@ pub fn plan_rename(
     to: &SymbolId,
 ) -> Result<RenamePlan, Diagnostic> {
     let subject = from.clone();
+    parse_id(to.as_str())?;
+    if to.is_base_variant() {
+        return Err(Diagnostic::new(
+            DiagnosticCode::INVALID_SCHEMA,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id")
+        .with_expected("a non-reserved id"));
+    }
     let target = match from {
         RenameSubject::Reference(target) => target.clone(),
         RenameSubject::Canvas(_) => {
@@ -926,7 +937,6 @@ pub fn plan_rename(
             });
         }
     };
-    parse_id(to.as_str())?;
     let root = target.root().ok_or_else(|| {
         Diagnostic::new(
             DiagnosticCode::new("project_model.ref.root_missing"),
@@ -954,16 +964,6 @@ pub fn plan_rename(
             }
         }
         return Err(diagnostic);
-    }
-    if to.is_base_variant() {
-        return Err(Diagnostic::new(
-            DiagnosticCode::INVALID_SCHEMA,
-            Severity::Error,
-            0..0,
-            String::new(),
-        )
-        .with_field("id")
-        .with_expected("a non-reserved id"));
     }
     let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
     let definition_row = if let Some(index) = member_index {

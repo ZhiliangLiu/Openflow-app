@@ -340,8 +340,14 @@ fn app_owned_duplicate_diagnostic(
     if !APP_OWNED_FIELDS.contains(&key) {
         return None;
     }
+    let path = syntax_path(body, span.start);
+    let field = if path.rsplit('.').next() == Some(key) {
+        path
+    } else {
+        key.to_owned()
+    };
     Some(app_owned_diagnostic(
-        key,
+        &field,
         shift(span, offset),
         revision,
         "app-owned-field-defined-once",
