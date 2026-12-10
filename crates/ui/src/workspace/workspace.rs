@@ -131,7 +131,9 @@ pub struct WorkspaceShell {
     search: Entity<ProjectSearchPanel>,
     task_center: Entity<TaskCenterPopover>,
     mini_player: Entity<MiniPlayer>,
-    compact_open: Option<Side>,
+    compact_left_visible: bool,
+    compact_left_overlay: bool,
+    compact_right_open: bool,
     region: WorkspaceRegion,
     left_focus: FocusHandle,
     main_focus: FocusHandle,
@@ -183,7 +185,9 @@ impl WorkspaceShell {
             search,
             task_center,
             mini_player,
-            compact_open: None,
+            compact_left_visible: true,
+            compact_left_overlay: false,
+            compact_right_open: false,
             region: WorkspaceRegion::Main,
             left_focus: cx.focus_handle(),
             main_focus: cx.focus_handle(),
@@ -264,11 +268,14 @@ impl WorkspaceShell {
                     let was_compact = this.is_compact();
                     this.viewport_width = width;
                     if was_compact != this.is_compact() {
-                        this.compact_open = None;
+                        this.reset_compact_panels();
                     }
                     this.reset_columns(cx);
                 }
             }));
+        shell
+            ._subscriptions
+            .push(cx.observe(&shell.mini_player, |_, _, cx| cx.notify()));
         shell.refresh_project(cx);
         shell
     }
@@ -424,10 +431,13 @@ impl WorkspaceShell {
 
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
         if self.is_compact() {
-            self.compact_open = match self.compact_open {
-                Some(Side::Left) => None,
-                Some(Side::Right) | None => Some(Side::Left),
-            };
+            if self.compact_left_overlay {
+                self.compact_left_overlay = false;
+            } else if self.compact_right_open {
+                self.compact_left_overlay = true;
+            } else {
+                self.compact_left_visible = !self.compact_left_visible;
+            }
             self.reset_columns(cx);
             return;
         }
@@ -438,10 +448,10 @@ impl WorkspaceShell {
 
     pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
         if self.is_compact() {
-            self.compact_open = match self.compact_open {
-                Some(Side::Right) => None,
-                Some(Side::Left) | None => Some(Side::Right),
-            };
+            self.compact_right_open = !self.compact_right_open;
+            if !self.compact_right_open {
+                self.compact_left_overlay = false;
+            }
             self.reset_columns(cx);
             return;
         }
@@ -452,6 +462,12 @@ impl WorkspaceShell {
 
     fn is_compact(&self) -> bool {
         WindowClass::from_width(self.viewport_width) == WindowClass::Compact
+    }
+
+    fn reset_compact_panels(&mut self) {
+        self.compact_left_visible = true;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
     }
 
     pub fn cycle_region(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,10 +495,18 @@ impl WorkspaceShell {
     }
 
     fn dismiss_side_panel(&mut self, side: Side, cx: &mut Context<Self>) {
-        if self.compact_open == Some(side) {
-            self.compact_open = None;
-            self.reset_columns(cx);
+        let open = match side {
+            Side::Left => self.compact_left_overlay,
+            Side::Right => self.compact_right_open,
+        };
+        if !open {
+            return;
         }
+        match side {
+            Side::Left => self.compact_left_overlay = false,
+            Side::Right => self.compact_right_open = false,
+        }
+        self.reset_columns(cx);
     }
 
     pub fn open_target(
@@ -1364,39 +1388,56 @@ impl WorkspaceShell {
             .track_focus(&self.main_focus)
             .child(self.center(cx))
             .test_support();
+        let compact = self.is_compact();
+        let show_left = if compact {
+            !self.compact_right_open && self.compact_left_visible && !self.compact_left_overlay
+        } else {
+            !self.layout.left_collapsed
+        };
+        let show_right = if compact {
+            self.compact_right_open
+        } else {
+            !self.layout.right_collapsed
+        };
         let mut split = AppSplit::horizontal(group_id, &self.columns_state)
             .available(available)
             .main(px(CENTER_WIDTH_MIN), main);
-        if !self.is_compact() {
-            split = split
-                .panel(
-                    SplitPanel::new("workspace-left")
-                        .side(Side::Left)
-                        .default(px(self.left_width()))
-                        .range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
-                        .collapsed(self.layout.left_collapsed)
-                        .priority(1)
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .track_focus(&self.left_focus)
-                                .child(self.left.clone().cached(full_size())),
-                        ),
-                )
-                .panel(
-                    SplitPanel::new("workspace-right")
-                        .side(Side::Right)
-                        .default(px(self.right_width()))
-                        .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
-                        .collapsed(self.layout.right_collapsed)
-                        .priority(0)
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .track_focus(&self.right_focus)
-                                .child(self.agent.clone().cached(full_size())),
-                        ),
-                );
+        if show_left {
+            split = split.panel(
+                SplitPanel::new("workspace-left")
+                    .side(Side::Left)
+                    .default(px(self.left_width()))
+                    .range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
+                    .collapsed(false)
+                    .priority(1)
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .track_focus(&self.left_focus)
+                            .child(self.left.clone().cached(full_size())),
+                    ),
+            );
+        }
+        if show_right {
+            let right_width = if compact {
+                RIGHT_WIDTH_MIN
+            } else {
+                self.right_width()
+            };
+            split = split.panel(
+                SplitPanel::new("workspace-right")
+                    .side(Side::Right)
+                    .default(px(right_width))
+                    .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
+                    .collapsed(false)
+                    .priority(0)
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .track_focus(&self.right_focus)
+                            .child(self.agent.clone().cached(full_size())),
+                    ),
+            );
         }
         let split = split.on_persist(move |sizes, cx| {
             let Some(workspace) = workspace.upgrade() else {
@@ -1418,10 +1459,8 @@ impl WorkspaceShell {
             });
         });
         let mut container = div().relative().size_full().child(split);
-        if self.is_compact()
-            && let Some(side) = self.compact_open
-        {
-            container = container.child(self.compact_panel(side, cx));
+        if self.is_compact() && self.compact_left_overlay && self.compact_left_visible {
+            container = container.child(self.compact_panel(Side::Left, cx));
         }
         container.into_any_element()
     }
@@ -1634,7 +1673,6 @@ impl Render for WorkspaceShell {
             .min_h(rems(2.75))
             .flex_shrink_0()
             .items_center()
-            .justify_between()
             .gap_3()
             .px_3p5()
             .bg(theme.colors.surface.panel)
@@ -1646,7 +1684,10 @@ impl Render for WorkspaceShell {
             })
             .child(
                 h_flex()
+                    .flex_1()
+                    .min_w_0()
                     .flex_shrink_0()
+                    .justify_end()
                     .gap_1p5()
                     .items_center()
                     .child(
@@ -1695,7 +1736,9 @@ impl Render for WorkspaceShell {
                     .gap_3()
                     .items_center()
                     .min_w_0()
-                    .child(div().min_w_0().w(px(260.)).child(self.mini_player.clone()))
+                    .when(self.mini_player.read(cx).visible(cx), |row| {
+                        row.child(div().min_w_0().w(px(260.)).child(self.mini_player.clone()))
+                    })
                     .child(self.task_center.clone()),
             )
             .child(
@@ -1786,7 +1829,14 @@ impl Render for WorkspaceShell {
                 if event.keystroke.key != "escape" || !this.is_compact() {
                     return;
                 }
-                if let Some(side) = this.compact_open {
+                let side = if this.compact_left_overlay {
+                    Some(Side::Left)
+                } else if this.compact_right_open {
+                    Some(Side::Right)
+                } else {
+                    None
+                };
+                if let Some(side) = side {
                     this.dismiss_side_panel(side, cx);
                     cx.stop_propagation();
                 }
@@ -1999,7 +2049,7 @@ mod tests {
 
         for (width, expected, center_width) in [
             (1400., vec![330., 540., 530.], 540.),
-            (960., vec![960.], 960.),
+            (960., vec![330., 630.], 630.),
             (1400., vec![330., 540., 530.], 540.),
         ] {
             window.update(|window, cx| {
@@ -2047,14 +2097,31 @@ mod tests {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
             assert!(window.try_find("workspace-left-overlay").is_none());
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(728.)
+            );
             shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
-            assert!(window.try_find("workspace-left-overlay").is_some());
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(960.)
+            );
             shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
-            assert!(window.try_find("workspace-left-overlay").is_none());
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(728.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(640.)
+            );
         });
 
         runtime.block_on(harness.shutdown()).expect("test shutdown");

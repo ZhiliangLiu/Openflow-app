@@ -618,7 +618,7 @@ impl MiniPlayer {
         &self.focus
     }
 
-    pub fn active(&self, cx: &App) -> bool {
+    pub fn visible(&self, cx: &App) -> bool {
         self.runtime
             .read(cx)
             .current_kind(PlaybackKind::Audio)
@@ -900,7 +900,7 @@ mod tests {
         cx.update(|cx| runtime.update(cx, |runtime, cx| runtime.pause(session, cx)));
         cx.run_until_parked();
         let mini = cx.new(MiniPlayer::new);
-        assert!(cx.update(|cx| mini.read(cx).active(cx)));
+        assert!(cx.update(|cx| mini.read(cx).visible(cx)));
         mini.update(cx, |mini, cx| mini.resume(cx));
         cx.run_until_parked();
         assert_eq!(
@@ -913,6 +913,6 @@ mod tests {
         mini.update(cx, |mini, cx| mini.close(cx));
         cx.run_until_parked();
         assert!(cx.update(|cx| runtime.read(cx).session(session).is_none()));
-        assert!(!cx.update(|cx| mini.read(cx).active(cx)));
+        assert!(!cx.update(|cx| mini.read(cx).visible(cx)));
     }
 }
