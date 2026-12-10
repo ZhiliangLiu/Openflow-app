@@ -165,8 +165,8 @@ fn difference(expected: &Value, actual: &Value, path: &mut String) -> Option<Str
                         return Some(message);
                     }
                 }
-                (Some(value), None) => return Some(format!("缺少字段，预期 {value}")),
-                (None, Some(value)) => return Some(format!("意外字段 {value}")),
+                (Some(value), None) => return Some(format!("missing field, expected {value}")),
+                (None, Some(value)) => return Some(format!("unexpected field {value}")),
                 (None, None) => {}
             }
             path.truncate(previous);
@@ -174,7 +174,7 @@ fn difference(expected: &Value, actual: &Value, path: &mut String) -> Option<Str
     } else if let (Some(expected), Some(actual)) = (expected.as_array(), actual.as_array()) {
         if expected.len() != actual.len() {
             return Some(format!(
-                "预期 {} 项，实际 {} 项",
+                "expected {} items, got {}",
                 expected.len(),
                 actual.len()
             ));
@@ -189,7 +189,7 @@ fn difference(expected: &Value, actual: &Value, path: &mut String) -> Option<Str
             path.truncate(previous);
         }
     }
-    Some(format!("预期 {expected}，实际 {actual}"))
+    Some(format!("expected {expected}, got {actual}"))
 }
 
 fn diagnose(format: &str, expected: &Value, fixture: &Files, files: &Files) -> Option<Issue> {
@@ -204,15 +204,16 @@ fn diagnose(format: &str, expected: &Value, fixture: &Files, files: &Files) -> O
         else {
             if fixture.get(file) != Some(data) {
                 first_issue.get_or_insert_with(|| {
-                    Issue::new(file, "semantic.file", "意外的非语义文件更改")
+                    Issue::new(file, "semantic.file", "unexpected non-semantic file change")
                 });
             }
             continue;
         };
         semantic_files.insert(key);
         let Some(source) = data.as_str() else {
-            first_issue
-                .get_or_insert_with(|| Issue::new(file, "parse.text", "文件必须是普通 UTF-8 文本"));
+            first_issue.get_or_insert_with(|| {
+                Issue::new(file, "parse.text", "file must be plain UTF-8 text")
+            });
             continue;
         };
         match parse(file, source, category, format) {
@@ -222,7 +223,11 @@ fn diagnose(format: &str, expected: &Value, fixture: &Files, files: &Files) -> O
             }
             Ok(actual) => {
                 let issue = match expected.get(key) {
-                    None => Some(Issue::new(file, "semantic.file", "意外的语义文件")),
+                    None => Some(Issue::new(
+                        file,
+                        "semantic.file",
+                        "unexpected semantic file",
+                    )),
                     Some(expected) => {
                         let mut path = String::new();
                         difference(expected, &actual, &mut path).map(|message| {
@@ -251,7 +256,7 @@ fn diagnose(format: &str, expected: &Value, fixture: &Files, files: &Files) -> O
             Issue::new(
                 &format!("{missing}.{extension}"),
                 "semantic.file",
-                "缺少语义文件",
+                "missing semantic file",
             )
         });
     }
@@ -261,7 +266,8 @@ fn diagnose(format: &str, expected: &Value, fixture: &Files, files: &Files) -> O
             && !file.starts_with("entities/")
             && !file.starts_with("nodes/")
     }) {
-        first_issue.get_or_insert_with(|| Issue::new(file, "semantic.file", "缺少非语义文件"));
+        first_issue
+            .get_or_insert_with(|| Issue::new(file, "semantic.file", "missing non-semantic file"));
     }
     first_issue
 }
@@ -349,7 +355,7 @@ fn rate(count: usize, total: usize) -> String {
         "—".into()
     } else {
         format!(
-            "{count}/{total}（{:.1}%）",
+            "{count}/{total} ({:.1}%)",
             100.0 * count as f64 / total as f64
         )
     }
@@ -370,7 +376,7 @@ fn append_scores(
     trials: RangeInclusive<usize>,
     report: &mut String,
 ) -> EvaluationResult<Vec<(&'static str, Scores)>> {
-    report.push_str("| 格式 | 已评分 | 排除 | 配额中止 | 未完成 | 首轮解析失败 | 首轮语义错误 | 至多一次修复后成功 | 阅读正确 | 首轮补丁行/编辑题 | 输出 token/已评分题 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    report.push_str("| Format | Scored | Excluded | Quota aborted | Unfinished | First-turn parse failures | First-turn semantic errors | Succeeded after at most one repair | Reads correct | First-turn patch lines/edit task | Output tokens/scored task |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     let mut totals = Vec::new();
     let mut details = String::new();
     let runs = root.join("runs");
@@ -400,8 +406,8 @@ fn append_scores(
                     *counter += 1;
                     writeln!(
                         details,
-                        "- `{name}` · 运行器：{}",
-                        record.reason.as_deref().unwrap_or("原因未记录")
+                        "- `{name}` · runner: {}",
+                        record.reason.as_deref().unwrap_or("reason not recorded")
                     )?;
                     continue;
                 }
@@ -417,12 +423,12 @@ fn append_scores(
                     } else {
                         writeln!(
                             details,
-                            "- `{name}` · 阅读失败，预期 {answer}，实际 {}{}。",
+                            "- `{name}` · read failed, expected {answer}, got {}{}.",
                             json!(turn.answer),
                             if files == fixture {
                                 ""
                             } else {
-                                "，同时修改了文件"
+                                ", and the files also changed"
                             }
                         )?;
                     }
@@ -437,7 +443,7 @@ fn append_scores(
                     } else {
                         scores.semantic_errors += 1;
                     }
-                    writeln!(details, "- `{name}` · 首轮：`{issue}`")?;
+                    writeln!(details, "- `{name}` · first turn: `{issue}`")?;
                 }
                 let last = if let Some(repair) = record.repair {
                     let directory = run.join(repair);
@@ -446,7 +452,7 @@ fn append_scores(
                     scores.output_tokens += turn.output_tokens;
                     let issue = diagnose(format, &expected, &fixture, &files);
                     if let Some(issue) = &issue {
-                        writeln!(details, "  - 修复后：`{issue}`")?;
+                        writeln!(details, "  - after repair: `{issue}`")?;
                     }
                     issue
                 } else {
@@ -473,9 +479,9 @@ fn append_scores(
         )?;
         totals.push((format, scores));
     }
-    report.push_str("\n逐题异常记录\n\n");
+    report.push_str("\nPer-task anomaly records\n\n");
     if details.is_empty() {
-        report.push_str("当前没有记录到失败、排除或中止。\n");
+        report.push_str("No failures, exclusions or quota aborts are recorded.\n");
     } else {
         report.push_str(&details);
     }
@@ -496,7 +502,7 @@ pub fn report(root: &Path) -> EvaluationResult<String> {
         }
         writeln!(
             report,
-            "配置：`{}`，OpenCode `{}`，插件 `{}`，{} 开始，{} 轮，每次最多重试 {} 次；题库 SHA-256 `{}`。\n",
+            "Configuration: `{}`, OpenCode `{}`, plugin `{}`, started {}, {} rounds, at most {} retries per trial; task set SHA-256 `{}`.\n",
             config.model,
             config.opencode,
             config.plugin,
@@ -518,10 +524,10 @@ pub fn report(root: &Path) -> EvaluationResult<String> {
         return Err("签字采用的轮数不在原计划范围内".into());
     }
     if decision.is_some() {
-        report.push_str("### 签字采用的完整轮次\n\n");
+        report.push_str("### Complete rounds used for sign-off\n\n");
     }
     let totals = append_scores(root, &cases, &baseline, 1..=reviewed, &mut report)?;
-    report.push_str("\n### 规则计算\n\n");
+    report.push_str("\n### Rule calculation\n\n");
     let complete = totals.iter().all(|(_, scores)| {
         scores.pending == 0 && scores.allowance == 0 && scores.completed_cases.len() == cases.len()
     });
@@ -561,16 +567,19 @@ pub fn report(root: &Path) -> EvaluationResult<String> {
             .iter()
             .all(|(_, scores)| ranking(scores) == ranking(&best.1))
         {
-            writeln!(report, "三种格式在排序指标上并列，推荐保留 XML。")?;
+            writeln!(
+                report,
+                "All three formats tie on the ranking metrics; the recommendation keeps XML."
+            )?;
         } else {
             writeln!(
                 report,
-                "{} 排在第一位。XML 首轮未通过率的差值折算为 {difference:.2} 题，推荐 {}。",
+                "{} ranks first. The difference in the XML first-turn failure rate converts to {difference:.2} tasks; recommend {}.",
                 best.0, recommendation
             )?;
         }
     } else {
-        report.push_str("计划尚未全部尝试，或有题目缺少可评分的样本，暂缓 Q1 签字。\n");
+        report.push_str("The plan is not fully attempted, or some task lacks a scorable sample; defer the Q1 sign-off.\n");
     }
     if let Some(decision) = decision {
         if !complete || !FORMATS.contains(&decision.format.as_str()) {
@@ -582,12 +591,12 @@ pub fn report(root: &Path) -> EvaluationResult<String> {
             .sum();
         writeln!(
             report,
-            "\n负责人以完整的 {reviewed} 轮（{scored} 次）确定 `{}`，停止执行剩余计划。",
+            "\nThe owner chose `{}` after completing {reviewed} of {TRIALS} rounds ({scored} trials) and stopped the remaining plan.",
             decision.format
         )?;
         if reviewed < TRIALS {
-            report.push_str("\n### 停止前保留的额外记录\n\n");
-            report.push_str("以下未完成轮次不参与签字，仍保留文件、诊断和重试记录。\n\n");
+            report.push_str("\n### Extra records kept before the stop\n\n");
+            report.push_str("The incomplete rounds below do not take part in sign-off; their files, diagnostics and retry records are kept.\n\n");
             append_scores(root, &cases, &baseline, reviewed + 1..=TRIALS, &mut report)?;
         }
     }

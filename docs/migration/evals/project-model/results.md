@@ -1,50 +1,50 @@
-# 实体与生成节点文件格式评测
+# Entity and generation node file format evaluation
 
-以 Vibe DeepSeek 在通用 OpenCode 编码环境中的表现衡量弱模型能否准确读写项目文件。每种格式 24 道编辑题、4 道阅读题，各试 3 轮，计划共 252 次。配置只加载固定版本的 Vibe provider 插件，采样用 provider 默认值。每次独立从同一语义项目开始，模型只收到相应速查表和同样的题面。一次编辑回合结束后，评分器比较整个项目的语义树，只把首条诊断发回原会话进行一次修复。
+The evaluation measures whether a weak model can read and write project files accurately, using Vibe DeepSeek in a general OpenCode coding environment. Each format has 24 edit tasks and 4 read tasks, each tried 3 times, 252 trials planned. The configuration loads only the pinned Vibe provider plugin, and sampling uses the provider defaults. Each trial starts independently from the same semantic project, and the model receives only the matching cheat sheet and the same prompt. After an edit turn ends, the scorer compares the whole project's semantic tree and sends only the first diagnostic back to the same session for one repair.
 
-解析失败和语义错误互斥，以已评分编辑题为分母。修复成功率包含首轮已正确的编辑题。阅读题得分要求 JSON 答案匹配且项目未改动，允许单个 Markdown 代码围栏。补丁大小为首次编辑增删的行数均值，二进制增删按文件分别计一行。输出 token 取 OpenCode 每个步骤的 `tokens.output`，含一次成功送达的修复回合；重试耗费独立保存在日志中。首次写入和修复记录均保存在 `runs/`。检测到 Vibe 额度耗尽或插件的等价提示时立即停止。独立配置禁止后续试验使用按量充值额度；重试后仍发生运行器或 provider 故障的样本单列。任何一轮发生此类故障，该次试验不进入准确率分母。只有三种格式都已完成的轮次用于签字。用 24 × 首轮通过率差折算 XML 与排序第一的题数差。
+Parse failures and semantic errors are mutually exclusive, over scored edit tasks as the denominator. The repair success rate includes edit tasks already correct in the first turn. A read task scores when the JSON answer matches and the project is unchanged, allowing a single Markdown code fence. Patch size is the mean number of lines the first edit adds and deletes; a binary addition or deletion counts as one line per file. Output tokens take OpenCode's `tokens.output` for every step, including one successfully delivered repair turn; retry cost is kept separately in the logs. First writes and repair records are saved under `runs/`. The run stops immediately on Vibe quota exhaustion or the plugin's equivalent notice. The isolated configuration forbids later trials from using pay-as-you-go credit; samples that still hit a runner or provider failure after retries are listed separately. When such a failure happens in a trial, that trial does not enter the accuracy denominator. Only rounds completed for all three formats count for sign-off. The task-count difference between XML and the top-ranked format is converted as 24 × the first-turn pass rate difference.
 
-题库中的 `switch-default` 测的是可切换默认变体。现行格式固定 `id="default"` 并移除该操作，所以该题不对应任何产品操作，只为保持冻结样本可比而留在总表中。同理，冻结夹具中的实体用 `default-variant` 属性、标记用 `label`，与现行格式的固定基础变体和 `name` 不同；这些差异对三种格式相同，不影响格式间比较。
+The `switch-default` task tests a switchable default variant. The current format fixes `id="default"` and removes that operation, so the task corresponds to no product operation and stays in the totals only to keep the frozen sample comparable. For the same reason, entities in the frozen fixtures use a `default-variant` attribute and markers use `label`, unlike the current format's fixed base variant and `name`; these differences are the same for all three formats and do not affect the comparison between formats.
 
-负责人在第一整轮 84 次完成后决定采用 XML，并停止第二、三轮。三种格式的编辑与阅读均为满分，按并列时保留基线的规则选 XML。XML 首次编辑平均改动 3.1 行，输出 token 均值 1,162.8/题，两项都最低。
+The owner decided to adopt XML after the first complete round of 84 trials and stopped rounds two and three. Edits and reads scored full marks in all three formats, so XML was chosen by the rule that keeps the baseline on a tie. XML's first edits changed 3.1 lines on average, and its output tokens averaged 1,162.8 per task, the lowest on both measures.
 
-**局限。** 第一轮三种格式都是满分，题库出现天花板效应：结果只说明三种格式都达到弱模型的读写门槛，不能证明哪种格式更准确；补丁行数和输出 token 只是次要证据。只签了一轮，没有轮间方差；首轮没有失败，修复回合在签字样本中没有被检验。题库也没有覆盖更难的跨文件改动，这部分由实施任务 3D 的录制回放持续检验。
+**Limitations.** All three formats scored full marks in the first round, a ceiling effect in the task set: the results only show that all three formats clear the read and write bar for a weak model, not which format is more accurate; patch lines and output tokens are secondary evidence only. Only one round was signed off, so there is no between-round variance; the first turns had no failures, so the repair turn is untested in the signed-off sample. The task set also does not cover harder cross-file changes; recorded replay in implementation task 3D keeps testing those.
 
-停止前另有 39 次第二轮样本保留为补充证据（不参与签字），共完成 123 次、排除 0 次，129 次未完成。这些样本中仅有的两次首轮失败都在多行提示词题：XML 保留了旧句子的前缀，Markdown + YAML 遗漏了结尾标点，两次都在同一会话收到诊断后修复。Vibe 的预算视图、账号身份和可用性检查曾间歇失败；重试成功的样本以有效输出评分，停止时尚未完成的尝试保留原日志。
+Before the stop, 39 more second-round samples were kept as supplementary evidence (not part of sign-off): 123 trials completed, 0 excluded and 129 unfinished. The only two first-turn failures in these samples are both multiline prompt tasks: XML kept the prefix of the old sentence and Markdown + YAML dropped the closing punctuation; both were repaired in the same session after receiving the diagnostic. Vibe's budget view, account identity and availability checks failed intermittently; samples that succeeded on retry were scored from their valid output, and attempts still unfinished at the stop keep their original logs.
 
 <!-- format-eval:begin -->
-配置：`vibe-agent/deepseek-v4-1-flash-1017`，OpenCode `opencode v2.5.1`，插件 `opencode-vibe-agent@0.4.2`，2026-12-10 开始，3 轮，每次最多重试 3 次；题库 SHA-256 `615b7b5f4be1986c5716dad9c0a4d483ce69ce3eda79c72855984a5137788890`。
+Configuration: `vibe-agent/deepseek-v4-1-flash-1017`, OpenCode `opencode v2.5.1`, plugin `opencode-vibe-agent@0.4.2`, started 2026-12-10, 3 rounds, at most 3 retries per trial; task set SHA-256 `615b7b5f4be1986c5716dad9c0a4d483ce69ce3eda79c72855984a5137788890`.
 
-### 签字采用的完整轮次
+### Complete rounds used for sign-off
 
-| 格式 | 已评分 | 排除 | 配额中止 | 未完成 | 首轮解析失败 | 首轮语义错误 | 至多一次修复后成功 | 阅读正确 | 首轮补丁行/编辑题 | 输出 token/已评分题 |
+| Format | Scored | Excluded | Quota aborted | Unfinished | First-turn parse failures | First-turn semantic errors | Succeeded after at most one repair | Reads correct | First-turn patch lines/edit task | Output tokens/scored task |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| xml | 28 | 0 | 0 | 0 | 0/24（0.0%） | 0/24（0.0%） | 24/24（100.0%） | 4/4（100.0%） | 3.1 | 1162.8 |
-| md | 28 | 0 | 0 | 0 | 0/24（0.0%） | 0/24（0.0%） | 24/24（100.0%） | 4/4（100.0%） | 4.6 | 1405.8 |
-| toml | 28 | 0 | 0 | 0 | 0/24（0.0%） | 0/24（0.0%） | 24/24（100.0%） | 4/4（100.0%） | 5.4 | 1531.5 |
+| xml | 28 | 0 | 0 | 0 | 0/24 (0.0%) | 0/24 (0.0%) | 24/24 (100.0%) | 4/4 (100.0%) | 3.1 | 1162.8 |
+| md | 28 | 0 | 0 | 0 | 0/24 (0.0%) | 0/24 (0.0%) | 24/24 (100.0%) | 4/4 (100.0%) | 4.6 | 1405.8 |
+| toml | 28 | 0 | 0 | 0 | 0/24 (0.0%) | 0/24 (0.0%) | 24/24 (100.0%) | 4/4 (100.0%) | 5.4 | 1531.5 |
 
-逐题异常记录
+Per-task anomaly records
 
-当前没有记录到失败、排除或中止。
+No failures, exclusions or quota aborts are recorded.
 
-### 规则计算
+### Rule calculation
 
-三种格式在排序指标上并列，推荐保留 XML。
+All three formats tie on the ranking metrics; the recommendation keeps XML.
 
-负责人以完整的 1 轮（84 次）确定 `xml`，停止执行剩余计划。
+The owner chose `xml` after completing 1 of 3 rounds (84 trials) and stopped the remaining plan.
 
-### 停止前保留的额外记录
+### Extra records kept before the stop
 
-以下未完成轮次不参与签字，仍保留文件、诊断和重试记录。
+The incomplete rounds below do not take part in sign-off; their files, diagnostics and retry records are kept.
 
-| 格式 | 已评分 | 排除 | 配额中止 | 未完成 | 首轮解析失败 | 首轮语义错误 | 至多一次修复后成功 | 阅读正确 | 首轮补丁行/编辑题 | 输出 token/已评分题 |
+| Format | Scored | Excluded | Quota aborted | Unfinished | First-turn parse failures | First-turn semantic errors | Succeeded after at most one repair | Reads correct | First-turn patch lines/edit task | Output tokens/scored task |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| xml | 13 | 0 | 0 | 43 | 0/9（0.0%） | 1/9（11.1%） | 9/9（100.0%） | 4/4（100.0%） | 2.8 | 1385.3 |
-| md | 13 | 0 | 0 | 43 | 0/9（0.0%） | 1/9（11.1%） | 9/9（100.0%） | 4/4（100.0%） | 4.6 | 1756.2 |
-| toml | 13 | 0 | 0 | 43 | 0/9（0.0%） | 0/9（0.0%） | 9/9（100.0%） | 4/4（100.0%） | 5.1 | 1310.8 |
+| xml | 13 | 0 | 0 | 43 | 0/9 (0.0%) | 1/9 (11.1%) | 9/9 (100.0%) | 4/4 (100.0%) | 2.8 | 1385.3 |
+| md | 13 | 0 | 0 | 43 | 0/9 (0.0%) | 1/9 (11.1%) | 9/9 (100.0%) | 4/4 (100.0%) | 4.6 | 1756.2 |
+| toml | 13 | 0 | 0 | 43 | 0/9 (0.0%) | 0/9 (0.0%) | 9/9 (100.0%) | 4/4 (100.0%) | 5.1 | 1310.8 |
 
-逐题异常记录
+Per-task anomaly records
 
-- `2-prompt-multiline-xml` · 首轮：`nodes/poster.xml:6:3 [semantic.ast] /prompt 预期 "@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。"，实际 "夜色里，@{lantern/lit} 照亮 @{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。"`
-- `2-prompt-multiline-md` · 首轮：`nodes/poster.md:1:1 [semantic.ast] /prompt 预期 "@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。"，实际 "@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\""`
+- `2-prompt-multiline-xml` · first turn: `nodes/poster.xml:6:3 [semantic.ast] /prompt expected "@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。", got "夜色里，@{lantern/lit} 照亮 @{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。"`
+- `2-prompt-multiline-md` · first turn: `nodes/poster.md:1:1 [semantic.ast] /prompt expected "@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\"。", got "@{linxiao/elder} 回头。\n\n画面标注 \"5 < 8 & 9: #夜\""`
 <!-- format-eval:end -->
