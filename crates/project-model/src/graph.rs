@@ -339,6 +339,18 @@ pub fn plan_run(
     snapshot: &crate::contracts::SemanticSnapshot,
     targets: &[SymbolId],
 ) -> Result<RunLayers, Diagnostic> {
+    for target in targets {
+        if snapshot.row(target.as_str()).is_none() {
+            return Err(Diagnostic::new(
+                DiagnosticCode::new("project_model.ref.root_missing"),
+                Severity::Error,
+                0..0,
+                String::new(),
+            )
+            .with_field("target")
+            .with_expected("an existing generation node"));
+        }
+    }
     let mut skipped = Vec::new();
     let mut reused = Vec::new();
     let mut eligible = BTreeSet::new();

@@ -20,21 +20,40 @@ pub struct SearchForms {
     pub(crate) pinyin: String,
     pub(crate) initials: String,
     pub(crate) id: String,
+    pub(crate) ascii_present: u128,
 }
 
 impl SearchForms {
     pub fn new(name: &str, aliases: &[String], id: &SymbolId) -> Self {
+        Self::from_parts(name, aliases, id.as_str())
+    }
+
+    pub(crate) fn from_parts(name: &str, aliases: &[String], id: &str) -> Self {
+        let normalized_name = schema::normalize_search_text(name);
+        let normalized_aliases = aliases
+            .iter()
+            .map(|alias| schema::normalize_search_text(alias))
+            .collect::<Vec<_>>();
         let pinyin = pinyin_forms(name);
+        let mut ascii_present = ascii_presence(&normalized_name);
+        for alias in &normalized_aliases {
+            ascii_present |= ascii_presence(alias);
+        }
+        ascii_present |= ascii_presence(&pinyin.0);
+        ascii_present |= ascii_presence(&pinyin.1);
+        ascii_present |= ascii_presence(id);
         Self {
-            normalized_name: schema::normalize_search_text(name),
-            normalized_aliases: aliases
-                .iter()
-                .map(|alias| schema::normalize_search_text(alias))
-                .collect(),
+            normalized_name,
+            normalized_aliases,
             pinyin: pinyin.0,
             initials: pinyin.1,
-            id: id.as_str().to_owned(),
+            id: id.to_owned(),
+            ascii_present,
         }
+    }
+
+    pub(crate) fn covers_ascii(&self, mask: u128) -> bool {
+        self.ascii_present & mask == mask
     }
 
     pub fn normalized_name(&self) -> &str {
@@ -56,6 +75,16 @@ impl SearchForms {
     pub fn id(&self) -> &str {
         &self.id
     }
+}
+
+fn ascii_presence(text: &str) -> u128 {
+    let mut mask = 0u128;
+    for byte in text.bytes() {
+        if byte.is_ascii() {
+            mask |= 1u128 << byte;
+        }
+    }
+    mask
 }
 
 fn pinyin_forms(name: &str) -> (String, String) {
@@ -289,6 +318,10 @@ impl ReferenceContext {
         let mut reference_start = None;
         let mut search_end = before.len();
         while let Some(found) = before[..search_end].rfind("@{") {
+            if found > 0 && before.as_bytes().get(found - 1) == Some(&b'\\') {
+                search_end = found;
+                continue;
+            }
             let after = &before[found + 2..];
             if !after.contains('\n') && !after.contains('}') {
                 reference_start = Some((found, found + 2));
@@ -311,10 +344,11 @@ impl ReferenceContext {
             }
         };
         let body = source.get(body_start..cursor)?.to_owned();
-        let insertion_end = source[cursor..]
-            .find('}')
-            .map(|offset| cursor + offset + 1)
-            .unwrap_or(cursor);
+        let tail = &source[cursor..];
+        let insertion_end = match tail.find(['}', '\n']) {
+            Some(offset) if tail.as_bytes().get(offset) == Some(&b'}') => cursor + offset + 1,
+            Some(_) | None => cursor,
+        };
         Some(Self {
             reference_start,
             body,
@@ -337,15 +371,10 @@ fn complete_selector(
     let Ok(resolved) = resolve(snapshot, &target) else {
         return Vec::new();
     };
-    let is_video = resolved.generation_kind() == Some(crate::schema::GenerationKind::Video)
-        || resolved
-            .media()
-            .is_some_and(|media| media.media_type().is_video());
+    let media_is_video = resolved
+        .media()
+        .is_some_and(|media| media.media_type().is_video());
     let mut selectors = Vec::new();
-    if is_video {
-        selectors.push(SelectorValue::First);
-        selectors.push(SelectorValue::Last);
-    }
     match resolved.category() {
         SymbolCategory::Entity => selectors.extend([
             SelectorValue::Name,
@@ -359,18 +388,31 @@ fn complete_selector(
             SelectorValue::Image,
         ]),
         SymbolCategory::Media => {
+            if media_is_video {
+                selectors.push(SelectorValue::First);
+                selectors.push(SelectorValue::Last);
+            }
             selectors.push(SelectorValue::Name);
             if resolved
                 .media()
-                .is_some_and(|media| !media.media_type().is_audio())
+                .is_some_and(|media| media.media_type().is_image() || media.media_type().is_video())
             {
                 selectors.push(SelectorValue::Image);
             }
         }
         SymbolCategory::GenerationNode => {
+            let generation_kind = resolved.generation_kind();
+            if generation_kind == Some(crate::schema::GenerationKind::Video) {
+                selectors.push(SelectorValue::First);
+                selectors.push(SelectorValue::Last);
+            }
             selectors.push(SelectorValue::Name);
             selectors.push(SelectorValue::Output);
-            selectors.push(SelectorValue::Image);
+            if generation_kind == Some(crate::schema::GenerationKind::Image)
+                || generation_kind == Some(crate::schema::GenerationKind::Video)
+            {
+                selectors.push(SelectorValue::Image);
+            }
         }
         SymbolCategory::Document => {
             selectors.push(SelectorValue::Name);
@@ -435,20 +477,20 @@ fn complete_path(
     };
     let normalized_prefix = normalize_search_text(prefix);
     if normalized_prefix.is_empty() {
-        let mut items = candidates
-            .iter()
+        let mut candidates = candidates;
+        candidates.sort_by(|left, right| left.display_name().cmp(right.display_name()));
+        candidates.truncate(limit);
+        return candidates
+            .into_iter()
             .map(|row| completion_item(row, context, 0, CompletionMatch::default()))
-            .collect::<Vec<_>>();
-        items.sort_by(|left, right| left.label.cmp(&right.label));
-        items.truncate(limit);
-        return items;
+            .collect();
     }
-    let mut prefix_matches = Vec::new();
+    let prefix_bytes = u32::try_from(normalized_prefix.len()).unwrap_or(u32::MAX);
+    let mut prefix_matches: Vec<(u32, &crate::contracts::SymbolRow, CompletionMatch)> = Vec::new();
     for row in &candidates {
         let forms = row.search();
         let mut matched = CompletionMatch::default();
         let mut score = 0u32;
-        let prefix_bytes = u32::try_from(normalized_prefix.len()).unwrap_or(u32::MAX);
         let mut check = |text: &str, flag: &mut bool| {
             if text.starts_with(normalized_prefix.as_str()) {
                 *flag = true;
@@ -463,25 +505,32 @@ fn complete_path(
         check(&forms.initials, &mut matched.initials);
         check(&forms.id, &mut matched.id);
         if score > 0 {
-            prefix_matches.push(completion_item(row, context, score, matched));
+            prefix_matches.push((score, row, matched));
         }
     }
     if !prefix_matches.is_empty() {
         prefix_matches.sort_by(|left, right| {
             right
-                .score
-                .cmp(&left.score)
-                .then_with(|| left.label.cmp(&right.label))
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.display_name().cmp(right.1.display_name()))
         });
         prefix_matches.truncate(limit);
-        return prefix_matches;
+        return prefix_matches
+            .into_iter()
+            .map(|(score, row, matched)| completion_item(row, context, score, matched))
+            .collect();
     }
+    let needle_mask = ascii_presence(&normalized_prefix);
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut haystack_buffer = Vec::new();
     let mut needle_buffer = Vec::new();
     let needle = Utf32Str::new(&normalized_prefix, &mut needle_buffer);
-    let mut scored = Vec::new();
+    let mut scored: Vec<(u32, &crate::contracts::SymbolRow, CompletionMatch)> = Vec::new();
     for row in &candidates {
+        if !row.search().covers_ascii(needle_mask) {
+            continue;
+        }
         let (score, matched) = match_search(
             row.search(),
             needle,
@@ -490,17 +539,20 @@ fn complete_path(
             &normalized_prefix,
         );
         if let Some(score) = score {
-            scored.push(completion_item(row, context, score, matched));
+            scored.push((score, row, matched));
         }
     }
     scored.sort_by(|left, right| {
         right
-            .score
-            .cmp(&left.score)
-            .then_with(|| left.label.cmp(&right.label))
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.display_name().cmp(right.1.display_name()))
     });
     scored.truncate(limit);
     scored
+        .into_iter()
+        .map(|(score, row, matched)| completion_item(row, context, score, matched))
+        .collect()
 }
 
 fn completion_item(
@@ -568,9 +620,13 @@ fn match_search(
 
 pub fn hover(snapshot: &SemanticSnapshot, target: &Target) -> Result<HoverData, Diagnostic> {
     let resolved = resolve(snapshot, target)?;
-    let freshness = resolved
-        .source_symbol()
-        .and_then(|node| snapshot.freshness(node));
+    let freshness = if resolved.category() == SymbolCategory::GenerationNode {
+        resolved
+            .source_symbol()
+            .and_then(|node| snapshot.freshness(node))
+    } else {
+        None
+    };
     Ok(HoverData {
         display_path: resolved.display_path().to_owned(),
         address: resolved.target().as_str().to_owned(),
@@ -594,12 +650,21 @@ pub fn definition(
 }
 
 pub fn code_actions(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec<Repair> {
+    let mut repairs = member_retarget_repairs(snapshot, diagnostic);
+    repairs.extend(address_section_repairs(snapshot, diagnostic));
+    repairs
+}
+
+fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec<Repair> {
     if diagnostic.code() != DiagnosticCode::new("project_model.ref.member_missing") {
         return Vec::new();
     }
     let range = diagnostic.range().clone();
     let mut repairs = Vec::new();
     for (path, usages) in snapshot.raw_usages.iter() {
+        if !snapshot.files.get(path).is_some_and(|file| file.valid) {
+            continue;
+        }
         for usage in usages {
             let offender = usage
                 .segments
@@ -620,6 +685,13 @@ pub fn code_actions(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec
             };
             let mut best: Option<(u32, SymbolId)> = None;
             for child in snapshot.symbols() {
+                if !snapshot
+                    .files
+                    .get(child.file())
+                    .is_some_and(|file| file.valid)
+                {
+                    continue;
+                }
                 if !child.address().starts_with(&format!("{parent_address}/"))
                     || child
                         .address()
@@ -670,6 +742,93 @@ pub fn code_actions(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec
         }
     }
     repairs
+}
+
+fn address_section_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec<Repair> {
+    if diagnostic.code() != DiagnosticCode::new("project_model.ref.member_missing") {
+        return Vec::new();
+    }
+    let range = diagnostic.range().clone();
+    let mut repairs = Vec::new();
+    for (path, usages) in &snapshot.raw_usages {
+        if !snapshot.files.get(path).is_some_and(|file| file.valid) {
+            continue;
+        }
+        for usage in usages {
+            if !usage
+                .segments
+                .members
+                .last()
+                .is_some_and(|member| member == &range)
+            {
+                continue;
+            }
+            let Some(parent_address) = raw_parent_address(&usage.target) else {
+                continue;
+            };
+            let Some(parent_row) = snapshot.row(&parent_address) else {
+                continue;
+            };
+            if parent_row.category() != SymbolCategory::Document {
+                continue;
+            }
+            let Some(text) = snapshot.text(path) else {
+                continue;
+            };
+            let Some(typed) = text.get(range.clone()) else {
+                continue;
+            };
+            let Ok(anchor) = SymbolId::parse(typed) else {
+                continue;
+            };
+            let Some(candidates) = snapshot.heading_candidates.get(parent_row.file()) else {
+                continue;
+            };
+            if !snapshot
+                .files
+                .get(parent_row.file())
+                .is_some_and(|file| file.valid)
+            {
+                continue;
+            }
+            let Some(candidate) = candidates
+                .iter()
+                .find(|candidate| heading_matches(&candidate.forms, typed))
+            else {
+                continue;
+            };
+            let Some(revision) = snapshot
+                .files
+                .get(parent_row.file())
+                .map(|file| file.revision.clone())
+            else {
+                continue;
+            };
+            repairs.push(Repair {
+                action: RepairAction::AddressSection {
+                    anchor: anchor.clone(),
+                },
+                edits: vec![FileTextEdits {
+                    path: parent_row.file().to_owned(),
+                    revision,
+                    edits: vec![TextEdit::new(
+                        candidate.position..candidate.position,
+                        format!(" {{#{anchor}}}"),
+                    )],
+                }],
+            });
+        }
+    }
+    repairs
+}
+
+fn heading_matches(forms: &SearchForms, typed: &str) -> bool {
+    let typed = normalize_search_text(typed);
+    !typed.is_empty()
+        && (forms.pinyin.starts_with(&typed)
+            || forms.initials == typed
+            || forms.normalized_name == typed
+            || forms.id.starts_with(&typed))
 }
 
 fn raw_parent_address(target: &Target) -> Option<String> {
@@ -777,6 +936,35 @@ pub fn plan_rename(
         )
     })?;
     let member_index = target.members().len().checked_sub(1);
+    if let Some(candidates) = snapshot.duplicate_roots.get(root) {
+        let mut diagnostic = Diagnostic::new(
+            DiagnosticCode::new("project_model.ref.root_ambiguous"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id");
+        for address in candidates {
+            if let Some(row) = snapshot.rows.get(address) {
+                diagnostic = diagnostic.with_related(crate::contracts::RelatedLocation::in_file(
+                    row.file().to_owned(),
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                ));
+            }
+        }
+        return Err(diagnostic);
+    }
+    if to.is_base_variant() {
+        return Err(Diagnostic::new(
+            DiagnosticCode::INVALID_SCHEMA,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("id")
+        .with_expected("a non-reserved id"));
+    }
     let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
     let definition_row = if let Some(index) = member_index {
         let mut address = root.as_str().to_owned();
@@ -796,6 +984,20 @@ pub fn plan_rename(
             String::new(),
         )
     })?;
+    let definition_valid = snapshot
+        .files
+        .get(definition_row.file())
+        .is_some_and(|file| file.valid);
+    if !definition_valid {
+        return Err(Diagnostic::new(
+            DiagnosticCode::UPSTREAM_SOURCE_INVALID,
+            Severity::Error,
+            definition_row.definition().clone(),
+            definition_row.revision().to_owned(),
+        )
+        .with_field("definition")
+        .with_expected("a valid source file"));
+    }
     if let Some(index) = member_index {
         if target.members()[index].is_base_variant() {
             return Err(Diagnostic::new(
@@ -865,6 +1067,9 @@ pub fn plan_rename(
         let Some(text) = snapshot.text(path) else {
             continue;
         };
+        if !snapshot.files.get(path).is_some_and(|file| file.valid) {
+            continue;
+        }
         for usage in usages {
             let Usage {
                 target: usage_target,
@@ -897,6 +1102,10 @@ pub fn plan_rename(
     }
     let files = edits
         .into_iter()
+        .map(|(path, mut edits)| {
+            edits.sort_by_key(|edit| std::cmp::Reverse(edit.range().start));
+            (path, edits)
+        })
         .filter_map(|(path, edits)| {
             snapshot.files.get(&path).map(|file| FileTextEdits {
                 path,

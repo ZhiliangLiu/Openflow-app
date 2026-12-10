@@ -3,7 +3,7 @@ use crate::contracts::{
     MAX_REFERENCE_COUNT, MAX_SLOT_COUNT, MarkdownSourceView, MediaType, ProjectManifest,
     RelatedLocation, SemanticSnapshot, SemanticUpdate, Severity, SourceFile, SourceLocation,
     StoredFile, SymbolCategory, SymbolDetails, SymbolId, SymbolRow, Target, Usage, UsageOrigin,
-    selector_text,
+    media_address, selector_text,
 };
 use crate::graph::DependencyGraph;
 use crate::language::SearchForms;
@@ -31,10 +31,17 @@ pub(crate) struct RawUsage {
     pub(crate) role: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct HeadingCandidate {
+    pub(crate) position: usize,
+    pub(crate) forms: SearchForms,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ParsedSource {
     pub(crate) text: Arc<str>,
     pub(crate) rows: Vec<SymbolRow>,
+    pub(crate) headings: Vec<HeadingCandidate>,
     pub(crate) usages: Vec<RawUsage>,
     pub(crate) media_outputs: Vec<(SymbolId, String, String)>,
     pub(crate) text_outputs: Vec<schema::TextOutput>,
@@ -215,6 +222,16 @@ fn collect_references(
 ) {
     for reference in syntax::scan_references(text, ranges) {
         if *usage_segments_limit == 0 {
+            diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::LIMIT_EXCEEDED,
+                    Severity::Error,
+                    reference.span(),
+                    revision.to_owned(),
+                )
+                .with_field("references")
+                .with_expected(format!("at most {MAX_REFERENCE_COUNT} references")),
+            );
             break;
         }
         if let Some(error) = reference.error() {
@@ -282,8 +299,27 @@ fn segments_from_reference(reference: &syntax::Reference<'_>) -> UsageSegments {
     }
 }
 
+fn shift_segments(mut segments: UsageSegments, offset: usize) -> UsageSegments {
+    segments.root = shift_range(segments.root, offset);
+    segments.members = segments
+        .members
+        .into_iter()
+        .map(|range| shift_range(range, offset))
+        .collect();
+    segments.selector = segments.selector.map(|range| shift_range(range, offset));
+    segments
+}
+
 fn media_type_of(source: &str) -> MediaType {
     MediaType::from_path(source)
+}
+
+fn confirmed_media_type(snapshot: &SemanticSnapshot, path: &str, declared: MediaType) -> MediaType {
+    snapshot
+        .facts
+        .get(path)
+        .and_then(|entry| entry.media_type())
+        .unwrap_or(declared)
 }
 
 fn entity_definition(nodes: &[Node<'_, '_>], index: usize, offset: usize) -> Range<usize> {
@@ -408,23 +444,31 @@ fn parse_entity_source(
         }
     }
     let mut budget = MAX_REFERENCE_COUNT;
-    let whole = 0..text.len();
+    let description_ranges = variant_nodes
+        .iter()
+        .filter_map(|node| child_elements(*node, "desc").first().copied())
+        .filter_map(|node| text_range(&node))
+        .map(|range| shift_range(range, offset))
+        .collect::<Vec<_>>();
     collect_references(
         text,
-        std::slice::from_ref(&whole),
+        &description_ranges,
         UsageOrigin::EntityDescription,
         revision,
         &mut budget,
         &mut source.usages,
         &mut source.diagnostics,
     );
-    for usage in &mut source.usages {
-        if summary_range
-            .as_ref()
-            .is_some_and(|range| range.start <= usage.range.start && usage.range.end <= range.end)
-        {
-            usage.origin = UsageOrigin::EntitySummary;
-        }
+    if let Some(range) = &summary_range {
+        collect_references(
+            text,
+            std::slice::from_ref(range),
+            UsageOrigin::EntitySummary,
+            revision,
+            &mut budget,
+            &mut source.usages,
+            &mut source.diagnostics,
+        );
     }
     Ok(source)
 }
@@ -536,13 +580,21 @@ fn parse_node_source(
             .and_then(|node| attribute_range(node, "target", offset))
             .unwrap_or_default();
         match Target::parse(binding.target()) {
-            Ok(target) => source.usages.push(RawUsage {
-                segments: canonical_segments(&target),
-                target,
-                range,
-                origin: UsageOrigin::Input,
-                role: Some(binding.role().to_owned()),
-            }),
+            Ok(target) => {
+                let reference = syntax::parse_address(binding.target());
+                let segments = if reference.address().is_some() {
+                    shift_segments(segments_from_reference(&reference), range.start)
+                } else {
+                    shift_segments(canonical_segments(&target), range.start)
+                };
+                source.usages.push(RawUsage {
+                    segments,
+                    target,
+                    range,
+                    origin: UsageOrigin::Input,
+                    role: Some(binding.role().to_owned()),
+                });
+            }
             Err(mut diagnostic) => {
                 if !range.is_empty() {
                     diagnostic = diagnostic.with_range(range);
@@ -602,6 +654,18 @@ fn parse_document_source(
             return Err(vec![diagnostic]);
         }
     };
+    if id.is_base_variant() {
+        return Err(vec![
+            Diagnostic::new(
+                DiagnosticCode::INVALID_SCHEMA,
+                Severity::Error,
+                id_field.range().clone(),
+                revision.to_owned(),
+            )
+            .with_field("id")
+            .with_expected("a non-reserved document id"),
+        ]);
+    }
     if !matches!(
         kind_field.text(),
         "script" | "storyboard" | "lore" | "notes"
@@ -623,10 +687,17 @@ fn parse_document_source(
         .map(|alias| alias.text().to_owned())
         .collect::<Vec<_>>();
     let body_start = markdown
-        .headings()
+        .scannable_ranges()
         .first()
-        .map(|heading| heading.range().start)
-        .or_else(|| markdown.scannable_ranges().first().map(|range| range.start))
+        .map(|range| range.start)
+        .into_iter()
+        .chain(
+            markdown
+                .headings()
+                .first()
+                .map(|heading| heading.range().start),
+        )
+        .min()
         .unwrap_or(0);
     let details = SymbolDetails {
         summary: front_matter
@@ -652,8 +723,19 @@ fn parse_document_source(
     );
     source.rows.push(root);
     let mut seen = BTreeMap::<String, Range<usize>>::new();
+    let mut anchored_sections = BTreeSet::new();
     for heading in markdown.headings() {
+        let section_name = text
+            .get(heading.text_range().clone())
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
         let Some(anchor) = heading.anchor() else {
+            let position = heading.text_range().end.min(text.len());
+            source.headings.push(HeadingCandidate {
+                position,
+                forms: SearchForms::from_parts(&section_name, &[], ""),
+            });
             continue;
         };
         let section_id = match SymbolId::parse(anchor.id()) {
@@ -664,7 +746,21 @@ fn parse_document_source(
                 continue;
             }
         };
+        if section_id.is_base_variant() {
+            source.diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_SCHEMA,
+                    Severity::Error,
+                    anchor.id_range().clone(),
+                    revision.to_owned(),
+                )
+                .with_field("id")
+                .with_expected("a non-reserved section id"),
+            );
+            continue;
+        }
         let section_address = format!("{id}/{section_id}");
+        anchored_sections.insert(section_id.clone());
         if let Some(previous) = seen.insert(section_address.clone(), anchor.id_range().clone()) {
             source.diagnostics.push(
                 Diagnostic::new(
@@ -681,11 +777,6 @@ fn parse_document_source(
             );
             continue;
         }
-        let section_name = text
-            .get(heading.text_range().clone())
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
         let section_aliases = front_matter
             .section_aliases()
             .iter()
@@ -714,6 +805,96 @@ fn parse_document_source(
             details,
         );
         source.rows.push(section);
+    }
+    for alias in front_matter.aliases() {
+        if let Err(violation) = schema::validate_alias_value(alias.text()) {
+            source.diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_ALIAS,
+                    Severity::Error,
+                    alias.range().clone(),
+                    revision.to_owned(),
+                )
+                .with_field("aliases")
+                .with_expected(violation.expected()),
+            );
+        }
+    }
+    if front_matter.aliases().len() > 8 {
+        let range = front_matter
+            .aliases()
+            .first()
+            .map(|alias| alias.range().clone())
+            .unwrap_or_else(|| id_field.range().clone());
+        source.diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::INVALID_ALIAS,
+                Severity::Error,
+                range,
+                revision.to_owned(),
+            )
+            .with_field("aliases")
+            .with_expected("at-most-8-aliases"),
+        );
+    }
+    let alias_values = front_matter
+        .aliases()
+        .iter()
+        .map(|alias| alias.text().to_owned())
+        .collect::<Vec<_>>();
+    if let Err(schema::AliasViolation::Duplicate) = schema::validate_alias_list(&alias_values) {
+        let range = front_matter
+            .aliases()
+            .last()
+            .map(|alias| alias.range().clone())
+            .unwrap_or_else(|| id_field.range().clone());
+        source.diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::INVALID_ALIAS,
+                Severity::Error,
+                range,
+                revision.to_owned(),
+            )
+            .with_field("aliases")
+            .with_expected("unique-alias"),
+        );
+    }
+    for (section, section_aliases) in front_matter.section_aliases() {
+        if !anchored_sections
+            .iter()
+            .any(|section_id| section_id.as_str() == section.text())
+        {
+            source.diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_MARKDOWN,
+                    Severity::Error,
+                    section.range().clone(),
+                    revision.to_owned(),
+                )
+                .with_field("section_aliases")
+                .with_expected("an explicit heading anchor"),
+            );
+        }
+        let values = section_aliases
+            .iter()
+            .map(|alias| alias.text().to_owned())
+            .collect::<Vec<_>>();
+        if let Err(violation) = schema::validate_alias_list(&values) {
+            let range = section_aliases
+                .first()
+                .map(|alias| alias.range().clone())
+                .unwrap_or_else(|| section.range().clone());
+            source.diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_ALIAS,
+                    Severity::Error,
+                    range,
+                    revision.to_owned(),
+                )
+                .with_field("section_aliases")
+                .with_expected(violation.expected()),
+            );
+        }
     }
     let ranges = markdown.scannable_ranges().to_vec();
     let mut budget = MAX_REFERENCE_COUNT;
@@ -887,6 +1068,97 @@ fn canonical_segments(target: &Target) -> UsageSegments {
     }
 }
 
+fn install_row(snapshot: &mut SemanticSnapshot, symbol_row: SymbolRow) {
+    let address = symbol_row.address.clone();
+    if let Some(existing) = snapshot.rows.get(&address).cloned()
+        && existing.file != symbol_row.file
+        && let Some(entries) = snapshot.duplicate_rows.entry_or_default(address.clone())
+    {
+        if !entries
+            .iter()
+            .any(|entry| entry.file == existing.file && entry.definition == existing.definition)
+        {
+            entries.push(existing);
+        }
+        if !entries
+            .iter()
+            .any(|entry| entry.file == symbol_row.file && entry.definition == symbol_row.definition)
+        {
+            entries.push(symbol_row.clone());
+        }
+    }
+    snapshot.rows.insert(address, symbol_row);
+}
+
+fn install_root_row(snapshot: &mut SemanticSnapshot, root: &SymbolId, address: &str) {
+    if let Some(addresses) = snapshot.root_rows.entry_or_default(root.clone()) {
+        addresses.push(address.to_owned());
+    }
+    refresh_duplicate_root(snapshot, root);
+}
+
+fn remove_root_row(snapshot: &mut SemanticSnapshot, address: &str) {
+    if address.contains('/') {
+        return;
+    }
+    let Ok(root) = SymbolId::parse(address) else {
+        return;
+    };
+    let mut remaining = 0usize;
+    if let Some(addresses) = snapshot.root_rows.get_mut(&root) {
+        if let Some(position) = addresses.iter().position(|entry| entry == address) {
+            addresses.remove(position);
+        }
+        remaining = addresses.len();
+    }
+    if remaining == 0 {
+        snapshot.root_rows.remove(&root);
+        snapshot.duplicate_roots.remove(&root);
+    } else {
+        refresh_duplicate_root(snapshot, &root);
+    }
+}
+
+fn refresh_duplicate_root(snapshot: &mut SemanticSnapshot, root: &SymbolId) {
+    let duplicate = snapshot
+        .root_rows
+        .get(root)
+        .is_some_and(|addresses| addresses.len() > 1);
+    if duplicate {
+        let addresses = snapshot.root_rows.get(root).cloned().unwrap_or_default();
+        snapshot.duplicate_roots.insert(root.clone(), addresses);
+    } else {
+        snapshot.duplicate_roots.remove(root);
+    }
+}
+
+fn remove_row(snapshot: &mut SemanticSnapshot, address: &str, path: &str) {
+    let Some(entries) = snapshot.duplicate_rows.get_mut(address) else {
+        if snapshot
+            .rows
+            .get(address)
+            .is_some_and(|row| row.file == path)
+        {
+            snapshot.rows.remove(address);
+        }
+        return;
+    };
+    entries.retain(|entry| entry.file != path);
+    let survivor = entries.first().cloned();
+    let remaining = entries.len();
+    if remaining == 0 {
+        snapshot.duplicate_rows.remove(address);
+        snapshot.rows.remove(address);
+    } else {
+        if remaining == 1 {
+            snapshot.duplicate_rows.remove(address);
+        }
+        if let Some(survivor) = survivor {
+            snapshot.rows.insert(address.to_owned(), survivor);
+        }
+    }
+}
+
 fn apply_delta(
     snapshot: &mut SemanticSnapshot,
     delta: FileDelta,
@@ -895,6 +1167,9 @@ fn apply_delta(
     let path = delta.path.clone();
     let old_roots = roots_of_file(snapshot, &path);
     impacted.extend(old_roots.iter().cloned());
+    if let Some(owner) = snapshot.output_files.get(&path) {
+        impacted.insert(owner.clone());
+    }
     match delta.content {
         crate::contracts::DeltaContent::Removed => {
             remove_file(snapshot, &path);
@@ -931,9 +1206,13 @@ fn apply_delta(
             for symbol_row in &source.rows {
                 impacted.insert(symbol_row.root.clone());
                 addresses.push(symbol_row.address.clone());
-                snapshot
-                    .rows
-                    .insert(symbol_row.address.clone(), symbol_row.clone());
+                let root = symbol_row.root.clone();
+                let address = symbol_row.address.clone();
+                let root_row = symbol_row.members.is_empty();
+                install_row(snapshot, symbol_row.clone());
+                if root_row {
+                    install_root_row(snapshot, &root, &address);
+                }
             }
             for address in &addresses {
                 attach_child(snapshot, address);
@@ -942,7 +1221,11 @@ fn apply_delta(
             snapshot
                 .raw_usages
                 .insert(path.clone(), source.usages.clone());
+            snapshot
+                .heading_candidates
+                .insert(path.clone(), source.headings.clone());
             for (node, source_path, output_path) in &source.media_outputs {
+                impacted.insert(node.clone());
                 snapshot
                     .media_outputs
                     .insert(node.clone(), source_path.clone());
@@ -951,6 +1234,7 @@ fn apply_delta(
                     .insert(output_path.clone(), node.clone());
             }
             for output in &source.text_outputs {
+                impacted.insert(output.node().clone());
                 snapshot
                     .text_outputs
                     .insert(output.node().clone(), output.clone());
@@ -1004,21 +1288,24 @@ fn remove_file(snapshot: &mut SemanticSnapshot, path: &str) {
     if let Some(addresses) = snapshot.rows_by_file.remove(path) {
         for address in &addresses {
             detach_child(snapshot, address);
-        }
-        for address in addresses {
-            snapshot.rows.remove(&address);
+            remove_root_row(snapshot, address);
+            remove_row(snapshot, address, path);
         }
     }
     if let Some(usages) = snapshot.file_usages.remove(path) {
         remove_usage_index(snapshot, path, &usages);
     }
     snapshot.raw_usages.remove(path);
+    snapshot.heading_candidates.remove(path);
     snapshot.reference_diagnostics.remove(path);
     snapshot.diagnostics.remove(path);
     snapshot.files.remove(path);
     if let Some(node) = snapshot.output_files.remove(path) {
-        snapshot.media_outputs.remove(&node);
-        snapshot.text_outputs.remove(&node);
+        if path.ends_with(".json") {
+            snapshot.media_outputs.remove(&node);
+        } else {
+            snapshot.text_outputs.remove(&node);
+        }
     }
 }
 
@@ -1038,35 +1325,6 @@ fn remove_usage_index(snapshot: &mut SemanticSnapshot, path: &str, usages: &[Usa
 
 fn usage_key(usage: &Usage) -> String {
     usage.resolved_address.clone()
-}
-
-fn refresh_root_index(snapshot: &mut SemanticSnapshot, roots: &BTreeSet<SymbolId>) {
-    if roots.is_empty() {
-        return;
-    }
-    for root in roots {
-        snapshot.root_rows.remove(root);
-    }
-    for (address, symbol_row) in &snapshot.rows {
-        if symbol_row.members.is_empty()
-            && roots.contains(&symbol_row.root)
-            && let Some(addresses) = snapshot.root_rows.entry_or_default(symbol_row.root.clone())
-        {
-            addresses.push(address.clone());
-        }
-    }
-    for root in roots {
-        let duplicate = snapshot
-            .root_rows
-            .get(root)
-            .is_some_and(|addresses| addresses.len() > 1);
-        if duplicate {
-            let addresses = snapshot.root_rows.get(root).cloned().unwrap_or_default();
-            snapshot.duplicate_roots.insert(root.clone(), addresses);
-        } else {
-            snapshot.duplicate_roots.remove(root);
-        }
-    }
 }
 
 fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
@@ -1097,28 +1355,43 @@ pub fn update_snapshot(
     previous: Option<&SemanticSnapshot>,
     update: SemanticUpdate,
 ) -> SemanticSnapshot {
+    let SemanticUpdate {
+        files,
+        directories: _,
+        facts,
+        run_digests,
+        removed_run_digests,
+        defaults,
+    } = update;
     let mut snapshot = previous.cloned().unwrap_or_default();
     snapshot.version = snapshot.version.saturating_add(1);
-    if let Some(defaults) = update.defaults.clone() {
+    if let Some(defaults) = defaults {
         snapshot.defaults = defaults;
     }
     let mut impacted = BTreeSet::new();
     let mut changed_paths = Vec::new();
-    for delta in update.files.clone() {
+    let fact_paths = facts
+        .iter()
+        .map(|result| media_address(&result.path))
+        .collect::<Vec<_>>();
+    for delta in files {
         changed_paths.push(delta.path.clone());
         apply_delta(&mut snapshot, delta, &mut impacted);
     }
-    for result in update.facts.clone() {
-        snapshot
-            .facts
-            .insert(result.path.clone(), result.entry.clone());
+    if !facts.is_empty() {
+        let entries = Arc::make_mut(&mut snapshot.facts);
+        for result in facts {
+            entries.insert(result.path.clone(), result.entry.clone());
+        }
     }
-    for digest in update.run_digests.clone() {
+    for digest in run_digests {
         snapshot
             .run_digests
             .insert(digest.node.clone(), digest.digest.clone());
     }
-    refresh_root_index(&mut snapshot, &impacted);
+    for node in removed_run_digests {
+        snapshot.run_digests.remove(&node);
+    }
     let mut affected: BTreeSet<String> = changed_paths.into_iter().collect();
     for root in &impacted {
         let root_text = root.as_str();
@@ -1131,6 +1404,13 @@ pub fn update_snapshot(
             }
         }
     }
+    for path in &fact_paths {
+        if let Some(usages) = snapshot.usages_by_target.get(path) {
+            for usage in usages {
+                affected.insert(usage.path.clone());
+            }
+        }
+    }
     let affected_paths = affected
         .into_iter()
         .filter(|path| snapshot.files.contains_key(path))
@@ -1138,6 +1418,11 @@ pub fn update_snapshot(
     for path in &affected_paths {
         resolve_file_usages(&mut snapshot, path);
     }
+    let previous_cross_paths = snapshot
+        .cross_diagnostics
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
     rebuild_cross_diagnostics(&mut snapshot);
     let signature = graph_signature(&snapshot);
     if snapshot.graph_signature != Some(signature) {
@@ -1146,9 +1431,11 @@ pub fn update_snapshot(
         rebuild_cycles(&mut snapshot);
     }
     let mut diagnostic_paths = affected_paths;
+    diagnostic_paths.extend(previous_cross_paths);
     diagnostic_paths.extend(snapshot.cross_diagnostics.keys().cloned());
     diagnostic_paths.sort();
     diagnostic_paths.dedup();
+    diagnostic_paths.retain(|path| snapshot.files.contains_key(path));
     for path in diagnostic_paths {
         let mut merged = snapshot
             .files
@@ -1230,10 +1517,25 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
     });
     let mut collected: Vec<(String, Diagnostic)> = Vec::new();
     for (root, addresses) in &snapshot.duplicate_roots {
-        let rows = addresses
-            .iter()
-            .filter_map(|address| snapshot.rows.get(address))
-            .collect::<Vec<_>>();
+        let mut rows: Vec<&SymbolRow> = Vec::new();
+        for address in addresses {
+            if let Some(entries) = snapshot.duplicate_rows.get(address) {
+                for entry in entries {
+                    if !rows
+                        .iter()
+                        .any(|row| row.file == entry.file && row.definition == entry.definition)
+                    {
+                        rows.push(entry);
+                    }
+                }
+            } else if let Some(row) = snapshot.rows.get(address)
+                && !rows.iter().any(|existing| {
+                    existing.file == row.file && existing.definition == row.definition
+                })
+            {
+                rows.push(row);
+            }
+        }
         for (index, row) in rows.iter().enumerate() {
             let mut diagnostic = Diagnostic::new(
                 DiagnosticCode::DUPLICATE_ID,
@@ -1376,7 +1678,7 @@ fn rebuild_graph(snapshot: &mut SemanticSnapshot) {
             }
         }
     }
-    snapshot.graph = graph;
+    snapshot.graph = Arc::new(graph);
 }
 
 fn rebuild_cycles(snapshot: &mut SemanticSnapshot) {
@@ -1393,10 +1695,14 @@ fn rebuild_cycles(snapshot: &mut SemanticSnapshot) {
     }
     let components = execution_graph.strongly_connected();
     let mut collected_cycles: Vec<(String, Diagnostic)> = Vec::new();
+    snapshot.cyclic_nodes.clear();
     for component in components {
         let nodes = component;
         if nodes.is_empty() {
             continue;
+        }
+        for node in &nodes {
+            snapshot.cyclic_nodes.insert(node.clone(), ());
         }
         let mut diagnostic = Diagnostic::new(
             DiagnosticCode::DEPENDENCY_CYCLE,
@@ -1755,7 +2061,7 @@ fn resolve_media_path(
     target: &Target,
     path: &str,
 ) -> Result<ResolvedTarget, ResolutionFailure> {
-    let media_type = MediaType::from_path(path);
+    let media_type = confirmed_media_type(snapshot, path, MediaType::from_path(path));
     let selector = target.selector();
     let forbidden = || {
         ResolutionFailure::new(
@@ -1910,7 +2216,7 @@ fn output_media(row: &SymbolRow, snapshot: &SemanticSnapshot) -> Option<Resolved
         .get(&row.root)
         .map(|path| ResolvedMedia {
             path: path.clone(),
-            media_type: media_type_of(path),
+            media_type: confirmed_media_type(snapshot, path, media_type_of(path)),
             selector: None,
         })
 }
@@ -1947,14 +2253,16 @@ fn audio_media_of(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Option<Resolv
         };
         if child.category == SymbolCategory::Media
             && address.starts_with(&media_prefix)
-            && child.media_type().is_some_and(MediaType::is_audio)
-            && let (Some(path), Some(media_type)) = (child.media_source(), child.media_type())
+            && let (Some(path), Some(declared)) = (child.media_source(), child.media_type())
         {
-            return Some(ResolvedMedia {
-                path: path.to_owned(),
-                media_type,
-                selector: None,
-            });
+            let media_type = confirmed_media_type(snapshot, path, declared);
+            if media_type.is_audio() {
+                return Some(ResolvedMedia {
+                    path: path.to_owned(),
+                    media_type,
+                    selector: None,
+                });
+            }
         }
     }
     None
@@ -2021,11 +2329,6 @@ pub(crate) fn resolve_internal(
                     output_text = Some(output.body().to_owned());
                 } else if let Some(found) = output_media(row, snapshot) {
                     media = Some(found);
-                } else {
-                    return Err(ResolutionFailure::new(
-                        ReferenceDiagnosticCode::MediaMissing,
-                        FailureSegment::Selector,
-                    ));
                 }
             }
             Some(SelectorValue::Image) => {
@@ -2075,12 +2378,13 @@ pub(crate) fn resolve_internal(
                 .get(&row.root)
                 .map(|path| ResolvedMedia {
                     path: path.clone(),
-                    media_type: media_type_of(path),
+                    media_type: confirmed_media_type(snapshot, path, media_type_of(path)),
                     selector: None,
                 });
         }
         SymbolCategory::Media => {
             if let (Some(source), Some(media_type)) = (row.media_source(), row.media_type()) {
+                let media_type = confirmed_media_type(snapshot, source, media_type);
                 media = Some(ResolvedMedia {
                     path: source.to_owned(),
                     media_type,
@@ -2096,12 +2400,20 @@ pub(crate) fn resolve_internal(
             if let Some(selector) = selector {
                 if selector == SelectorValue::Image {
                     match (source, media_type) {
-                        (Some(path), Some(media_type)) => {
-                            media = Some(ResolvedMedia {
-                                path,
-                                media_type,
-                                selector: Some(SelectorValue::Image),
-                            });
+                        (Some(path), Some(declared)) => {
+                            let media_type = confirmed_media_type(snapshot, &path, declared);
+                            if media_type.is_image() || media_type.is_video() {
+                                media = Some(ResolvedMedia {
+                                    path,
+                                    media_type,
+                                    selector: Some(SelectorValue::Image),
+                                });
+                            } else {
+                                return Err(ResolutionFailure::new(
+                                    ReferenceDiagnosticCode::MediaMissing,
+                                    FailureSegment::Selector,
+                                ));
+                            }
                         }
                         (Some(_), None) | (None, _) => {
                             return Err(ResolutionFailure::new(
@@ -2111,10 +2423,10 @@ pub(crate) fn resolve_internal(
                         }
                     }
                 }
-            } else if let (Some(path), Some(media_type)) = (source, media_type) {
+            } else if let (Some(path), Some(declared)) = (source, media_type) {
                 media = Some(ResolvedMedia {
-                    path,
-                    media_type,
+                    path: path.clone(),
+                    media_type: confirmed_media_type(snapshot, &path, declared),
                     selector: None,
                 });
             }
@@ -2916,13 +3228,15 @@ pub enum SlotSource {
 impl SlotSource {
     pub fn identity(&self) -> String {
         match self {
-            Self::Media { path, selector } => match selector {
-                Some(selector) => format!(
-                    "media:{path}#{}",
-                    crate::contracts::selector_text(*selector)
-                ),
-                None => format!("media:{path}"),
-            },
+            Self::Media { path, selector } => {
+                let address = media_address(path);
+                match selector {
+                    Some(selector) => {
+                        format!("{address}#{}", crate::contracts::selector_text(*selector))
+                    }
+                    None => address,
+                }
+            }
             Self::TextOutput { node } => format!("output:{node}"),
             Self::Marker { address } => format!("marker:{address}"),
         }
@@ -3127,6 +3441,25 @@ fn media_candidate(
     }
 }
 
+fn marker_candidate(
+    role: InputRole,
+    address: &str,
+    transform: SlotTransform,
+    priority: u32,
+) -> CandidateSlot {
+    CandidateSlot {
+        role,
+        source: SlotSource::Marker {
+            address: address.to_owned(),
+        },
+        transform,
+        required: false,
+        implicit: true,
+        priority,
+        group: 0,
+    }
+}
+
 fn transform_for(selector: Option<SelectorValue>, media: &ResolvedMedia) -> SlotTransform {
     match selector {
         Some(SelectorValue::First) => SlotTransform::FirstFrame,
@@ -3154,21 +3487,35 @@ fn transform_for(selector: Option<SelectorValue>, media: &ResolvedMedia) -> Slot
 
 fn role_for_media(consumer: &Consumer, media: &ResolvedMedia) -> Option<InputRole> {
     match consumer {
-        Consumer::ImagePrompt => Some(InputRole::ReferenceImage),
+        Consumer::ImagePrompt => {
+            if media.media_type().is_image() || media.media_type().is_video() {
+                Some(InputRole::ReferenceImage)
+            } else {
+                None
+            }
+        }
         Consumer::VideoPrompt => {
             if media.media_type().is_video() {
                 Some(InputRole::ReferenceVideo)
             } else if media.media_type().is_audio() {
                 Some(InputRole::LipSyncAudio)
-            } else {
+            } else if media.media_type().is_image() {
                 Some(InputRole::ReferenceImage)
+            } else {
+                None
             }
         }
         Consumer::AudioPrompt(_) => match media.media_type() {
             MediaType::Audio => Some(InputRole::AudioReference),
             MediaType::Image | MediaType::Video | MediaType::Other => None,
         },
-        Consumer::TextPrompt(_) => Some(InputRole::ReferenceImage),
+        Consumer::TextPrompt(_) => {
+            if media.media_type().is_image() || media.media_type().is_video() {
+                Some(InputRole::ReferenceImage)
+            } else {
+                None
+            }
+        }
         Consumer::Input(role) => Some(*role),
         Consumer::ExpandedDocument
         | Consumer::EntityDescription
@@ -3188,6 +3535,15 @@ fn implicit_media_allowed(consumer: &Consumer, model: &ModelSchema) -> bool {
         | Consumer::EntityDescription
         | Consumer::Chat
         | Consumer::Display => true,
+    }
+}
+
+fn description_or_name(target: &ResolvedTarget) -> String {
+    let description = target.description().unwrap_or_default();
+    if description.is_empty() {
+        target.display_name().to_owned()
+    } else {
+        description.to_owned()
     }
 }
 
@@ -3319,6 +3675,30 @@ fn input_effect(
         }
     }
     let transform = media_transform(role, selector, media);
+    let frame_transform = matches!(
+        transform,
+        SlotTransform::FirstFrame
+            | SlotTransform::LastFrame
+            | SlotTransform::Time
+            | SlotTransform::Frame
+            | SlotTransform::Ratio
+    );
+    if required_type == Some(MediaType::Video) && frame_transform {
+        effect.push_diagnostic(
+            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+            Severity::Error,
+            role.as_str(),
+        );
+        return effect;
+    }
+    if required_type == Some(MediaType::Image) && transform == SlotTransform::Range {
+        effect.push_diagnostic(
+            DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+            Severity::Error,
+            role.as_str(),
+        );
+        return effect;
+    }
     effect.push_slot(media_candidate(role, media, transform, true, false, 0));
     effect
 }
@@ -3344,6 +3724,7 @@ pub fn reference_effect(
             effect.push_text(chat_card(target));
             if model.vision()
                 && let Some(media) = target.media()
+                && (media.media_type().is_image() || media.media_type().is_video())
             {
                 effect.push_slot(media_candidate(
                     InputRole::ReferenceImage,
@@ -3357,6 +3738,17 @@ pub fn reference_effect(
             return effect;
         }
         Consumer::EntityDescription => {
+            if !matches!(
+                target.category(),
+                SymbolCategory::Entity | SymbolCategory::Variant
+            ) {
+                effect.push_diagnostic(
+                    DiagnosticCode::new("project_model.ref.context_forbidden"),
+                    Severity::Error,
+                    "an entity or variant",
+                );
+                return effect;
+            }
             match selector {
                 None | Some(SelectorValue::Name) => effect.push_text(target.display_name()),
                 Some(
@@ -3396,17 +3788,24 @@ pub fn reference_effect(
                 effect.push_text(text);
                 return effect;
             }
-            if let Some(media) = target.media()
-                && let Some(role) = role_for_media(&consumer, media)
-            {
-                effect.push_slot(media_candidate(
-                    role,
-                    media,
-                    transform_for(None, media),
-                    false,
-                    true,
-                    3,
-                ));
+            if let Some(media) = target.media() {
+                match role_for_media(&consumer, media) {
+                    Some(role) => {
+                        effect.push_slot(media_candidate(
+                            role,
+                            media,
+                            media_transform(role, None, media),
+                            false,
+                            true,
+                            3,
+                        ));
+                    }
+                    None => effect.push_diagnostic(
+                        DiagnosticCode::new("project_model.ref.slot_unavailable"),
+                        Severity::Error,
+                        "a slot that accepts the output media",
+                    ),
+                }
                 return effect;
             }
             effect.push_diagnostic(
@@ -3455,11 +3854,11 @@ pub fn reference_effect(
                         push_voice_slot(&mut effect, target, model);
                     }
                     Some(EntityKind::Voice) => {
-                        effect.push_text(target.description().unwrap_or_default());
+                        effect.push_text(description_or_name(target));
                         push_voice_slot(&mut effect, target, model);
                     }
                     Some(EntityKind::Location) => {
-                        effect.push_text(target.description().unwrap_or_default());
+                        effect.push_text(description_or_name(target));
                     }
                     Some(EntityKind::Style) => effect.push_text(entity_text(target)),
                     Some(EntityKind::Prop | EntityKind::Other) | None => {
@@ -3473,27 +3872,50 @@ pub fn reference_effect(
                 return effect;
             }
             if let Some(media) = target.media() {
-                let role = if style && model.style_slots() > 0 {
-                    InputRole::StyleReference
+                let use_style_slot = style
+                    && model.style_slots() > 0
+                    && matches!(consumer, Consumer::ImagePrompt | Consumer::VideoPrompt);
+                let role = if media.media_type().is_audio() {
+                    if matches!(consumer, Consumer::VideoPrompt) {
+                        Some(InputRole::AudioReference)
+                    } else {
+                        None
+                    }
+                } else if use_style_slot {
+                    Some(InputRole::StyleReference)
                 } else {
-                    InputRole::ReferenceImage
+                    Some(InputRole::ReferenceImage)
                 };
-                if model.accepts(role) {
-                    let priority = if style { 1 } else { 2 };
-                    effect.push_slot(media_candidate(
-                        role,
-                        media,
-                        media_transform(role, None, media),
-                        false,
-                        true,
-                        priority,
-                    ));
-                } else {
-                    effect.push_diagnostic(
+                match role {
+                    Some(role) if model.accepts(role) => {
+                        let priority = if role == InputRole::StyleReference {
+                            1
+                        } else {
+                            2
+                        };
+                        effect.push_slot(media_candidate(
+                            role,
+                            media,
+                            media_transform(role, None, media),
+                            false,
+                            true,
+                            priority,
+                        ));
+                    }
+                    Some(role) => effect.push_diagnostic(
                         DiagnosticCode::IMPLICIT_SLOT_DROPPED,
                         Severity::Warning,
                         role.as_str(),
-                    );
+                    ),
+                    None => {
+                        if target.entity_kind() != Some(EntityKind::Voice) {
+                            effect.push_diagnostic(
+                                DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                                Severity::Warning,
+                                "a media type the model accepts",
+                            );
+                        }
+                    }
                 }
             } else {
                 effect.push_diagnostic(
@@ -3514,90 +3936,114 @@ pub fn reference_effect(
             effect.push_text(target.display_name());
             match target.generation_kind() {
                 Some(GenerationKind::Text) => {
-                    if target.output_text().is_none() {
-                        effect.push_diagnostic(
+                    match target.output_text() {
+                        Some(output) => effect.push_text(output.to_owned()),
+                        None => effect.push_diagnostic(
                             DiagnosticCode::MISSING_OUTPUT,
                             Severity::Error,
                             "an adopted text output",
-                        );
+                        ),
                     }
                     effect
                 }
                 Some(GenerationKind::Image) => {
-                    if implicit_media_allowed(&consumer, model)
-                        && let Some(media) = target.media()
-                        && let Some(role) = role_for_media(&consumer, media)
-                    {
-                        effect.push_slot(media_candidate(
-                            role,
-                            media,
-                            transform_for(None, media),
-                            false,
-                            true,
-                            2,
-                        ));
+                    if implicit_media_allowed(&consumer, model) {
+                        match target.media() {
+                            Some(media) => match role_for_media(&consumer, media) {
+                                Some(role) => effect.push_slot(media_candidate(
+                                    role,
+                                    media,
+                                    media_transform(role, None, media),
+                                    false,
+                                    true,
+                                    2,
+                                )),
+                                None => effect.push_diagnostic(
+                                    DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                                    Severity::Warning,
+                                    "a slot that accepts an image",
+                                ),
+                            },
+                            None => effect.push_diagnostic(
+                                DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                                Severity::Warning,
+                                "an available output",
+                            ),
+                        }
                     }
                     effect
                 }
                 Some(GenerationKind::Video) => {
-                    if implicit_media_allowed(&consumer, model)
-                        && let Some(media) = target.media()
-                    {
-                        let mut candidates = Vec::new();
-                        let image_fallback = macos_first_frame(media);
-                        if matches!(consumer, Consumer::VideoPrompt) {
-                            candidates.push(media_candidate(
-                                InputRole::ReferenceVideo,
-                                media,
-                                SlotTransform::Whole,
-                                false,
-                                true,
-                                0,
-                            ));
-                            candidates.push(media_candidate(
-                                InputRole::ReferenceImage,
-                                &image_fallback,
-                                SlotTransform::FirstFrame,
-                                false,
-                                true,
-                                1,
-                            ));
-                        } else if let Some(role) = role_for_media(&consumer, media) {
-                            candidates.push(media_candidate(
-                                role,
-                                &image_fallback,
-                                SlotTransform::FirstFrame,
-                                false,
-                                true,
-                                2,
-                            ));
+                    if implicit_media_allowed(&consumer, model) {
+                        match target.media() {
+                            Some(media) => {
+                                let mut candidates = Vec::new();
+                                let image_fallback = macos_first_frame(media);
+                                if matches!(consumer, Consumer::VideoPrompt) {
+                                    candidates.push(media_candidate(
+                                        InputRole::ReferenceVideo,
+                                        media,
+                                        SlotTransform::Whole,
+                                        false,
+                                        true,
+                                        0,
+                                    ));
+                                    candidates.push(media_candidate(
+                                        InputRole::ReferenceImage,
+                                        &image_fallback,
+                                        SlotTransform::FirstFrame,
+                                        false,
+                                        true,
+                                        1,
+                                    ));
+                                } else if let Some(role) = role_for_media(&consumer, media) {
+                                    candidates.push(media_candidate(
+                                        role,
+                                        &image_fallback,
+                                        SlotTransform::FirstFrame,
+                                        false,
+                                        true,
+                                        2,
+                                    ));
+                                }
+                                effect.push_group(candidates);
+                            }
+                            None => effect.push_diagnostic(
+                                DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                                Severity::Warning,
+                                "an available output",
+                            ),
                         }
-                        effect.push_group(candidates);
                     }
                     effect
                 }
                 Some(GenerationKind::Audio) => {
-                    if let Some(media) = target.media() {
-                        let role = match consumer {
-                            Consumer::VideoPrompt => Some(InputRole::LipSyncAudio),
-                            Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
-                            Consumer::ImagePrompt
-                            | Consumer::TextPrompt(_)
-                            | Consumer::Input(_)
-                            | Consumer::ExpandedDocument
-                            | Consumer::EntityDescription
-                            | Consumer::Chat
-                            | Consumer::Display => None,
-                        };
-                        if let Some(role) = role {
-                            effect.push_slot(media_candidate(
+                    let role = match consumer {
+                        Consumer::VideoPrompt => Some(InputRole::LipSyncAudio),
+                        Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
+                        Consumer::ImagePrompt
+                        | Consumer::TextPrompt(_)
+                        | Consumer::Input(_)
+                        | Consumer::ExpandedDocument
+                        | Consumer::EntityDescription
+                        | Consumer::Chat
+                        | Consumer::Display => None,
+                    };
+                    if let Some(role) = role {
+                        match target.media() {
+                            Some(media) => effect.push_slot(media_candidate(
                                 role,
                                 media,
                                 SlotTransform::Whole,
                                 false,
                                 true,
                                 0,
-                            ));
+                            )),
+                            None => effect.push_diagnostic(
+                                DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                                Severity::Warning,
+                                "an available output",
+                            ),
                         }
                     }
                     effect
@@ -3614,14 +4060,47 @@ pub fn reference_effect(
                 );
                 return effect;
             };
-            let role = match consumer {
-                Consumer::AudioPrompt(_) => Some(InputRole::AudioReference),
-                Consumer::VideoPrompt => Some(if media.media_type().is_audio() {
-                    InputRole::LipSyncAudio
-                } else {
-                    InputRole::ReferenceVideo
-                }),
-                Consumer::ImagePrompt | Consumer::TextPrompt(_) => None,
+            let point = matches!(target.marker_time(), Some(MarkerTime::Point(_)));
+            let transform = if point {
+                SlotTransform::Time
+            } else {
+                SlotTransform::Range
+            };
+            let role = match &consumer {
+                Consumer::VideoPrompt => {
+                    if media.media_type().is_audio() {
+                        if point {
+                            None
+                        } else {
+                            Some(InputRole::LipSyncAudio)
+                        }
+                    } else if point {
+                        Some(InputRole::ReferenceImage)
+                    } else {
+                        Some(InputRole::ReferenceVideo)
+                    }
+                }
+                Consumer::AudioPrompt(_) => {
+                    if media.media_type().is_audio() && !point {
+                        Some(InputRole::AudioReference)
+                    } else {
+                        None
+                    }
+                }
+                Consumer::ImagePrompt => {
+                    if media.media_type().is_video() && point {
+                        Some(InputRole::ReferenceImage)
+                    } else {
+                        None
+                    }
+                }
+                Consumer::TextPrompt(policy) => {
+                    if policy.vision() && model.vision() && media.media_type().is_video() && point {
+                        Some(InputRole::ReferenceImage)
+                    } else {
+                        None
+                    }
+                }
                 Consumer::Input(_)
                 | Consumer::ExpandedDocument
                 | Consumer::EntityDescription
@@ -3629,19 +4108,23 @@ pub fn reference_effect(
                 | Consumer::Display => None,
             };
             match role {
-                Some(role) => effect.push_slot(media_candidate(
-                    role,
-                    media,
-                    SlotTransform::Range,
-                    false,
-                    true,
-                    0,
-                )),
-                None => effect.push_diagnostic(
-                    DiagnosticCode::new("project_model.ref.slot_unavailable"),
-                    Severity::Error,
-                    "a slot that accepts a time range",
+                Some(role) if model.accepts(role) => {
+                    effect.push_slot(marker_candidate(role, target.address(), transform, 0));
+                }
+                Some(role) => effect.push_diagnostic(
+                    DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                    Severity::Warning,
+                    role.as_str(),
                 ),
+                None => {
+                    if !matches!(consumer, Consumer::TextPrompt(_)) {
+                        effect.push_diagnostic(
+                            DiagnosticCode::IMPLICIT_SLOT_DROPPED,
+                            Severity::Warning,
+                            "a marker the model can bind",
+                        );
+                    }
+                }
             }
             effect
         }
@@ -3678,6 +4161,11 @@ fn macos_first_frame(media: &ResolvedMedia) -> ResolvedMedia {
 
 fn push_voice_slot(effect: &mut ReferenceEffect, target: &ResolvedTarget, model: &ModelSchema) {
     let Some(media) = target.audio_media() else {
+        effect.push_diagnostic(
+            DiagnosticCode::NO_VARIANT_MEDIA,
+            Severity::Info,
+            "a voice sample on the selected variant",
+        );
         return;
     };
     if !model.accepts(InputRole::VoiceReference) {
@@ -3979,13 +4467,21 @@ fn assign_slots(
     for (group_id, group) in implicit_groups {
         let mut chosen = None;
         for candidate in &group.candidates {
-            if role_fits(&counts, model, candidate.role) {
-                chosen = Some(candidate.clone());
+            let identity = candidate.source.identity();
+            let taken = candidate.role.is_single_value()
+                && explicit_roles
+                    .get(&candidate.role)
+                    .is_some_and(|existing| existing != &identity);
+            if !taken && role_fits(&counts, model, candidate.role) {
+                chosen = Some((candidate.clone(), identity));
                 break;
             }
         }
         match chosen {
-            Some(candidate) => {
+            Some((candidate, identity)) => {
+                if candidate.role.is_single_value() {
+                    explicit_roles.insert(candidate.role, identity);
+                }
                 role_counts(&mut counts, candidate.role);
                 assigned.push(AssignedSlot {
                     group: group_id,
@@ -4115,6 +4611,18 @@ fn compile_fingerprint(
     hasher.finalize().to_hex().to_string()
 }
 
+fn slot_media_path(snapshot: &SemanticSnapshot, source: &SlotSource) -> Option<String> {
+    match source {
+        SlotSource::Media { path, .. } => Some(path.clone()),
+        SlotSource::Marker { address } => {
+            let target = Target::parse(address).ok()?;
+            let resolved = resolve_internal(snapshot, &target).ok()?;
+            resolved.media().map(|media| media.path().to_owned())
+        }
+        SlotSource::TextOutput { .. } => None,
+    }
+}
+
 fn update_hash(hasher: &mut blake3::Hasher, value: &str) {
     hasher.update(&(value.len() as u64).to_le_bytes());
     hasher.update(value.as_bytes());
@@ -4141,7 +4649,7 @@ fn unescape_xml_text(text: &str) -> String {
     while let Some(index) = rest.find('&') {
         output.push_str(&rest[..index]);
         let tail = &rest[index..];
-        let replacement = [
+        let named = [
             ("&amp;", "&"),
             ("&lt;", "<"),
             ("&gt;", ">"),
@@ -4150,24 +4658,60 @@ fn unescape_xml_text(text: &str) -> String {
         ]
         .iter()
         .find_map(|(pattern, value)| tail.strip_prefix(pattern).map(|rest| (value, rest)));
-        match replacement {
-            Some((value, remaining)) => {
-                output.push_str(value);
-                rest = remaining;
-            }
-            None => {
-                output.push('&');
-                rest = &tail[1..];
-            }
+        if let Some((value, remaining)) = named {
+            output.push_str(value);
+            rest = remaining;
+            continue;
         }
+        if let Some((character, remaining)) = numeric_character_reference(tail) {
+            output.push(character);
+            rest = remaining;
+            continue;
+        }
+        output.push('&');
+        rest = &tail[1..];
     }
     output.push_str(rest);
     output
 }
 
+fn numeric_character_reference(text: &str) -> Option<(char, &str)> {
+    let body = text.strip_prefix("&#")?;
+    let (digits, radix) = match body.strip_prefix(['x', 'X']) {
+        Some(hexadecimal) => (hexadecimal, 16),
+        None => (body, 10),
+    };
+    let end = digits.find(';')?;
+    let value_text = digits.get(..end)?;
+    if value_text.is_empty() || value_text.len() > 8 {
+        return None;
+    }
+    let value = u32::from_str_radix(value_text, radix).ok()?;
+    let character = char::from_u32(value)?;
+    Some((character, digits.get(end + 1..)?))
+}
+
 fn literal_prompt_text(text: &str, range: Range<usize>) -> String {
     let unescaped = unescape_xml_text(text.get(range).unwrap_or_default());
     unescaped.replace("\\@{", "@{")
+}
+
+fn expand_effect_fragments(
+    snapshot: &SemanticSnapshot,
+    effect: &ReferenceEffect,
+    glossary: &mut Vec<(String, String)>,
+) -> Vec<EffectFragment> {
+    effect
+        .fragments()
+        .iter()
+        .map(|fragment| match fragment {
+            EffectFragment::DocumentBody { address } => {
+                EffectFragment::Text(expand_document_body(snapshot, address, glossary))
+            }
+            EffectFragment::Text(text) => EffectFragment::Text(text.clone()),
+            EffectFragment::Slot(group) => EffectFragment::Slot(*group),
+        })
+        .collect()
 }
 
 fn expand_document_body(
@@ -4274,14 +4818,29 @@ fn validate_frame_media(
     range: Range<usize>,
     revision: &str,
 ) {
+    let path = media.path();
+    let entry = facts.get(path).or_else(|| snapshot.facts.get(path));
+    if let Some(entry) = entry
+        && let Some(error) = entry.error()
+    {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::new("project_model.ref.media_missing"),
+                Severity::Error,
+                range,
+                revision.to_owned(),
+            )
+            .with_field("media")
+            .with_expected(error.as_str()),
+        );
+        return;
+    }
     let Some(selector) = media.selector() else {
         return;
     };
     if !selector_is_frame(selector) || !media.media_type().is_video() {
         return;
     }
-    let path = media.path();
-    let entry = facts.get(path).or_else(|| snapshot.facts.get(path));
     let Some(entry) = entry else {
         let category = match selector {
             SelectorValue::Time(_) | SelectorValue::First | SelectorValue::Last => {
@@ -4305,19 +4864,6 @@ fn validate_frame_media(
         }
         return;
     };
-    if let Some(error) = entry.error() {
-        diagnostics.push(
-            Diagnostic::new(
-                DiagnosticCode::new("project_model.ref.media_missing"),
-                Severity::Error,
-                range.clone(),
-                revision.to_owned(),
-            )
-            .with_field("media")
-            .with_expected(error.as_str()),
-        );
-        return;
-    }
     if let SelectorValue::Frame(frame) = selector {
         match entry.frame_times() {
             Some(frame_times) => {
@@ -4462,6 +5008,28 @@ pub fn compile(
         .get("mode")
         .and_then(|value| AudioMode::parse(value))
         .or(schema.mode());
+    if kind == GenerationKind::Audio
+        && let Some(schema_mode) = schema.mode()
+        && mode != Some(schema_mode)
+    {
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::INVALID_PARAMETER,
+                Severity::Error,
+                definition.clone(),
+                revision.clone(),
+            )
+            .with_field("mode")
+            .with_expected(schema_mode.as_str().to_owned()),
+        );
+    }
+    if kind == GenerationKind::Audio
+        && let Some(mode) = mode
+    {
+        values
+            .entry("mode".to_owned())
+            .or_insert_with(|| mode.as_str().to_owned());
+    }
     if kind == GenerationKind::Audio && mode.is_none() {
         diagnostics.push(
             Diagnostic::new(
@@ -4516,7 +5084,28 @@ pub fn compile(
         .map(|params| params.attributes().keys().cloned().collect::<Vec<_>>())
         .unwrap_or_default()
     {
-        if is_structural_key(&name) || is_creative_key(&name) {
+        if is_structural_key(&name) {
+            let valid_here = match name.as_str() {
+                "mode" => kind == GenerationKind::Audio,
+                "vision" | "doc-glossary" => kind == GenerationKind::Text,
+                "provider" | "model" => true,
+                _ => true,
+            };
+            if !valid_here {
+                diagnostics.push(
+                    Diagnostic::new(
+                        DiagnosticCode::INVALID_PARAMETER,
+                        Severity::Error,
+                        definition.clone(),
+                        revision.clone(),
+                    )
+                    .with_field(name)
+                    .with_expected("a parameter declared by the model schema"),
+                );
+            }
+            continue;
+        }
+        if is_creative_key(&name) {
             continue;
         }
         if schema.parameter(&name).is_none() {
@@ -4608,6 +5197,13 @@ pub fn compile(
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
+        if role == InputRole::SystemContext {
+            for fragment in expand_effect_fragments(snapshot, &effect, &mut glossary) {
+                if let EffectFragment::Text(text) = fragment {
+                    fragments.push(CompiledFragment::Text(text));
+                }
+            }
+        }
         parameters.extend(effect.parameters.iter().cloned());
         collector.import(
             &effect,
@@ -4691,19 +5287,7 @@ pub fn compile(
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
         parameters.extend(effect.parameters.iter().cloned());
-        let mut effect_fragments = Vec::with_capacity(effect.fragments.len());
-        for fragment in &effect.fragments {
-            match fragment {
-                EffectFragment::DocumentBody { address } => {
-                    let expanded = expand_document_body(snapshot, address, &mut glossary);
-                    effect_fragments.push(EffectFragment::Text(expanded));
-                }
-                EffectFragment::Text(text) => {
-                    effect_fragments.push(EffectFragment::Text(text.clone()));
-                }
-                EffectFragment::Slot(group) => effect_fragments.push(EffectFragment::Slot(*group)),
-            }
-        }
+        let effect_fragments = expand_effect_fragments(snapshot, &effect, &mut glossary);
         collector.import(&effect, &effect_fragments, sequence, false, &mut fragments);
     }
     if let Some(range) = &prompt_range {
@@ -4728,6 +5312,20 @@ pub fn compile(
                 .with_expected("the explicit parameter value"),
             );
         } else {
+            if let Some(rule) = schema.parameter(&effect.name)
+                && let Err(expected) = rule.validate(&effect.value)
+            {
+                diagnostics.push(
+                    Diagnostic::new(
+                        DiagnosticCode::INVALID_PARAMETER,
+                        Severity::Error,
+                        definition.clone(),
+                        revision.clone(),
+                    )
+                    .with_field(effect.name.clone())
+                    .with_expected(expected),
+                );
+            }
             values.insert(effect.name.clone(), effect.value.clone());
         }
     }
@@ -4740,8 +5338,7 @@ pub fn compile(
         fragments.push(CompiledFragment::Text(glossary_text));
     }
     let language_name = schema.language_parameter().unwrap_or("language");
-    let language_required =
-        schema.parameter(language_name).is_none() && schema.language_parameter().is_none();
+    let language_required = schema.parameter(language_name).is_none();
     if language_required && let Some(language) = values.get("language").cloned() {
         fragments.push(CompiledFragment::Language(language));
     }
@@ -4754,9 +5351,9 @@ pub fn compile(
         definition.clone(),
     );
     for slot in &mut slots {
-        if let SlotSource::Media { path, .. } = &slot.source {
+        if let Some(path) = slot_media_path(snapshot, &slot.source) {
             slot.digest = facts
-                .get(path)
+                .get(&path)
                 .and_then(|entry| entry.source_digest())
                 .map(str::to_owned);
         }

@@ -1,4 +1,4 @@
-use crate::compiler::{MediaFacts, ParsedSource, RawUsage};
+use crate::compiler::{HeadingCandidate, MediaFacts, ParsedSource, RawUsage};
 use crate::graph::DependencyGraph;
 use crate::graph::Freshness;
 use crate::language::SearchForms;
@@ -1134,6 +1134,13 @@ pub struct Target {
     pub(crate) selector: Option<SelectorValue>,
 }
 
+pub(crate) fn media_address(path: &str) -> String {
+    match path.strip_prefix("media/") {
+        Some(relative) => format!("media:{relative}"),
+        None => format!("media:{path}"),
+    }
+}
+
 impl Target {
     pub fn symbol(root: SymbolId, members: Vec<SymbolId>) -> Self {
         let mut canonical = root.as_str().to_owned();
@@ -1150,7 +1157,7 @@ impl Target {
 
     pub fn media(path: impl Into<String>) -> Self {
         let path = path.into();
-        let canonical = format!("media:{path}");
+        let canonical = media_address(&path);
         Self {
             canonical,
             address: TargetAddress::Media { path },
@@ -1238,7 +1245,7 @@ impl Target {
                 }
                 text
             }
-            TargetAddress::Media { path } => format!("media:{path}"),
+            TargetAddress::Media { path } => media_address(path),
         }
     }
 
@@ -1467,6 +1474,7 @@ pub struct SemanticUpdate {
     pub(crate) directories: BTreeMap<String, String>,
     pub(crate) facts: Vec<crate::compiler::MediaFactResult>,
     pub(crate) run_digests: Vec<RunDigest>,
+    pub(crate) removed_run_digests: Vec<SymbolId>,
     pub(crate) defaults: Option<CreativeDefaults>,
 }
 
@@ -1501,6 +1509,11 @@ impl SemanticUpdate {
 
     pub fn with_run_digest(mut self, digest: RunDigest) -> Self {
         self.run_digests.push(digest);
+        self
+    }
+
+    pub fn without_run_digest(mut self, node: SymbolId) -> Self {
+        self.removed_run_digests.push(node);
         self
     }
 
@@ -1777,6 +1790,10 @@ where
         self.iter().map(|(key, _)| key)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shards.iter().all(|shard| shard.is_empty())
+    }
+
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, value)| value)
     }
@@ -1826,6 +1843,12 @@ where
             Arc::make_mut(shard).retain(|key, value| keep(key, value));
         }
     }
+
+    pub(crate) fn clear(&mut self) {
+        for shard in &mut self.shards {
+            Arc::make_mut(shard).clear();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1842,11 +1865,13 @@ pub struct SemanticSnapshot {
     pub(crate) defaults: CreativeDefaults,
     pub(crate) files: ShardedMap<String, StoredFile>,
     pub(crate) rows: ShardedMap<String, SymbolRow>,
+    pub(crate) duplicate_rows: ShardedMap<String, Vec<SymbolRow>>,
     pub(crate) rows_by_file: ShardedMap<String, Vec<String>>,
     pub(crate) children: ShardedMap<String, Vec<String>>,
     pub(crate) root_rows: ShardedMap<SymbolId, Vec<String>>,
     pub(crate) duplicate_roots: ShardedMap<SymbolId, Vec<String>>,
     pub(crate) raw_usages: ShardedMap<String, Vec<RawUsage>>,
+    pub(crate) heading_candidates: ShardedMap<String, Vec<HeadingCandidate>>,
     pub(crate) file_usages: ShardedMap<String, Vec<Usage>>,
     pub(crate) usages_by_target: ShardedMap<String, Vec<Usage>>,
     pub(crate) reference_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
@@ -1855,9 +1880,10 @@ pub struct SemanticSnapshot {
     pub(crate) text_outputs: ShardedMap<SymbolId, TextOutput>,
     pub(crate) media_outputs: ShardedMap<SymbolId, String>,
     pub(crate) output_files: ShardedMap<String, SymbolId>,
-    pub(crate) graph: DependencyGraph,
+    pub(crate) graph: Arc<DependencyGraph>,
     pub(crate) graph_signature: Option<u64>,
-    pub(crate) facts: MediaFacts,
+    pub(crate) cyclic_nodes: ShardedMap<SymbolId, ()>,
+    pub(crate) facts: Arc<MediaFacts>,
     pub(crate) run_digests: ShardedMap<SymbolId, String>,
 }
 
@@ -1874,11 +1900,13 @@ impl SemanticSnapshot {
             defaults: CreativeDefaults::default(),
             files: ShardedMap::new(),
             rows: ShardedMap::new(),
+            duplicate_rows: ShardedMap::new(),
             rows_by_file: ShardedMap::new(),
             children: ShardedMap::new(),
             root_rows: ShardedMap::new(),
             duplicate_roots: ShardedMap::new(),
             raw_usages: ShardedMap::new(),
+            heading_candidates: ShardedMap::new(),
             file_usages: ShardedMap::new(),
             usages_by_target: ShardedMap::new(),
             reference_diagnostics: ShardedMap::new(),
@@ -1887,9 +1915,10 @@ impl SemanticSnapshot {
             text_outputs: ShardedMap::new(),
             media_outputs: ShardedMap::new(),
             output_files: ShardedMap::new(),
-            graph: DependencyGraph::default(),
+            graph: Arc::new(DependencyGraph::default()),
             graph_signature: None,
-            facts: MediaFacts::default(),
+            cyclic_nodes: ShardedMap::new(),
+            facts: Arc::new(MediaFacts::default()),
             run_digests: ShardedMap::new(),
         }
     }
@@ -1926,8 +1955,10 @@ impl SemanticSnapshot {
     }
 
     pub fn root_symbols(&self) -> impl Iterator<Item = &SymbolRow> + '_ {
-        self.root_rows.iter().filter_map(move |(_, addresses)| {
-            addresses.first().and_then(|address| self.rows.get(address))
+        let exclude_duplicates = self.duplicate_roots.is_empty();
+        self.rows.values().filter(move |row| {
+            row.members.is_empty()
+                && (exclude_duplicates || !self.duplicate_roots.contains_key(&row.root))
         })
     }
 
@@ -1944,7 +1975,7 @@ impl SemanticSnapshot {
     }
 
     pub fn facts(&self) -> &MediaFacts {
-        &self.facts
+        self.facts.as_ref()
     }
 
     pub fn generation_nodes(&self) -> impl Iterator<Item = &SymbolRow> {
@@ -1971,6 +2002,9 @@ impl SemanticSnapshot {
 
     fn compute_freshness(&self, row: &SymbolRow) -> Freshness {
         if row.category != SymbolCategory::GenerationNode {
+            return Freshness::Invalid;
+        }
+        if self.cyclic_nodes.contains_key(&row.root) {
             return Freshness::Invalid;
         }
         if self.has_error_in_file(&row.file) {
