@@ -46,6 +46,8 @@ Internal: `types`, `logging`. If the rich-text prototype genuinely needs its own
 
 ### Round-trip strategy
 
+新增无 GPUI 依赖的 Markdown 源码范围扫描，返回受限 YAML front matter 字段、标题/显式锚及可扫描引用的正文区间。按与 `rich-text` 一致的 CommonMark 语义排除代码、HTML 与链接目的地。 `app` 把范围和同一修订原文交给 [语义索引](project-model.md#markdown)。富文本仍用 `rich-text` 保留原文块；切换后生成产出由结果清单承担。
+
 - `TextSource` takes ownership of the workspace snapshot's original bytes and separately provides a strictly decoded edit buffer. Opening, previewing, switching modes or undoing back to exactly the original text keeps the unedited state. When nothing was modified, the write can be skipped entirely; the original bytes are used for export or copy.
 - After editing, write back with the encoding and BOM from opening: UTF-8 without BOM, UTF-8 with BOM, UTF-16LE with BOM or UTF-16BE with BOM. New files default to UTF-8 without BOM. Input without a BOM is decoded strictly as UTF-8; on decode failure or a NUL after decoding, return an error and keep the original file. A normal save never guesses BOM-less UTF-16 or other encodings, and never implicitly changes the encoding or replaces characters.
 - Preserve unmodified text spans and their line endings; new lines follow the first existing line ending style, or LF when there is none. Rich-text editing reuses unchanged source blocks first, including image addresses and spacing. When mapping cannot safely locate content, keep the original text and prompt the user to edit the source; accepting whole-document normalization requires acceptance of the legacy preservation capability first and an explicit user choice.

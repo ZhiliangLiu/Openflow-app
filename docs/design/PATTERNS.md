@@ -62,13 +62,13 @@ External file drag-in, drag-out, and media-related targets are in [Media Present
 
 | Item | Rule |
 | --- | --- |
-| Scope | Each editing area has its own history: the canvas (`canvas/panel.rs:824-825`), the document editor (`library/rich-text/src/editor.rs:476`, `:507-508`), and text inputs. The Edit > Undo / Redo menu (`shell/menu_and_window.rs:74-75`) applies to the focused region |
+| 范围 | 项目的 XML、Markdown 与画布保存共享一个会话撤销栈。编辑组合输入仍由当前控件处理，项目撤销先提交待写编辑。项目外控件保留自身局部编辑历史。 |
 | Shortcuts | `Cmd/Ctrl+Z` undo; `Cmd/Ctrl+Shift+Z` redo; Windows / Linux additionally `Ctrl+Y` |
 | Menu label | States the action to be undone: "撤销 删除 3 个节点" (Undo delete 3 nodes); when not undoable, shows "无法撤销" (Can't undo) and is disabled |
 | Grouping | One user intent is one step: one node drag, one bulk delete, one AI canvas modification (gpui-base `undo_history.rs` supports grouped transactions) |
 | Destructive actions | Execute directly and show an 8 s undo Toast (timing pauses on hover, longer than the ordinary 5 s Toast, `design/toast.rs:21`); after the Toast disappears, `Cmd/Ctrl+Z` still undoes |
 | Not undoable | Deleting disk files outside the system trash, clearing logs, removing provider keys: use AlertDialog stating "此操作无法撤销" (This can't be undone) |
-| History entry | The workspace top bar "History" lists saved project versions, which is different from the undo stack: the undo stack lasts only the current session, while version history spans sessions |
+| 版本历史 | 版本历史显示 Git 检查点，支持恢复文件或全项目；应用恢复自身可撤销。对话历史入口独立。 |
 
 ## Keyboard Shortcuts and Command Palette
 

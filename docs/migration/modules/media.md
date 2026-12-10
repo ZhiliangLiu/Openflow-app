@@ -69,6 +69,8 @@ Long operations use one `TaskId`, a `types::TaskEvent` event stream and a cancel
 
 ### Playback
 
+为 [语义引用](project-model.md#媒体事实与新鲜度) 扩展 `PlaybackBackend::extract` 数据契约：提供后端时间表、按显示帧的首/尾/时间/索引提取以及音视频区间物化。探测、提取、取消均在受限工作线程；返回可验证的实际呈现时间或类型化错误。 `app` 负责缓存、源摘要及项目写入。
+
 `MediaConfig` accepts a private staging root created by `app`. Tool runs use only authorized system FFmpeg / ffprobe, with a configurable absolute path; when not configured, they are resolved on the system search path, and a missing binary returns `media.ffmpeg_missing`. Compatible previews and byte inputs use an exclusive subdirectory in the private staging root; user projects provided by the host are owned by `workspace`, and FFmpeg does not use their original paths.
 
 The player accepts a local input authorized by `app` and stable for the session. It starts paused and decodes the first presentable frame. Video is scaled by aspect ratio to the size caps in `PlayerOptions`, default 1920×1080, with width and height both at most 1920 and total pixels at most 1920×1080. Frames are tightly packed RGBA8; validate `width * height * 4`, the caps and the byte length with checked multiplication first. Frames are held as immutable shared bytes; `shared_rgba` clones the shared reference without copying pixels. Audio-only sources produce no image frames.

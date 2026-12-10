@@ -2,12 +2,12 @@
 
 > Priority: P0　Owning agent: unassigned　Type: business crate　Location: `crates/canvas/`
 
-This specification defines the legacy canvas file, canvas commands and queries, undo semantics, and the contract `app` needs to save canvases. For the implementation order, see the [canvas work order](../tasks/canvas.md).
+目标画布协议见 [project-model](project-model.md#画布数据与投影)，以下保留既有布局、查询和会话命令作为接线参考。标记为旧版本的存储、运行和撤销路径在语义切换时移除。
 
 ## Responsibilities
 
-- Parse, validate and serialize legacy `openflowCanvas` JSON. Preserve nodes, edges, viewport, groups and extension fields.
-- Update the session by command, and maintain structural undo, redo and the edit revision number.
+- 解析、验证和输出版本 2 的 `openflowCanvas` JSON，保存视图节点、视觉边、视口和组。
+- 布局命令产生可校验的字段补丁；编辑修订由会话维持，撤销、重做及事务由 `app` 管理。
 - Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node and edge queries.
 - Provide read-only documents to `app` through a copy-on-write shared snapshot so that view refreshes and saves do not deep-copy the canvas.
 
@@ -54,17 +54,15 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Document model
 
-The filesystem equivalence of file names, directories and IDs belongs to `app` and `workspace`. Node IDs inside the document keep their original strings. Unknown fields and nested values of legacy nodes, edges, the root object, the viewport and position objects are saved with the document. Typed accessors project only the values they understand. The node name is read from and written to `data.label`; the legacy top-level `label` is only a display fallback and is always preserved independently; `Node::label` returns only `data.label`, and a query summary that needs the fallback reads `fields` itself. Valid legacy IDs may contain colons, a trailing dot or a Windows device name; before being turned into an asset directory they pass a separate single-segment `WorkspacePath` check.
-
-`CanvasDocument` holds the nodes and edges in file order, plus an index from node ID to position. The typed coordinate projection allows legacy nodes to be missing a usable `position`, so old content stays readable as-is. When a position is missing, the view supplies a display fallback, and operations that need real geometry report an error. Group coordinates are relative to `parentNode`; opening and ordinary saving keep the original values. The render projection ignores the legacy interaction width and disconnected export progress; the original fields stay in the on-disk data.
-
-`CanvasDocument` keeps the raw bytes from parsing. Before the session produces its first persistent change, `to_bytes` validates and returns those bytes unchanged; after the first actual change the raw bytes are dropped and serialization is used instead. Cloning preserves the raw bytes; the new document produced by `copy_with_remap` does not inherit the source bytes. Canvases with a UTF-8 BOM are accepted. Unpaired UTF-16 surrogates written by JavaScript are represented as U+FFFD when string values are read and after edits are written back. Field names containing unpaired surrogates return a JSON error, so that distinct field names remain distinct.
+以 [画布数据与投影](project-model.md#画布数据与投影) 为数据契约。 `CanvasDocument` 保留节点/边顺序、按 ID 索引及共享快照。保留 `parentNode` 相对坐标及现有编组手势。旧画布和未知节点类型拒绝打开；未编辑时可保留原始字节。
 
 ### Shared snapshot
 
 `CanvasSession` holds an `Arc<CanvasDocument>`; `shared_document()` returns the current document's shared snapshot in O(1), and `app` uses it to refresh views and capture data for saving without deep-copying inside the session lock. Node and edge fields are stored with shared ownership, so cloning a `CanvasDocument` copies only pointers and the index; the raw bytes are `Arc<[u8]>`. When the session changes and a snapshot is still alive, it first copies the document shell (pointer level) and then copies only the changed nodes or edges (copy-on-write); snapshots that have been handed out never change. The first edit while a snapshot is alive pays one pointer copy proportional to the node count, without copying node JSON.
 
 ### Number representation
+
+以下为旧格式基线。新版本对类型化几何使用有限数并测试序列化往返。
 
 The compatibility baseline is JavaScript: numbers written by the old application, read through JavaScript's `JSON.parse`, and numbers written by the native version after editing, read through the same function, must be the same value. When nothing is edited, `to_bytes` returns the original bytes and none of the rules below apply.
 
@@ -81,64 +79,26 @@ Why overflowing literals are treated as errors: the old application wrote files 
 
 ### Commands and undo
 
-- Every operation that actually changes persistent data increments the session edit revision once. An equivalent update makes no change; an empty batch succeeds with no change. Failures and no-op operations keep the revision and history. A batch validates the results of its subcommands in order and then commits atomically; nested batches follow the same rule.
-- Undo restores only structural changes, including membership, edges, order, and the persistent styles written by position and size operations, parent-child relationships and node names. Internal data updates keep the values they had at the time, and undoing a rename changes only `data.label`. Data replacement inside a batch keeps only the final value and does not enter the undo record; undoing a batch keeps the data values of that moment. Deletion records the object's full current content as the exiting state before entering history; undo restores the same object content and its attached edges, and redo also keeps updates made to the object before it is removed again.
-- History keeps the most recent 100 actual structural changes. A new structural command truncates redo; viewport and ordinary node content updates keep redo available. Every press-to-release of a drag is submitted by `ui` as one command, and when it involves entering or leaving a group that and the displacement are one structural change. Two drags are always two steps. Zoom and pan increment the edit revision and are saved; undoing a structural operation keeps the current viewport.
-- Structural changes store before and after data per affected field, node or edge. An ordinary move does not deep-copy the whole document or the whole graph's opaque data. Batch operations are supported without per-frame commits.
-- The session also maintains a content revision, exposed by `content_revision()`: every actual persistent change except viewport updates, plus undo and redo, increments it once; viewport updates do not change it. Query cursors and `app`'s view cache are bound to the content revision, so panning and zooming do not invalidate pagination or the cache.
-- Undo and redo are atomic: `undo` and `redo` first pre-check every operation of the top record (the nodes and edges involved exist, list positions are valid, field paths are writable) and apply only if the pre-check passes, after which applying cannot fail. A failed pre-check returns `HistoryConflict`, and the document, the undo stack, the redo stack and all revisions stay unchanged. An empty stack returns `Ok(None)`.
-- Whole-graph and selection arrangement enter the same undo stack as one command and one history record: one undo restores every position, group size and fit change of the whole arrangement. Fit-to-view writes only the viewport and does not enter history.
-- `mark_saved` accepts the edit revision of a snapshot already published by the same session. A revision smaller than the current saved revision or larger than the current edit revision is ignored. New unsaved edits stay unsaved. Undoing back to the same content still has a new edit revision. When a session is opened, the edit, content and saved revisions are all 0; `mark_saved` compares only the edit revision with the saved revision.
-- Deleting a node also removes the edges involved; when any direct child of a node to be deleted is missing, or a node or attached edge forbids deletion, the whole command is rejected. Grouping keeps world positions and uses the common parent group of the selection roots as parent, or the root when there are several parent groups. The group node type is `canvasGroup`, with `connectable` and `expandParent` false, using the name supplied by the caller; the group is inserted before the first selection root in document order. Ungrouping removes only the selected groups and promotes the retained children to the nearest ancestor that was not ungrouped. Merging needs at least two selection root groups, uses the ID, name and existing styles of the first group, moves the children of each group into the common bounds, and keeps world positions. The new parent relationship is written through the legacy `parentNode`; on regrouping, `extent` is cleared (the key is deleted, not written as `null`) and `expandParent` is set to false. Group size is written into the legacy `style.width/height` size strings; measurement data does not reach the disk. The merged group is placed before its first child in document order, or at the end of the list when it has no children.
-- `FinishGroupDrag`, when at least one node has changed parent, reorders the whole flat node list into parent-before-child depth-first order while keeping the relative order among siblings (top-level nodes in their original order, their descendants immediately after, equivalent to the old `getSelectionTree(nodes, nodes)`); the reordering, the reparenting and the fitting are one history record, and undo restores the original order. No reordering happens when no parent changed.
-- `PatchNodeData { id, set, remove }` changes only the top-level keys of the `data` object: keys in `set` are written or replaced, keys in `remove` are deleted, and the same key must not appear in both. When the node's `data` is missing, an object is created; when it is not an object, `InvalidCommand` is returned. Changes involving `label` enter structural history like `UpdateNodeData`; other keys do not.
-- `SetNodeStyle { styles }` modifies a group's `style["--groupColor"]` (of the form `#rrggbb`) and `style["--groupOpacity"]` (of the form `25%`, 0 to 100); the target must be a `canvasGroup`, and other style keys are preserved. Styles are persistent styles and enter structural history.
-- `DuplicateNodes` creates copies of the selection and its descendants: copy IDs are supplied by the caller in `copy_ids` so that later commands of the same batch can reference them; each copy node's `data` is first shallow-merged with that node's patch in `data_patches` (`null` deletes the key), then `mediaTask` is cleared, references in `referenceOrder` and `promptModel` are remapped, and runtime fields are cleared per the table in [Clipboard](#clipboard). The selection roots' positions shift right in parent coordinates by "selection tree bounding box width + 64", and descendants keep their relative positions; copies keep the parent of the original node. Each copy's `data.label` is the original name (or `fallback_label` when missing or empty) followed by `label_suffix`; `app` passes both localized texts. When `copy_incoming_edges` is true, edges whose target is in the selection tree are copied: a source inside the tree is redirected to the copy, a source outside the tree that still exists keeps its original source, and edge IDs are newly generated; when false, no edges are copied (including edges inside the selection). The command carries the content revision the caller read the patches at, `expected_content_revision`; when it differs, `SourceChanged` is returned and no change is produced. Drag-copy follows `FinishGroupDrag` in the same `Batch`, moves the copy roots to the release position and regroups them, and the whole batch is one history step.
+命令仍提供成组、解组、排列、移动、调整尺寸和视口变更。每次操作生成一组按 ID 定位的可逆字段补丁，持久操作经 `app` 提交。批处理先校验后发布，失败不更新修订；视口修订与内容修订可独立用于查询缓存。画布会话撤销/重做栈退出。
 
 ### Validation
 
-- Reading and writing legacy files requires the root marker to be `true`, and `nodes` and `edges` to be arrays. All three viewport values must be finite and `zoom > 0`. Node IDs must be non-empty, must not contain a slash, backslash or NUL, must not equal `.` or `..`, and must be unique within the document. Edge endpoints must point at existing nodes of the document. Legacy edge IDs that are missing, empty, not strings or duplicated still round-trip. `NodeId::parse` validates only the shape of a single legacy ID; uniqueness within the document is checked by `CanvasDocument::parse`.
-- Parse errors are distinguished by fixed reason codes; `InvalidDocument` carries only `nodes`, `edges` or `viewport`:
-
-| Input | Error |
-|---|---|
-| Root is not a JSON object, or `openflowCanvas` is missing or not `true` | `NotCanvas` |
-| `nodes` or `edges` is not an array; viewport missing, of the wrong type or with illegal values | `InvalidDocument` (`nodes`, `edges` or `viewport`) |
-| Node entry is not an object; node ID missing, not a string, empty, containing `/`, `\`, NUL, equal to `.` or `..`, or duplicated | `InvalidNodeId` |
-| Edge entry is not an object; endpoint missing, not a string, or not in the node set | `DanglingEdge` |
-| JSON syntax or UTF-8 decoding failure | `Json` |
-
-- Coordinates, sizes, edges, groups and data of new edits must satisfy the command constraints of this module. New edge IDs are unique, and ports are non-empty and have been validated by the caller against the actual node capabilities first. A new node needs a valid and unique ID, a non-empty type and object data; a new node colliding with an existing document ID returns `InvalidCommand`, and duplicate IDs in a legacy file return `InvalidNodeId`. When editing an edge by ID, no match returns `EdgeNotFound` and several matches return `AmbiguousEdgeId`. Attached edges removed by node deletion are handled by position, so legacy edges without an ID or with duplicate IDs can be restored as-is. Legacy field problems only block commands that need their valid values.
-- An empty list in a batch command succeeds with no change. Duplicate target IDs in move, rename, delete, resize and edge deletion return `InvalidCommand`; duplicate endpoint quadruples in `Connect` are treated as no change. An empty selection in `Group` succeeds with no change; `MergeGroups` with fewer than two selection root groups returns `InvalidCommand`.
-- `is_canvas_header` checks at most 4096 bytes. An exact match of the first key and the truth-value boundary makes a candidate; other orderings are judged only on the complete root object. An incomplete object prefix returns `NeedsFullDocument`, and something definitely not an object, or complete without a valid root marker, returns `NotCanvas`. Nested markers do not count. A candidate always still needs a full `parse`. The discovery flow and the last-canvas protection are described in [app](app.md#project-file-operations).
+固定版本、类型和字段由 [画布协议](project-model.md#画布数据与投影) 验证。要求唯一节点和边 ID、有效端点、有限几何及合法父组。引用语义和投影由 `app` 使用语义快照解析。
 
 ### Arrangement
 
 - Whole-graph arrangement commits only the positions of root nodes; child nodes keep their relative coordinates. Edges across roots are projected onto the root nodes, components are traversed stably in source document order, and internally a left-to-right layering with top alignment is used. `nodesep = clamp(median height of upper ranks / 4, 96, 160)`, `ranksep = clamp(median width of upper ranks / 2, 160, 320)`, `edgesep = 32`. Component spacing is 1.5 times the larger of the two node spacings; the row width is computed from the aspect ratio of the unscaled available area (clamped to 0.75 to 2, 1.6 when missing) and the component areas including spacing. The row width floor is the widest component, and the origin is the per-axis minimum of the original node coordinates.
 - Selection arrangement in horizontal, vertical and grid modes follows the old position order, maximum width per column, maximum height per row and 80 px spacing. Horizontal mode centers vertically within the row, vertical mode centers horizontally within the column, and grid mode uses `ceil(sqrt(root count))` columns. Positions are restored to parent-group coordinates and fitted to affected ancestors; membership is never changed by arrangement. Fewer than two selection roots means no change. Fitting changes both the affected group's `position` and the relative coordinates of its direct children, so the arrangement result must include those position changes and must not commit only group sizes.
-- `measured` must cover the nodes participating in the arrangement: all root nodes for whole-graph arrangement; every root node plus the direct children of fitted groups for selection arrangement; each selection root for grouping; each selection root group for merging; and the moved roots, all visible `canvasGroup`s and the direct children of affected groups for drag end. A missing required size returns `MissingDimensions`.
+- `measured` must cover the nodes participating in the arrangement: all root nodes for whole-graph arrangement; every root node plus the direct children of fitted groups for selection arrangement; each selection root for grouping; each selection root group for merging; and the moved roots, 所有可见 `group` 节点 and the direct children of affected groups for drag end. A missing required size returns `MissingDimensions`.
 - Verify measured sizes and movability before preparing the layout in the background. The input contains only the geometry to arrange and the grouping and edge data needed. When committing the computed result, verify the same session and edit revision and discard the result if they changed. On cancellation, `app` stops waiting and discards the result; the layouter need not promise to abort a call that is already computing. The whole arrangement enters one structural history record, and fit-to-view is saved separately as a viewport update.
 
 ### Clipboard
 
-- `app` keeps the old `openflow:paste-node:<uuid>` token syntax and stores only the most recent snapshot of the current process together with the source project identity. Before a restart, or when a token from the old WebView has no matching snapshot, the user is prompted to copy again. Templates and ordinary text or media still go through their own entry points.
-- Copying expands the descendants of groups inside the selection and the internal edges. If a selection root's original parent was not copied, the root detaches from that parent while keeping its world position: delete the `extent` key and set `expandParent` to false. Clipboard copies keep node types, user configuration and persistent styles; `ClipboardPayload` is cloneable so that the caller can retry after a failure. Pasting translates the root nodes by the difference between the target point and the top-left corner of the selection roots' bounding box, generates new node and edge IDs in a batch, and remaps `parentNode` and internal endpoints.
-- Both the clipboard and whole-canvas copies uniformly clear the runtime fields below, without writing replacement values such as `selected: false`. Unknown fields are unaffected.
-
-| Object | Cleared fields |
-|---|---|
-| Node | `computedPosition`, `handleBounds`, `selected`, `dimensions`, `isParent`, `resizing`, `dragging`, `events`, `initialized` |
-| Edge | `selected`, `sourceNode`, `targetNode`, `sourceX`, `sourceY`, `targetX`, `targetY`, `events` |
-| Node data | `mediaTask` |
-
-- Node copy hooks are collected by `app`: one data patch is obtained for every node in the selection tree and passed to `ClipboardPayload::copy` as `data_patches`. A patch is a JSON object shallow-merged into the copy's `data`; keys whose value is `null` are deleted from the copy (corresponding to `undefined` returned by the old hook). The text node patch is `textSnapshot` plus deletion of `textPath`, TrumanMap is `trumanMapSnapshot` plus deletion of `trumanMapPath`, and shot analysis is `frameAnalysis`; key names are defined by the nodes themselves and `canvas` does not interpret them, and when a patch's target node is not in the selection tree, `ClipboardInvalid` is returned.
-- Within the same project, relative file references verified by `app` may be kept. Across projects, `app` rejects the paste when the copy contains relative media output, or when its `data` contains any key listed in `has_workspace_references`' `reference_keys` (`app` passes them per node type, for example `textPath`, `trumanMapPath`) with a non-empty string value. Relative media output follows the `isNodeOutput` rule and the rule that the URL is not a protocol URL or a `//` URL. Reference keys deleted by a patch no longer count, and a snapshot supplied by a patch can be pasted like any other embedded data. No reference by itself grants file access.
+同项目粘贴为已有符号创建新挂载；跨项目由 `app` 授权并复制语义及媒体闭包，提交新视图。剪贴板仅保存选中视图、真实视觉边及来源身份。投影边不进剪贴板或画布文件。
 
 ### References and assets
 
-- Pasting and copying a canvas remove `data.mediaTask` and rewrite the references in `referenceOrder` and the `data-reference-id` of the custom labels in `promptModel`. They decode to a strict URL-encoded JSON pair `[old node ID, output ID]`, and only node IDs that have a mapping are rewritten; other literal values are preserved.
-- Copying a whole canvas has `app` assign a target ID to every source node, prepare the verified owned directories and body path mappings, write the assets and publish, per [app](app.md#project-file-operations). The node mapping must correspond one-to-one with the source document's node set; a missing node, an extra ID, a duplicate target ID, an empty asset prefix or an empty asset target returns `InvalidCommand`. The business document remaps nodes, edges, groups and related paths in the copy and clears runtime fields per the same table as the clipboard. Path prefixes match only at segment boundaries and other values are preserved. Shared directories not owned by this canvas's nodes are kept.
-- Deletion candidates come only from the owned directories of removed nodes. Deduplicate case-conservatively and exclude nodes and asset references still held by the current document, other canvases in the same project, and the undo and redo stacks. When the scan is incomplete, `app` skips cleanup. Paths are verified through `workspace`, and the actual deletion needs a confirmation from `app` specific to that operation. Rolling back a canvas edit changes only the graph data.
+`ref` 只保存规范目标与视图状态；`media` 指向授权项目路径。删除挂载通过项目事务提交，媒体回收由 `app` 按引用根判断。
 
 ### Queries
 
@@ -149,6 +109,8 @@ A normal page holds at most 52 KiB of data, a complete response at most 64 KiB, 
 ## Contracts
 
 ### Provided
+
+下列类型和命令提供现有入口定位。切换时保留布局和共享快照接口，采用新格式验证及有前置条件的视图补丁，移除独立历史及旧数据接线。
 
 The public surface is re-exported from `src/contracts.rs`. The private-field types below are shown as signatures.
 
@@ -400,13 +362,7 @@ None. This module receives external input through bytes and plain data. `app` ca
 
 ### Data formats
 
-Target files keep legacy UTF-8 JSON and project-relative paths. The empty canvas shape is below.
-
-```json
-{ "openflowCanvas": true, "nodes": [], "edges": [], "viewport": { "x": 0, "y": 0, "zoom": 1 } }
-```
-
-Serialization writes the marker as the first key of the root object. Other objects keep their key order; the order of known root keys and whitespace may be normalized. Nodes and edges still use the legacy keys `type`, `position`, `parentNode`, `sourceHandle`, `targetHandle` and so on. Node position and viewport updates replace only the known coordinate keys. The parse and write rules for numbers are in [Number Representation](#number-representation). A session that is opened and not edited keeps the original file bytes; before the first persistent change, `CanvasDocument` returns the parse input unchanged from `to_bytes`. After editing, a JSON round trip preserves content not involved in the edit and unknown nested fields, and text escaping and number representation may be normalized. Commands, history and clipboard snapshots stay in-process.
+目标格式只读写版本 2，见 [画布协议](project-model.md#画布数据与投影)。不接受历史画布。旧 `CanvasSession::undo/redo`、旧剪贴板及旧节点运行字段的接口仅用于识别切换时的删除点。
 
 ### Concurrency and threading
 
@@ -414,7 +370,7 @@ Serialization writes the marker as the first key of the root object. Other objec
 
 ### Stability
 
-Business commands, errors, queries and arrangement scope enums may gain variants. The persistent format keeps the legacy fields and IDs, and native internal handles and query cursors never reach the disk.
+Business commands, errors, queries and arrangement scope enums may gain variants. 持久格式遵循版本化视图协议，内部句柄和查询游标不落盘。
 
 ## Requirements on other modules
 
@@ -428,11 +384,11 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 | Scenario | Acceptance |
 |---|---|
-| Legacy data round trip | First use a redacted fixture synthesized in the legacy format, containing groups, node styles, ports, `referenceOrder`, `promptModel` and `mediaTask`. Cover nested unknown fields, unusual but round-trippable legacy IDs and edge fields, and verify that editing changes only the data named by the command and that `to_bytes` returns the original bytes when nothing is edited. |
+| 新格式往返 | 安全拒绝旧样本；覆盖 `ref`、`media`、`note`、`group`、`scene`、`trumanmap`、视觉边和视口，未编辑时保留原始字节。 |
 | Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs and dangling edges. Cover reordered root keys, a truncated file header and a nested fake marker. |
 | Commands and history | Cover atomic batch edits, rollback on failure, the 100-step limit, one step per drag, viewport-only saving, content updates surviving undo, and deletion and restoration of edges. |
 | Clipboard and copy | Cover remapping of parent-child relationships and internal edges, clearing of runtime fields, clearing of temporary tasks, reference rewriting, paste positions, relative references, data patches (the three shapes: text, TrumanMap, shot analysis), the reference key list and cleanup candidates; `app` tests cross-project behavior, tokens and deletion authorization. |
-| Undo atomicity and shared snapshots | Construct a case where the top record is inconsistent with the document, verify that `undo` and `redo` return `HistoryConflict` and that the document, both stacks and all revisions stay unchanged; a live `shared_document` snapshot keeps its original content after later edits and undo; editing while a snapshot exists does not deep-copy nodes (asserted by pointer equality of node fields). |
+| 补丁与共享快照 | 验证 canvas 补丁在项目事务中全批成功或全批拒绝，已发出的共享快照保持原内容，编辑不深拷贝无关节点。 |
 | Number representation | The fixture contains large integers, the `u64` boundary, integers beyond `u64`, 17-digit decimals, exponent form, `-0`, `1e-400` and `1e400`: after editing an unrelated field, number fields are written per the table in [Number Representation](#number-representation), a file with `1e400` returns `Json`, and bytes are unchanged when nothing is edited. |
 | Copies, patches and styles | `DuplicateNodes` offsets, copy IDs, label suffix, incoming-edge option, patch merging (`null` deletes), `SourceChanged` when the source has changed, and one-step undo when batched with `FinishGroupDrag`; `PatchNodeData` changes only the listed keys; `SetNodeStyle` changes only group style keys and can be undone. |
 | Group ordering | After `FinishGroupDrag` changes a parent, the list is parent-first depth-first, and undo restores the original order; no reordering happens when no parent changed; the group from `MergeGroups` is placed before its first child. |

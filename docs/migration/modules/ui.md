@@ -191,6 +191,8 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 
 ### Shell
 
+标题栏区分项目「版本历史」和助手「对话历史」。版本历史提供对照和文件/项目恢复，回收站显示媒体用量和到期状态。窄窗口的页签折叠与焦点按 [语义交互流程](project-model.md#用户体验与交互流程)。
+
 **Home shell (A1–A8, C4–C6)**: GPUI Kit `Sidebar`. Combine it with the content area using `h_flex().items_stretch().size_full()` to prevent the top bar from being clipped by a full-height column under the default centered alignment; set `flex_1().min_w_0().min_h_0()` on the content area. The sidebar is 240 px wide, can be manually collapsed to 72 px, and collapses automatically when the window is narrower than 900 px; switching navigation groups returns the content area to the top; repeated submission is disabled while a project is opening or being created.
 
 | Area | Content | Data |
@@ -206,12 +208,12 @@ The `Route` enum is the only state of interface routing: `Home`, `Projects`, `As
 |---|---|---|
 | Title bar (`TitleBar`) | Breadcrumb "project / directory / file", save state `Tag`, history, share, run | Keep the window drag region; breadcrumb segments are clickable and locate the corresponding directory in the file tree; save state: saved, unsaved, saving, save failed, conflicted, and clicking the failed or conflicted state opens the corresponding handling; "History" opens the conversation history of the AI assistant; "Share" exports the project package (`project_export_file_name` generates a suggested name → `select_save_file` → `export_project`, the task enters the queue, and the completion notification offers "Reveal in Finder"); "Run" runs `run_canvas(All)` on the current canvas and is disabled when the center area is not a canvas |
 | Tab row (`TabBar`) | The pinned "Projects" entry, file tabs, "+", the segmented control on the right "Canvas / Document / Split" | Tabs show the icon, file name, the parent directory name when names collide (the root directory shows "Workspace"), an unsaved dot and a close button; a single click in the file tree opens a preview tab (replacing the current unmodified preview tab), and a double click, edit or "Keep open" pins it; middle click or ⌘W closes; drag to reorder; context menu: close, close other tabs, close tabs to the right, close all tabs, reopen closed tabs (stack depth 20, ⌘⇧T), keep open; "+" menu: new canvas, new document, open file; the segmented control switches the center mode; in split mode the left is the most recent document tab and the right the most recent canvas tab; selecting a tab of one kind switches to the corresponding mode automatically |
-| Left sidebar | Tabs: files, outline, assets, skills | Width adjustable (180–420 px, default 240), ⌘B collapses |
+| 左侧栏 | 文件、大纲、素材、技能、库 | 库支持实体、文档和生成节点，独立记忆宽度，并使用共享选择与媒体缩略图。 |
 | Center area | Canvas, document or split | Split ratio adjustable; double-click the divider to restore 1:1 |
-| Right column | AI assistant | Width adjustable (320–640 px, default 380), ⌘J collapses or expands |
+| 右侧栏 | Inspector／AI 助手 | 320–640 px，创建或编辑语义卡打开停靠 Inspector；原助手任务继续。 |
 | Status bar (`StatusBar`) | Left: save state, task summary ("n tasks running", "n tasks pending review"; click opens the task queue overlay); right: for a canvas "n nodes · m edges" and the zoom ratio, for a document "Rich text · saved" or "Markdown · UTF-8 / UTF-16" | Counts come from the projection and do not re-traverse the document; state changes are announced to assistive technology by `LiveRegion` |
 
-The four left sidebar tabs:
+左侧栏页签：
 
 - **Files**: header actions: new file (default `文档.md`), new folder, refresh; tool row: filter box (200 ms debounce, recursively matching file names, paths and canvas node names), quick open, full-text search (⌘⇧F), locate the current tab, multi-select toggle (in multi-select, a batch bar shows "n items selected": copy, cut, delete, and batch operations report "n / m items done"). Virtualized rows, folders first, then sorted by suffix and name; canvas files expand to nodes (including group hierarchy); the `assets/<node ID>` directory shows the node name plus 8 ID characters. A single click previews and expands, a double click or Enter opens pinned; drag to move into a folder, hovering 650 ms expands automatically, and dropping into its own subtree is prohibited; keyboard support for arrow keys, Home/End, Space, ⇧F10, ⌘C/X/V, F2, Delete; context menu: focus on canvas, open with…, new file…, new folder…, reveal in Finder, copy, cut, paste, copy relative / absolute path, rename, delete (always confirms; copies are named "name copy", "name copy 2"). Expansion state is saved per project in `ui.workspace_layouts`. A collapsible outline section for the current tab is attached at the bottom (for a canvas "nodes · canvas name" with status dots, for a document the heading hierarchy).
 - **Outline**: a full-height view of the current tab's outline. A canvas lists nodes by group hierarchy and a document lists headings; clicking locates (canvas `center_on`, document scrolls to the heading). Both use virtual lists.
@@ -264,6 +266,8 @@ The global asset library root is `<data directory>/assets`, with listing and ope
 - **C9 Added**: the new node flashes its selection outline once and a notification "Added to canvas" with "Undo" appears.
 
 ### Canvas
+
+语义项目使用 [实体库、Inspector 与画布交互](project-model.md#用户体验与交互流程) 和 [SCREENS](../../design/SCREENS.md#canvas-the-canvas-area-in-workspace)。生成、引用和资产节点切换到 `ref` 或 `media`，画布本地仅持久视图数据。旧节点形式及动作表仅为保留工具行为的参考。
 
 `CanvasPanel` is the controlled host of `node-graph`. Open canvases keep their task running state in the background; switching tabs does not interrupt in-flight generation.
 
@@ -325,6 +329,8 @@ Each node type has one view module providing the Full view, the Simplified view,
 Nodes that depend on `media`, `scene` or `plugins` are shown with the Simplified view plus a "This node needs X" hint until the corresponding module is integrated, with data preserved as-is.
 
 ### Documents
+
+语义 Markdown 源码与富文本保持同一源修订，支持 Chip、跳转、诊断与修复。版本历史恢复和文档改动进入同一项目撤销。
 
 `DocumentPanel` opens text files in the project ([app document session](app.md#document-sessions)). Header: the "Rich text / Source / Preview" segmented control and "Save". Canvas `.json` files cannot be opened as ordinary text and must be expanded in the file tree or opened as a canvas.
 

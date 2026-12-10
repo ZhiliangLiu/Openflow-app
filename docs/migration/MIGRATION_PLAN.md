@@ -41,12 +41,15 @@ One Cargo workspace, one crate per business module. `app` composes the modules, 
 
 ### 2.1 Crate breakdown
 
+语义模块消费纯数据，内部依赖限于 `types`、`logging`。 `app` 适配 `text`、`canvas`、`workspace`、`media` 与 `providers`；`ui` 通过 `app` 获取不可变快照和命令。 `workspace` 使用进程内 Git。
+
 | crate | Responsibilities | Allowed internal dependencies | Document |
 |---|---|---|---|
 | `logging` | P0 logging and diagnostics infrastructure. SQLite retains 7 days by default; the database and WAL together trigger soft cleanup, and the drop count and degraded state are exposed. | None | [logging](modules/logging.md) |
 | `types` | Identifiers, stable error and stage codes, task events, cancellation tokens and the generic `AppError`. Serialization is limited to fields actually exchanged or persisted. | None | [types](modules/types.md) |
-| `canvas` | Legacy canvas format, commands, undo, layout. Input and output are bytes or values. | types, logging | [canvas](modules/canvas.md) |
-| `workspace` | Directory capabilities, path validation, file revisions and safe publishing, project list, global settings. Disk writes of user data are managed by this module. | types, logging | [workspace](modules/workspace.md) |
+| `canvas` | 版本化画布视图、布局命令及文件补丁。撤销由 app 统一管理。 | types, logging | [canvas](modules/canvas.md) |
+| `workspace` | 目录能力、文件修订、事务发布、工作区监视、本地 Git 对象及索引操作、全局设置。 | types, logging | [workspace](modules/workspace.md) |
+| `project-model` | 项目语义格式、增量索引、引用 DSL、槽位编译与依赖指纹。 | types, logging | [project-model](modules/project-model.md) |
 | `agent` | Openflow's turn loop, tool framework, command and patch tools, the macOS sandbox and subagents; the Seatbelt policy comes from Codex. Session recording logs, context, model streams, teams, automation scheduling and recovery are written by Openflow. Required capabilities are injected through ports. | types, providers, logging | [agent](modules/agent.md) |
 | `providers` | Text protocols, media generation and queries, checkpoints and duplicate submission control. | types, logging | [providers](modules/providers.md) |
 | `media` | Recording, playback, probing, preview, transcoding, export. | types, logging | [media](modules/media.md) |
@@ -154,11 +157,13 @@ The video player does not introduce GStreamer: decoding and audio/video synchron
 
 ## 4. Data compatibility and performance acceptance
 
+[语义项目切换](modules/project-model.md)是项目格式兼容性的例外：不打开或迁移旧项目、旧画布及旧项目任务记录。仍对照旧工作流验证保留的行为；全局安装和设置继续各自的验收。
+
 The following are acceptance items. First fix the input with `master` behavior and sanitized historical samples, then record the test commands, platform, input size, metrics and results.
 
 | Acceptance | Sample and operation | Result to verify |
 |---|---|---|
-| Legacy data round trip | Copy canvas, project list and settings samples from `master`. Open, edit, save, reopen and export each one. | Unknown fields, legacy IDs, ports, group coordinates and asset relative paths are preserved. Text is byte-for-byte identical when unedited. Corrupt settings and read failures are handled separately. |
+| 项目新格式和全局数据 | 以旧项目样本测试拒绝打开；以新项目样本测试打开、编辑、恢复、导出。全局设置使用其历史样本。 | 旧项目零写入；语义与画布通过数据格式和事务验收；全局设置按相应兼容规则验收。 |
 | Write safety and undo | Concurrent saves, external modification, cross-project paste, deleting the last canvas, interrupted publishing, Unix symbolic links and Windows reparse points. | A complete file is published exclusively, an old revision never overwrites new content, and edits remain unsaved after a failure. Canvas commands and undo can be compared, and the last canvas is preserved. |
 | Task and subscription recovery | Session fixtures with scripted model streams and a local fake provider, simulating subscription lag, re-subscribing while awaiting approval, quitting, and a crash after automation claim. | Re-fetchable snapshots, approvals and terminal states are preserved. Verify streaming tool fragments, cancellation, branching, compaction and recovery, with no duplicate claims or dispatch. |
 | Duplicate paid submission | A fake provider accepts the request and then times out, returns 5xx, or the application fails to write the checkpoint or restarts. | Shows the result as unknown, prefers recovering the remote ID and verified artifacts, and keeps the submission count at one when there is no idempotency support. |

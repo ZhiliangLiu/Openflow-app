@@ -66,6 +66,8 @@ For dependency rules see [`../AGENTS.md`](../AGENTS.md).
 
 ### Three request paths
 
+生成 adapter 导出按模型、模式和目录修订区分的参数、角色、类型与容量规则。 [语义编译](project-model.md#按上下文编译) 输出中立文本片段和槽位；复用视频的 `ReferenceSlot`、`reference_order`，按需扩展角色和其他请求的槽序。adapter 将槽渲染为本协议的占位符/附件，并向预览和提交提供同一渲染；未知参数在提交前诊断。既有具体 adapter 的 `{{ref N}}` 校验只用于其自身渲染。
+
 1. **Text**: `TextClient::stream(request, cancel)` returns an event stream. Events include text deltas, thinking deltas, tool call started, tool argument deltas, tool call finished, usage, finish reason, errors. The three protocols map to the same event type; tool argument fragments are assembled according to provider differences before the complete JSON is exposed.
 2. **Media generation**: after `app` assigns a task ID, `MediaClient::generate` returns a `TaskEvent` stream. Synchronous providers return results directly; asynchronous providers submit, save the remote task identifier, poll and download. Checkpoints wait for confirmation through `TaskCheckpointSink`; recovery enters through `resume`.
 3. **Query-style**: price, balance and text model lists are all one request plus a result, and are cancellable.
