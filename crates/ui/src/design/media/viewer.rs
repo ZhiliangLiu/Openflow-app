@@ -3390,6 +3390,7 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use gpui::test::TestWindowExt as _;
+    use gpui::{AppContext as _, Modifiers};
     use theme::{ThemePreference, ThemeRegistry};
 
     fn install_theme(cx: &mut App) {
@@ -3791,6 +3792,197 @@ mod tests {
         assert!(!visible());
         window.update(|window, cx| window.press("i", cx));
         assert!(visible());
+    }
+
+    struct ViewerBackground {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for ViewerBackground {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .id("viewer-background")
+                .size_full()
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+        }
+    }
+
+    fn localized_label(label: Option<&str>, en: &str, zh: &str) -> bool {
+        label == Some(en) || label == Some(zh)
+    }
+
+    #[gpui_kit::test]
+    fn viewer_blocks_background_pointer_until_closed(cx: &mut TestAppContext) {
+        let clicks = Rc::new(Cell::new(0));
+        let restored = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
+        });
+        let source = cx.update(|cx| cx.focus_handle());
+        let (root, window) = {
+            let clicks = clicks.clone();
+            cx.add_window_view(move |window, cx| {
+                let background = cx.new(|_| ViewerBackground { clicks });
+                Root::new(background, window, cx)
+            })
+        };
+        let viewer = window.update(|_, cx| {
+            root.read(cx)
+                .plugin::<MediaViewer>()
+                .expect("media viewer plugin")
+        });
+        let source_for_restore = source.clone();
+        let restored_for_restore = restored.clone();
+        let origin = ViewerOrigin::new(
+            ElementId::Name("viewer-background".into()),
+            Bounds::new(
+                Point {
+                    x: px(0.),
+                    y: px(0.),
+                },
+                GeometrySize {
+                    width: px(48.),
+                    height: px(48.),
+                },
+            ),
+            source,
+        )
+        .on_restore_focus(move |window, cx| {
+            restored_for_restore.set(restored_for_restore.get() + 1);
+            source_for_restore.focus(window, cx);
+        });
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test(
+                    vec![image_item("viewer-background")],
+                    0,
+                    Some(origin),
+                    window,
+                    cx,
+                );
+            });
+        });
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+        }
+        let center = window.find("viewer-background").bounds().center();
+        window.simulate_click(center, Modifiers::default());
+        assert_eq!(clicks.get(), 0);
+        window.update(|window, cx| window.click("media-viewer-close", cx));
+        for _ in 0..6 {
+            window.update(|window, cx| window.render_frame(cx));
+            window.advance_clock(Duration::from_millis(200));
+            window.run_until_parked();
+        }
+        assert!(
+            window.update(|_, cx| viewer.read(cx).session.is_none()),
+            "viewer did not close"
+        );
+        assert_eq!(restored.get(), 1);
+        window.simulate_click(center, Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn viewer_navigation_disables_at_ends_with_reason(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+            MediaViewer::register(cx);
+        });
+        let (root, window) = cx.add_window_view(|window, cx| {
+            let background = cx.new(|_| ViewerBackground {
+                clicks: Rc::new(Cell::new(0)),
+            });
+            Root::new(background, window, cx)
+        });
+        let viewer = window.update(|_, cx| {
+            root.read(cx)
+                .plugin::<MediaViewer>()
+                .expect("media viewer plugin")
+        });
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.start_for_test(
+                    vec![
+                        image_item("viewer-first"),
+                        image_item("viewer-second"),
+                        image_item("viewer-third"),
+                    ],
+                    0,
+                    None,
+                    window,
+                    cx,
+                );
+            });
+        });
+        for _ in 0..6 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+        }
+        let prev = window.find("media-viewer-prev");
+        assert_eq!(prev.disabled(), Some(true));
+        assert!(localized_label(
+            prev.label(),
+            "This is the first item",
+            "已是第一项"
+        ));
+        assert!(window.try_find("media-viewer-prev-tooltip").is_some());
+        let next = window.find("media-viewer-next");
+        assert!(localized_label(next.label(), "Next item", "下一项"));
+        assert_ne!(next.disabled(), Some(true));
+        window.update(|window, cx| window.click("media-viewer-prev", cx));
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|_, cx| viewer
+                .read(cx)
+                .session
+                .as_ref()
+                .map(|session| session.index)),
+            Some(0)
+        );
+        for _ in 0..2 {
+            window.update(|window, cx| window.click("media-viewer-next", cx));
+            window.update(|window, cx| window.render_frame(cx));
+        }
+        assert_eq!(
+            window.update(|_, cx| viewer
+                .read(cx)
+                .session
+                .as_ref()
+                .map(|session| session.index)),
+            Some(2)
+        );
+        let next = window.find("media-viewer-next");
+        assert_eq!(next.disabled(), Some(true));
+        assert!(localized_label(
+            next.label(),
+            "This is the last item",
+            "已是最后一项"
+        ));
+        let prev = window.find("media-viewer-prev");
+        assert!(localized_label(prev.label(), "Previous item", "上一项"));
+        assert_ne!(prev.disabled(), Some(true));
+        window.update(|window, cx| window.click("media-viewer-next", cx));
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|_, cx| viewer
+                .read(cx)
+                .session
+                .as_ref()
+                .map(|session| session.index)),
+            Some(2)
+        );
     }
 
     #[test]
