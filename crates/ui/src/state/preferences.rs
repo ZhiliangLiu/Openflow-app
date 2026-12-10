@@ -8,6 +8,8 @@ use theme::{AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference
 
 use crate::i18n::LocalePreference;
 
+const PREFERENCES_FLUSH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WorkspaceLayoutState {
     pub active_canvas: Option<String>,
@@ -750,7 +752,7 @@ impl UiPreferences {
         let generation = self.flush_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(500))
+                .timer(PREFERENCES_FLUSH_DEBOUNCE)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |preferences, cx| {

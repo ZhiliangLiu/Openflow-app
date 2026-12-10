@@ -67,6 +67,7 @@ pub enum ErrorChannel {
 
 const SAVE_SCOPE: &str = "canvas.save";
 const MAX_ITEMS: usize = 20;
+const REPEAT_WINDOW: Duration = Duration::from_secs(5);
 
 const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("providers.network", ErrorClass::Offline),
@@ -265,7 +266,7 @@ impl ErrorCenter {
         if let Some(item) = self.items.iter_mut().find(|item| {
             item.scope == scope
                 && item.error.code().as_str() == code
-                && now.duration_since(item.first_seen) <= Duration::from_secs(5)
+                && now.duration_since(item.first_seen) <= REPEAT_WINDOW
         }) {
             item.count = item.count.saturating_add(1);
             item.action = action.or(item.action);

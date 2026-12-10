@@ -19,7 +19,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Category, TypographyRole};
+use theme::{AppTheme, Category, FocusRingPlacement, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::attachment::AttachmentChip;
@@ -1175,11 +1175,9 @@ impl HomeView {
                     })
                     .rounded(style.radius.card)
                     .when(focused, |field| {
-                        field.shadow(vec![
-                            BoxShadow::new(Pixels::ZERO, Pixels::ZERO, theme.accent_glow())
-                                .blur_radius(style.elevation.control_blur)
-                                .spread_radius(style.focus_ring_width()),
-                        ])
+                        field.shadow(
+                            theme.focus_ring(FocusRingPlacement::Inset, colors.surface.panel),
+                        )
                     })
                     .child(
                         Textarea::new(&self.composer)

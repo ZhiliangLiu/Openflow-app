@@ -25,7 +25,7 @@ use crate::design::{
 };
 use crate::i18n::localize_count;
 
-pub const TOOL_JSON_LIMIT_BYTES: usize = 4 * 1024;
+pub const TOOL_JSON_LIMIT_BYTES: usize = 4_096;
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
 pub const MESSAGE_IMAGE_MAX_WIDTH: f32 = 320.;
 pub const MESSAGE_IMAGE_MAX_HEIGHT: f32 = 240.;

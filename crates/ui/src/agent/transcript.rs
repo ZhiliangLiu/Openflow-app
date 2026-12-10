@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::perf::WorkloadCounters;
 
-pub const MARKDOWN_CHUNK_BYTES: usize = 8 * 1024;
+pub const MARKDOWN_CHUNK_BYTES: usize = 8_192;
 
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 const INITIAL_SCREEN_ROWS: usize = 24;

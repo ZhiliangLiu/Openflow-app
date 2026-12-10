@@ -94,23 +94,6 @@ impl MotionSpring {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MotionPolicy {
-    ambient_allowed: bool,
-}
-
-impl MotionPolicy {
-    pub fn from_app(cx: &App) -> Self {
-        Self {
-            ambient_allowed: allows_ambient(cx),
-        }
-    }
-
-    pub fn allows_ambient(&self) -> bool {
-        self.ambient_allowed
-    }
-}
-
 pub fn transition_policy(
     duration: MotionDuration,
     easing: MotionEasing,

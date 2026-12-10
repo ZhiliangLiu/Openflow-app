@@ -8,11 +8,11 @@ use gpui_kit::{
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, TextRun, Toggled, Window, div, relative,
 };
-use theme::{AppTheme, Elevation, Interaction, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction, TypographyRole};
 
 use crate::motion::{self, MotionSpring};
 
-use super::{focus_ring, scaled, typography};
+use super::{scaled, typography};
 
 type ChangeHandler<T> = dyn Fn(&T, &mut Window, &mut App);
 
@@ -194,7 +194,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         Toggled::False
                     })
                     .cursor_default()
-                    .focus_visible(|style| style.shadow(vec![focus_ring(&theme, true)]))
+                    .focus_visible(|style| {
+                        style.shadow(
+                            theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.panel),
+                        )
+                    })
                     .when(equal, |segment| segment.flex_1());
                 if selected {
                     segment = segment.text_color(theme.colors.text.primary);

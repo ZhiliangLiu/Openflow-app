@@ -5,6 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::motion::{Easing, ReducedMotion, Transition, transition};
 use gpui_kit::prelude::FluentBuilder;
+#[expect(
+    clippy::disallowed_types,
+    reason = "The celebration glow animates an accent-coloured drop shadow, and no AppTheme shadow helper accepts a runtime opacity."
+)]
 use gpui_kit::{
     AnyElement, App, Bounds, BoxShadow, Corners, ElementId, Global, Hsla, IntoElement,
     ParentElement, Pixels, Point, RenderOnce, Size, Styled as _, Window, canvas, div, fill, point,
@@ -121,6 +125,10 @@ impl ParentElement for Celebration {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "The celebration glow animates an accent-coloured drop shadow, and no AppTheme shadow helper accepts a runtime opacity."
+)]
 impl RenderOnce for Celebration {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let reduced = cx.reduce_motion();

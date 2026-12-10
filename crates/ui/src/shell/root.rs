@@ -27,6 +27,7 @@ use crate::design::{
 };
 use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
+use crate::home::new_project::{FolderPick, pick_folder, surface_picker_failure};
 use crate::home::plugins::PluginsView;
 use crate::home::projects::ProjectsView;
 use crate::home::welcome::WelcomeView;
@@ -142,6 +143,7 @@ enum ShellRegion {
 
 const SIDEBAR_COLLAPSED_SETTING: [&str; 3] = ["settings", "ui", "sidebar_collapsed"];
 const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
+const GEOMETRY_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub(crate) fn stored_reduce_motion(value: Option<&str>) -> ReduceMotionPreference {
     match value {
@@ -447,9 +449,7 @@ impl AppShell {
         };
         let prefs = self.prefs.clone();
         self.geometry_save = Some(cx.spawn(async move |_this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(500))
-                .await;
+            cx.background_executor().timer(GEOMETRY_SAVE_DEBOUNCE).await;
             prefs.update(cx, |prefs, cx| prefs.set_window_geometry(geometry, cx));
         }));
     }
@@ -756,13 +756,18 @@ impl AppShell {
     }
 
     fn pick_project_directory(&mut self, cx: &mut Context<Self>) {
+        let prompt = t!("projects.action.open").into_owned();
         cx.spawn(async move |this, cx| {
-            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {
-                return;
+            let folder = match pick_folder(SharedString::from(prompt), cx).await {
+                FolderPick::Selected(folder) => folder,
+                FolderPick::Cancelled => return,
+                FolderPick::Failed => {
+                    surface_picker_failure(cx);
+                    return;
+                }
             };
-            let directory = folder.path().to_path_buf();
             if let Some(this) = this.upgrade() {
-                this.update(cx, |shell, cx| shell.open_project_directory(directory, cx));
+                this.update(cx, |shell, cx| shell.open_project_directory(folder, cx));
             }
         })
         .detach();

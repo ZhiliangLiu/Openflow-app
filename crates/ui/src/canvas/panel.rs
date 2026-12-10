@@ -46,6 +46,7 @@ use crate::design::{
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MEDIA_CACHE_BUDGET: usize = 256 << 20;
+const VIEWPORT_COMMIT_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
 const NUDGE_STEP: f32 = 1.0;
 const NUDGE_FAST: f32 = 10.0;
 
@@ -625,7 +626,7 @@ impl CanvasPanel {
                 self.viewport_moving = true;
                 self.viewport_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor()
-                        .timer(std::time::Duration::from_millis(300))
+                        .timer(VIEWPORT_COMMIT_DEBOUNCE)
                         .await;
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |panel, cx| {
