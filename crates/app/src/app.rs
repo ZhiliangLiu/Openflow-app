@@ -10,6 +10,10 @@ mod documents;
 mod media_generation;
 mod operations;
 mod personalization;
+pub mod playback {
+    pub use media::playback::*;
+}
+
 mod platform_entry;
 mod project;
 mod project_checks;

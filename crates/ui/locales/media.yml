@@ -296,3 +296,51 @@ media.viewer.reveal_failed:
 media.viewer.no_playback:
   en: 'Playback is unavailable here'
   zh-CN: '此处无法播放'
+media.player.mute:
+  en: 'Mute'
+  zh-CN: '静音'
+media.player.unmute:
+  en: 'Unmute'
+  zh-CN: '取消静音'
+media.player.loop:
+  en: 'Loop'
+  zh-CN: '循环播放'
+media.player.timeline:
+  en: 'Playback position'
+  zh-CN: '播放位置'
+media.player.rate:
+  en: '%{rate}×'
+  zh-CN: '%{rate}×'
+media.player.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+media.player.open_external:
+  en: 'Play with default app'
+  zh-CN: '用默认应用播放'
+media.player.reveal:
+  en: 'Show in file manager'
+  zh-CN: '在文件管理器中显示'
+media.player.codec_unsupported:
+  en: 'This codec can''t play in the app'
+  zh-CN: '此编码无法在应用内播放'
+media.player.interrupted:
+  en: 'Playback interrupted'
+  zh-CN: '播放中断'
+media.player.file_missing:
+  en: 'The file is no longer available'
+  zh-CN: '文件已不可用'
+media.player.file_changed:
+  en: 'The file changed on disk'
+  zh-CN: '文件已在磁盘上更改'
+media.player.no_permission:
+  en: 'No read permission'
+  zh-CN: '没有读取权限'
+media.player.rate_unavailable:
+  en: 'This speed is unavailable'
+  zh-CN: '此速度不可用'
+media.player.return_to_source:
+  en: 'Return to source'
+  zh-CN: '返回来源'
+media.player.close_mini:
+  en: 'Close mini player'
+  zh-CN: '关闭迷你播放器'
