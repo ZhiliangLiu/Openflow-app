@@ -137,9 +137,24 @@ workspace.library.search_placeholder:
 workspace.library.filter.all:
   en: 'All'
   zh-CN: '全部'
-workspace.library.filter.entities:
-  en: 'Entities'
-  zh-CN: '实体'
+workspace.library.filter.characters:
+  en: 'Characters'
+  zh-CN: '人物'
+workspace.library.filter.locations:
+  en: 'Locations'
+  zh-CN: '地点'
+workspace.library.filter.props:
+  en: 'Props'
+  zh-CN: '道具'
+workspace.library.filter.styles:
+  en: 'Styles'
+  zh-CN: '风格'
+workspace.library.filter.voices:
+  en: 'Voices'
+  zh-CN: '声音'
+workspace.library.filter.other_entities:
+  en: 'Other entities'
+  zh-CN: '其他实体'
 workspace.library.filter.generation_nodes:
   en: 'Nodes'
   zh-CN: '节点'
@@ -164,9 +179,75 @@ workspace.library.empty_body:
 workspace.library.no_results:
   en: 'No matching objects'
   zh-CN: '没有匹配的对象'
-workspace.library.clear_filters:
-  en: 'Try another name or clear the filter.'
+workspace.library.no_results_body:
+  en: 'Try another name or clear the filters.'
   zh-CN: '换一个名称，或清除筛选。'
+workspace.library.clear_filters_action:
+  en: 'Clear filters'
+  zh-CN: '清除筛选'
+workspace.library.new_entity:
+  en: 'New entity'
+  zh-CN: '新建实体'
+workspace.library.new_entity_command:
+  en: 'New entity…'
+  zh-CN: '新建实体…'
+workspace.library.import_image:
+  en: 'Import image'
+  zh-CN: '导入图片'
+workspace.library.saving:
+  en: 'Saving'
+  zh-CN: '保存中'
+workspace.library.create_name:
+  en: 'Entity name'
+  zh-CN: '实体名称'
+workspace.library.create_name_placeholder:
+  en: 'Name the new entity'
+  zh-CN: '为新实体命名'
+workspace.library.create_name_required:
+  en: 'Enter a name before creating the entity.'
+  zh-CN: '请先输入名称再创建实体。'
+workspace.library.create_submit:
+  en: 'Create'
+  zh-CN: '创建'
+workspace.library.create_cancel:
+  en: 'Cancel creation'
+  zh-CN: '取消新建'
+workspace.library.create_drop_image:
+  en: 'Drop an image, or press Space to choose one'
+  zh-CN: '拖入一张图片，或按空格键选择'
+workspace.library.create_choose_image:
+  en: 'Choose an image for the new entity'
+  zh-CN: '为新实体选择图片'
+workspace.library.create_remove_image:
+  en: 'Remove image'
+  zh-CN: '移除图片'
+workspace.library.batch_title:
+  en: '%{count} images to import'
+  zh-CN: '待导入 %{count} 张图片'
+workspace.library.batch_import:
+  en: 'Import'
+  zh-CN: '导入'
+workspace.library.batch_dismiss:
+  en: 'Dismiss import list'
+  zh-CN: '关闭导入列表'
+workspace.library.batch_queued:
+  en: 'Ready'
+  zh-CN: '待导入'
+workspace.library.batch_importing:
+  en: 'Importing'
+  zh-CN: '导入中'
+workspace.library.batch_created:
+  en: 'Created'
+  zh-CN: '已创建'
+workspace.library.batch_conflict:
+  en: 'ID conflict, suffixed'
+  zh-CN: 'ID 冲突，已自动加后缀'
+workspace.library.batch_failed:
+  en: 'Failed'
+  zh-CN: '失败'
+workspace.library.batch_retry:
+  en: 'Retry'
+  zh-CN: '重试'
 workspace.library.open_command:
   en: 'Open library'
   zh-CN: '打开库'
@@ -269,3 +350,87 @@ workspace.inspector.kind.voice:
 workspace.inspector.kind.other:
   en: 'Object'
   zh-CN: '对象'
+workspace.inspector.category:
+  en: 'Category'
+  zh-CN: '类别'
+workspace.inspector.category_unavailable:
+  en: 'The category field could not be located.'
+  zh-CN: '找不到类别字段。'
+workspace.inspector.id:
+  en: 'ID'
+  zh-CN: 'ID'
+workspace.inspector.id_hint:
+  en: 'References use the ID. The project ID and the base variant ID never change.'
+  zh-CN: '引用使用 ID。项目 ID 和基础变体 ID 不可更改。'
+workspace.inspector.rename_id:
+  en: 'Change ID'
+  zh-CN: '改 ID'
+workspace.inspector.new_id:
+  en: 'New ID'
+  zh-CN: '新 ID'
+workspace.inspector.new_id_placeholder:
+  en: 'lowercase-id'
+  zh-CN: '小写-id'
+workspace.inspector.rename_preview:
+  en: '%{count} references and the file %{file} will change.'
+  zh-CN: '将修改 %{count} 处引用和文件 %{file}。'
+workspace.inspector.rename_confirm:
+  en: 'Change ID'
+  zh-CN: '确认改 ID'
+workspace.inspector.rename_cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+workspace.inspector.invalid_id:
+  en: 'Use a lowercase ASCII ID: a letter first, then letters, digits, hyphen or underscore.'
+  zh-CN: '请使用小写 ASCII ID：以字母开头，后接字母、数字、连字符或下划线。'
+workspace.inspector.variant_name:
+  en: 'Variant name'
+  zh-CN: '变体名称'
+workspace.inspector.variant_name_hint:
+  en: 'The base variant stays first and cannot be deleted.'
+  zh-CN: '基础变体固定在最前，且不能删除。'
+workspace.inspector.variant_id:
+  en: 'ID %{id}'
+  zh-CN: 'ID %{id}'
+workspace.inspector.variant_unavailable:
+  en: 'The variant could not be located.'
+  zh-CN: '找不到这个变体。'
+workspace.inspector.delete_variant:
+  en: 'Delete variant %{name}'
+  zh-CN: '删除变体“%{name}”'
+workspace.inspector.description_placeholder:
+  en: 'Describe this variant'
+  zh-CN: '描述这个变体'
+workspace.inspector.primary_media:
+  en: 'Primary'
+  zh-CN: '主图'
+workspace.inspector.media_missing:
+  en: 'The media file is missing.'
+  zh-CN: '媒体文件缺失。'
+workspace.inspector.media_source_unavailable:
+  en: 'The media source field could not be located.'
+  zh-CN: '找不到媒体源字段。'
+workspace.inspector.restore_media:
+  en: 'Restore from trash'
+  zh-CN: '从回收站恢复'
+workspace.inspector.replace_media:
+  en: 'Replace'
+  zh-CN: '替换'
+workspace.inspector.reference_count:
+  en: 'Referenced %{count} times'
+  zh-CN: '被 %{count} 处引用'
+workspace.inspector.send_to_assistant:
+  en: 'Send to Assistant'
+  zh-CN: '发送到助手'
+workspace.inspector.delete_object:
+  en: 'Hold to delete %{name} (referenced %{count} times)'
+  zh-CN: '长按删除“%{name}”（被 %{count} 处引用）'
+workspace.inspector.deleted:
+  en: 'Deleted %{name}'
+  zh-CN: '已删除“%{name}”'
+workspace.inspector.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+workspace.inspector.project_id:
+  en: 'Project ID %{id}'
+  zh-CN: '项目 ID %{id}'
