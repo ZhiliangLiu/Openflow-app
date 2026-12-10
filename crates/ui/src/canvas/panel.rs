@@ -115,12 +115,31 @@ impl CanvasPanel {
         let thumbnails = cx.new(|_| ThumbnailCache::new(handle.clone(), MEDIA_CACHE_BUDGET));
         let focus_handle = cx.focus_handle().tab_stop(true);
         let panel_handle = cx.weak_entity();
+        let actions_handle = panel_handle.clone();
         let node_card = NodeCardRenderer::new(thumbnails.clone(), handle, focus_handle.clone(), cx)
             .with_actions(Rc::new(move |action, node_id, window, cx| {
-                if let Some(panel) = panel_handle.upgrade() {
+                if let Some(panel) = actions_handle.upgrade() {
                     panel.update(cx, |panel, cx| {
                         panel.handle_node_action(action, node_id, window, cx);
                     });
+                }
+            }))
+            .with_scrub_notify(Rc::new({
+                let panel_handle = panel_handle.clone();
+                move |_, cx| {
+                    if let Some(panel) = panel_handle.upgrade() {
+                        panel.update(cx, |_, cx| cx.notify());
+                    }
+                }
+            }))
+            .with_playback_action(Rc::new({
+                let panel_handle = panel_handle.clone();
+                move |node, window, cx| {
+                    if let Some(panel) = panel_handle.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.toggle_node_playback(node.clone(), window, cx);
+                        });
+                    }
                 }
             }));
         let theme = cx.global::<theme::AppTheme>();
@@ -217,6 +236,8 @@ impl CanvasPanel {
         });
         panel._subscriptions.push(subscription);
         let subscription = cx.observe(&panel.thumbnails, |_, _, cx| cx.notify());
+        panel._subscriptions.push(subscription);
+        let subscription = cx.observe(panel.node_card.extractor(), |_, _, cx| cx.notify());
         panel._subscriptions.push(subscription);
         let subscription = cx.subscribe(&add_node_menu, |this, _, event: &AddNodePicked, cx| {
             this.add_node(event.node_type, event.label.clone(), cx);
