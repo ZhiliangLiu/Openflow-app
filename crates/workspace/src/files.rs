@@ -1380,7 +1380,7 @@ fn stream_source<W: Write>(
         .metadata()
         .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
     let metadata_after = FileMetadata::from_std_metadata(&metadata)?;
-    if metadata_before != metadata_after || read_total != metadata_after.size {
+    if !source_is_unchanged(&metadata_before, &metadata_after, read_total) {
         return Err(WorkspaceError::FileChanged);
     }
     verify_source_entry(prepared, &metadata_before)?;
@@ -1389,6 +1389,14 @@ fn stream_source<W: Write>(
         metadata_after,
         blake3: hasher.finalize().to_hex().to_string(),
     })
+}
+
+fn source_is_unchanged(
+    metadata_before: &FileMetadata,
+    metadata_after: &FileMetadata,
+    read_total: u64,
+) -> bool {
+    metadata_before == metadata_after && read_total == metadata_after.size
 }
 
 fn verify_source_entry(
@@ -1903,5 +1911,38 @@ mod tests {
         let mut hasher = Sha256::new();
         let result = read_all_limited(&mut reader, Some(8), &CancellationToken::new(), &mut hasher);
         assert!(matches!(result, Err(WorkspaceError::FileTooLarge)));
+    }
+
+    #[test]
+    fn source_stability_requires_matching_metadata_and_read_total() {
+        let identity = FileIdentity::from_entry_identity(EntryIdentity {
+            device: 7,
+            inode: 11,
+        });
+        let metadata = FileMetadata {
+            size: 16,
+            modified: SystemTime::UNIX_EPOCH,
+            identity,
+        };
+        assert!(source_is_unchanged(&metadata, &metadata.clone(), 16));
+
+        assert!(!source_is_unchanged(&metadata, &metadata.clone(), 15));
+
+        let mut resized = metadata.clone();
+        resized.size = 17;
+        assert!(!source_is_unchanged(&metadata, &resized, 16));
+
+        let mut rewritten = metadata.clone();
+        rewritten.modified = SystemTime::now();
+        assert!(!source_is_unchanged(&metadata, &rewritten, 16));
+
+        let replaced = FileMetadata {
+            identity: FileIdentity::from_entry_identity(EntryIdentity {
+                device: 7,
+                inode: 12,
+            }),
+            ..metadata.clone()
+        };
+        assert!(!source_is_unchanged(&metadata, &replaced, 16));
     }
 }

@@ -1,7 +1,12 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::thread;
 use std::time::Duration;
+use std::time::Instant;
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use media::clip::FfmpegClipMaterializer;
 use media::contracts::ClipContent;
@@ -245,4 +250,119 @@ fn cancelled_materialization_reports_cancelled_without_staging_artifacts() {
             .count(),
         0
     );
+}
+
+#[test]
+fn inexact_frame_boundaries_are_rejected_without_substitution() {
+    let staging = tempfile::tempdir().expect("staging");
+    let Some(materializer) = materializer(staging.path()) else {
+        return;
+    };
+    let frames = [(0, 100), (100, 100), (200, 200)]
+        .into_iter()
+        .map(|(presentation_time, duration)| {
+            ScheduledFrame::new(
+                Duration::from_millis(presentation_time),
+                Duration::from_millis(duration),
+            )
+        })
+        .collect();
+    let facts = MediaFacts::new()
+        .with_media_type(MediaType::Video)
+        .with_dimensions(PixelSize(64, 64))
+        .with_duration(Duration::from_secs(1))
+        .with_frame_schedule(FrameSchedule::new(frames).expect("frame schedule"));
+    let range = MediaTimeRange::new(Duration::ZERO, Duration::from_millis(400)).expect("range");
+    let request =
+        ClipMaterializationRequest::video(&facts, fixture("vfr.mp4"), "fixture-revision", range)
+            .expect("request");
+    assert_eq!(
+        request.content(),
+        ClipContent::Video {
+            first_frame: 0,
+            frame_count: 3,
+            has_audio: false,
+        }
+    );
+
+    assert_eq!(
+        materializer
+            .materialize_clip(&request, &CancellationToken::new())
+            .err(),
+        Some(ClipMaterializationError::ExactBoundaryUnavailable)
+    );
+    assert!(
+        std::fs::read_dir(staging.path())
+            .expect("staging listing")
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn clip_paths_with_spaces_and_non_ascii_names_are_passed_literally() {
+    let staging = tempfile::Builder::new()
+        .prefix("clip staging \u{96e8}\u{591c} ")
+        .tempdir()
+        .expect("staging");
+    let Some(materializer) = materializer(staging.path()) else {
+        return;
+    };
+    let source = staging.path().join("\u{6e90} \u{7d20}\u{6750} vfr.mp4");
+    std::fs::copy(fixture("vfr.mp4"), &source).expect("copy fixture");
+    let range =
+        MediaTimeRange::new(Duration::from_millis(100), Duration::from_millis(400)).expect("range");
+    let request =
+        ClipMaterializationRequest::video(&vfr_facts(), source, "fixture-revision", range)
+            .expect("request");
+
+    let clip = materializer
+        .materialize_clip(&request, &CancellationToken::new())
+        .expect("clip");
+
+    assert_eq!(clip.frame_count(), 2);
+    assert_eq!(clip.clip_start(), Duration::from_millis(100));
+    assert_eq!(clip.clip_end(), Duration::from_millis(400));
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_terminates_a_running_ffmpeg_process() {
+    let staging = tempfile::tempdir().expect("staging");
+    let script = staging.path().join("slow-ffmpeg.sh");
+    std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").expect("script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("permissions");
+    let materializer = FfmpegClipMaterializer::new(
+        script.clone(),
+        staging.path().join("ffprobe"),
+        staging.path().to_path_buf(),
+    );
+    let range =
+        MediaTimeRange::new(Duration::from_millis(100), Duration::from_millis(400)).expect("range");
+    let request = ClipMaterializationRequest::video(
+        &vfr_facts(),
+        fixture("vfr.mp4"),
+        "fixture-revision",
+        range,
+    )
+    .expect("request");
+    let cancel = CancellationToken::new();
+    let cancelling = cancel.clone();
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        cancelling.cancel();
+    });
+
+    let started = Instant::now();
+    let result = materializer.materialize_clip(&request, &cancel);
+    canceller.join().expect("canceller");
+
+    assert_eq!(result.err(), Some(ClipMaterializationError::Cancelled));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let remaining = std::fs::read_dir(staging.path())
+        .expect("staging listing")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().as_os_str() != script.file_name().expect("script name"))
+        .count();
+    assert_eq!(remaining, 0);
 }

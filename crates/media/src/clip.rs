@@ -25,7 +25,7 @@ use crate::contracts::MaterializedClip;
 const WAIT_POLL: Duration = Duration::from_millis(10);
 const MAX_RUN_TIME: Duration = Duration::from_secs(300);
 const MAX_CLIP_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_PROBE_BYTES: usize = 256 * 1024;
+const MAX_PROBE_BYTES: usize = 8 * 1024 * 1024;
 const TIMESTAMP_TOLERANCE_SECONDS: f64 = 0.001;
 
 static CLIP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -69,16 +69,25 @@ impl FfmpegClipMaterializer {
     fn materialize_video(
         &self,
         request: &ClipMaterializationRequest,
-        first_frame: u64,
-        frame_count: u64,
-        has_audio: bool,
         stem: &str,
+        started: Instant,
         cancel: &CancellationToken,
     ) -> Result<MaterializedClip, ClipMaterializationError> {
+        let (first_frame, frame_count, has_audio) = match request.content() {
+            ClipContent::Video {
+                first_frame,
+                frame_count,
+                has_audio,
+            } => (first_frame, frame_count, has_audio),
+            ClipContent::Audio => return Err(ClipMaterializationError::InvalidRequest),
+        };
+        if frame_count == 0 {
+            return Err(ClipMaterializationError::InvalidRequest);
+        }
         let end_frame = first_frame
             .checked_add(frame_count)
             .ok_or(ClipMaterializationError::InvalidRequest)?;
-        if has_audio && !self.has_audio_stream(request.path(), cancel)? {
+        if has_audio && !self.has_audio_stream(request.path(), cancel, started)? {
             return Err(ClipMaterializationError::MissingAudioTrack);
         }
         let start = filter_time(request.media_clip_start());
@@ -93,15 +102,20 @@ impl FfmpegClipMaterializer {
         };
         let output = self.staging_root.join(format!("{stem}.mp4"));
         let log = self.staging_root.join(format!("{stem}.log"));
+        let command_arguments = [
+            "-hide_banner",
+            "-nostdin",
+            "-nostats",
+            "-loglevel",
+            "error",
+            "-n",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ];
         let mut command = Command::new(&self.ffmpeg);
         command
-            .arg("-hide_banner")
-            .arg("-nostdin")
-            .arg("-nostats")
-            .arg("-loglevel")
-            .arg("error")
-            .arg("-n")
-            .arg("-i")
+            .args(command_arguments)
             .arg(request.path())
             .arg("-filter_complex")
             .arg(filter)
@@ -138,8 +152,11 @@ impl FfmpegClipMaterializer {
             .last_frame_presentation()
             .saturating_sub(request.clip_start());
         let result = self
-            .run_ffmpeg(command, &log, cancel)
-            .and_then(|()| self.verify_video(&output, frame_count, last_frame_offset, cancel))
+            .run_ffmpeg(command, &log, &output, cancel, started)
+            .and_then(|()| verify_output_size(&output))
+            .and_then(|()| {
+                self.verify_video(&output, frame_count, last_frame_offset, cancel, started)
+            })
             .and_then(|()| read_clip(&output, "video/mp4", request, frame_count));
         remove_file(&output);
         remove_file(&log);
@@ -150,9 +167,10 @@ impl FfmpegClipMaterializer {
         &self,
         request: &ClipMaterializationRequest,
         stem: &str,
+        started: Instant,
         cancel: &CancellationToken,
     ) -> Result<MaterializedClip, ClipMaterializationError> {
-        if !self.has_audio_stream(request.path(), cancel)? {
+        if !self.has_audio_stream(request.path(), cancel, started)? {
             return Err(ClipMaterializationError::MissingAudioTrack);
         }
         let start = filter_time(request.media_clip_start());
@@ -168,6 +186,8 @@ impl FfmpegClipMaterializer {
             .arg("-loglevel")
             .arg("error")
             .arg("-n")
+            .arg("-protocol_whitelist")
+            .arg("file")
             .arg("-i")
             .arg(request.path())
             .arg("-filter_complex")
@@ -181,8 +201,9 @@ impl FfmpegClipMaterializer {
             .arg("wav")
             .arg(&output);
         let result = self
-            .run_ffmpeg(command, &log, cancel)
-            .and_then(|()| self.verify_audio(&output, request.clip_duration(), cancel))
+            .run_ffmpeg(command, &log, &output, cancel, started)
+            .and_then(|()| verify_output_size(&output))
+            .and_then(|()| self.verify_audio(&output, request.clip_duration(), cancel, started))
             .and_then(|()| read_clip(&output, "audio/wav", request, 0));
         remove_file(&output);
         remove_file(&log);
@@ -193,15 +214,22 @@ impl FfmpegClipMaterializer {
         &self,
         mut command: Command,
         log: &Path,
+        output: &Path,
         cancel: &CancellationToken,
+        started: Instant,
     ) -> Result<(), ClipMaterializationError> {
-        let log_file = File::create(log).map_err(|_| ClipMaterializationError::EncodeFailed)?;
+        let log_file = File::create(log).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                ClipMaterializationError::CapabilityUnavailable
+            }
+            _ => ClipMaterializationError::EncodeFailed,
+        })?;
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::from(log_file));
         let mut child = command.spawn().map_err(|error| spawn_error(&error))?;
-        let status = wait_for_exit(&mut child, cancel)?;
+        let status = wait_for_exit(&mut child, cancel, started, Some((output, MAX_CLIP_BYTES)))?;
         if status.success() {
             Ok(())
         } else {
@@ -220,6 +248,7 @@ impl FfmpegClipMaterializer {
         frame_count: u64,
         last_frame_offset: Duration,
         cancel: &CancellationToken,
+        started: Instant,
     ) -> Result<(), ClipMaterializationError> {
         let arguments = [
             "-v",
@@ -231,7 +260,7 @@ impl FfmpegClipMaterializer {
             "-of",
             "csv=p=0",
         ];
-        let probed = self.run_ffprobe(&arguments, output, cancel)?;
+        let probed = self.run_ffprobe(&arguments, output, cancel, started)?;
         let times = frame_times(&probed);
         let probed_count =
             u64::try_from(times.len()).map_err(|_| ClipMaterializationError::DecodeFailed)?;
@@ -264,6 +293,7 @@ impl FfmpegClipMaterializer {
         output: &Path,
         expected: Duration,
         cancel: &CancellationToken,
+        started: Instant,
     ) -> Result<(), ClipMaterializationError> {
         let arguments = [
             "-v",
@@ -273,7 +303,7 @@ impl FfmpegClipMaterializer {
             "-of",
             "default=nokey=1:noprint_wrappers=1",
         ];
-        let probed = self.run_ffprobe(&arguments, output, cancel)?;
+        let probed = self.run_ffprobe(&arguments, output, cancel, started)?;
         let probed_duration =
             first_seconds(&probed).ok_or(ClipMaterializationError::DecodeFailed)?;
         let expected = expected.as_secs_f64();
@@ -287,6 +317,7 @@ impl FfmpegClipMaterializer {
         &self,
         path: &Path,
         cancel: &CancellationToken,
+        started: Instant,
     ) -> Result<bool, ClipMaterializationError> {
         let arguments = [
             "-v",
@@ -298,7 +329,7 @@ impl FfmpegClipMaterializer {
             "-of",
             "csv=p=0",
         ];
-        let probed = self.run_ffprobe(&arguments, path, cancel)?;
+        let probed = self.run_ffprobe(&arguments, path, cancel, started)?;
         Ok(probed.iter().any(|byte| byte.is_ascii_digit()))
     }
 
@@ -307,10 +338,13 @@ impl FfmpegClipMaterializer {
         arguments: &[&str],
         path: &Path,
         cancel: &CancellationToken,
+        started: Instant,
     ) -> Result<Vec<u8>, ClipMaterializationError> {
         let mut command = Command::new(&self.ffprobe);
         command
             .args(arguments)
+            .arg("-protocol_whitelist")
+            .arg("file")
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -335,7 +369,7 @@ impl FfmpegClipMaterializer {
                 return Err(ClipMaterializationError::EncodeFailed);
             }
         };
-        let status = wait_for_exit(&mut child, cancel);
+        let status = wait_for_exit(&mut child, cancel, started, None);
         let read = reader.join();
         let status = match status {
             Ok(status) => status,
@@ -382,21 +416,24 @@ impl ClipMaterializer for FfmpegClipMaterializer {
         if !request.path().is_file() {
             return Err(ClipMaterializationError::InputUnavailable);
         }
+        let started = Instant::now();
         let stem = clip_stem();
         match request.content() {
-            ClipContent::Video {
-                first_frame,
-                frame_count,
-                has_audio,
-            } => {
-                if frame_count == 0 {
-                    return Err(ClipMaterializationError::InvalidRequest);
-                }
-                self.materialize_video(request, first_frame, frame_count, has_audio, &stem, cancel)
-            }
-            ClipContent::Audio => self.materialize_audio(request, &stem, cancel),
+            ClipContent::Video { .. } => self.materialize_video(request, &stem, started, cancel),
+            ClipContent::Audio => self.materialize_audio(request, &stem, started, cancel),
         }
     }
+}
+
+fn verify_output_size(path: &Path) -> Result<(), ClipMaterializationError> {
+    let metadata = std::fs::metadata(path).map_err(|_| ClipMaterializationError::EncodeFailed)?;
+    if metadata.len() == 0 {
+        return Err(ClipMaterializationError::EncodeFailed);
+    }
+    if metadata.len() > MAX_CLIP_BYTES {
+        return Err(ClipMaterializationError::TooLarge);
+    }
+    Ok(())
 }
 
 fn read_clip(
@@ -406,7 +443,10 @@ fn read_clip(
     frame_count: u64,
 ) -> Result<MaterializedClip, ClipMaterializationError> {
     let metadata = std::fs::metadata(path).map_err(|_| ClipMaterializationError::EncodeFailed)?;
-    if metadata.len() == 0 || metadata.len() > MAX_CLIP_BYTES {
+    if metadata.len() == 0 {
+        return Err(ClipMaterializationError::EncodeFailed);
+    }
+    if metadata.len() > MAX_CLIP_BYTES {
         return Err(ClipMaterializationError::TooLarge);
     }
     let bytes = std::fs::read(path).map_err(|_| ClipMaterializationError::EncodeFailed)?;
@@ -422,8 +462,9 @@ fn read_clip(
 fn wait_for_exit(
     child: &mut Child,
     cancel: &CancellationToken,
+    started: Instant,
+    output_limit: Option<(&Path, u64)>,
 ) -> Result<ExitStatus, ClipMaterializationError> {
-    let started = Instant::now();
     loop {
         if cancel.is_cancelled() {
             terminate(child);
@@ -432,6 +473,13 @@ fn wait_for_exit(
         if started.elapsed() > MAX_RUN_TIME {
             terminate(child);
             return Err(ClipMaterializationError::TimedOut);
+        }
+        if let Some((output, limit)) = output_limit
+            && let Ok(metadata) = std::fs::metadata(output)
+            && metadata.len() > limit
+        {
+            terminate(child);
+            return Err(ClipMaterializationError::TooLarge);
         }
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
