@@ -141,6 +141,7 @@ Openflow is licensed under Apache-2.0. Reference rules:
 
 - Public documentation and behavior of any project may be read.
 - When copying MIT or Apache-2.0 code, keep the original copyright and license notice in the file header; for Apache-2.0 also keep the NOTICE content.
+- An unmodified MPL-2.0 crate may be used as a crates.io dependency and must be listed in the third-party notices. Do not modify MPL-2.0 files or copy MPL-2.0 code into Openflow files.
 - Do not copy code from GPL, AGPL or unlicensed projects. Zed's interface and editor crates (`editor`, `markdown`, `markdown_preview`, `image_viewer`, `keymap_editor`, `agent_ui`, `ui` and others) are GPL-3.0-or-later and depend on Zed's own `workspace`, `project`, `settings` and a git version of `gpui`, which is not the same package as the `gpui-pre` that GPUI Kit uses, so they are not reused. Only low-level crates such as `gpui`, `sum_tree`, `collections`, `util` and `gpui_macros` are Apache-2.0 in Zed, and GPUI Kit already covers the parts needed.
 
 | Control | Reference project | Stars, license, GPUI source | What may be referenced |

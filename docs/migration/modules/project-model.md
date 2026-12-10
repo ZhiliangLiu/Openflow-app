@@ -4,7 +4,7 @@
 
 ## 决策摘要
 
-本节集中列出关键决策和待签字问题。正文各节是这些决策的规格。
+本节集中列出关键决策，目前没有待签字问题。正文各节是这些决策的规格。
 
 ### 关键决策
 
@@ -40,12 +40,7 @@
 | 28 | 清单的模型默认值表命名为 `[model_defaults]`。 | 名称自带用途，与 `[creative_defaults]` 并列时一眼可分。 |
 | 29 | XML 属性名一律小写连字符，`params` 中的创作覆盖写作 `aspect-ratio`、`resolution`、`fps`、`language`，参数 schema 用同一拼写声明键。 | 每种文件只有一种拼写约定，LLM 不必猜下划线还是连字符。 |
 | 30 | 应用代建的项目目录、克隆目标和建议的项目包文件名使用名称生成的 ASCII 短名（同一转写规则，同目录冲突加后缀）；UUID 只在清单中标识项目。 | 在 Finder、终端和 Git 中可读，仍避开 Unicode 文件名规范化差异。 |
-
-### 待签字问题
-
-| # | 问题 | 建议 | 影响 |
-|---|---|---|---|
-| Q7 | 许可策略只写明可以复制 Apache-2.0 和 MIT 代码，没有覆盖以未修改依赖形式引入的 MPL-2.0 crate。模糊匹配选用的 `nucleo-matcher 0.3.1` 是 MPL-2.0。 | 允许以未修改的 crates.io 依赖引入 MPL-2.0 crate，不复制其源码，在 `MIGRATION_PLAN.md` §3 写明。MPL-2.0 是文件级弱 copyleft，未修改时只需随分发提供许可和源码位置。若不允许，改为自行实现子序列打分，补全预算需重新验证。 | 阻塞 1A 锁定依赖；不阻塞其他任务。 |
+| 31 | 负责人决定（Q7）：允许以未修改的 crates.io 依赖引入 MPL-2.0 crate（如 `nucleo-matcher`），不把 MPL 代码复制或改编进 Openflow 文件，并在第三方声明中列出。规则见 [`MIGRATION_PLAN.md` §3](../MIGRATION_PLAN.md#33-reference-projects-for-in-house-controls)。 | MPL-2.0 是文件级弱 copyleft，未修改的依赖不影响 Openflow 自身文件的许可。 |
 
 ## 职责
 
@@ -76,7 +71,7 @@
 | XML | 使用锁文件中已有的 `roxmltree 0.21.2`，开启位置信息，关闭 DTD。规范输出用少量手写代码完成，结构固定，不另引入 `quick-xml`。[版本](https://docs.rs/crate/roxmltree/0.21.2) |
 | Markdown 词法（仅 `text`） | 复用 `rich-text` 已经固定的 `markdown =1.0.0`（markdown-rs），使用与编辑器相同的 GFM 加 front matter 构造，读取带源码位置的 mdast，保证编辑器和索引对同一份文本的理解一致。front matter 原文用 `yaml-rust2 0.13.2` 的带位置事件读取，只接受受限的 YAML 子集。[发布与维护](https://docs.rs/crate/yaml-rust2/0.13.2) |
 | 清单和索引 | 复用工作区已有的 Serde 和 TOML。快照用分桶的写时复制映射持有共享记录，按性能验收结果再调整。 |
-| 模糊匹配 | `nucleo-matcher 0.3.1`，MPL-2.0，Zed 与 Helix 使用的已发布 crate，作为未修改的依赖引入（见 [Z3](#参考-zed-的实现)）。[版本](https://docs.rs/crate/nucleo-matcher/0.3.1) |
+| 模糊匹配 | `nucleo-matcher 0.3.1`，MPL-2.0，Zed 与 Helix 使用的已发布 crate，按决策 31 作为未修改的依赖引入并列入第三方声明（见 [Z3](#参考-zed-的实现)）。[版本](https://docs.rs/crate/nucleo-matcher/0.3.1) |
 | 其他文字转写 | `deunicode 1.6.2`，BSD-3-Clause、纯 Rust。2026-12-11 核对上游未归档，约 95 星，最近推送 2025-04-27。1A 锁定依赖前复查维护状态，并在三平台用同一转写夹具。 [仓库](https://github.com/kornelski/deunicode) · [许可与版本](https://docs.rs/crate/deunicode/1.6.2/source/Cargo.toml) |
 | 拼音 | 固定 `pinyin 0.11.0`，MIT 许可，无运行时依赖。只开启无声调读音功能。[发布记录](https://docs.rs/crate/pinyin/0.11.0) · [许可](https://docs.rs/crate/pinyin/0.11.0/source/Cargo.toml) |
 | 指纹 | 使用官方 `blake3`，选 Apache-2.0 许可。锁文件中已有的 SHA-256 留给外部协议；项目内部冷读大媒体时，BLAKE3 的 SIMD 流式哈希更快。引入前用同一组冷读、热读样本对比吞吐和 CPU。[实现与许可](https://github.com/BLAKE3-team/BLAKE3) |
