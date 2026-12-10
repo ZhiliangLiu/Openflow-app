@@ -449,21 +449,18 @@ mod real_backend {
         let frame_schedule = facts.frame_schedule().expect("schedule");
         assert_eq!(frame_schedule.len(), 5);
         assert!(frame_schedule.is_variable_frame_rate());
-        #[cfg(target_os = "linux")]
-        {
-            let times: Vec<Duration> = frame_schedule
-                .frames()
-                .iter()
-                .map(|frame| frame.presentation_time())
-                .collect();
-            assert_eq!(
-                times,
-                vec![0, 100, 300, 400, 900]
-                    .into_iter()
-                    .map(Duration::from_millis)
-                    .collect::<Vec<_>>()
-            );
-        }
+        let times: Vec<Duration> = frame_schedule
+            .frames()
+            .iter()
+            .map(|frame| frame.presentation_time())
+            .collect();
+        assert_eq!(
+            times,
+            vec![0, 100, 300, 400, 900]
+                .into_iter()
+                .map(Duration::from_millis)
+                .collect::<Vec<_>>()
+        );
 
         let last = facts.select_frame(FrameSelector::Last).expect("last");
         assert_eq!(last.index(), 4);
@@ -544,7 +541,6 @@ mod real_backend {
                 .origin()
                 .saturating_add(last.presentation_time())
         );
-        #[cfg(target_os = "linux")]
         assert_eq!(last.media_time(), Duration::from_millis(600));
 
         let Some(extracted) = extract(backend.as_ref(), "edit_list.mp4", last) else {
@@ -587,21 +583,18 @@ mod real_backend {
         };
         let frame_schedule = facts.frame_schedule().expect("schedule");
         assert_eq!(frame_schedule.len(), 5);
-        #[cfg(target_os = "linux")]
-        {
-            let times: Vec<Duration> = frame_schedule
-                .frames()
-                .iter()
-                .map(|frame| frame.presentation_time())
-                .collect();
-            assert_eq!(
-                times,
-                vec![0, 100, 200, 300, 400]
-                    .into_iter()
-                    .map(Duration::from_millis)
-                    .collect::<Vec<_>>()
-            );
-        }
+        let times: Vec<Duration> = frame_schedule
+            .frames()
+            .iter()
+            .map(|frame| frame.presentation_time())
+            .collect();
+        assert_eq!(
+            times,
+            vec![0, 100, 200, 300, 400]
+                .into_iter()
+                .map(Duration::from_millis)
+                .collect::<Vec<_>>()
+        );
 
         let first = facts.select_frame(FrameSelector::Index(0)).expect("first");
         let duplicate = facts
