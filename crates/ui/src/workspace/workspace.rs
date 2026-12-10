@@ -1056,7 +1056,9 @@ impl WorkspaceShell {
             | SnapshotOverlay::ProjectsRename
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
-            | SnapshotOverlay::TaskCenter => Err(format!(
+            | SnapshotOverlay::TaskCenter
+            | SnapshotOverlay::WorkspaceVersionHistory
+            | SnapshotOverlay::WorkspaceTrash => Err(format!(
                 "{} is not a workspace file overlay",
                 overlay.slug()
             )),

@@ -27,7 +27,7 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusTone, action_button,
-    input_style, typography,
+    icon_button, input_style, typography,
 };
 use crate::i18n::localize_count;
 use crate::state::{AppState, AppStateEvent};
@@ -163,7 +163,6 @@ impl DiffPreview {
 pub struct ProjectHistoryPanel {
     app_state: Entity<AppState>,
     entries: Vec<HistoryEntry>,
-    head: Option<CommitId>,
     next: Option<CommitId>,
     expanded_runs: HashSet<CommitId>,
     selected: Option<HistorySelection>,
@@ -194,7 +193,6 @@ impl ProjectHistoryPanel {
         let mut panel = Self {
             app_state: app_state.clone(),
             entries: Vec::new(),
-            head: None,
             next: None,
             expanded_runs: HashSet::new(),
             selected: None,
@@ -242,7 +240,6 @@ impl ProjectHistoryPanel {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.app_state.read(cx).project().is_none() {
             self.entries.clear();
-            self.head = None;
             self.next = None;
             self.selected = None;
             self.plan = None;
@@ -288,7 +285,6 @@ impl ProjectHistoryPanel {
 
     fn apply_page(&mut self, page: &app::HistoryPage) {
         self.entries = page.entries().to_vec();
-        self.head = page.head().cloned();
         self.next = page.next().cloned();
         self.error = None;
         if let Some(selection) = self.selected.as_ref()
@@ -360,7 +356,7 @@ impl ProjectHistoryPanel {
         cx.notify();
     }
 
-    pub fn selected_commit(&self) -> Option<&CommitId> {
+    fn selected_commit(&self) -> Option<&CommitId> {
         self.selected.as_ref().map(HistorySelection::commit)
     }
 
@@ -368,20 +364,8 @@ impl ProjectHistoryPanel {
         self.plan.as_ref()
     }
 
-    pub fn is_previewing(&self) -> bool {
-        self.previewing
-    }
-
-    pub fn is_restoring(&self) -> bool {
-        self.restoring
-    }
-
     pub fn is_restored(&self) -> bool {
         self.restored.is_some()
-    }
-
-    pub fn error_message(&self) -> Option<&SharedString> {
-        self.error.as_ref()
     }
 
     pub fn set_checkpoint_title(
@@ -965,15 +949,14 @@ impl Render for ProjectHistoryPanel {
             .map(|row| match row {
                 HistoryRow::AutomaticRun { key, count, time } => {
                     let expanded = self.expanded_runs.contains(key);
-                    let element = history_run_row(
+                    history_run_row(
                         key,
                         *count,
                         *time,
                         expanded,
                         matches!(&selected, Some(HistorySelection::Run(run)) if run == key),
                         cx,
-                    );
-                    element
+                    )
                 }
                 HistoryRow::Entry(entry) => {
                     let commit = entry.commit().id().clone();
@@ -1038,11 +1021,9 @@ impl Render for ProjectHistoryPanel {
                             .text_color(theme.colors.text.secondary)
                             .child(t!("project_history.checkpoint.title")),
                     )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(input_style(
+                    .child(h_flex().items_center().gap_2().child(
+                        div().flex_1().min_w_0().child(
+                            input_style(
                                 Input::new(&self.checkpoint_title).w_full().aria_label(
                                     t!("project_history.checkpoint.title").into_owned(),
                                 ),
@@ -1051,15 +1032,25 @@ impl Render for ProjectHistoryPanel {
                                 false,
                                 false,
                                 cx,
-                            )))
-                            .child(
-                                action_button("project-history-checkpoint", checkpoint_enabled, cx)
-                                    .xsmall()
-                                    .label(t!("project_history.checkpoint.action"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.create_checkpoint(window, cx);
-                                    })),
                             ),
+                        ),
+                    ))
+                    .child(
+                        h_flex().w_full().justify_end().child(
+                            icon_button(
+                                "project-history-checkpoint",
+                                concept(Concept::Add),
+                                t!("project_history.checkpoint.action").into_owned(),
+                                checkpoint_enabled,
+                                cx,
+                            )
+                            .xsmall()
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.create_checkpoint(window, cx);
+                                },
+                            )),
+                        ),
                     ),
             )
             .when_some(error, |panel, error| {
@@ -1192,10 +1183,15 @@ fn render_plan(
     let (from_trash, missing, conflicted) = media_counts(plan);
     let blocked = conflicted > 0;
     let destructive = deleted > 0;
+    let has_changes = added + modified + deleted > 0 || !plan.media().is_empty();
     let restore = {
-        let button = action_button("project-history-restore", !restoring && !blocked, cx)
-            .label(t!("project_history.restore.project_action"))
-            .on_click(cx.listener(|this, _, _, cx| this.restore_project(cx)));
+        let button = action_button(
+            "project-history-restore",
+            !restoring && !blocked && has_changes,
+            cx,
+        )
+        .label(t!("project_history.restore.project_action"))
+        .on_click(cx.listener(|this, _, _, cx| this.restore_project(cx)));
         if destructive {
             button.danger()
         } else {
@@ -1269,7 +1265,7 @@ fn render_plan(
                     .child(t!("project_history.restore.conflict")),
             )
         })
-        .child(restore.into_any_element())
+        .child(h_flex().w_full().child(restore))
         .into_any_element()
 }
 

@@ -754,7 +754,9 @@ impl AppShell {
             }
             SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
-            | SnapshotOverlay::TaskCenter => Err(format!(
+            | SnapshotOverlay::TaskCenter
+            | SnapshotOverlay::WorkspaceVersionHistory
+            | SnapshotOverlay::WorkspaceTrash => Err(format!(
                 "{} opens through the snapshot harness",
                 overlay.slug()
             )),

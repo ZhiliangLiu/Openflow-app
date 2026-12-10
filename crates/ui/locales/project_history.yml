@@ -200,9 +200,9 @@ project_trash.expires_today:
 project_trash.restore_action:
   en: 'Restore'
   zh-CN: '恢复'
-project_trash.item_meta:
-  en: '%{size} · %{expiry}'
-  zh-CN: '%{size} · %{expiry}'
+project_trash.row_meta:
+  en: '%{reason} · %{size} · %{expiry}'
+  zh-CN: '%{reason} · %{size} · %{expiry}'
 project_trash.restored:
   en: 'Restored “%{path}”.'
   zh-CN: '已恢复“%{path}”。'

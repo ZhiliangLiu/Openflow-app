@@ -9,6 +9,7 @@ use app::{
     MediaTrashRequest, NewSemanticProject, TrashReason, WorkspacePath,
 };
 use gpui_kit::component::Root;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
@@ -111,6 +112,21 @@ fn open_shell<'a>(
     (shell, window)
 }
 
+fn activate_button(window: &mut VisualTestContext, id: &'static str) {
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        for _ in 0..80 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
+                window.press("space", cx);
+                return;
+            }
+        }
+        panic!("could not focus {id}");
+    });
+}
+
 fn wait_for(
     window: &mut VisualTestContext,
     runtime: &tokio::runtime::Runtime,
@@ -161,7 +177,7 @@ fn history_collapses_consecutive_automatic_checkpoints(cx: &mut TestAppContext) 
     write_file(&handle, &runtime, "docs/four.md", "four");
     manual_checkpoint(&handle, &runtime, "Milestone");
     install_test_theme(cx);
-    let (shell, mut window) = open_shell(&handle, cx);
+    let (shell, window) = open_shell(&handle, cx);
     window.update(|window, cx| {
         window.resize(size(px(960.), px(700.)));
         window.bounds_changed(cx);
@@ -169,13 +185,14 @@ fn history_collapses_consecutive_automatic_checkpoints(cx: &mut TestAppContext) 
         shell.update(cx, |shell, cx| shell.open_version_history(window, cx));
         window.draw(cx).clear(cx);
     });
-    wait_for(&mut window, &runtime, |window| {
+    wait_for(window, &runtime, |window| {
         window.update(|_, cx| {
-            let panel = shell.read(cx).project_history_panel().read(cx);
-            if let Some(error) = panel.error_message() {
-                eprintln!("history panel error: {error}");
-            }
-            panel.entry_count() >= 5
+            shell
+                .read(cx)
+                .project_history_panel()
+                .read(cx)
+                .entry_count()
+                >= 5
         })
     });
     window.update(|window, cx| {
@@ -204,6 +221,37 @@ fn history_collapses_consecutive_automatic_checkpoints(cx: &mut TestAppContext) 
             );
         });
     });
+    write_file(&handle, &runtime, "docs/panel.md", "panel");
+    window.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.project_history_panel().update(cx, |panel, cx| {
+                panel.set_checkpoint_title("From panel", window, cx);
+                panel.create_checkpoint(window, cx);
+            });
+        });
+    });
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| {
+            shell
+                .read(cx)
+                .project_history_panel()
+                .read(cx)
+                .entry_count()
+                >= 6
+        })
+    });
+    let page = runtime
+        .block_on(
+            handle
+                .project_history(HistoryQuery::new(10))
+                .expect("history handle")
+                .result(),
+        )
+        .expect("history page");
+    assert_eq!(
+        page.entries().first().map(|entry| entry.commit().title()),
+        Some("Checkpoint: From panel")
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -226,7 +274,7 @@ fn history_restores_a_checkpoint_and_can_checkpoint_the_restore(cx: &mut TestApp
     );
     manual_checkpoint(&handle, &runtime, "After rewrite");
     install_test_theme(cx);
-    let (shell, mut window) = open_shell(&handle, cx);
+    let (shell, window) = open_shell(&handle, cx);
     window.update(|window, cx| {
         window.resize(size(px(1280.), px(800.)));
         window.bounds_changed(cx);
@@ -234,7 +282,7 @@ fn history_restores_a_checkpoint_and_can_checkpoint_the_restore(cx: &mut TestApp
         shell.update(cx, |shell, cx| shell.open_version_history(window, cx));
         window.draw(cx).clear(cx);
     });
-    wait_for(&mut window, &runtime, |window| {
+    wait_for(window, &runtime, |window| {
         window.update(|_, cx| {
             shell
                 .read(cx)
@@ -251,22 +299,14 @@ fn history_restores_a_checkpoint_and_can_checkpoint_the_restore(cx: &mut TestApp
                 .update(cx, |panel, cx| panel.select_entry(1, cx));
         });
     });
-    wait_for(&mut window, &runtime, |window| {
+    wait_for(window, &runtime, |window| {
         window.update(|_, cx| {
-            let panel = shell.read(cx).project_history_panel().read(cx);
-            if let Some(error) = panel.error_message() {
-                eprintln!("restore preview error: {error}");
-            }
-            eprintln!(
-                "preview entries={} selected={:?} previewing={} plan={}",
-                panel.entry_count(),
-                panel
-                    .selected_commit()
-                    .map(|commit| commit.short().to_owned()),
-                panel.is_previewing(),
-                panel.plan().is_some()
-            );
-            panel.plan().is_some()
+            shell
+                .read(cx)
+                .project_history_panel()
+                .read(cx)
+                .plan()
+                .is_some()
         })
     });
     window.update(|_, cx| {
@@ -276,19 +316,13 @@ fn history_restores_a_checkpoint_and_can_checkpoint_the_restore(cx: &mut TestApp
                 .update(cx, |panel, cx| panel.restore_project(cx));
         });
     });
-    wait_for(&mut window, &runtime, |window| {
+    wait_for(window, &runtime, |window| {
         window.update(|_, cx| {
-            let panel = shell.read(cx).project_history_panel().read(cx);
-            if let Some(error) = panel.error_message() {
-                eprintln!("restore error: {error}");
-            }
-            eprintln!(
-                "restore state restoring={} restored={} plan={}",
-                panel.is_restoring(),
-                panel.is_restored(),
-                panel.plan().is_some()
-            );
-            panel.is_restored()
+            shell
+                .read(cx)
+                .project_history_panel()
+                .read(cx)
+                .is_restored()
         })
     });
     let path = WorkspacePath::parse("entities/inn.xml").expect("entity path");
@@ -303,7 +337,7 @@ fn history_restores_a_checkpoint_and_can_checkpoint_the_restore(cx: &mut TestApp
             });
         });
     });
-    wait_for(&mut window, &runtime, |window| {
+    wait_for(window, &runtime, |window| {
         window.update(|_, cx| {
             !shell
                 .read(cx)
@@ -338,7 +372,7 @@ fn trash_restores_an_entry_and_purge_requires_confirmation(cx: &mut TestAppConte
     write_file(&handle, &runtime, "media/imports/old.png", "old image");
     trash_media(&handle, &runtime, "media/imports/old.png", "old image");
     install_test_theme(cx);
-    let (shell, mut window) = open_shell(&handle, cx);
+    let (shell, window) = open_shell(&handle, cx);
     window.update(|window, cx| {
         window.resize(size(px(1280.), px(800.)));
         window.bounds_changed(cx);
@@ -346,20 +380,8 @@ fn trash_restores_an_entry_and_purge_requires_confirmation(cx: &mut TestAppConte
         shell.update(cx, |shell, cx| shell.open_trash(window, cx));
         window.draw(cx).clear(cx);
     });
-    wait_for(&mut window, &runtime, |window| {
-        window.update(|_, cx| {
-            let panel = shell.read(cx).project_trash_panel().read(cx);
-            if let Some(error) = panel.error_message() {
-                eprintln!("trash panel error: {error}");
-            }
-            eprintln!(
-                "trash load entries={} loading={} bytes={}",
-                panel.entry_count(),
-                panel.is_loading(),
-                panel.used_bytes()
-            );
-            panel.entry_count() == 1
-        })
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| shell.read(cx).project_trash_panel().read(cx).entry_count() == 1)
     });
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
@@ -389,39 +411,15 @@ fn trash_restores_an_entry_and_purge_requires_confirmation(cx: &mut TestAppConte
                 .update(cx, |panel, cx| panel.restore_entry(id, cx));
         });
     });
-    wait_for(&mut window, &runtime, |window| {
-        window.update(|_, cx| {
-            let panel = shell.read(cx).project_trash_panel().read(cx);
-            if let Some(error) = panel.error_message() {
-                eprintln!("trash refresh error: {error}");
-            }
-            eprintln!(
-                "trash after restore entries={} loading={} bytes={}",
-                panel.entry_count(),
-                panel.is_loading(),
-                panel.used_bytes()
-            );
-            panel.entry_count() == 0
-        })
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| shell.read(cx).project_trash_panel().read(cx).entry_count() == 0)
     });
     assert!(directory.path().join("media/imports/old.png").is_file());
 
     write_file(&handle, &runtime, "media/imports/new.png", "new image");
     trash_media(&handle, &runtime, "media/imports/new.png", "new image");
-    wait_for(&mut window, &runtime, |window| {
-        window.update(|_, cx| {
-            let panel = shell.read(cx).project_trash_panel().read(cx);
-            if let Some(error) = panel.error_message() {
-                eprintln!("trash panel error: {error}");
-            }
-            eprintln!(
-                "trash load entries={} loading={} bytes={}",
-                panel.entry_count(),
-                panel.is_loading(),
-                panel.used_bytes()
-            );
-            panel.entry_count() == 1
-        })
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| shell.read(cx).project_trash_panel().read(cx).entry_count() == 1)
     });
     window.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -432,13 +430,15 @@ fn trash_restores_an_entry_and_purge_requires_confirmation(cx: &mut TestAppConte
     });
     window.run_until_parked();
     window.update(|window, cx| {
-        window.draw(cx).clear(cx);
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
         assert!(window.try_find("project-trash-purge-primary").is_some());
         window.press("escape", cx);
     });
     window.run_until_parked();
     window.update(|window, cx| {
-        window.draw(cx).clear(cx);
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
         assert!(window.try_find("project-trash-purge-primary").is_none());
         shell.read_with(cx, |shell, cx| {
             assert_eq!(shell.project_trash_panel().read(cx).entry_count(), 1);
@@ -452,26 +452,9 @@ fn trash_restores_an_entry_and_purge_requires_confirmation(cx: &mut TestAppConte
         });
     });
     window.run_until_parked();
-    window.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        window.draw(cx).clear(cx);
-        assert!(window.try_find("project-trash-purge-primary").is_some());
-        window.click("project-trash-purge-primary", cx);
-    });
-    wait_for(&mut window, &runtime, |window| {
-        window.update(|_, cx| {
-            let panel = shell.read(cx).project_trash_panel().read(cx);
-            if let Some(error) = panel.error_message() {
-                eprintln!("trash refresh error: {error}");
-            }
-            eprintln!(
-                "trash after restore entries={} loading={} bytes={}",
-                panel.entry_count(),
-                panel.is_loading(),
-                panel.used_bytes()
-            );
-            panel.entry_count() == 0
-        })
+    activate_button(window, "project-trash-purge-primary");
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| shell.read(cx).project_trash_panel().read(cx).entry_count() == 0)
     });
     assert!(!directory.path().join("media/imports/new.png").exists());
     runtime.block_on(harness.shutdown()).expect("test shutdown");

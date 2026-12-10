@@ -135,14 +135,6 @@ impl ProjectTrashPanel {
         self.selected.as_ref()
     }
 
-    pub fn error_message(&self) -> Option<&SharedString> {
-        self.error.as_ref()
-    }
-
-    pub fn is_loading(&self) -> bool {
-        self.loading
-    }
-
     pub fn select_entry(&mut self, index: usize, cx: &mut Context<Self>) {
         let id = self.entries.get(index).map(|entry| entry.id().clone());
         if let Some(id) = id {
@@ -466,8 +458,15 @@ fn trash_entry_row(
     let id = entry.id().clone();
     let restore_id = SharedString::from(format!("project-trash-restore-{}", id.as_str()));
     let restore_entry_id = id.clone();
+    let restore = action_button(restore_id, !busy, cx)
+        .xsmall()
+        .label(t!("project_trash.restore_action"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.restore_entry(restore_entry_id.clone(), cx);
+        }));
     let meta = t!(
-        "project_trash.item_meta",
+        "project_trash.row_meta",
+        reason = reason_label(entry.reason()).to_string(),
         size = crate::format::size(entry.size()),
         expiry = expiry_label(entry)
     )
@@ -482,30 +481,23 @@ fn trash_entry_row(
             .small()
             .text_color(theme.colors.text.muted),
     )
-    .label(entry.original_path().as_str().to_owned())
-    .trailing(
+    .child(
         v_flex()
-            .items_end()
+            .flex_1()
+            .min_w_0()
             .gap_0p5()
             .child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.secondary)
-                    .child(reason_label(entry.reason())),
+                typography(div().truncate(), TypographyRole::Control, size, cx)
+                    .text_color(theme.colors.text.primary)
+                    .child(entry.original_path().as_str().to_owned()),
             )
             .child(
-                typography(div(), TypographyRole::Caption, size, cx)
+                typography(div().truncate(), TypographyRole::Caption, size, cx)
                     .text_color(theme.colors.text.muted)
                     .child(meta),
             ),
     )
-    .trailing_actions(
-        action_button(restore_id, !busy, cx)
-            .xsmall()
-            .label(t!("project_trash.restore_action"))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.restore_entry(restore_entry_id.clone(), cx);
-            })),
-    )
+    .trailing(restore)
     .selected(selected)
     .on_click(cx.listener(move |this, _, _, cx| {
         this.select_entry_by_id(id.clone(), cx);
