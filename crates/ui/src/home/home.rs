@@ -1,10 +1,12 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use app::{TaskProgress, TaskSnapshot, TaskState};
 use chrono::Timelike;
+use gpui_kit::Size as GeometrySize;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::MotionStatus;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
@@ -33,7 +35,10 @@ use crate::design::{
     action_button, typography,
 };
 use crate::format;
-use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
+use crate::home::new_project::{
+    ProjectOpenFailure, open_project_request, pick_and_open_project, show_identity_conflict_dialog,
+    show_new_project_dialog,
+};
 use crate::home::projects::{ProjectDetails, load_project_details};
 use crate::i18n::{localize_error, localize_stage};
 use crate::layout::{HeightClass, WindowClass};
@@ -451,21 +456,60 @@ impl HomeView {
         }
         self.project_generation = self.project_generation.wrapping_add(1);
         let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
         self.project_switching = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let opened = handle
-                .open_project(app::ProjectLocation::new(directory))
-                .await;
-            if let Err(error) = this.update(cx, |view, cx| {
-                view.project_switching = false;
-                match opened {
-                    Ok(_) => cx.emit(Navigate(Route::Workspace)),
-                    Err(error) => ErrorCenter::report("home.open_project", error, cx),
+            match open_project_request(&handle, directory.clone()).await {
+                Ok(()) => {
+                    if let Err(error) = this.update(cx, |view, cx| {
+                        view.project_switching = false;
+                        cx.emit(Navigate(Route::Workspace));
+                        cx.notify();
+                    }) {
+                        logging::debug!(reason = ?error, "home recent project open dropped");
+                    }
                 }
-                cx.notify();
-            }) {
-                logging::debug!(reason = ?error, "home recent project open dropped");
+                Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
+                    if let Err(error) = this.update(cx, |view, cx| {
+                        view.project_switching = false;
+                        cx.notify();
+                    }) {
+                        logging::debug!(reason = ?error, "home recent project open dropped");
+                    }
+                    let on_opened = {
+                        let this = this.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        })
+                    };
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, |_, window, cx| {
+                            show_identity_conflict_dialog(
+                                app_state, directory, conflicts, on_opened, window, cx,
+                            );
+                        }) {
+                            logging::warn!(reason = ?error, "identity conflict dialog failed");
+                        }
+                    });
+                }
+                Err(ProjectOpenFailure::Error(error)) => {
+                    if let Err(update_error) = this.update(cx, |view, cx| {
+                        view.project_switching = false;
+                        ErrorCenter::report("home.open_project", error, cx);
+                        cx.notify();
+                    }) {
+                        logging::debug!(
+                            reason = ?update_error,
+                            "home recent project open dropped"
+                        );
+                    }
+                }
             }
         })
         .detach();
@@ -1488,18 +1532,16 @@ impl HomeView {
         let body = if window_class == WindowClass::Compact {
             HorizontalScroller::new("home-continue-compact")
                 .item_width(layout.reading_width / 3.0)
-                .children(
-                    projects
-                        .iter()
-                        .map(|project| self.project_card(project, current.as_deref(), false, cx)),
-                )
+                .children(projects.iter().map(|project| {
+                    self.project_card(project, current.as_deref(), false, window, cx)
+                }))
                 .into_any_element()
         } else if let Some(first) = projects.first() {
             let feature = div()
                 .when(projects.len() == 1, |slot| {
                     slot.max_w(layout.reading_width / 2.0)
                 })
-                .child(self.project_card(first, current.as_deref(), true, cx))
+                .child(self.project_card(first, current.as_deref(), true, window, cx))
                 .into_any_element();
             if projects.len() == 1 {
                 FeatureRow::new("home-continue")
@@ -1509,7 +1551,9 @@ impl HomeView {
                 let items = projects
                     .iter()
                     .skip(1)
-                    .map(|project| self.project_card(project, current.as_deref(), false, cx))
+                    .map(|project| {
+                        self.project_card(project, current.as_deref(), false, window, cx)
+                    })
                     .collect::<Vec<_>>();
                 FeatureRow::new("home-continue")
                     .feature(feature)
@@ -1537,11 +1581,37 @@ impl HomeView {
             .into_any_element()
     }
 
+    fn home_cover_image(&self, cover: &Path, window: &Window, cx: &App) -> Option<ImageSource> {
+        let label = cover
+            .file_name()
+            .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let item = MediaItem::new(
+            ElementId::Name(SharedString::from(format!(
+                "home-project-cover-{}",
+                cover.display()
+            ))),
+            label,
+            app::AssetType::Image,
+            MediaSource::LocalFile(cover.to_path_buf()),
+        );
+        let request = ThumbnailRequest::new(
+            item,
+            GeometrySize::new(px(480.), px(300.)),
+            window.scale_factor(),
+            MediaFit::Cover,
+            DecodeTier::Thumbnail,
+        );
+        let presentation = self.thumbnail_cache.read(cx).presentation(&request);
+        presentation.image().cloned().map(ImageSource::Render)
+    }
+
     fn project_card(
         &self,
         project: &app::ProjectSummary,
         current: Option<&Path>,
         feature: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
@@ -1572,20 +1642,27 @@ impl HomeView {
             | None => None,
         };
         let canvases = overview
-            .map(|overview| {
-                crate::i18n::localize_count("projects.card.canvases", overview.canvas_count())
-            })
+            .and_then(|overview| overview.canvas_count())
+            .map(|count| crate::i18n::localize_count("projects.card.canvases", count))
             .unwrap_or_else(|| "\u{2014}".to_owned());
         let opened_ms = overview.and_then(|overview| overview.last_opened_ms());
         let opened = opened_ms
             .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
             .unwrap_or_else(|| "\u{2014}".to_owned());
         let exact = opened_ms.and_then(format::exact_timestamp);
-        let cover = CoverArt::new(
-            &project.directory().display().to_string(),
-            project.name().to_owned().into(),
-        )
-        .status(status);
+        let name = overview
+            .and_then(|overview| overview.name().map(str::to_owned))
+            .unwrap_or_else(|| project.name().to_owned());
+        let description = overview.and_then(|overview| overview.description().map(str::to_owned));
+        let seed = overview
+            .map(|overview| overview.seed().to_owned())
+            .unwrap_or_else(|| project.directory().display().to_string());
+        let cover_image = overview
+            .and_then(|overview| overview.cover())
+            .and_then(|cover| self.home_cover_image(cover, window, cx));
+        let cover = CoverArt::new(&seed, name.clone().into())
+            .image(cover_image)
+            .status(status);
         let min_cover = style.size_metrics(Size::Medium).button_height * 2.;
         let id = ElementId::Name(format!("home-project-{}", project.directory().display()).into());
         let card = Surface::new()
@@ -1626,8 +1703,15 @@ impl HomeView {
                     .child(
                         typography(div().truncate(), TypographyRole::Control, size, cx)
                             .font_weight(FontWeight::MEDIUM)
-                            .child(project.name().to_owned()),
+                            .child(name.clone()),
                     )
+                    .when_some(description, |card, description| {
+                        card.child(
+                            typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(description),
+                        )
+                    })
                     .child(
                         typography(div().truncate(), TypographyRole::Caption, size, cx)
                             .text_color(if missing {

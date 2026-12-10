@@ -38,6 +38,8 @@ use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::file_tree::{DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry};
 use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
+use crate::workspace::semantic_inspector::SemanticInspector;
+use crate::workspace::semantic_library::{SemanticLibrary, SemanticLibraryEvent};
 use crate::workspace::tabs::{
     CenterMode, TabStripModel, WorkspaceTabTarget, tab_file_name, tab_labels,
 };
@@ -47,6 +49,8 @@ actions!(
     [
         ToggleLeftPanel,
         ToggleRightPanel,
+        OpenLibrary,
+        OpenInspector,
         CloseWorkspaceTab,
         ReopenWorkspaceTab
     ]
@@ -66,11 +70,67 @@ pub fn workspace_key_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
 const LEFT_WIDTH_DEFAULT: f32 = 232.0;
 const LEFT_WIDTH_MIN: f32 = 180.0;
 const LEFT_WIDTH_MAX: f32 = 420.0;
+const LIBRARY_WIDTH_DEFAULT: f32 = 280.0;
+const LIBRARY_WIDTH_MIN: f32 = 220.0;
+const LIBRARY_WIDTH_MAX: f32 = 420.0;
 const RIGHT_WIDTH_DEFAULT: f32 = 400.0;
 const RIGHT_WIDTH_MIN: f32 = 320.0;
 const RIGHT_WIDTH_MAX: f32 = 640.0;
 const CENTER_WIDTH_MIN: f32 = 420.0;
+const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
 const STATUS_SEPARATOR: &str = " · ";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspacePanel {
+    Left,
+    Library,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkspaceRightTab {
+    Inspector,
+    #[default]
+    Assistant,
+}
+
+impl WorkspaceRightTab {
+    pub fn key(self) -> &'static str {
+        match self {
+            WorkspaceRightTab::Inspector => "inspector",
+            WorkspaceRightTab::Assistant => "assistant",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "inspector" => Some(WorkspaceRightTab::Inspector),
+            "assistant" => Some(WorkspaceRightTab::Assistant),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> SharedString {
+        match self {
+            WorkspaceRightTab::Inspector => t!("workspace.panel.inspector"),
+            WorkspaceRightTab::Assistant => t!("workspace.panel.assistant"),
+        }
+        .into_owned()
+        .into()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct WorkspaceLocalLayout {
+    pub left_width: f32,
+    pub library_width: f32,
+    pub right_width: f32,
+    pub left_tab: String,
+    pub right_tab: WorkspaceRightTab,
+    pub left_collapsed: bool,
+    pub right_collapsed: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceRegion {
@@ -128,10 +188,17 @@ pub struct WorkspaceShell {
     document: Option<Entity<DocumentPanel>>,
     agent: Entity<AgentPanel>,
     left: Entity<LeftSidebarPanel>,
+    library: Entity<SemanticLibrary>,
+    inspector: Entity<SemanticInspector>,
     search: Entity<ProjectSearchPanel>,
     task_center: Entity<TaskCenterPopover>,
     mini_player: Entity<MiniPlayer>,
     compact_open: Option<Side>,
+    library_overlay: bool,
+    left_auto_collapsed: bool,
+    library_width: f32,
+    right_tab: WorkspaceRightTab,
+    local_state: Option<app::ProjectLocalState>,
     region: WorkspaceRegion,
     left_focus: FocusHandle,
     main_focus: FocusHandle,
@@ -161,7 +228,10 @@ impl WorkspaceShell {
                 cx,
             )
         });
-        let left = cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), window, cx));
+        let library = cx.new(|cx| SemanticLibrary::new(app_state.clone(), window, cx));
+        let left =
+            cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), library.clone(), window, cx));
+        let inspector = cx.new(|cx| SemanticInspector::new(app_state.clone(), window, cx));
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let task_center = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
         let mini_player = cx.new(MiniPlayer::new);
@@ -180,10 +250,17 @@ impl WorkspaceShell {
             document: None,
             agent,
             left,
+            library,
+            inspector,
             search,
             task_center,
             mini_player,
             compact_open: None,
+            library_overlay: false,
+            left_auto_collapsed: false,
+            library_width: LIBRARY_WIDTH_DEFAULT,
+            right_tab: WorkspaceRightTab::Assistant,
+            local_state: None,
             region: WorkspaceRegion::Main,
             left_focus: cx.focus_handle(),
             main_focus: cx.focus_handle(),
@@ -230,9 +307,23 @@ impl WorkspaceShell {
                 FileTreeEvent::InsertSkill(skill) => this.agent.update(cx, |agent, cx| {
                     agent.insert_skill_command(skill, window, cx);
                 }),
+                FileTreeEvent::TabChanged(key) => {
+                    this.left_tab_changed(key, cx);
+                }
             },
         );
         shell._subscriptions.push(tree_subscription);
+        let library_subscription = cx.subscribe_in(
+            &shell.library,
+            window,
+            |this, _, event: &SemanticLibraryEvent, window, cx| match event {
+                SemanticLibraryEvent::Open { address } => {
+                    this.open_inspector(address.clone(), window, cx);
+                }
+                SemanticLibraryEvent::DragStarted { .. } => this.begin_library_drag(cx),
+            },
+        );
+        shell._subscriptions.push(library_subscription);
         let search_subscription = cx.subscribe_in(
             &search_for_subscription,
             window,
@@ -266,6 +357,11 @@ impl WorkspaceShell {
                     if was_compact != this.is_compact() {
                         this.compact_open = None;
                     }
+                    if this.inspector_active(cx) {
+                        this.left_auto_collapsed = this.needs_left_collapse(cx);
+                    } else if !this.layout.left_collapsed {
+                        this.left_auto_collapsed = false;
+                    }
                     this.reset_columns(cx);
                 }
             }));
@@ -274,6 +370,7 @@ impl WorkspaceShell {
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        self.local_state = self.app_state.read(cx).local_project_state();
         self.load_layout(cx);
         if self.app_state.read(cx).project().is_none() {
             self.canvas = None;
@@ -281,6 +378,9 @@ impl WorkspaceShell {
             self.pending_canvas_focus = None;
             self.document = None;
             self.tabs = TabStripModel::new();
+            self.library_overlay = false;
+            self.left_auto_collapsed = false;
+            self.local_state = None;
             self.sync_file_tree_tab(cx);
             return;
         }
@@ -354,8 +454,44 @@ impl WorkspaceShell {
             || self.layout.left_collapsed != layout.left_collapsed
             || self.layout.right_collapsed != layout.right_collapsed;
         self.layout = layout;
+        self.apply_local_state(cx);
         if widths_changed {
             self.reset_columns(cx);
+        }
+    }
+
+    fn apply_local_state(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.local_state.clone() else {
+            self.apply_compact_widths(cx);
+            return;
+        };
+        if let Some(width) = state.panel_width("left") {
+            self.layout.left_width = width as f32;
+        }
+        if let Some(width) = state.panel_width("library") {
+            self.library_width = width as f32;
+        }
+        if let Some(width) = state.panel_width("right") {
+            self.layout.right_width = width as f32;
+        }
+        if let Some(tab) = state.panel_tab("right")
+            && let Some(tab) = WorkspaceRightTab::from_key(tab)
+        {
+            self.right_tab = tab;
+        }
+        if let Some(tab) = state.panel_tab("left") {
+            self.left.update(cx, |left, cx| left.set_tab_key(tab, cx));
+        }
+        self.apply_compact_widths(cx);
+    }
+
+    fn apply_compact_widths(&mut self, cx: &App) {
+        let inspector_selected = self.inspector.read(cx).selected_address().is_some();
+        if self.is_compact() && self.right_tab == WorkspaceRightTab::Inspector && inspector_selected
+        {
+            self.left_auto_collapsed = true;
+        } else if !self.layout.left_collapsed {
+            self.left_auto_collapsed = false;
         }
     }
 
@@ -396,7 +532,14 @@ impl WorkspaceShell {
         });
     }
 
-    fn left_width(&self) -> f32 {
+    fn left_tab_key(&self, cx: &App) -> &'static str {
+        self.left.read(cx).tab_key()
+    }
+
+    fn left_width(&self, cx: &App) -> f32 {
+        if self.left_tab_key(cx) == "library" {
+            return self.library_width();
+        }
         if self.layout.left_width > 0.0 {
             self.layout.left_width.clamp(LEFT_WIDTH_MIN, LEFT_WIDTH_MAX)
         } else {
@@ -404,14 +547,166 @@ impl WorkspaceShell {
         }
     }
 
+    fn library_width(&self) -> f32 {
+        if self.library_width > 0.0 {
+            self.library_width
+                .clamp(LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX)
+        } else {
+            LIBRARY_WIDTH_DEFAULT
+        }
+    }
+
     fn right_width(&self) -> f32 {
-        if self.layout.right_width > 0.0 {
+        let configured = if self.layout.right_width > 0.0 {
             self.layout
                 .right_width
                 .clamp(RIGHT_WIDTH_MIN, RIGHT_WIDTH_MAX)
         } else {
             RIGHT_WIDTH_DEFAULT
+        };
+        if self.is_compact() && self.right_tab == WorkspaceRightTab::Inspector {
+            configured.min(COMPACT_INSPECTOR_WIDTH)
+        } else {
+            configured
         }
+    }
+
+    fn inspector_active(&self, cx: &App) -> bool {
+        self.right_tab == WorkspaceRightTab::Inspector
+            && !self.layout.right_collapsed
+            && self.inspector.read(cx).selected_address().is_some()
+    }
+
+    pub fn local_layout(&self, cx: &App) -> WorkspaceLocalLayout {
+        WorkspaceLocalLayout {
+            left_width: if self.layout.left_width > 0.0 {
+                self.layout.left_width
+            } else {
+                LEFT_WIDTH_DEFAULT
+            },
+            library_width: self.library_width(),
+            right_width: self.right_width(),
+            left_tab: self.left_tab_key(cx).to_owned(),
+            right_tab: self.right_tab,
+            left_collapsed: self.layout.left_collapsed,
+            right_collapsed: self.layout.right_collapsed,
+        }
+    }
+
+    pub fn panel_width(&self, panel: WorkspacePanel, cx: &App) -> f32 {
+        match panel {
+            WorkspacePanel::Left => self.left_width(cx),
+            WorkspacePanel::Library => self.library_width(),
+            WorkspacePanel::Right => self.right_width(),
+        }
+    }
+
+    pub fn set_panel_width(&mut self, panel: WorkspacePanel, width: f32, cx: &mut Context<Self>) {
+        match panel {
+            WorkspacePanel::Left => {
+                self.layout.left_width = width.clamp(LEFT_WIDTH_MIN, LEFT_WIDTH_MAX);
+            }
+            WorkspacePanel::Library => {
+                self.library_width = width.clamp(LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX);
+            }
+            WorkspacePanel::Right => {
+                self.layout.right_width = width.clamp(RIGHT_WIDTH_MIN, RIGHT_WIDTH_MAX);
+            }
+        }
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+    }
+
+    pub fn left_panel_auto_collapsed(&self) -> bool {
+        self.left_auto_collapsed
+    }
+
+    pub fn right_tab(&self) -> WorkspaceRightTab {
+        self.right_tab
+    }
+
+    pub fn library_overlay_visible(&self) -> bool {
+        self.library_overlay
+    }
+
+    pub fn inspector_selection(&self, cx: &App) -> Option<String> {
+        self.inspector
+            .read(cx)
+            .selected_address()
+            .map(str::to_owned)
+    }
+
+    pub fn edit_selected_name(
+        &mut self,
+        name: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inspector.update(cx, |inspector, cx| {
+            inspector.edit_name(name, window, cx);
+        });
+    }
+
+    pub fn add_selected_alias(
+        &mut self,
+        alias: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inspector.update(cx, |inspector, cx| {
+            inspector.add_alias_value(alias, window, cx);
+        });
+    }
+
+    pub fn begin_library_drag(&mut self, cx: &mut Context<Self>) {
+        if self.library_overlay {
+            self.library_overlay = false;
+            self.reset_columns(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn local_project_state(&self, cx: &App) -> Option<app::ProjectLocalState> {
+        let project_id = self.app_state.read(cx).project()?.project_id()?.to_owned();
+        let mut state = self
+            .local_state
+            .clone()
+            .unwrap_or_else(|| app::ProjectLocalState::new(project_id));
+        let left_width = if self.layout.left_width > 0.0 {
+            self.layout.left_width
+        } else {
+            LEFT_WIDTH_DEFAULT
+        };
+        let right_width = if self.layout.right_width > 0.0 {
+            self.layout.right_width
+        } else {
+            RIGHT_WIDTH_DEFAULT
+        };
+        state.set_panel_width("left", left_width as u32);
+        state.set_panel_width("library", self.library_width() as u32);
+        state.set_panel_width("right", right_width as u32);
+        state.set_panel_tab("left", self.left_tab_key(cx));
+        state.set_panel_tab("right", self.right_tab.key());
+        Some(state)
+    }
+
+    fn persist_local_state(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.local_project_state(cx) else {
+            return;
+        };
+        self.local_state = Some(state.clone());
+        self.save_local_state(state, cx);
+    }
+
+    pub fn apply_local_project_state(
+        &mut self,
+        state: app::ProjectLocalState,
+        cx: &mut Context<Self>,
+    ) {
+        self.local_state = Some(state);
+        self.apply_local_state(cx);
+        self.reset_columns(cx);
+        cx.notify();
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
@@ -423,7 +718,17 @@ impl WorkspaceShell {
     }
 
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
+        if self.is_compact() && self.has_semantic_project(cx) {
+            self.library_overlay = !self.library_overlay;
+            if self.library_overlay {
+                self.compact_open = None;
+            }
+            self.reset_columns(cx);
+            cx.notify();
+            return;
+        }
         if self.is_compact() {
+            self.library_overlay = false;
             self.compact_open = match self.compact_open {
                 Some(Side::Left) => None,
                 Some(Side::Right) | None => Some(Side::Left),
@@ -432,12 +737,28 @@ impl WorkspaceShell {
             return;
         }
         self.layout.left_collapsed = !self.layout.left_collapsed;
+        if !self.layout.left_collapsed {
+            self.left_auto_collapsed = false;
+        }
         self.persist_layout(cx);
         self.reset_columns(cx);
     }
 
     pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
+        if self.right_tab == WorkspaceRightTab::Inspector {
+            self.layout.right_collapsed = !self.layout.right_collapsed;
+            if self.layout.right_collapsed {
+                self.left_auto_collapsed = false;
+            } else if self.is_compact() {
+                self.left_auto_collapsed = true;
+            }
+            self.persist_layout(cx);
+            self.persist_local_state(cx);
+            self.reset_columns(cx);
+            return;
+        }
         if self.is_compact() {
+            self.library_overlay = false;
             self.compact_open = match self.compact_open {
                 Some(Side::Right) => None,
                 Some(Side::Left) | None => Some(Side::Right),
@@ -448,6 +769,117 @@ impl WorkspaceShell {
         self.layout.right_collapsed = !self.layout.right_collapsed;
         self.persist_layout(cx);
         self.reset_columns(cx);
+    }
+
+    fn has_semantic_project(&self, cx: &App) -> bool {
+        self.app_state.read(cx).semantic_snapshot().is_some()
+    }
+
+    pub fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.left.update(cx, |left, cx| left.show_library(cx));
+        self.library
+            .update(cx, |library, cx| library.focus(window, cx));
+        if self.is_compact() {
+            self.library_overlay = true;
+            self.compact_open = None;
+        } else {
+            self.layout.left_collapsed = false;
+            self.left_auto_collapsed = false;
+            self.persist_layout(cx);
+        }
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
+    pub fn open_inspector(
+        &mut self,
+        address: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let address = address.into();
+        self.right_tab = WorkspaceRightTab::Inspector;
+        self.layout.right_collapsed = false;
+        self.library_overlay = false;
+        self.compact_open = None;
+        self.inspector
+            .update(cx, |inspector, cx| inspector.select(address, window, cx));
+        if self.is_compact() || self.needs_left_collapse(cx) {
+            self.left_auto_collapsed = true;
+        }
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
+    pub fn show_inspector(&mut self, cx: &mut Context<Self>) {
+        self.right_tab = WorkspaceRightTab::Inspector;
+        self.layout.right_collapsed = false;
+        if self.is_compact() {
+            self.left_auto_collapsed = true;
+        }
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
+    fn needs_left_collapse(&self, cx: &App) -> bool {
+        if self.layout.left_collapsed {
+            return false;
+        }
+        let available = self.viewport_width - cx.global::<AppTheme>().style.space.panel_inset * 2.;
+        px(self.left_width(cx)) + px(self.right_width()) + px(CENTER_WIDTH_MIN) > available
+    }
+
+    fn left_tab_changed(&mut self, _key: &str, cx: &mut Context<Self>) {
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
+    pub fn canvas_viewport(&self, canvas: &str) -> Option<app::Viewport> {
+        self.local_state.as_ref()?.viewport(canvas)
+    }
+
+    pub fn last_canvas(&self) -> Option<&str> {
+        self.local_state.as_ref()?.last_canvas()
+    }
+
+    pub fn set_canvas_viewport(
+        &mut self,
+        canvas: &str,
+        viewport: app::Viewport,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut state) = self.local_project_state(cx) else {
+            return;
+        };
+        state.set_viewport(canvas, viewport);
+        self.local_state = Some(state.clone());
+        self.save_local_state(state, cx);
+    }
+
+    pub fn set_last_canvas(&mut self, canvas: Option<&str>, cx: &mut Context<Self>) {
+        let Some(mut state) = self.local_project_state(cx) else {
+            return;
+        };
+        state.set_last_canvas(canvas);
+        self.local_state = Some(state.clone());
+        self.save_local_state(state, cx);
+    }
+
+    fn save_local_state(&self, state: app::ProjectLocalState, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |_this, _cx| {
+            if let Err(error) = handle.save_local_project_state(state).await {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "local project state save failed"
+                );
+            }
+        })
+        .detach();
     }
 
     fn is_compact(&self) -> bool {
@@ -1364,39 +1796,41 @@ impl WorkspaceShell {
             .track_focus(&self.main_focus)
             .child(self.center(cx))
             .test_support();
+        let inspector = self.inspector_active(cx);
+        let compact = self.is_compact();
+        let show_left = !compact && !self.layout.left_collapsed && !self.left_auto_collapsed;
+        let show_right = !self.layout.right_collapsed && (!compact || inspector);
+        let left_priority = if inspector { 0 } else { 1 };
+        let right_priority = if inspector { 1 } else { 0 };
         let mut split = AppSplit::horizontal(group_id, &self.columns_state)
             .available(available)
             .main(px(CENTER_WIDTH_MIN), main);
-        if !self.is_compact() {
-            split = split
-                .panel(
-                    SplitPanel::new("workspace-left")
-                        .side(Side::Left)
-                        .default(px(self.left_width()))
-                        .range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
-                        .collapsed(self.layout.left_collapsed)
-                        .priority(1)
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .track_focus(&self.left_focus)
-                                .child(self.left.clone().cached(full_size())),
-                        ),
-                )
-                .panel(
-                    SplitPanel::new("workspace-right")
-                        .side(Side::Right)
-                        .default(px(self.right_width()))
-                        .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
-                        .collapsed(self.layout.right_collapsed)
-                        .priority(0)
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .track_focus(&self.right_focus)
-                                .child(self.agent.clone().cached(full_size())),
-                        ),
-                );
+        if show_left {
+            split = split.panel(
+                SplitPanel::new("workspace-left")
+                    .side(Side::Left)
+                    .default(px(self.left_width(cx)))
+                    .range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
+                    .collapsed(false)
+                    .priority(left_priority)
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .track_focus(&self.left_focus)
+                            .child(self.left.clone().cached(full_size())),
+                    ),
+            );
+        }
+        if show_right {
+            split = split.panel(
+                SplitPanel::new("workspace-right")
+                    .side(Side::Right)
+                    .default(px(self.right_width()))
+                    .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
+                    .collapsed(false)
+                    .priority(right_priority)
+                    .child(self.right_panel(cx)),
+            );
         }
         let split = split.on_persist(move |sizes, cx| {
             let Some(workspace) = workspace.upgrade() else {
@@ -1406,31 +1840,126 @@ impl WorkspaceShell {
                 if workspace.is_compact() {
                     return;
                 }
-                let left = sizes.first().map(|size| size.as_f32());
-                let right = sizes.get(2).map(|size| size.as_f32());
-                if let Some(width) = left.filter(|width| *width > 0.0) {
-                    workspace.layout.left_width = width;
+                let left_index = show_left.then_some(0);
+                let right_index = show_right.then_some(if show_left { 2 } else { 1 });
+                if let Some(width) = left_index
+                    .and_then(|index| sizes.get(index))
+                    .map(|size| size.as_f32())
+                    .filter(|width| *width > 0.0)
+                {
+                    if workspace.left_tab_key(cx) == "library" {
+                        workspace.library_width = width.clamp(LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX);
+                    } else {
+                        workspace.layout.left_width = width.clamp(LEFT_WIDTH_MIN, LEFT_WIDTH_MAX);
+                    }
                 }
-                if let Some(width) = right.filter(|width| *width > 0.0) {
-                    workspace.layout.right_width = width;
+                if let Some(width) = right_index
+                    .and_then(|index| sizes.get(index))
+                    .map(|size| size.as_f32())
+                    .filter(|width| *width > 0.0)
+                {
+                    workspace.layout.right_width = width.clamp(RIGHT_WIDTH_MIN, RIGHT_WIDTH_MAX);
                 }
+                workspace.persist_local_state(cx);
                 workspace.persist_layout(cx);
             });
         });
         let mut container = div().relative().size_full().child(split);
-        if self.is_compact()
-            && let Some(side) = self.compact_open
-        {
+        if compact && let Some(side) = self.compact_open {
             container = container.child(self.compact_panel(side, cx));
         }
+        if self.library_overlay {
+            container = container.child(self.library_overlay_panel(cx));
+        }
         container.into_any_element()
+    }
+
+    fn right_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = [WorkspaceRightTab::Inspector, WorkspaceRightTab::Assistant];
+        let index = tabs
+            .iter()
+            .position(|tab| *tab == self.right_tab)
+            .unwrap_or_default();
+        let content = match self.right_tab {
+            WorkspaceRightTab::Inspector => self
+                .inspector
+                .clone()
+                .cached(full_size())
+                .into_any_element(),
+            WorkspaceRightTab::Assistant => {
+                self.agent.clone().cached(full_size()).into_any_element()
+            }
+        };
+        v_flex()
+            .id("workspace-right")
+            .size_full()
+            .min_h_0()
+            .track_focus(&self.right_focus)
+            .test_support()
+            .child(
+                TabBar::new("workspace-right-tabs")
+                    .underline()
+                    .with_size(ControlSize::XSmall)
+                    .selected_index(index)
+                    .children(tabs.iter().map(|tab| {
+                        tab_style(Tab::new(), ControlSize::XSmall, true, cx).label(tab.label())
+                    }))
+                    .on_click(cx.listener(move |this, index: &usize, _, cx| {
+                        if let Some(tab) = tabs.get(*index)
+                            && this.right_tab != *tab
+                        {
+                            this.right_tab = *tab;
+                            if *tab == WorkspaceRightTab::Assistant {
+                                this.left_auto_collapsed = false;
+                                if this.is_compact() {
+                                    this.compact_open = Some(Side::Right);
+                                }
+                            } else {
+                                this.compact_open = None;
+                                if this.is_compact() {
+                                    this.left_auto_collapsed = true;
+                                }
+                            }
+                            this.persist_local_state(cx);
+                            this.reset_columns(cx);
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(v_flex().flex_1().min_h_0().child(content))
+            .into_any_element()
+    }
+
+    fn library_overlay_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        OverlayPanel::new("semantic-library-overlay", Side::Left)
+            .width(px(self.library_width()))
+            .on_dismiss(move |_, cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.library_overlay = false;
+                    workspace.reset_columns(cx);
+                    cx.notify();
+                });
+            })
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .p(padding)
+                    .child(self.library.clone().cached(full_size())),
+            )
+            .into_any_element()
     }
 
     fn compact_panel(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
         let (id, width, child) = match side {
             Side::Left => (
                 "workspace-left-overlay",
-                self.left_width(),
+                self.left_width(cx),
                 self.left.clone().cached(full_size()).into_any_element(),
             ),
             Side::Right => (
@@ -1770,6 +2299,10 @@ impl Render for WorkspaceShell {
                     return;
                 }
                 this.toggle_left_panel(cx);
+                if this.library_overlay {
+                    this.library
+                        .update(cx, |library, cx| library.focus(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
                 this.toggle_right_panel(cx);
@@ -1782,8 +2315,23 @@ impl Render for WorkspaceShell {
             .on_action(cx.listener(|this, _: &ReopenWorkspaceTab, window, cx| {
                 this.reopen_closed(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenLibrary, window, cx| {
+                this.open_library(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenInspector, _, cx| {
+                this.show_inspector(cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key != "escape" || !this.is_compact() {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                if this.library_overlay {
+                    this.library_overlay = false;
+                    this.reset_columns(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if !this.is_compact() {
                     return;
                 }
                 if let Some(side) = this.compact_open {

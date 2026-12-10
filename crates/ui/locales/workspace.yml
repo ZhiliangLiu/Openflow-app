@@ -125,3 +125,153 @@ workspace.status.edges:
 workspace.status.edges_one:
   en: '%{count} edge'
   zh-CN: '连线 %{count}'
+workspace.panel.inspector:
+  en: 'Inspector'
+  zh-CN: '检查器'
+workspace.panel.assistant:
+  en: 'Assistant'
+  zh-CN: '助手'
+workspace.library.search_placeholder:
+  en: 'Search by name or alias'
+  zh-CN: '按名称或别名搜索'
+workspace.library.filter.all:
+  en: 'All'
+  zh-CN: '全部'
+workspace.library.filter.entities:
+  en: 'Entities'
+  zh-CN: '实体'
+workspace.library.filter.generation_nodes:
+  en: 'Nodes'
+  zh-CN: '节点'
+workspace.library.filter.documents:
+  en: 'Docs'
+  zh-CN: '文档'
+workspace.library.filter.canvases:
+  en: 'Canvases'
+  zh-CN: '画布'
+workspace.library.kind.entity:
+  en: 'Entity'
+  zh-CN: '实体'
+workspace.library.kind.generation_node:
+  en: 'Generation node'
+  zh-CN: '生成节点'
+workspace.library.kind.document:
+  en: 'Document'
+  zh-CN: '文档'
+workspace.library.kind.canvas:
+  en: 'Canvas'
+  zh-CN: '画布'
+workspace.library.empty_title:
+  en: 'The library is empty'
+  zh-CN: '库还是空的'
+workspace.library.empty_body:
+  en: 'Create an entity to start building the project.'
+  zh-CN: '新建实体，开始搭建项目。'
+workspace.library.no_results:
+  en: 'No matching objects'
+  zh-CN: '没有匹配的对象'
+workspace.library.clear_filters:
+  en: 'Try another name or clear the filter.'
+  zh-CN: '换一个名称，或清除筛选。'
+workspace.library.open_command:
+  en: 'Open library'
+  zh-CN: '打开库'
+workspace.inspector.open_command:
+  en: 'Open inspector'
+  zh-CN: '打开检查器'
+workspace.inspector.name:
+  en: 'Name'
+  zh-CN: '名称'
+workspace.inspector.name_required:
+  en: 'Enter a name.'
+  zh-CN: '请输入名称。'
+workspace.inspector.invalid_text:
+  en: 'Names cannot contain control characters.'
+  zh-CN: '名称不能包含控制字符。'
+workspace.inspector.alias_placeholder:
+  en: 'Add an alias'
+  zh-CN: '添加别名'
+workspace.inspector.add_alias:
+  en: 'Add alias'
+  zh-CN: '添加别名'
+workspace.inspector.aliases:
+  en: 'Aliases'
+  zh-CN: '别名'
+workspace.inspector.aliases_hint:
+  en: 'Aliases help search and never change references.'
+  zh-CN: '别名只用于搜索，不改变引用。'
+workspace.inspector.remove_alias:
+  en: 'Remove alias %{name}'
+  zh-CN: '移除别名“%{name}”'
+workspace.inspector.alias_required:
+  en: 'Enter an alias.'
+  zh-CN: '请输入别名。'
+workspace.inspector.alias_invalid:
+  en: 'An alias must be 1 to 64 characters without control characters.'
+  zh-CN: '别名需要 1 到 64 个字符，且不能包含控制字符。'
+workspace.inspector.alias_limit:
+  en: 'An object can have at most 8 aliases.'
+  zh-CN: '一个对象最多可以有 8 个别名。'
+workspace.inspector.alias_duplicate:
+  en: 'This alias already exists.'
+  zh-CN: '这个别名已经存在。'
+workspace.inspector.description:
+  en: 'Description'
+  zh-CN: '描述'
+workspace.inspector.media:
+  en: 'Media'
+  zh-CN: '媒体'
+workspace.inspector.no_media:
+  en: 'No media yet'
+  zh-CN: '还没有媒体'
+workspace.inspector.diagnostics:
+  en: 'Problems'
+  zh-CN: '问题'
+workspace.inspector.diagnostic:
+  en: 'Problem %{code}'
+  zh-CN: '问题 %{code}'
+workspace.inspector.diagnostic_source_unavailable:
+  en: 'The source file is not available.'
+  zh-CN: '源文件不可用。'
+workspace.inspector.diagnostic_name_unavailable:
+  en: 'The name field could not be located.'
+  zh-CN: '找不到名称字段。'
+workspace.inspector.diagnostic_alias_unavailable:
+  en: 'The alias list could not be located.'
+  zh-CN: '找不到别名列表。'
+workspace.inspector.diagnostic_project_unavailable:
+  en: 'The project is not ready for edits.'
+  zh-CN: '项目尚未准备好编辑。'
+workspace.inspector.base_variant:
+  en: '%{name}'
+  zh-CN: '%{name}'
+workspace.inspector.saving:
+  en: 'Saving'
+  zh-CN: '保存中'
+workspace.inspector.empty_title:
+  en: 'No object selected'
+  zh-CN: '未选择对象'
+workspace.inspector.empty_body:
+  en: 'Choose an object in the library or file tree.'
+  zh-CN: '在库或文件树中选择一个对象。'
+workspace.inspector.missing:
+  en: 'This object no longer exists.'
+  zh-CN: '这个对象已不存在。'
+workspace.inspector.kind.character:
+  en: 'Character'
+  zh-CN: '人物'
+workspace.inspector.kind.location:
+  en: 'Location'
+  zh-CN: '地点'
+workspace.inspector.kind.prop:
+  en: 'Prop'
+  zh-CN: '道具'
+workspace.inspector.kind.style:
+  en: 'Style'
+  zh-CN: '风格'
+workspace.inspector.kind.voice:
+  en: 'Voice'
+  zh-CN: '声音'
+workspace.inspector.kind.other:
+  en: 'Object'
+  zh-CN: '对象'
