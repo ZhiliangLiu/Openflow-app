@@ -56,6 +56,9 @@ const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
 const CANVAS_EMPTY_POINT: (f32, f32) = (300.0, 560.0);
 const CANVAS_NODE_POINT: (f32, f32) = (350.0, 230.0);
 const CANVAS_ADD_NODE_POINT: (f32, f32) = (450.0, 600.0);
+const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (650.0, 300.0);
+const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (175.0, 445.0);
+const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (640.0, 600.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
 const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 190.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
@@ -1187,11 +1190,36 @@ fn primary_button_point(window_size: WindowSize) -> (f32, f32) {
     )
 }
 
+#[derive(Clone, Copy)]
+enum CanvasPoint {
+    Empty,
+    Node,
+    AddNode,
+}
+
+fn canvas_point(window_size: WindowSize, kind: CanvasPoint) -> (f32, f32) {
+    let compact = window_size.width < COMPACT_PANEL_MAX_WIDTH as u32;
+    match (kind, compact) {
+        (CanvasPoint::Empty, true) => COMPACT_CANVAS_EMPTY_POINT,
+        (CanvasPoint::Empty, false) => CANVAS_EMPTY_POINT,
+        (CanvasPoint::Node, true) => COMPACT_CANVAS_NODE_POINT,
+        (CanvasPoint::Node, false) => CANVAS_NODE_POINT,
+        (CanvasPoint::AddNode, true) => COMPACT_CANVAS_ADD_NODE_POINT,
+        (CanvasPoint::AddNode, false) => CANVAS_ADD_NODE_POINT,
+    }
+}
+
 fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> PointerGesture {
     match overlay {
-        SnapshotOverlay::CanvasContextMenu => PointerGesture::RightClick(CANVAS_EMPTY_POINT),
-        SnapshotOverlay::CanvasNodeContextMenu => PointerGesture::RightClick(CANVAS_NODE_POINT),
-        SnapshotOverlay::CanvasAddNodeMenu => PointerGesture::DoubleClick(CANVAS_ADD_NODE_POINT),
+        SnapshotOverlay::CanvasContextMenu => {
+            PointerGesture::RightClick(canvas_point(window_size, CanvasPoint::Empty))
+        }
+        SnapshotOverlay::CanvasNodeContextMenu => {
+            PointerGesture::RightClick(canvas_point(window_size, CanvasPoint::Node))
+        }
+        SnapshotOverlay::CanvasAddNodeMenu => {
+            PointerGesture::DoubleClick(canvas_point(window_size, CanvasPoint::AddNode))
+        }
         SnapshotOverlay::WorkspaceFileTreeContextMenu => {
             let point = if window_size.width < COMPACT_PANEL_MAX_WIDTH as u32 {
                 COMPACT_FILE_TREE_ROW_POINT
