@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use futures::future::BoxFuture;
 use providers::{
@@ -665,6 +666,53 @@ impl TestAppHarness {
         Err(app_error("app.logging_unavailable"))
     }
 
+    pub fn seed_snapshot_tasks(&self) {
+        let snapshots = vec![
+            snapshot_task(
+                TaskState::Running,
+                "Download text provider",
+                TaskType::ProviderSetup,
+                "providers.downloading",
+                Some(0.35),
+            ),
+            snapshot_task(
+                TaskState::Running,
+                "Check provider status",
+                TaskType::ProviderSetup,
+                "providers.polling",
+                Some(0.7),
+            ),
+            snapshot_task(
+                TaskState::Queued,
+                "Connect provider",
+                TaskType::ProviderSetup,
+                "providers.submitting",
+                None,
+            ),
+            snapshot_task(
+                TaskState::Succeeded,
+                "Import asset pack",
+                TaskType::AssetImport,
+                "app.asset_import",
+                Some(1.0),
+            ),
+            snapshot_task(
+                TaskState::Failed(AppError::new(ErrorCode::from_static(
+                    "providers.request_failed",
+                ))),
+                "Search project text",
+                TaskType::TextSearch,
+                "app.text_search",
+                Some(0.45),
+            ),
+        ];
+        self.handle.state().tasks.seed_snapshot_tasks(snapshots);
+    }
+
+    pub fn clear_snapshot_tasks(&self) {
+        self.handle.state().tasks.clear_snapshot_tasks();
+    }
+
     pub async fn shutdown(mut self) -> Result<FlushOutcome, AppError> {
         let mut app = self
             .app
@@ -674,6 +722,39 @@ impl TestAppHarness {
             Some(runtime) => runtime.block_on(app.shutdown()),
             None => app.shutdown().await,
         }
+    }
+}
+
+fn snapshot_task(
+    state: TaskState,
+    name: &'static str,
+    task_type: TaskType,
+    stage: &'static str,
+    fraction: Option<f64>,
+) -> TaskSnapshot {
+    let id = TaskId::new();
+    let mut progress = TaskProgress::new(id.clone()).with_stage(StageCode::from_static(stage));
+    if let Some(fraction) = fraction {
+        progress = progress.with_fraction(fraction);
+    }
+    let retryable = matches!(state, TaskState::Failed(_));
+    let finished = matches!(
+        state,
+        TaskState::Succeeded
+            | TaskState::Failed(_)
+            | TaskState::Cancelled
+            | TaskState::Interrupted
+            | TaskState::ResultUnknown(_)
+    );
+    let mut display = TaskDisplay::new(name.to_owned(), task_type, TaskSource::default());
+    display.retryable = retryable;
+    display.finished_at = finished.then(Instant::now);
+    TaskSnapshot {
+        id,
+        display: Box::new(display),
+        progress: Some(progress),
+        cancellation_requested: false,
+        state,
     }
 }
 

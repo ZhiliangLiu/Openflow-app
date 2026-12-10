@@ -316,16 +316,26 @@ impl LogHandle {
         range: ExportRange,
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<DiagnosticsReport, LogError> {
+        self.export_diagnostics_with_progress(range, should_cancel, &|_| {})
+    }
+
+    pub fn export_diagnostics_with_progress(
+        &self,
+        range: ExportRange,
+        should_cancel: &dyn Fn() -> bool,
+        on_progress: &dyn Fn(f32),
+    ) -> Result<DiagnosticsReport, LogError> {
         let reader = database::open_reader(&self.0.database_path).map_err(|failure| {
             self.0.shared.set_read_failure(failure);
             LogError::Export
         })?;
-        diagnostics::export(
+        diagnostics::export_with_progress(
             &reader,
             &self.0.directory,
             &range,
             should_cancel,
             &new_run("").run_id,
+            on_progress,
         )
         .inspect(|_| self.0.shared.clear_read_failure())
     }

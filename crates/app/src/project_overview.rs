@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
 
+use crate::tasks::TaskDescriptor;
 use crate::*;
 
 pub fn project_export_file_name(name: &str) -> String {
@@ -188,7 +189,13 @@ impl AppHandle {
             return Err(app_error("app.not_found"));
         }
         let project_id = current.as_ref().map(|(id, _, _, _)| *id);
-        let registration = self.register_task(TaskId::new(), project_id, TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            project_id,
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::ProjectExport),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();

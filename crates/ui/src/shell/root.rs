@@ -17,6 +17,8 @@ use theme::{AppTheme, Elevation, ResolvedMode, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
+use crate::design::media::audio::MiniPlayer;
+use crate::design::media::playback as media_playback;
 use crate::design::media::viewer::MediaViewer;
 use crate::design::toast::{Toast, ToastLayer};
 use crate::design::{
@@ -25,6 +27,7 @@ use crate::design::{
 };
 use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
+use crate::home::new_project::{FolderPick, pick_folder, surface_picker_failure};
 use crate::home::plugins::PluginsView;
 use crate::home::projects::ProjectsView;
 use crate::home::welcome::WelcomeView;
@@ -140,6 +143,7 @@ enum ShellRegion {
 
 const SIDEBAR_COLLAPSED_SETTING: [&str; 3] = ["settings", "ui", "sidebar_collapsed"];
 const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
+const GEOMETRY_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub(crate) fn stored_reduce_motion(value: Option<&str>) -> ReduceMotionPreference {
     match value {
@@ -234,6 +238,7 @@ pub struct AppShell {
     reduce_motion_hydrated: bool,
     palette: Entity<CommandPalette>,
     tasks: Entity<TaskCenterPopover>,
+    tasks_rail: Entity<TaskCenterPopover>,
     single: Option<tokio::sync::mpsc::Receiver<crate::shell::single_instance::LaunchRequest>>,
     home: Option<Entity<HomeView>>,
     projects: Option<Entity<ProjectsView>>,
@@ -243,6 +248,7 @@ pub struct AppShell {
     welcome: Option<Entity<WelcomeView>>,
     projects_loaded: bool,
     workspace: Option<Entity<WorkspaceShell>>,
+    mini_player: Entity<MiniPlayer>,
     settings: Option<Entity<SettingsShell>>,
     geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -272,6 +278,8 @@ impl AppShell {
         let sidebar_focus = cx.focus_handle();
         let main_focus = cx.focus_handle();
         let tasks = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
+        let tasks_rail =
+            cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx).icon_only_trigger(true));
         prefs.update(cx, |prefs, cx| {
             prefs.set_system_mode(resolved_mode(window.appearance()), cx);
         });
@@ -327,10 +335,15 @@ impl AppShell {
             &app_state,
             |this, _, event: &AppStateEvent, cx| match event {
                 AppStateEvent::ProjectChanged => {
+                    media_playback::stop_current(cx);
+                    crate::design::media::extract::ExtractionService::clear_global(cx);
                     if this.app_state.read(cx).project().is_none() && this.route == Route::Workspace
                     {
                         this.navigate(Route::Home, cx);
                     }
+                }
+                AppStateEvent::ExternalChange { path, .. } => {
+                    media_playback::stop_matching_path(cx, std::path::Path::new(path.as_str()));
                 }
                 AppStateEvent::ProjectsListChanged => {
                     if !this.projects_loaded {
@@ -354,13 +367,13 @@ impl AppShell {
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::NodeRunBatchUpdated { .. }
                 | AppStateEvent::PendingInteractionsUpdated
-                | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::UpdateChanged => {}
             },
         ));
+        let mini_player = cx.new(MiniPlayer::new);
         let mut shell = Self {
             app_state,
             prefs,
@@ -382,6 +395,7 @@ impl AppShell {
             reduce_motion_hydrated: false,
             palette,
             tasks,
+            tasks_rail,
             single,
             home: None,
             projects: None,
@@ -391,6 +405,7 @@ impl AppShell {
             welcome: None,
             projects_loaded: false,
             workspace: None,
+            mini_player,
             settings: None,
             geometry_save: None,
             _subscriptions: subscriptions,
@@ -434,9 +449,7 @@ impl AppShell {
         };
         let prefs = self.prefs.clone();
         self.geometry_save = Some(cx.spawn(async move |_this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(500))
-                .await;
+            cx.background_executor().timer(GEOMETRY_SAVE_DEBOUNCE).await;
             prefs.update(cx, |prefs, cx| prefs.set_window_geometry(geometry, cx));
         }));
     }
@@ -521,6 +534,10 @@ impl AppShell {
 
     pub fn current_route(&self) -> Route {
         self.route
+    }
+
+    pub fn workspace(&self) -> Option<&Entity<WorkspaceShell>> {
+        self.workspace.as_ref()
     }
 
     pub fn sidebar_collapsed(&self) -> bool {
@@ -630,7 +647,16 @@ impl AppShell {
         }
         self.region = region;
         match region {
-            ShellRegion::Sidebar => self.sidebar_focus.focus(window, cx),
+            ShellRegion::Sidebar => {
+                let rail_tasks =
+                    self.sidebar_collapsed && !self.app_state.read(cx).tasks().is_empty();
+                if rail_tasks {
+                    let focus = self.tasks_rail.read(cx).focus_handle().clone();
+                    focus.focus(window, cx);
+                } else {
+                    self.sidebar_focus.focus(window, cx);
+                }
+            }
             ShellRegion::Main => self.main_focus.focus(window, cx),
         }
         cx.notify();
@@ -724,17 +750,28 @@ impl AppShell {
             | SnapshotOverlay::WorkspaceTabContextMenu => {
                 Err(format!("{} opens through window input", overlay.slug()))
             }
+            SnapshotOverlay::MediaViewer
+            | SnapshotOverlay::MediaViewerCompare
+            | SnapshotOverlay::TaskCenter => Err(format!(
+                "{} opens through the snapshot harness",
+                overlay.slug()
+            )),
         }
     }
 
     fn pick_project_directory(&mut self, cx: &mut Context<Self>) {
+        let prompt = t!("projects.action.open").into_owned();
         cx.spawn(async move |this, cx| {
-            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {
-                return;
+            let folder = match pick_folder(SharedString::from(prompt), cx).await {
+                FolderPick::Selected(folder) => folder,
+                FolderPick::Cancelled => return,
+                FolderPick::Failed => {
+                    surface_picker_failure(cx);
+                    return;
+                }
             };
-            let directory = folder.path().to_path_buf();
             if let Some(this) = this.upgrade() {
-                this.update(cx, |shell, cx| shell.open_project_directory(directory, cx));
+                this.update(cx, |shell, cx| shell.open_project_directory(folder, cx));
             }
         })
         .detach();
@@ -1012,13 +1049,17 @@ impl AppShell {
         let settings_label = t!("shell.sidebar.settings").into_owned();
         let name = t!("shell.sidebar.local_workspace").into_owned();
         let has_tasks = !self.app_state.read(cx).tasks().is_empty();
+        let task_center = if collapsed {
+            self.tasks_rail.clone()
+        } else {
+            self.tasks.clone()
+        };
         v_flex()
             .w_full()
             .gap_2()
             .items_start()
-            .when(has_tasks && !collapsed, |footer| {
-                footer.child(self.tasks.clone())
-            })
+            .when(has_tasks, move |footer| footer.child(task_center))
+            .when(!collapsed, |footer| footer.child(self.mini_player.clone()))
             .child(
                 h_flex()
                     .w_full()

@@ -67,6 +67,7 @@ pub enum ErrorChannel {
 
 const SAVE_SCOPE: &str = "canvas.save";
 const MAX_ITEMS: usize = 20;
+const REPEAT_WINDOW: Duration = Duration::from_secs(5);
 
 const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("providers.network", ErrorClass::Offline),
@@ -125,6 +126,11 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("app.project_not_registered", ErrorClass::Program),
     ("app.settings_unavailable", ErrorClass::Program),
     ("app.stale_cursor", ErrorClass::Program),
+    ("app.task_not_found", ErrorClass::Program),
+    ("app.task_not_finished", ErrorClass::Program),
+    ("app.task_not_resumable", ErrorClass::Program),
+    ("app.task_not_retryable", ErrorClass::Program),
+    ("app.task_wrong_project", ErrorClass::Program),
     ("app.update_failed", ErrorClass::Program),
     ("app.update_not_available", ErrorClass::Program),
     ("app.update_source_invalid", ErrorClass::Program),
@@ -263,7 +269,7 @@ impl ErrorCenter {
         if let Some(item) = self.items.iter_mut().find(|item| {
             item.scope == scope
                 && item.error.code().as_str() == code
-                && now.duration_since(item.first_seen) <= Duration::from_secs(5)
+                && now.duration_since(item.first_seen) <= REPEAT_WINDOW
         }) {
             item.count = item.count.saturating_add(1);
             item.action = action.or(item.action);

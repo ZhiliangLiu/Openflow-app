@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use types::CancellationToken;
 use workspace::WriteMode;
 
+use crate::tasks::TaskDescriptor;
 use crate::*;
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -33,8 +34,13 @@ impl AppHandle {
             let project = state.project()?;
             (project.id, project.workspace.clone())
         };
-        let registration =
-            self.register_task(TaskId::new(), Some(project_id), TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            Some(project_id),
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::TextSearch).named(request.query.clone()),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();
@@ -92,8 +98,13 @@ impl AppHandle {
             let project = state.project()?;
             (project.id, project.workspace.clone())
         };
-        let registration =
-            self.register_task(TaskId::new(), Some(project_id), TaskState::Queued, None);
+        let registration = self.register_task_with(
+            TaskId::new(),
+            Some(project_id),
+            TaskState::Queued,
+            TaskDescriptor::new(TaskType::TextReplace).named(request.query.clone()),
+            None,
+        );
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         let handle = self.make_task_handle(&registration, result_rx);
         let task_id = registration.task_id.clone();

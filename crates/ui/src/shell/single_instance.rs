@@ -14,9 +14,11 @@ use interprocess::local_socket::{
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+const MAX_MESSAGE_BYTES: usize = 16_384;
 const ACK: &[u8] = b"ok\n";
 const RECLAIM_SPIN_TIME: std::time::Duration = std::time::Duration::from_millis(250);
+const MESSAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LaunchRequest {
@@ -68,12 +70,8 @@ pub fn acquire(args: &crate::cli::CliArgs) -> Result<Option<SingleInstance>, Str
                 continue;
             }
             let (mut recv, mut send) = stream.split();
-            if recv
-                .set_timeout(Some(std::time::Duration::from_secs(2)))
-                .is_err()
-                || send
-                    .set_timeout(Some(std::time::Duration::from_secs(2)))
-                    .is_err()
+            if recv.set_timeout(Some(MESSAGE_TIMEOUT)).is_err()
+                || send.set_timeout(Some(MESSAGE_TIMEOUT)).is_err()
             {
                 continue;
             }
@@ -94,10 +92,7 @@ pub fn acquire(args: &crate::cli::CliArgs) -> Result<Option<SingleInstance>, Str
             }
         }
     });
-    if ready_rx
-        .recv_timeout(std::time::Duration::from_secs(1))
-        .is_err()
-    {
+    if ready_rx.recv_timeout(READY_TIMEOUT).is_err() {
         logging::warn!("single instance listener did not become ready");
     }
     Ok(Some(SingleInstance { receiver }))
@@ -118,9 +113,9 @@ fn forward(name: &Name<'static>, payload: &[u8]) -> Result<bool, String> {
         return Ok(false);
     };
     let (mut recv, mut send) = stream.split();
-    recv.set_timeout(Some(std::time::Duration::from_secs(2)))
+    recv.set_timeout(Some(MESSAGE_TIMEOUT))
         .map_err(|_| "forward timeout setup failed")?;
-    send.set_timeout(Some(std::time::Duration::from_secs(2)))
+    send.set_timeout(Some(MESSAGE_TIMEOUT))
         .map_err(|_| "forward timeout setup failed")?;
     write_message(&mut send, payload).map_err(|_| "forward failed")?;
     let mut ack = [0u8; 3];

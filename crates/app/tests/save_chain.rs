@@ -312,11 +312,9 @@ async fn exercise_autosave(handle: &AppHandle, canvas: &CanvasId, canvas_path: &
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let (snapshot, _) = handle.subscribe();
-            if snapshot
-                .canvases()
-                .iter()
-                .any(|state| state.canvas() == canvas && !state.is_modified())
-            {
+            if snapshot.canvases().iter().any(|state| {
+                state.canvas() == canvas && !state.is_modified() && state.saved_at().is_some()
+            }) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

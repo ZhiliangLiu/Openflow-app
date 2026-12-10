@@ -109,6 +109,13 @@ impl State {
             .ok_or_else(|| app_error("app.not_found"))
     }
 
+    pub(crate) fn document(&self, id: &DocumentId) -> Result<&Arc<DocumentSlot>, AppError> {
+        self.project()?
+            .documents
+            .get(id)
+            .ok_or_else(|| app_error("app.not_found"))
+    }
+
     pub(crate) fn capability_unavailable(&mut self, error: AppError) {
         logging::warn!(
             error.code = %error.code(),

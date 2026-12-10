@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use app::AppHandle;
@@ -37,6 +38,17 @@ struct LastMessage {
     text: String,
     selection: Option<app::ModelSelection>,
 }
+
+#[derive(Clone, Debug)]
+pub struct LocateMention(app::AgentMention);
+
+impl LocateMention {
+    pub fn mention(&self) -> &app::AgentMention {
+        &self.0
+    }
+}
+
+impl EventEmitter<LocateMention> for AgentPanel {}
 
 struct ChatError {
     error: app::AppError,
@@ -342,6 +354,10 @@ impl AgentPanel {
         self.retry_task = None;
         self.error = None;
         self.send(last.text, last.selection, cx);
+    }
+
+    fn locate_mention(&mut self, mention: app::AgentMention, cx: &mut Context<Self>) {
+        cx.emit(LocateMention(mention));
     }
 
     fn send(
@@ -801,15 +817,25 @@ fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
     card.into_any_element()
 }
 
-fn render_row(
-    row: &TranscriptRow,
-    transcript: &Entity<TranscriptModel>,
-    composer: &Entity<Composer>,
-    thumbnails: &Entity<ThumbnailCache>,
-    app: &AppHandle,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
+#[derive(Clone, Copy)]
+struct RowRenderContext<'a> {
+    transcript: &'a Entity<TranscriptModel>,
+    composer: &'a Entity<Composer>,
+    thumbnails: &'a Entity<ThumbnailCache>,
+    panel: &'a WeakEntity<AgentPanel>,
+    app: &'a AppHandle,
+    window: &'a Window,
+}
+
+fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> AnyElement {
+    let RowRenderContext {
+        transcript,
+        composer,
+        thumbnails,
+        panel,
+        app,
+        window,
+    } = *context;
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     let secondary = theme.colors.text.secondary;
@@ -827,13 +853,24 @@ fn render_row(
             ..
         } => v_flex()
             .gap_1()
-            .child(cards::render_user_message(
-                view,
-                thumbnails,
-                app,
-                window.scale_factor(),
-                cx,
-            ))
+            .child({
+                let panel = (*panel).clone();
+                let on_mention = Rc::new(
+                    move |mention: app::AgentMention, _: &mut Window, cx: &mut App| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| panel.locate_mention(mention, cx));
+                        }
+                    },
+                );
+                cards::render_user_message(
+                    view,
+                    thumbnails,
+                    app,
+                    Some(on_mention),
+                    window.scale_factor(),
+                    cx,
+                )
+            })
             .when(*steered, |card| {
                 card.child(
                     typography(div(), TypographyRole::Caption, size, cx)
@@ -1021,6 +1058,7 @@ impl Render for AgentPanel {
         let thumbnails = self.thumbnails.clone();
         let handle = self.app_state.read(cx).handle().clone();
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
+        let panel = cx.weak_entity();
         let theme = cx.global::<AppTheme>();
         let surface = theme.colors.surface.panel;
         let padding = theme.style.space.panel_padding;
@@ -1041,6 +1079,7 @@ impl Render for AgentPanel {
                 let composer = composer.clone();
                 let thumbnails = thumbnails.clone();
                 let handle = handle.clone();
+                let panel = panel.clone();
                 move |index, window, cx| {
                     let row = transcript.read(cx).rows().get(index).cloned();
                     let Some(row) = row else {
@@ -1053,11 +1092,14 @@ impl Render for AgentPanel {
                         .min_w_0()
                         .child(render_row(
                             &row,
-                            &transcript,
-                            &composer,
-                            &thumbnails,
-                            &handle,
-                            window,
+                            &RowRenderContext {
+                                transcript: &transcript,
+                                composer: &composer,
+                                thumbnails: &thumbnails,
+                                panel: &panel,
+                                app: &handle,
+                                window: &*window,
+                            },
                             cx,
                         ))
                         .into_any_element()

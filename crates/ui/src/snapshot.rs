@@ -72,10 +72,13 @@ pub enum SnapshotOverlay {
     WorkspaceFileTreeContextMenu,
     WorkspaceTabContextMenu,
     ProjectsRename,
+    MediaViewer,
+    MediaViewerCompare,
+    TaskCenter,
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 18] = [
+    pub const ALL: [SnapshotOverlay; 21] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -94,6 +97,9 @@ impl SnapshotOverlay {
         SnapshotOverlay::SettingsMediaCostReminder,
         SnapshotOverlay::SettingsLogsExport,
         SnapshotOverlay::ProjectsRename,
+        SnapshotOverlay::MediaViewer,
+        SnapshotOverlay::MediaViewerCompare,
+        SnapshotOverlay::TaskCenter,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -116,6 +122,9 @@ impl SnapshotOverlay {
             SnapshotOverlay::WorkspaceFileTreeContextMenu => "workspace-file-tree-context-menu",
             SnapshotOverlay::WorkspaceTabContextMenu => "workspace-tab-context-menu",
             SnapshotOverlay::ProjectsRename => "projects-rename",
+            SnapshotOverlay::MediaViewer => "media-viewer",
+            SnapshotOverlay::MediaViewerCompare => "media-viewer-compare",
+            SnapshotOverlay::TaskCenter => "task-center",
         }
     }
 
@@ -149,7 +158,10 @@ impl SnapshotOverlay {
             | SnapshotOverlay::WorkspaceFileRename
             | SnapshotOverlay::WorkspaceFileDeleteConfirm
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
-            | SnapshotOverlay::WorkspaceTabContextMenu => Route::Workspace,
+            | SnapshotOverlay::WorkspaceTabContextMenu
+            | SnapshotOverlay::MediaViewer
+            | SnapshotOverlay::MediaViewerCompare
+            | SnapshotOverlay::TaskCenter => Route::Workspace,
         }
     }
 }

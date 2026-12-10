@@ -6,11 +6,11 @@ use gpui_kit::{
     Action, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, RenderOnce,
     SharedString, Styled as _, Transformation, Window, size,
 };
-use theme::AppTheme;
+use theme::{AppTheme, FocusRingPlacement};
 
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
-use super::{focus_ring, scaled};
+use super::scaled;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum IconButtonVariant {
@@ -117,7 +117,11 @@ impl RenderOnce for IconButton {
             .size(height)
             .disabled(self.disabled)
             .focus_ring(false)
-            .focus_visible(|style| style.shadow(vec![focus_ring(theme, false)]))
+            .focus_visible(|style| {
+                style.shadow(
+                    theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel),
+                )
+            })
             .accessibility_label(self.label.clone())
             .selected(self.selected);
         let confirmation = self

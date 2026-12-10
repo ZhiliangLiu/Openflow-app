@@ -132,12 +132,72 @@ const ALLOW: &[Exception] = &[
     Exception {
         check: CHECK_DURATION_CONST,
         path: "src/shell/single_instance.rs",
-        reason: "The single-instance reclaim spin delay is a named platform constant.",
+        reason: "Single-instance socket timeouts and the reclaim spin delay are named platform constants.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/agent/panel.rs",
+        reason: "The agent retry tick is a named one-second retry constant, not animation timing.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/canvas/panel.rs",
+        reason: "The canvas viewport commit debounce after a pan is a named data-write constant.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/document/panel.rs",
+        reason: "The document autosave debounce is a named data-write constant.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/shell/root.rs",
+        reason: "The window geometry save debounce after a move or resize is a named data-write constant.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/state/errors.rs",
+        reason: "The repeated-error coalescing window is a named error-center policy constant.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/state/preferences.rs",
+        reason: "The preferences write debounce is a named data-write constant.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/workspace/file_tree.rs",
+        reason: "The file-tree filter debounce is a named query constant.",
+    },
+    Exception {
+        check: CHECK_DURATION,
+        path: "src/settings/connectors.rs",
+        reason: "Web Search and Web Fetch timeouts are stored configuration durations converted for display, not animation timing.",
+    },
+    Exception {
+        check: CHECK_DURATION,
+        path: "src/settings/logs.rs",
+        reason: "The log time-range windows are fixed query policy durations, not animation timing.",
+    },
+    Exception {
+        check: CHECK_FORMAT,
+        path: "src/snapshot.rs",
+        reason: "Snapshot log timestamps use a fixed machine format so captures stay deterministic.",
     },
     Exception {
         check: CHECK_STATE_STYLE,
         path: "src/design.rs",
         reason: "Hover and pressed styling for shared controls lives in the design module.",
+    },
+    Exception {
+        check: CHECK_CLICKABLE,
+        path: "src/design.rs",
+        reason: "The design module owns the shared clickable helper and applies it to shared controls.",
+    },
+    Exception {
+        check: CHECK_CURSOR,
+        path: "src/design.rs",
+        reason: "The shared clickable helper is the single owner of the pointing-hand cursor.",
     },
 ];
 
@@ -808,10 +868,28 @@ fn source_hygiene() {
     }
     let baseline_path = root.join("tests").join(BASELINE_FILE);
     if std::env::var_os(REGENERATE_BASELINE_ENV).is_some() {
-        fs::write(&baseline_path, render_baseline(&counts)).expect("write baseline");
+        let rendered = render_baseline(&counts);
+        if rendered.is_empty() {
+            if let Err(error) = fs::remove_file(&baseline_path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                panic!("remove empty baseline: {error}");
+            }
+        } else {
+            fs::write(&baseline_path, rendered).expect("write baseline");
+        }
     }
-    let baseline_text = fs::read_to_string(&baseline_path).expect("read baseline");
-    let baseline = parse_baseline(&baseline_text).expect("parse baseline");
+    let baseline = match fs::read_to_string(&baseline_path) {
+        Ok(text) => parse_baseline(&text).expect("parse baseline"),
+        Err(error) => {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::NotFound,
+                "read baseline: {error}"
+            );
+            BTreeMap::new()
+        }
+    };
     let problems = baseline_problems(&counts, &baseline, &violations);
     assert!(
         problems.is_empty(),

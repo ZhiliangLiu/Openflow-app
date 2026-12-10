@@ -1,0 +1,918 @@
+extern crate gpui_kit as gpui;
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use app::playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus, SeekMode, SessionId};
+use gpui::component::button::ButtonVariants as _;
+use gpui::component::{Sizable as _, h_flex};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Context, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    Window, div,
+};
+use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
+
+use super::playback::{
+    PlaybackAlert, PlaybackAlertTone, PlaybackKind, PlaybackRecovery, PlaybackRuntime,
+    PlaybackSource, PlaybackState, rate_label, rate_step, seek_target,
+};
+use super::waveform::Waveform;
+use crate::design::icons::{Concept, concept};
+use crate::design::{
+    FloatingToolbar, InlineAlert, StatusTone, action_button, icon_button, typography,
+};
+use crate::format;
+
+type Handler = dyn Fn(&mut Window, &mut App);
+
+pub struct AudioPlayer {
+    id: ElementId,
+    runtime: Entity<PlaybackRuntime>,
+    session: Option<SessionId>,
+    source: PlaybackSource,
+    snapshot: PlaybackSnapshot,
+    peaks: Arc<[f32]>,
+    focus: FocusHandle,
+    on_return: Option<Rc<Handler>>,
+    on_retry: Option<Rc<Handler>>,
+    on_open_external: Option<Rc<Handler>>,
+    on_reveal: Option<Rc<Handler>>,
+    return_applied: bool,
+    play_on_ready: bool,
+    command_error: Option<PlaybackError>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AudioPlayer {
+    pub fn new(
+        id: impl Into<ElementId>,
+        source: PlaybackSource,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let runtime = PlaybackState::ensure(cx);
+        let focus = cx.focus_handle();
+        let mut subscriptions = Vec::new();
+        let observed = runtime.clone();
+        subscriptions.push(cx.observe(&observed, |this, runtime, cx| {
+            this.sync(&runtime, cx);
+        }));
+        subscriptions.push(cx.on_release(|player, cx| {
+            if let Some(session) = player.session.take()
+                && let Err(error) = player
+                    .runtime
+                    .downgrade()
+                    .update(cx, |runtime, cx| runtime.close(session, cx))
+            {
+                logging::debug!(reason = %error, "playback player released after runtime");
+            }
+        }));
+        let muted = runtime.read(cx).preferred_muted();
+        let opened = source.clone();
+        let session = runtime.update(cx, |runtime, cx| {
+            runtime.open(opened, PlaybackKind::Audio, muted, false, None, cx)
+        });
+        Self {
+            id: id.into(),
+            runtime,
+            session: Some(session),
+            source,
+            snapshot: PlaybackSnapshot::default(),
+            peaks: Arc::from(Vec::new()),
+            focus,
+            on_return: None,
+            on_retry: None,
+            on_open_external: None,
+            on_reveal: None,
+            return_applied: false,
+            play_on_ready: false,
+            command_error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn play_on_ready(mut self) -> Self {
+        self.play_on_ready = true;
+        self
+    }
+
+    pub fn toggle_transport(&mut self, cx: &mut Context<Self>) {
+        self.toggle_play(cx);
+    }
+
+    pub fn peaks(mut self, peaks: Arc<[f32]>) -> Self {
+        self.peaks = peaks;
+        self
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    pub fn session(&self) -> Option<SessionId> {
+        self.session
+    }
+
+    pub fn snapshot(&self) -> &PlaybackSnapshot {
+        &self.snapshot
+    }
+
+    pub fn on_return(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_return = Some(Rc::new(handler));
+        self.return_applied = false;
+        self
+    }
+
+    pub fn on_retry(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_retry = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_open_external(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open_external = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_reveal(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_reveal = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.take() {
+            self.runtime
+                .update(cx, |runtime, cx| runtime.close(session, cx));
+        }
+        self.snapshot = PlaybackSnapshot::default();
+        self.command_error = None;
+        cx.notify();
+    }
+
+    fn sync(&mut self, runtime: &Entity<PlaybackRuntime>, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let info = {
+            let runtime = runtime.read(cx);
+            runtime
+                .session(session)
+                .map(|entry| (entry.snapshot().clone(), entry.command_error().cloned()))
+        };
+        let Some((snapshot, command_error)) = info else {
+            self.session = None;
+            self.snapshot = PlaybackSnapshot::default();
+            self.command_error = None;
+            cx.notify();
+            return;
+        };
+        self.snapshot = snapshot;
+        self.command_error = command_error;
+        self.apply_return_action(cx);
+        if self.play_on_ready && self.snapshot.status == PlaybackStatus::Ready {
+            self.play_on_ready = false;
+            self.runtime
+                .update(cx, |runtime, cx| runtime.play(session, cx));
+        }
+        cx.notify();
+    }
+
+    fn apply_return_action(&mut self, cx: &mut Context<Self>) {
+        if self.return_applied {
+            return;
+        }
+        let (Some(session), Some(handler)) = (self.session, self.on_return.clone()) else {
+            return;
+        };
+        self.runtime
+            .update(cx, |runtime, cx| runtime.set_return(session, handler, cx));
+        self.return_applied = true;
+    }
+
+    fn duration(&self) -> Option<Duration> {
+        self.snapshot
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.duration)
+    }
+
+    fn progress(&self) -> f32 {
+        self.duration()
+            .filter(|duration| !duration.is_zero())
+            .map(|duration| {
+                self.snapshot.position.as_secs_f64() as f32 / duration.as_secs_f64() as f32
+            })
+            .unwrap_or_default()
+            .clamp(0., 1.)
+    }
+
+    fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        match self.snapshot.status {
+            PlaybackStatus::Playing => self
+                .runtime
+                .update(cx, |runtime, cx| runtime.pause(session, cx)),
+            PlaybackStatus::Ready | PlaybackStatus::Paused | PlaybackStatus::Ended => self
+                .runtime
+                .update(cx, |runtime, cx| runtime.play(session, cx)),
+            PlaybackStatus::Idle => self.reopen(cx),
+            PlaybackStatus::Loading | PlaybackStatus::Error => return,
+        }
+        cx.notify();
+    }
+
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.take() {
+            self.runtime
+                .update(cx, |runtime, cx| runtime.close(session, cx));
+        }
+        let muted = self.runtime.read(cx).preferred_muted();
+        let opened = self.source.clone();
+        let session = self.runtime.update(cx, |runtime, cx| {
+            runtime.open(opened, PlaybackKind::Audio, muted, false, None, cx)
+        });
+        self.session = Some(session);
+        self.return_applied = false;
+        self.command_error = None;
+        self.snapshot = PlaybackSnapshot::default();
+        self.snapshot.status = PlaybackStatus::Loading;
+        cx.notify();
+    }
+
+    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let muted = !self.snapshot.muted;
+        let volume = self.snapshot.volume;
+        self.runtime.update(cx, |runtime, cx| {
+            runtime.set_muted(session, muted, cx);
+            runtime.remember_audio(muted, volume);
+        });
+        cx.notify();
+    }
+
+    fn toggle_loop(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let looping = !self.snapshot.looping;
+        self.runtime
+            .update(cx, |runtime, cx| runtime.set_looping(session, looping, cx));
+        cx.notify();
+    }
+
+    fn cycle_rate(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let rate = rate_step(self.snapshot.rate);
+        self.runtime
+            .update(cx, |runtime, cx| runtime.set_rate(session, rate, cx));
+        cx.notify();
+    }
+
+    fn seek_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let duration = self.duration().unwrap_or_default();
+        let nanos = duration.as_secs_f64() * f64::from(fraction.clamp(0., 1.)) * 1_000_000_000.;
+        let target = Duration::from_nanos(nanos.round().clamp(0., u64::MAX as f64) as u64);
+        self.runtime.update(cx, |runtime, cx| {
+            runtime.seek(session, target, SeekMode::Accurate, cx)
+        });
+        cx.notify();
+    }
+
+    fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let target = seek_target(
+            self.snapshot.position,
+            Duration::new(5, 0),
+            forward,
+            self.duration(),
+        );
+        self.runtime.update(cx, |runtime, cx| {
+            runtime.seek(session, target, SeekMode::Accurate, cx)
+        });
+        cx.notify();
+    }
+
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_retry.clone() {
+            handler(window, cx);
+            return;
+        }
+        self.reopen(cx);
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if key == "space" && !modifiers.modified() {
+            if self.focus.is_focused(window) {
+                self.toggle_play(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform {
+            match key {
+                "left" => {
+                    self.seek_by(false, cx);
+                    cx.stop_propagation();
+                }
+                "right" => {
+                    self.seek_by(true, cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if modifiers.modified() {
+            return;
+        }
+        match key {
+            "m" => {
+                self.toggle_mute(cx);
+                cx.stop_propagation();
+            }
+            "l" => {
+                self.toggle_loop(cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
+    fn current_alert(&self) -> Option<PlaybackAlert> {
+        self.snapshot
+            .error
+            .as_ref()
+            .or(self.command_error.as_ref())
+            .and_then(PlaybackAlert::for_error)
+    }
+
+    fn render_alert(&self, alert: &PlaybackAlert, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let tone = match alert.tone {
+            PlaybackAlertTone::Info => StatusTone::Info,
+            PlaybackAlertTone::Warning => StatusTone::Warning,
+        };
+        let message_key = alert.message;
+        let banner = InlineAlert::new(
+            child_id(&self.id, "alert"),
+            SharedString::from(t!(message_key).into_owned()),
+        )
+        .tone(tone);
+        let mut actions: Vec<AnyElement> = Vec::new();
+        for action in alert.actions {
+            match action {
+                PlaybackRecovery::Retry => actions.push(
+                    action_button(child_id(&self.id, "alert-retry"), true, cx)
+                        .label(t!("media.player.retry").into_owned())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.retry(window, cx);
+                        }))
+                        .into_any_element(),
+                ),
+                PlaybackRecovery::OpenExternal => {
+                    if let Some(handler) = self.on_open_external.clone() {
+                        actions.push(
+                            action_button(child_id(&self.id, "alert-external"), true, cx)
+                                .label(t!("media.player.open_external").into_owned())
+                                .on_click(move |_, window, cx| {
+                                    handler(window, cx);
+                                })
+                                .into_any_element(),
+                        );
+                    }
+                }
+                PlaybackRecovery::Reveal => {
+                    if let Some(handler) = self.on_reveal.clone() {
+                        actions.push(
+                            action_button(child_id(&self.id, "alert-reveal"), true, cx)
+                                .label(t!("media.player.reveal").into_owned())
+                                .on_click(move |_, window, cx| {
+                                    handler(window, cx);
+                                })
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.style.space.control_gap)
+            .child(banner)
+            .when(!actions.is_empty(), |element| {
+                element.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(theme.style.space.control_gap)
+                        .children(actions),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let playing = self.snapshot.status == PlaybackStatus::Playing;
+        let position = self.snapshot.position;
+        let time: SharedString = match self.duration() {
+            Some(duration) => format!(
+                "{} / {}",
+                format::media_duration(position),
+                format::media_duration(duration)
+            )
+            .into(),
+            None => format::media_duration(position).into(),
+        };
+        let play_label: SharedString = if playing {
+            t!("media.player.pause").into_owned().into()
+        } else {
+            t!("media.player.play").into_owned().into()
+        };
+        let play = icon_button(
+            child_id(&self.id, "play"),
+            if playing {
+                concept(Concept::Pause)
+            } else {
+                concept(Concept::Run)
+            },
+            play_label,
+            true,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
+        let time_label = typography(div(), TypographyRole::Metadata, size, cx)
+            .text_color(theme.colors.text.secondary)
+            .flex_shrink_0()
+            .child(time);
+        let looping = self.snapshot.looping;
+        let loop_button = icon_button(
+            child_id(&self.id, "loop"),
+            gpui::assets::IconName::Repeat,
+            t!("media.player.loop").into_owned(),
+            true,
+            cx,
+        )
+        .text_color(if looping {
+            theme.colors.accent.default
+        } else {
+            theme.colors.text.secondary
+        })
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)));
+        let muted = self.snapshot.muted;
+        let mute_label: SharedString = if muted {
+            t!("media.player.unmute").into_owned().into()
+        } else {
+            t!("media.player.mute").into_owned().into()
+        };
+        let mute_button = icon_button(
+            child_id(&self.id, "mute"),
+            if muted {
+                gpui::assets::IconName::VolumeX
+            } else {
+                gpui::assets::IconName::Volume2
+            },
+            mute_label,
+            true,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
+        let rate_text: SharedString =
+            t!("media.player.rate", rate = rate_label(self.snapshot.rate))
+                .into_owned()
+                .into();
+        let rate_button = action_button(child_id(&self.id, "rate"), true, cx)
+            .ghost()
+            .label(rate_text)
+            .tooltip(t!("media.player.speed").into_owned())
+            .on_click(cx.listener(|this, _, _, cx| this.cycle_rate(cx)));
+        FloatingToolbar::new(child_id(&self.id, "toolbar"))
+            .child(play)
+            .child(time_label)
+            .child(loop_button)
+            .child(mute_button)
+            .child(rate_button)
+            .into_any_element()
+    }
+}
+
+impl Render for AudioPlayer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let alert = self.current_alert();
+        let alert_element = alert.as_ref().map(|alert| self.render_alert(alert, cx));
+        let controls = self.render_controls(cx);
+        let waveform = Waveform::new(child_id(&self.id, "waveform"), self.peaks.clone())
+            .enabled(self.duration().is_some())
+            .viewer_height()
+            .progress(self.progress())
+            .on_seek(cx.listener(|this, fraction, _, cx| {
+                this.seek_fraction(*fraction, cx);
+            }));
+        let session = self.session.is_some();
+        div()
+            .id(self.id.clone())
+            .relative()
+            .w_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.on_key_down(event, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.style.space.control_gap)
+                    .px(theme.style.space.panel_padding)
+                    .py(theme.style.space.control_gap)
+                    .when(session, |element| {
+                        element.child(
+                            div()
+                                .w_full()
+                                .child(waveform)
+                                .child(div().w_full().flex().justify_center().child(controls)),
+                        )
+                    })
+                    .when_some(alert_element, |element, alert| {
+                        element.child(div().w_full().child(alert))
+                    }),
+            )
+    }
+}
+
+pub struct MiniPlayer {
+    runtime: Entity<PlaybackRuntime>,
+    focus: FocusHandle,
+    last: MiniPlayerKey,
+    _observe: Subscription,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MiniPlayerKey {
+    session: Option<SessionId>,
+    status: Option<PlaybackStatus>,
+    second: u64,
+}
+
+fn mini_player_key(runtime: &PlaybackRuntime) -> MiniPlayerKey {
+    runtime
+        .current_kind(PlaybackKind::Audio)
+        .map(|session| MiniPlayerKey {
+            session: Some(session.id()),
+            status: Some(session.snapshot().status),
+            second: session.snapshot().position.as_secs(),
+        })
+        .unwrap_or(MiniPlayerKey {
+            session: None,
+            status: None,
+            second: 0,
+        })
+}
+
+impl MiniPlayer {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let runtime = PlaybackState::ensure(cx);
+        let observed = runtime.clone();
+        let last = mini_player_key(runtime.read(cx));
+        let observe = cx.observe(&observed, |this, runtime, cx| {
+            let key = mini_player_key(runtime.read(cx));
+            if key != this.last {
+                this.last = key;
+                cx.notify();
+            }
+        });
+        let focus = cx.focus_handle();
+        Self {
+            runtime,
+            focus,
+            last,
+            _observe: observe,
+        }
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    pub fn active(&self, cx: &App) -> bool {
+        self.runtime
+            .read(cx)
+            .current_kind(PlaybackKind::Audio)
+            .is_some_and(|session| {
+                matches!(
+                    session.snapshot().status,
+                    PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Ended
+                )
+            })
+    }
+
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.audio_session(cx) else {
+            return;
+        };
+        let status = self
+            .runtime
+            .read(cx)
+            .session(session)
+            .map(|entry| entry.snapshot().status);
+        match status {
+            Some(PlaybackStatus::Playing) => {
+                self.runtime
+                    .update(cx, |runtime, cx| runtime.pause(session, cx));
+            }
+            Some(PlaybackStatus::Paused | PlaybackStatus::Ready | PlaybackStatus::Ended) => {
+                self.runtime
+                    .update(cx, |runtime, cx| runtime.play(session, cx));
+            }
+            Some(PlaybackStatus::Idle | PlaybackStatus::Loading | PlaybackStatus::Error) | None => {
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.audio_session(cx) else {
+            return;
+        };
+        self.runtime
+            .update(cx, |runtime, cx| runtime.close(session, cx));
+        cx.notify();
+    }
+
+    fn audio_session(&self, cx: &App) -> Option<SessionId> {
+        self.runtime
+            .read(cx)
+            .current_kind(PlaybackKind::Audio)
+            .map(|session| session.id())
+    }
+
+    fn return_to_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.audio_session(cx) else {
+            return;
+        };
+        self.runtime.update(cx, |runtime, cx| {
+            runtime.return_to_source(session, window, cx)
+        });
+    }
+}
+
+impl Render for MiniPlayer {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let current = self
+            .runtime
+            .read(cx)
+            .current_kind(PlaybackKind::Audio)
+            .map(|session| {
+                (
+                    session.snapshot().clone(),
+                    session.source().label_ref().clone(),
+                )
+            });
+        let Some((snapshot, label)) = current else {
+            return div().hidden().into_any_element();
+        };
+        if !matches!(
+            snapshot.status,
+            PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Ended
+        ) {
+            return div().hidden().into_any_element();
+        }
+        let playing = snapshot.status == PlaybackStatus::Playing;
+        let duration = snapshot
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.duration);
+        let time: SharedString = match duration {
+            Some(duration) => format!(
+                "{} / {}",
+                format::media_duration(snapshot.position),
+                format::media_duration(duration)
+            )
+            .into(),
+            None => format::media_duration(snapshot.position).into(),
+        };
+        let play_label: SharedString = if playing {
+            t!("media.player.pause").into_owned().into()
+        } else {
+            t!("media.player.play").into_owned().into()
+        };
+        h_flex()
+            .id("media-mini-player")
+            .h(theme.style.space.row_height)
+            .w_full()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .px(theme.style.space.control_padding_x)
+            .child(
+                icon_button(
+                    "media-mini-player-play",
+                    if playing {
+                        concept(Concept::Pause)
+                    } else {
+                        concept(Concept::Run)
+                    },
+                    play_label,
+                    true,
+                    cx,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| this.resume(cx))),
+            )
+            .child(
+                action_button("media-mini-player-name", true, cx)
+                    .ghost()
+                    .label(label)
+                    .tooltip(t!("media.player.return_to_source").into_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.return_to_source(window, cx);
+                    })),
+            )
+            .child(
+                typography(
+                    div(),
+                    TypographyRole::Metadata,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.text.secondary)
+                .flex_shrink_0()
+                .child(time),
+            )
+            .child(
+                icon_button(
+                    "media-mini-player-close",
+                    concept(Concept::Close),
+                    t!("media.player.close_mini").into_owned(),
+                    true,
+                    cx,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+            .into_any_element()
+    }
+}
+
+fn child_id(base: &ElementId, name: &'static str) -> ElementId {
+    ElementId::NamedChild(Arc::new(base.clone()), SharedString::from(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::super::playback::PlaybackOrigin;
+    use super::super::waveform::{
+        bar_amplitude, bar_count, clamp_progress, seek_fraction, source_bin_range,
+    };
+    use super::*;
+    use crate::design::media::playback::test_support;
+    use gpui::AppContext as _;
+    use gpui::TestAppContext;
+    use gpui::px;
+
+    #[test]
+    fn waveform_seeks_and_paint_reuses_peaks() {
+        let peaks: Arc<[f32]> = Arc::from(vec![0., 1., -1., 0.5, 0., -0.25, 0.75, 0.]);
+        let before = Arc::strong_count(&peaks);
+        let bars = bar_count(px(12.));
+        assert_eq!(bars, 4);
+        let mut next = 0;
+        for bar in 0..bars {
+            let range = source_bin_range(bar, bars, peaks.len() / 2).expect("range");
+            assert!(!range.is_empty());
+            assert_eq!(range.start, next);
+            next = range.end;
+        }
+        assert_eq!(next, peaks.len() / 2);
+        for bar in 0..bar_count(px(960.)) {
+            let range = source_bin_range(bar, bar_count(px(960.)), peaks.len() / 2).expect("range");
+            assert!(range.start < peaks.len() / 2);
+            assert!(range.end <= peaks.len() / 2);
+        }
+        assert_eq!(Arc::strong_count(&peaks), before);
+        assert_eq!(bar_amplitude(&peaks, 0..1), 1.);
+        assert_eq!(bar_amplitude(&peaks, 1..2), 1.);
+        assert_eq!(bar_amplitude(&peaks, 2..3), 0.25);
+        assert_eq!(bar_amplitude(&peaks, 3..4), 0.75);
+        assert_eq!(clamp_progress(2.), 1.);
+        assert_eq!(clamp_progress(f32::NAN), 0.);
+        assert_eq!(seek_fraction(px(50.), px(100.)), Some(0.5));
+        assert_eq!(seek_fraction(px(-5.), px(100.)), Some(0.));
+        assert_eq!(seek_fraction(px(150.), px(100.)), Some(1.));
+        assert!(seek_fraction(px(1.), px(0.)).is_none());
+        assert_eq!(bar_count(px(0.)), 0);
+        assert_eq!(bar_count(px(300.)), 100);
+    }
+
+    struct AudioHost {
+        player: Entity<AudioPlayer>,
+    }
+
+    impl Render for AudioHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.player.clone()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn play_on_ready_starts_audio_and_toggles(cx: &mut TestAppContext) {
+        cx.update(test_support::install_theme);
+        let (_runtime, fake) = cx.update(test_support::install);
+        let (host, window) = cx.add_window_view(|window, cx| {
+            let player = cx.new(|cx| {
+                AudioPlayer::new(
+                    "node-audio",
+                    PlaybackSource::new("/media/theme.wav").origin(PlaybackOrigin::Audio),
+                    window,
+                    cx,
+                )
+                .play_on_ready()
+            });
+            AudioHost { player }
+        });
+        let player = window.update(|_, cx| host.read(cx).player.clone());
+        window.run_until_parked();
+        let session = window
+            .update(|_, cx| player.read(cx).session())
+            .expect("audio session");
+        fake.complete_open(
+            session,
+            Ok(test_support::audio_metadata(Some(Duration::new(30, 0)))),
+        );
+        window.run_until_parked();
+        assert_eq!(
+            window.update(|_, cx| player.read(cx).snapshot().status),
+            PlaybackStatus::Playing
+        );
+        window.update(|_, cx| player.update(cx, |player, cx| player.toggle_transport(cx)));
+        window.run_until_parked();
+        assert_eq!(
+            window.update(|_, cx| player.read(cx).snapshot().status),
+            PlaybackStatus::Paused
+        );
+    }
+
+    #[gpui_kit::test]
+    fn paused_mini_player_resumes_and_closes(cx: &mut TestAppContext) {
+        let (runtime, fake) = cx.update(test_support::install);
+        let mut source = PlaybackSource::new("/media/voice.wav");
+        source = source.origin(super::super::playback::PlaybackOrigin::Audio);
+        let session = cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| {
+                runtime.open(source, PlaybackKind::Audio, false, false, None, cx)
+            })
+        });
+        fake.complete_open(
+            session,
+            Ok(test_support::audio_metadata(Some(Duration::new(130, 0)))),
+        );
+        cx.run_until_parked();
+        cx.update(|cx| runtime.update(cx, |runtime, cx| runtime.play(session, cx)));
+        fake.advance(Duration::new(42, 0));
+        cx.run_until_parked();
+        cx.update(|cx| runtime.update(cx, |runtime, cx| runtime.pause(session, cx)));
+        cx.run_until_parked();
+        let mini = cx.new(MiniPlayer::new);
+        assert!(cx.update(|cx| mini.read(cx).active(cx)));
+        mini.update(cx, |mini, cx| mini.resume(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| runtime
+                .read(cx)
+                .session(session)
+                .map(|s| s.snapshot().status)),
+            Some(PlaybackStatus::Playing)
+        );
+        mini.update(cx, |mini, cx| mini.close(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| runtime.read(cx).session(session).is_none()));
+        assert!(!cx.update(|cx| mini.read(cx).active(cx)));
+    }
+}

@@ -14,6 +14,8 @@ use theme::AppTheme;
 use theme::MotionTokens;
 use theme::SpringTokens;
 
+pub const SAVED_INDICATOR_HOLD: Duration = Duration::from_secs(2);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionDuration {
     Instant,
@@ -89,23 +91,6 @@ impl MotionSpring {
         Spring::new(tokens.response)
             .try_with_damping(tokens.damping)
             .unwrap_or(Spring::new(tokens.response))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MotionPolicy {
-    ambient_allowed: bool,
-}
-
-impl MotionPolicy {
-    pub fn from_app(cx: &App) -> Self {
-        Self {
-            ambient_allowed: allows_ambient(cx),
-        }
-    }
-
-    pub fn allows_ambient(&self) -> bool {
-        self.ambient_allowed
     }
 }
 
