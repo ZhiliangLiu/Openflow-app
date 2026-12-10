@@ -50,6 +50,7 @@ pub struct UiPreferences {
     window: WindowGeometryState,
     developer_unlocked: bool,
     tips_dismissed: bool,
+    first_project_celebrated: bool,
     projects_view: String,
     pending: BTreeMap<Vec<String>, Value>,
     scheduled: bool,
@@ -93,6 +94,7 @@ impl UiPreferences {
             },
             developer_unlocked: false,
             tips_dismissed: false,
+            first_project_celebrated: false,
             projects_view: "grid".to_owned(),
             pending: BTreeMap::new(),
             scheduled: false,
@@ -221,6 +223,10 @@ impl UiPreferences {
         self.tips_dismissed = ui
             .and_then(|value| value.get("home"))
             .and_then(|value| value.get("tips_dismissed"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.first_project_celebrated = ui
+            .and_then(|value| value.get("first_project_celebrated"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         self.developer_unlocked = ui
@@ -483,6 +489,27 @@ impl UiPreferences {
 
     pub fn tips_dismissed(&self) -> bool {
         self.tips_dismissed
+    }
+
+    pub fn first_project_celebrated(&self) -> bool {
+        self.first_project_celebrated
+    }
+
+    pub fn set_first_project_celebrated(
+        &mut self,
+        celebrated: bool,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.first_project_celebrated = celebrated;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "first_project_celebrated".to_owned(),
+            ],
+            Value::Bool(celebrated),
+            cx,
+        );
     }
 
     pub fn developer_unlocked(&self) -> bool {

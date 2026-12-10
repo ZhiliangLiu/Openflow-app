@@ -317,7 +317,10 @@ impl CanvasPanel {
     }
 
     fn celebrate_first_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.celebrated || self.projection.borrow().node_count() != 0 {
+        if self.celebrated
+            || self.prefs.read(cx).first_project_celebrated()
+            || self.projection.borrow().node_count() != 0
+        {
             return;
         }
         if self.app_state.read(cx).projects().len() != 1 {
@@ -325,6 +328,8 @@ impl CanvasPanel {
         }
         if CelebrationGate::trigger("canvas-first-project", window, cx) {
             self.celebrated = true;
+            self.prefs
+                .update(cx, |prefs, cx| prefs.set_first_project_celebrated(true, cx));
             cx.notify();
         }
     }
