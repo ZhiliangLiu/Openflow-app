@@ -143,15 +143,7 @@ impl RuntimeInner {
                 Err(AgentError::Provider(error)) if error.retryable() => {
                     let timestamp = now_iso(self.dependencies.clock.as_ref());
                     let persisted = self
-                        .persist_assistant(
-                            state,
-                            selection,
-                            &turn,
-                            logical.current(),
-                            &timestamp,
-                            true,
-                            cancel,
-                        )
+                        .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
                         .await?;
                     if let Some(message_id) = persisted {
                         retry_message = Some(message_id);
@@ -673,16 +665,11 @@ fn ensure_call(turn: &mut Turn, id: &str, name: &str, arguments: Value) {
 }
 
 impl RuntimeInner {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "assistant persistence needs the explicit run state"
-    )]
     pub(crate) async fn persist_assistant(
         &self,
         state: &Arc<SessionState>,
         selection: &ModelSelection,
         turn: &Turn,
-        _task_id: &str,
         timestamp: &str,
         failed: bool,
         cancel: &types::CancellationToken,

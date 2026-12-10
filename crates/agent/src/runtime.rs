@@ -1909,15 +1909,7 @@ impl RuntimeInner {
             turn_index += 1;
             let timestamp = now_iso(self.dependencies.clock.as_ref());
             let assistant_id = match self
-                .persist_assistant(
-                    state,
-                    selection,
-                    &turn,
-                    logical.current(),
-                    &timestamp,
-                    false,
-                    cancel,
-                )
+                .persist_assistant(state, selection, &turn, &timestamp, false, cancel)
                 .await
             {
                 Ok(assistant_id) => assistant_id,

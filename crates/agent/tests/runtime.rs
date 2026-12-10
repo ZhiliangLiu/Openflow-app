@@ -513,6 +513,19 @@ impl ModelStream for BlockingModel {
     }
 }
 
+struct FailingModel;
+
+impl ModelStream for FailingModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        _request: providers::TextRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        Box::pin(async { Err(providers::ProviderError::Unauthorized { status: 401 }) })
+    }
+}
+
 struct BarrierTool {
     started: Arc<AtomicU64>,
     release: Arc<tokio::sync::Notify>,
@@ -1825,4 +1838,247 @@ async fn tool_context_carries_the_logical_turn_id() {
         .id
         .clone();
     assert_eq!(ids.lock().expect("ids").clone(), vec![Some(user)]);
+}
+
+#[tokio::test]
+async fn cancellation_finishes_the_logical_turn_once() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = Arc::new(BlockingModel {
+        started: started.clone(),
+        release: release.clone(),
+    });
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let runtime = AgentRuntime::new(
+        dependencies(model.clone(), Vec::new()).with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("cancel me"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let user = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    runtime.stop(handle.id()).await.unwrap();
+    release.notify_one();
+    assert!(matches!(handle.completion().await, RunOutcome::Cancelled));
+    assert_eq!(spy.finishes(), vec![user]);
+}
+
+#[tokio::test]
+async fn failed_run_finishes_the_logical_turn_once() {
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let model = Arc::new(FailingModel);
+    let runtime =
+        AgentRuntime::new(dependencies(model, Vec::new()).with_project_context(spy.clone()))
+            .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("fail"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Failed(_)));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let user = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    assert_eq!(spy.finishes(), vec![user]);
+}
+
+#[tokio::test]
+async fn steering_starts_a_new_logical_turn() {
+    let started = Arc::new(AtomicU64::new(0));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "barrier".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let runtime = AgentRuntime::new(
+        dependencies(
+            model,
+            vec![Arc::new(BarrierTool {
+                started: started.clone(),
+                release: release.clone(),
+            })],
+        )
+        .with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if started.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    match runtime
+        .send(
+            &session,
+            UserMessage::new("steer"),
+            RunOptions::queued(DeliveryMode::Steer),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Queued { .. } => {}
+        _ => panic!("unexpected send outcome"),
+    }
+    release.notify_one();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let users = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == SessionMessageRole::User)
+        .map(|message| message.id.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(users.len(), 2);
+    assert_eq!(spy.finishes(), users);
+}
+
+#[tokio::test]
+async fn resend_reuses_the_stored_frozen_context() {
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "first".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t2".to_owned(),
+                text: "second".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let runtime = AgentRuntime::new(
+        dependencies(model.clone(), Vec::new()).with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let message_id = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    let handle = match runtime
+        .apply(
+            &session,
+            AgentCommand::Resend {
+                message_id,
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        CommandOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected resend outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    assert_eq!(spy.freeze_count(), 1);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(text_blocks(request).join("\n").contains("<project_data"));
+    }
+    assert_eq!(spy.finishes().len(), 2);
 }

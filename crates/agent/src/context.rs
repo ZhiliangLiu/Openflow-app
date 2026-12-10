@@ -133,7 +133,6 @@ impl RuntimeInner {
                 stored_project_contexts(&document.document, state.handle.session_id().as_str());
             contexts
                 .get(task_id)
-                .or_else(|| contexts.values().next())
                 .map(|context| context.cheat_sheet().to_owned())
         };
         let system = build_system_prompt(
@@ -612,7 +611,9 @@ fn project_data_block(
     max_bytes: usize,
     remaining_cards: &mut usize,
 ) -> Option<String> {
-    if max_bytes <= PROJECT_DATA_OVERHEAD {
+    if max_bytes <= PROJECT_DATA_OVERHEAD
+        || (frozen.overview().is_null() && frozen.cards().is_empty())
+    {
         return None;
     }
     let mut cards = frozen
@@ -922,4 +923,46 @@ fn apply_condition(mut text: String, key: &str, enabled: bool) -> String {
         text.replace_range(start..end + close.len(), &replacement);
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_project_contexts_match_only_the_current_session() {
+        let mut document = SessionDocument::new(
+            "session-a".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        let message = document
+            .append_message(
+                "user",
+                Value::String("hello".to_owned()),
+                "2026-01-01T00:00:01.000Z",
+            )
+            .expect("user message");
+        let frozen = FrozenProjectContext::new(
+            "cheat".to_owned(),
+            json!({"name": "Project"}),
+            vec![json!({"id": "hero"})],
+        )
+        .with_epoch("epoch-7");
+        append_project_context(
+            &mut document,
+            &message,
+            "session-a",
+            &frozen,
+            "2026-01-01T00:00:01.000Z",
+        )
+        .expect("project context");
+        let matching = stored_project_contexts(&document, "session-a");
+        assert_eq!(matching.len(), 1);
+        assert_eq!(
+            matching.get(&message).map(FrozenProjectContext::epoch),
+            Some("epoch-7")
+        );
+        assert!(stored_project_contexts(&document, "session-b").is_empty());
+    }
 }

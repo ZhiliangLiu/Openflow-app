@@ -367,7 +367,7 @@ fn split_text_lines(text: &str) -> Vec<TextLine> {
 }
 
 fn apply_hunks_preserving(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
-    let bom = text.starts_with('\u{feff}');
+    let has_byte_order_mark = text.starts_with('\u{feff}');
     let body = text.strip_prefix('\u{feff}').unwrap_or(text);
     let ends_with_newline = body.ends_with('\n');
     let mut lines = split_text_lines(body);
@@ -402,7 +402,7 @@ fn apply_hunks_preserving(text: &str, hunks: &[Hunk]) -> Result<String, AgentErr
         }
     }
     let mut output = String::new();
-    if bom {
+    if has_byte_order_mark {
         output.push('\u{feff}');
     }
     for line in &lines {

@@ -1564,4 +1564,82 @@ mod tests {
             Some(b"new\n".to_vec())
         );
     }
+
+    struct RefusingManagedHost;
+
+    impl ExecutionHost for RefusingManagedHost {
+        fn environment<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::contracts::ExecutionEnvironment, AgentError>> {
+            Box::pin(async { Err(AgentError::SandboxUnavailable) })
+        }
+
+        fn files<'a>(
+            &'a self,
+            _workspace: crate::contracts::WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Arc<dyn crate::contracts::WorkspaceFiles>, AgentError>> {
+            Box::pin(async { Err(AgentError::SessionNotFound) })
+        }
+
+        fn read_managed<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            paths: Vec<String>,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Option<Vec<crate::contracts::ManagedFileSnapshot>>, AgentError>>
+        {
+            Box::pin(async move {
+                Ok(Some(
+                    paths
+                        .into_iter()
+                        .map(|path| {
+                            crate::contracts::ManagedFileSnapshot::new(
+                                path,
+                                b"old\n".to_vec(),
+                                "rev-1",
+                            )
+                        })
+                        .collect(),
+                ))
+            })
+        }
+
+        fn apply_managed_patch<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _context: ToolContext,
+            _call_id: String,
+            _changes: Vec<crate::contracts::WorkspaceFileEdit>,
+        ) -> BoxFuture<'a, Result<Option<ToolOutput>, ToolError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_patch_does_not_fall_back_when_application_is_unavailable() {
+        let host = Arc::new(RefusingManagedHost);
+        let tool = ApplyPatchTool::new(
+            host,
+            Arc::new(ApprovingQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        let result = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: json!({
+                        "patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch"
+                    }),
+                },
+                test_context(Arc::new(ApprovingQuestions)),
+            )
+            .await;
+        assert!(result.is_err());
+    }
 }
