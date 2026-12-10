@@ -1575,11 +1575,7 @@ impl HomeView {
         };
         let canvases = overview
             .map(|overview| {
-                t!(
-                    "projects.card.canvases",
-                    count = format::integer(overview.canvas_count() as i64)
-                )
-                .into_owned()
+                crate::i18n::localize_count("projects.card.canvases", overview.canvas_count())
             })
             .unwrap_or_else(|| "\u{2014}".to_owned());
         let opened_ms = overview.and_then(|overview| overview.last_opened_ms());
