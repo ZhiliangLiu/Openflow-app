@@ -17,6 +17,7 @@ use theme::{AppTheme, Elevation, ResolvedMode, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
+use crate::design::media::viewer::MediaViewer;
 use crate::design::toast::{Toast, ToastLayer};
 use crate::design::{
     AppDialog, AppSidebar, DialogActions, DialogVariant, IconButton, InlineAlert, NavItem,
@@ -258,6 +259,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Self {
         ToastLayer::register(cx);
+        MediaViewer::register(cx);
         let palette =
             cx.new(|cx| CommandPalette::new(app_state.clone(), prefs.clone(), window, cx));
         let route = if app_state.read(cx).project().is_some() {
@@ -502,6 +504,9 @@ impl AppShell {
         }
         if let (Route::Workspace, Some(workspace)) = (route, &self.workspace) {
             workspace.update(cx, |workspace, cx| workspace.activate(cx));
+        }
+        if let (Route::Assets, Some(assets)) = (route, &self.assets) {
+            assets.update(cx, |assets, cx| assets.refresh_on_open(cx));
         }
         logging::debug!(from = ?self.route, to = ?route, "route changed");
         self.previous_route = previous_route_after(self.route, self.previous_route);

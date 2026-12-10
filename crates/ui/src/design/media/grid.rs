@@ -57,6 +57,14 @@ impl MediaSortColumn {
     }
 }
 
+pub(crate) fn container_width(measured: Pixels, window_width: Pixels) -> Pixels {
+    if measured > px(0.) {
+        measured
+    } else {
+        window_width
+    }
+}
+
 pub(crate) fn column_count(available: Pixels, density: Density, gap: Pixels) -> usize {
     let available = available.max(px(0.));
     if available <= px(0.) {
@@ -210,6 +218,7 @@ pub struct MediaGridState {
     rows_scroll: ListState,
     list_scroll: UniformListScrollHandle,
     visible: HashMap<ElementId, Bounds<Pixels>>,
+    container_width: Pixels,
     root_focus: FocusHandle,
     _observation: gpui::Subscription,
 }
@@ -226,6 +235,7 @@ impl MediaGridState {
             rows_scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             list_scroll: UniformListScrollHandle::new(),
             visible: HashMap::new(),
+            container_width: px(0.),
             root_focus: cx.focus_handle(),
             _observation: observation,
         }
@@ -261,7 +271,7 @@ impl MediaGridState {
         self.focus_handles.get(id).cloned()
     }
 
-    fn root_focus(&self) -> FocusHandle {
+    pub(crate) fn root_focus(&self) -> FocusHandle {
         self.root_focus.clone()
     }
 
@@ -423,7 +433,9 @@ impl RenderOnce for MediaGrid {
         let clear_change = self.on_change.clone();
         let state = self.state.clone();
         let sort_changes = self.on_sort.clone();
-        let viewport = window.viewport_size().width;
+        let container =
+            container_width(state.read(cx).container_width, window.viewport_size().width);
+        let viewport = container;
         let gap = density.gap(&theme);
         let columns = column_count(viewport, density, gap);
         let available = (viewport - gap * (columns.saturating_sub(1) as f32)).as_f32();
@@ -445,6 +457,19 @@ impl RenderOnce for MediaGrid {
                 };
                 if first.size.width <= px(0.) || first.size.height <= px(0.) {
                     return;
+                }
+                let width = first.size.width;
+                let width_changed = match state.read_with(cx, |state, _| state.container_width) {
+                    Ok(current) => current != width,
+                    Err(_) => false,
+                };
+                if width_changed
+                    && let Err(error) = state.update(cx, |state, cx| {
+                        state.container_width = width;
+                        cx.notify();
+                    })
+                {
+                    logging::debug!(reason = %error, "grid width update dropped");
                 }
                 let scale = window.scale_factor();
                 let columns = match view {
@@ -1338,6 +1363,32 @@ mod tests {
         assert_eq!(single.len(), 1);
         assert!(single[0].height <= 200.);
         assert!(single[0].widths[0] <= 300.);
+    }
+
+    #[test]
+    fn columns_follow_the_measured_container_before_the_window() {
+        let window = px(1280.);
+        let detail_split_body = px(620.);
+        assert_eq!(container_width(px(0.), window), window);
+        assert_eq!(
+            container_width(detail_split_body, window),
+            detail_split_body
+        );
+        let gap = px(16.);
+        assert_eq!(
+            column_count(window, Density::Comfortable, gap),
+            4,
+            "the whole window would fit four comfortable columns"
+        );
+        assert_eq!(
+            column_count(
+                container_width(detail_split_body, window),
+                Density::Comfortable,
+                gap
+            ),
+            2,
+            "the narrowed body keeps the density minimum"
+        );
     }
 
     #[test]
