@@ -104,11 +104,11 @@ Overlays that need injected failures or user data are not captured: canvas save-
 
 ### Design Gallery
 
-`design-gallery` and `design-gallery-tactile` render the shared components in `crates/ui/src/design` in every variant, size and state at the Precision and Tactile styles. Each style has two pages, captured as routes in a separate window that honours `--size` for the width: `design-gallery` and `design-gallery-2` for Precision, `design-gallery-tactile` and `design-gallery-tactile-2` for Tactile. The plain slugs also accept the whole style and expand to both pages.
+`design-gallery` and `design-gallery-tactile` render the shared components in `crates/ui/src/design` in every variant, size and state at the Precision and Tactile styles. Each style has two pages, captured as routes in a separate window that honours `--size` for the width and grows to fit its content: `design-gallery` and `design-gallery-2` for Precision, `design-gallery-tactile` and `design-gallery-tactile-2` for Tactile. The plain slugs also accept the whole style and expand to both pages.
 
 - Page one covers actions, icon buttons and badges, inputs and choices, status, and forms.
 - Page two covers disclosure and progress, surfaces, collections, layout, empty states, expressiveness and brand, generative art and media frames.
-- The page heights are `2200` and `3600` logical pixels so the sheets stay below the headless renderer's texture limit and stay readable.
+- After layout the window is resized to the measured content height, so every sheet ends 32 logical pixels below its last card at every window size instead of using a fixed page height.
 - The generative art sheet covers seeds `0..20` for the Vivid, Soft and Muted tones.
 - The media frame sheet covers the ready state, every placeholder state, all badges, Cover, filmstrip and viewer variants.
 - The celebration tiers are seeded at a fixed frame offset so the captures are deterministic.
