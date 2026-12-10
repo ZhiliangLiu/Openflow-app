@@ -279,12 +279,13 @@ mod tests {
             }))),
             Some("node.run.result_unknown_next")
         );
+        let running = task();
         assert_eq!(
             cancel_target(&view(Some(NodeRunState::Running {
-                task: Some(task()),
+                task: Some(running.clone()),
                 progress: None
             }))),
-            Some(task())
+            Some(running)
         );
         assert_eq!(
             cancel_target(&view(Some(NodeRunState::Running {

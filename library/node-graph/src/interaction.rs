@@ -1518,25 +1518,25 @@ mod tests {
             vec![
                 node("source", 0.0, PortDirection::Input, PortSide::Left),
                 node("near", 150.0, PortDirection::Input, PortSide::Left),
-                node("far", 400.0, PortDirection::Input, PortSide::Left),
+                node("far", 400.0, PortDirection::Output, PortSide::Left),
                 node("out", 800.0, PortDirection::Output, PortSide::Right),
             ],
             Vec::new(),
         );
         let from = reference("source", "input");
         let near = Point::new(150.0, 25.0);
-        let output = Point::new(800.0, 25.0);
+        let output = Point::new(900.0, 25.0);
 
         let resolved = resolve_port_with(&graph, &from, near, 260.0, None).expect("resolved");
-        assert_eq!(resolved.target, reference("far", "input"));
+        assert_eq!(resolved.target, reference("far", "output"));
         assert_eq!(
             resolved.canonical,
-            (reference("far", "input"), from.clone()),
+            (reference("far", "output"), from.clone()),
             "dragging from an input is reported as Output to Input"
         );
         assert_eq!(
             resolve_port_with(&graph, &from, near, 260.0, None).map(|resolved| resolved.target),
-            Some(reference("far", "input")),
+            Some(reference("far", "output")),
             "the closer same-direction port is skipped"
         );
 

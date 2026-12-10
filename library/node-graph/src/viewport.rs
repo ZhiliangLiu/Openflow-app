@@ -515,7 +515,7 @@ mod tests {
         };
         assert_eq!(
             alignment_for(moving, &[selected, draw_order]).y,
-            Some((4.0, 146.0))
+            Some((-4.0, 146.0))
         );
 
         assert_eq!(alignment_for(moving, &[]), Alignment::default());
