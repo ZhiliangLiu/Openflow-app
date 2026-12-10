@@ -1,6 +1,7 @@
+use std::ops::Range;
 use std::time::Instant;
 
-use crate::contracts::EditError;
+use crate::contracts::{EditError, SearchMode};
 use crate::document::{BlockId, Leaf, MarkSpan, OBJECT_REPLACEMENT, Selection, SourceDocument};
 use crate::editing::Transaction;
 
@@ -8,17 +9,40 @@ use crate::editing::Transaction;
 pub(crate) struct SearchQuery {
     pub(crate) text: String,
     pub(crate) case_sensitive: bool,
+    pub(crate) mode: SearchMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SearchMatch {
     pub(crate) block: BlockId,
     pub(crate) leaf: u32,
-    pub(crate) range: std::ops::Range<usize>,
+    pub(crate) range: Range<usize>,
 }
 
 pub(crate) fn find(document: &SourceDocument, query: &SearchQuery) -> Vec<SearchMatch> {
     let started = Instant::now();
+    let mut matches = Vec::new();
+    for block in &document.blocks {
+        let leaves = block.content.leaves();
+        for (leaf_index, leaf) in leaves.iter().enumerate() {
+            for range in find_in_text(&leaf.text, query) {
+                matches.push(SearchMatch {
+                    block: block.id,
+                    leaf: leaf_index as u32,
+                    range,
+                });
+            }
+        }
+    }
+    tracing::trace!(
+        matches = matches.len(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        "rich text search"
+    );
+    matches
+}
+
+pub(crate) fn find_in_text(text: &str, query: &SearchQuery) -> Vec<Range<usize>> {
     let needle: Vec<char> = query
         .text
         .chars()
@@ -33,41 +57,29 @@ pub(crate) fn find(document: &SourceDocument, query: &SearchQuery) -> Vec<Search
         needle.into_iter().flat_map(char::to_lowercase).collect()
     };
     let mut matches = Vec::new();
-    for block in &document.blocks {
-        let leaves = block.content.leaves();
-        for (leaf_index, leaf) in leaves.iter().enumerate() {
-            let mut segment = Vec::new();
-            for (offset, character) in leaf.text.char_indices() {
-                if character == OBJECT_REPLACEMENT {
-                    search_segment(block.id, leaf_index as u32, &segment, &needle, &mut matches);
-                    segment.clear();
-                    continue;
-                }
-                if query.case_sensitive {
-                    segment.push((offset, offset + character.len_utf8(), character));
-                } else {
-                    for lower in character.to_lowercase() {
-                        segment.push((offset, offset + character.len_utf8(), lower));
-                    }
-                }
+    let mut segment = Vec::new();
+    for (offset, character) in text.char_indices() {
+        if character == OBJECT_REPLACEMENT {
+            search_segment(&segment, &needle, &mut matches);
+            segment.clear();
+            continue;
+        }
+        if query.case_sensitive {
+            segment.push((offset, offset + character.len_utf8(), character));
+        } else {
+            for lower in character.to_lowercase() {
+                segment.push((offset, offset + character.len_utf8(), lower));
             }
-            search_segment(block.id, leaf_index as u32, &segment, &needle, &mut matches);
         }
     }
-    tracing::trace!(
-        matches = matches.len(),
-        duration_ms = started.elapsed().as_millis() as u64,
-        "rich text search"
-    );
+    search_segment(&segment, &needle, &mut matches);
     matches
 }
 
 fn search_segment(
-    block: BlockId,
-    leaf: u32,
     segment: &[(usize, usize, char)],
     needle: &[char],
-    matches: &mut Vec<SearchMatch>,
+    matches: &mut Vec<Range<usize>>,
 ) {
     if segment.is_empty() || needle.len() > segment.len() {
         return;
@@ -79,11 +91,7 @@ fn search_segment(
             .enumerate()
             .all(|(offset, character)| segment[index + offset].2 == *character);
         if found {
-            matches.push(SearchMatch {
-                block,
-                leaf,
-                range: segment[index].0..segment[index + needle.len() - 1].1,
-            });
+            matches.push(segment[index].0..segment[index + needle.len() - 1].1);
             index += needle.len();
         } else {
             index += 1;
@@ -106,6 +114,18 @@ pub(crate) fn plan_replace(
         .iter()
         .any(|candidate| !fresh.iter().any(|existing| existing == candidate))
     {
+        return Err(EditError::InvalidEdit);
+    }
+    plan_replace_at(document, selection, matches, replacement)
+}
+
+pub(crate) fn plan_replace_at(
+    document: &SourceDocument,
+    selection: &Selection,
+    matches: &[SearchMatch],
+    replacement: &str,
+) -> Result<Transaction, EditError> {
+    if matches.is_empty() {
         return Err(EditError::InvalidEdit);
     }
     let mut ordered = matches.to_vec();
@@ -239,6 +259,7 @@ mod tests {
         SearchQuery {
             text: text.to_string(),
             case_sensitive,
+            mode: SearchMode::Source,
         }
     }
 

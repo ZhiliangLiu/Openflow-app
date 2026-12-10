@@ -530,12 +530,13 @@ pub(crate) fn selection_ranges(
         let index = first_block + offset;
         let leaves = block.content.leaves();
         for (leaf_index, leaf) in leaves.iter().enumerate() {
-            let range = if index == first_block && leaf_index == start.leaf as usize {
-                start.offset..leaf.len()
-            } else if index == last_block && leaf_index == end.leaf as usize {
-                0..end.offset
-            } else {
-                0..leaf.len()
+            let is_start = index == first_block && leaf_index == start.leaf as usize;
+            let is_end = index == last_block && leaf_index == end.leaf as usize;
+            let range = match (is_start, is_end) {
+                (true, true) => start.offset..end.offset,
+                (true, false) => start.offset..leaf.len(),
+                (false, true) => 0..end.offset,
+                (false, false) => 0..leaf.len(),
             };
             if range.start < range.end {
                 ranges.push((block.id, leaf_index as u32, range));
