@@ -999,6 +999,10 @@ impl TaskSource {
         self.project_name.as_deref()
     }
 
+    pub fn project_id(&self) -> Option<u64> {
+        self.project_id
+    }
+
     pub fn node(&self) -> Option<&NodeId> {
         self.node.as_ref()
     }

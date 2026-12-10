@@ -269,6 +269,9 @@ error.app.task_not_retryable:
 error.app.task_not_finished:
   en: 'The task has not finished successfully, so it has no result to open.'
   zh-CN: '任务尚未成功完成，没有可打开的结果。'
+error.app.task_wrong_project:
+  en: 'This task belongs to another project. Open that project to view its result.'
+  zh-CN: '此任务属于另一个项目，请打开该项目查看结果。'
 error.providers.invalid_config:
   en: 'The provider configuration is invalid.'
   zh-CN: '供应商配置无效。'

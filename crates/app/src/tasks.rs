@@ -1067,14 +1067,30 @@ impl AppHandle {
             return Err(app_error("app.task_not_found"));
         };
         match &record.snapshot.state {
-            TaskState::Succeeded => Ok(record.snapshot.display.result.clone()),
+            TaskState::Succeeded => {}
             TaskState::Queued
             | TaskState::Running
             | TaskState::Failed(_)
             | TaskState::Cancelled
             | TaskState::Interrupted
-            | TaskState::ResultUnknown(_) => Err(app_error("app.task_not_finished")),
+            | TaskState::ResultUnknown(_) => return Err(app_error("app.task_not_finished")),
         }
+        let result = record.snapshot.display.result.clone();
+        let opens_project_files = result.as_ref().is_some_and(|result| {
+            result
+                .media_items()
+                .iter()
+                .any(|media| matches!(media.path(), TaskResultPath::ProjectFile(_)))
+        });
+        let open_project_id = state.project.as_ref().map(|project| project.id);
+        if opens_project_files && record.project_id != open_project_id {
+            return Err(app_error("app.task_wrong_project"));
+        }
+        Ok(result)
+    }
+
+    pub fn open_project_id(&self) -> Option<u64> {
+        self.state().project.as_ref().map(|project| project.id)
     }
 
     pub fn cancel(&self, task: &TaskId) -> Result<(), AppError> {
@@ -1570,6 +1586,55 @@ mod tests {
             .expect("media result");
         assert_eq!(result.media_items().len(), 1);
         assert_eq!(result.media_items()[0].asset_type(), AssetType::Image);
+    }
+
+    #[tokio::test]
+    async fn open_result_rejects_project_files_from_another_project() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let project_a = temp.path().join("project-a");
+        let project_b = temp.path().join("project-b");
+        std::fs::create_dir_all(&project_a).expect("a");
+        std::fs::create_dir_all(&project_b).expect("b");
+        handle
+            .open_project(ProjectLocation::new(project_a))
+            .await
+            .expect("open a");
+        let project_a_id = handle.state().project().expect("project a").id;
+        let task_id = TaskId::new();
+        let registration = handle.register_task(
+            task_id.clone(),
+            Some(project_a_id),
+            TaskState::Running,
+            None,
+        );
+        let outcome = TaskResult::media(vec![TaskResultMedia::project_file(
+            WorkspacePath::parse("images/generated.png").expect("workspace path"),
+            AssetType::Image,
+        )]);
+        assert!(handle.set_task_result(&task_id, registration.execution_id, outcome));
+        handle.finish_task_execution(&task_id, registration.execution_id, TaskState::Succeeded);
+        assert_eq!(
+            handle
+                .open_result(&task_id)
+                .expect("same project result")
+                .expect("media result")
+                .media_items()
+                .len(),
+            1
+        );
+        handle
+            .open_project(ProjectLocation::new(project_b))
+            .await
+            .expect("open b");
+        assert_eq!(
+            handle
+                .open_result(&task_id)
+                .expect_err("other project result")
+                .code()
+                .as_str(),
+            "app.task_wrong_project"
+        );
     }
 
     #[tokio::test]

@@ -130,6 +130,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("app.task_not_finished", ErrorClass::Program),
     ("app.task_not_resumable", ErrorClass::Program),
     ("app.task_not_retryable", ErrorClass::Program),
+    ("app.task_wrong_project", ErrorClass::Program),
     ("app.update_failed", ErrorClass::Program),
     ("app.update_not_available", ErrorClass::Program),
     ("app.update_source_invalid", ErrorClass::Program),

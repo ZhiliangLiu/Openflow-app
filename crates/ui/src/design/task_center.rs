@@ -472,7 +472,7 @@ fn render_row(
             }
         })
     });
-    let open = open_action_available(task).then(|| {
+    let open = open_action_available(task, handle.open_project_id()).then(|| {
         let open_handle = handle.clone();
         let open_id = id.clone();
         action_button(
@@ -671,9 +671,29 @@ fn task_source_label(source: &TaskSource) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(SOURCE_SEPARATOR))
 }
 
-fn open_action_available(task: &TaskSnapshot) -> bool {
-    matches!(task.state(), TaskState::Succeeded)
-        && task.result().is_some_and(|result| !result.is_empty())
+fn open_action_available(task: &TaskSnapshot, open_project_id: Option<u64>) -> bool {
+    if !matches!(task.state(), TaskState::Succeeded) {
+        return false;
+    }
+    let Some(result) = task.result() else {
+        return false;
+    };
+    result_is_openable(result, task.source().project_id(), open_project_id)
+}
+
+fn result_is_openable(
+    result: &TaskResult,
+    task_project_id: Option<u64>,
+    open_project_id: Option<u64>,
+) -> bool {
+    if result.is_empty() {
+        return false;
+    }
+    let opens_project_files = result
+        .media_items()
+        .iter()
+        .any(|media| matches!(media.path(), TaskResultPath::ProjectFile(_)));
+    !opens_project_files || (task_project_id.is_some() && task_project_id == open_project_id)
 }
 
 fn task_media_items(result: &TaskResult) -> Vec<MediaItem> {
@@ -758,9 +778,12 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 mod tests {
     use super::{
         FINISHED_TASK_RETENTION, finished_within_retention, is_active, needs_attention,
-        task_source_label, task_type_icon, task_type_label,
+        result_is_openable, task_source_label, task_type_icon, task_type_label,
     };
-    use app::{AssetPath, TaskSource, TaskState, TaskType};
+    use app::{
+        AssetPath, AssetType, TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType,
+        WorkspacePath,
+    };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext};
     use gpui_kit::{Window, div};
@@ -876,5 +899,30 @@ mod tests {
         assert_eq!(states.iter().filter(|state| is_active(state)).count(), 2);
         assert!(!needs_attention(&TaskState::Succeeded));
         assert!(needs_attention(&TaskState::Interrupted));
+    }
+
+    #[test]
+    fn open_action_requires_the_task_project_for_project_files() {
+        let asset = TaskResult::media(vec![TaskResultMedia::asset(
+            AssetPath::parse("images/generated.png").expect("asset path"),
+            AssetType::Image,
+        )]);
+        assert!(result_is_openable(&asset, None, None));
+        assert!(result_is_openable(&asset, Some(1), None));
+        assert!(result_is_openable(&asset, Some(1), Some(2)));
+
+        let project_file = TaskResult::media(vec![TaskResultMedia::project_file(
+            WorkspacePath::parse("images/generated.png").expect("workspace path"),
+            AssetType::Image,
+        )]);
+        assert!(result_is_openable(&project_file, Some(1), Some(1)));
+        assert!(!result_is_openable(&project_file, Some(1), Some(2)));
+        assert!(!result_is_openable(&project_file, Some(1), None));
+        assert!(!result_is_openable(&project_file, None, None));
+        assert!(!result_is_openable(
+            &TaskResult::default(),
+            Some(1),
+            Some(1)
+        ));
     }
 }
