@@ -47,7 +47,7 @@ pub use drop_zone::DropZone;
 pub use empty_state::{EmptyState, EmptyStateVariant};
 pub use feature_row::{FeatureRow, HorizontalScroller};
 pub use filter_bar::{FilterBar, SelectionBar};
-pub use form::{Field, FieldRow, FormActions, FormSection, SettingRow};
+pub use form::{Field, FieldRow, FormActions, FormActionsBand, FormSection, SettingRow};
 pub use generative_art::{ArtTone, GenerativeArt};
 pub use hero::{HeroHeader, HeroHeaderVariant};
 pub use hold_confirm::HoldToConfirmButton;

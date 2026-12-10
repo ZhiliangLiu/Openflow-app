@@ -21,9 +21,10 @@ use crate::design::icons::{Concept, concept};
 use crate::design::status::StatusTone;
 use crate::design::{
     AppDialog, AppSidebar, ChoiceCard, ColorSwatch, DialogActions, DialogSize, DialogVariant,
-    EmptyState, EmptyStateVariant, Field, FormActions, InlineAlert, NavItem, NavSection,
-    PageScaffold, PageWidth, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, Surface,
-    SurfaceVariant, ThemePreview, action_button, link_button, selection_switch, typography,
+    EmptyState, EmptyStateVariant, Field, FormActions, FormActionsBand, InlineAlert, NavItem,
+    NavSection, PageScaffold, PageWidth, SectionHeader, SegmentedControl, SegmentedItem,
+    SettingRow, Surface, SurfaceVariant, ThemePreview, action_button, link_button,
+    selection_switch, typography,
 };
 use crate::format;
 use crate::i18n::{LocalePreference, LocalizedError, localize_error};
@@ -2336,7 +2337,7 @@ impl SettingsShell {
             page = page.title(t!(section.title()).into_owned());
         }
         if let Some(footer) = footer {
-            page = page.footer(footer);
+            page = page.footer(FormActionsBand::new(footer));
         }
         v_flex()
             .flex_1()
