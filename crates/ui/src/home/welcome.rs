@@ -420,21 +420,24 @@ impl WelcomeView {
             )
             .opacity(opacity);
         if compact {
-            let muted = theme.style.disabled_opacity() * theme.style.disabled_opacity();
             div()
                 .relative()
                 .w_full()
                 .min_h_0()
                 .overflow_hidden()
-                .child(div().absolute().inset_0().opacity(muted).child(art()))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(theme.style.disabled_opacity())
+                        .child(art()),
+                )
                 .child(
                     v_flex()
                         .relative()
-                        .w(relative(0.88))
+                        .w_full()
                         .h_full()
                         .min_h_0()
-                        .px(layout.page_padding_x_compact)
-                        .bg(theme.colors.surface.canvas)
                         .child(content),
                 )
                 .into_any_element()
@@ -589,7 +592,7 @@ impl Render for WelcomeView {
             .justify_between()
             .gap(layout.section_gap)
             .px(padding_x)
-            .pt(layout.page_padding_top_compact)
+            .pt(theme.style.space.panel_padding)
             .child(
                 typography(div(), TypographyRole::Caption, size, cx)
                     .text_color(theme.colors.text.muted)
