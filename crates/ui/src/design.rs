@@ -22,6 +22,7 @@ pub mod mention_picker;
 pub mod menu;
 pub mod overlay_panel;
 pub mod page;
+pub mod playground;
 pub mod row;
 pub mod scroll_region;
 pub mod search_field;

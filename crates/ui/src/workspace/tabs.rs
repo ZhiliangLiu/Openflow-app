@@ -277,7 +277,7 @@ fn rekey_target(target: &WorkspaceTabTarget, from: &str, to: &str) -> WorkspaceT
     }
 }
 
-fn rekey_path(path: &WorkspacePath, from: &str, to: &str) -> WorkspacePath {
+pub(crate) fn rekey_path(path: &WorkspacePath, from: &str, to: &str) -> WorkspacePath {
     let text = path.as_str();
     let rekeyed = if text == from {
         Some(to.to_owned())
@@ -299,6 +299,10 @@ mod tests {
 
     fn target(name: &str) -> WorkspaceTabTarget {
         WorkspaceTabTarget::Document(WorkspacePath::parse(name).expect("path"))
+    }
+
+    fn canvas_target(name: &str) -> WorkspaceTabTarget {
+        WorkspaceTabTarget::Canvas(WorkspacePath::parse(name).expect("path"))
     }
 
     #[test]
@@ -366,14 +370,14 @@ mod tests {
     #[test]
     fn renaming_a_path_rekeys_open_and_closed_tabs() {
         let mut tabs = TabStripModel::new();
-        tabs.open_pinned(target("canvases/main.json"));
+        tabs.open_pinned(canvas_target("canvases/main.json"));
         tabs.open_pinned(target("docs/notes.md"));
         tabs.close(&target("docs/notes.md"));
         tabs.rekey_paths("canvases/main.json", "canvases/story.json");
-        assert_eq!(
-            tabs.active_target().map(|target| target.path().as_str()),
-            Some("canvases/story.json")
-        );
+        assert!(matches!(
+            tabs.active_target(),
+            Some(WorkspaceTabTarget::Canvas(path)) if path.as_str() == "canvases/story.json"
+        ));
         assert!(
             tabs.reopen_closed()
                 .is_some_and(|target| target.path().as_str() == "docs/notes.md")

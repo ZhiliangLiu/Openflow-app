@@ -24,6 +24,7 @@ use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::format;
 use crate::i18n::{localize_error, localize_stage};
+use crate::state::runtime::{run_task, runtime_unavailable};
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 use super::count_badge::CountBadge;
@@ -35,10 +36,50 @@ const SOURCE_SEPARATOR: &str = " · ";
 
 const FINISHED_TASK_RETENTION: Duration = Duration::from_secs(600);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskFollowUp {
+    Retry,
+    Resume,
+}
+
+fn task_follow_up(state: &TaskState, task_type: TaskType, retryable: bool) -> Option<TaskFollowUp> {
+    match state {
+        TaskState::ResultUnknown(_) if resumable_generation(task_type) => {
+            Some(TaskFollowUp::Resume)
+        }
+        TaskState::Failed(_) | TaskState::Interrupted if retryable => Some(TaskFollowUp::Retry),
+        TaskState::Queued
+        | TaskState::Running
+        | TaskState::Succeeded
+        | TaskState::Cancelled
+        | TaskState::ResultUnknown(_)
+        | TaskState::Failed(_)
+        | TaskState::Interrupted => None,
+        _ => None,
+    }
+}
+
+fn resumable_generation(task_type: TaskType) -> bool {
+    matches!(
+        task_type,
+        TaskType::ImageGeneration
+            | TaskType::VideoGeneration
+            | TaskType::AudioGeneration
+            | TaskType::Other
+    )
+}
+
 #[derive(Clone, Copy)]
 struct TaskRowPlacement {
     queue_position: Option<u32>,
     last: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TaskActionState<'a> {
+    cancelling: &'a HashSet<TaskId>,
+    retried: &'a HashSet<TaskId>,
+    resuming: &'a HashSet<TaskId>,
 }
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -149,6 +190,7 @@ pub struct TaskCenterPopover {
     finished_at: HashMap<TaskId, Instant>,
     cancelling: HashSet<TaskId>,
     retried: HashSet<TaskId>,
+    resuming: HashSet<TaskId>,
     prune_task: Option<Task<()>>,
     elapsed_task: Option<Task<()>>,
     _subscription: Subscription,
@@ -173,6 +215,7 @@ impl TaskCenterPopover {
             finished_at: HashMap::new(),
             cancelling: HashSet::new(),
             retried: HashSet::new(),
+            resuming: HashSet::new(),
             prune_task: None,
             elapsed_task: None,
             _subscription: subscription,
@@ -226,6 +269,7 @@ impl TaskCenterPopover {
             }
         }
         self.retried.retain(|id| live.contains(id));
+        self.resuming.retain(|id| live.contains(id));
         self.schedule_prune(cx);
         self.schedule_elapsed_tick(cx);
     }
@@ -309,6 +353,52 @@ impl TaskCenterPopover {
             Err(error) => ErrorCenter::report("tasks.retry", error, cx),
         }
     }
+
+    fn request_resume(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resuming.contains(&id) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        match handle.resume_semantic_generation(id.clone()) {
+            Ok(task) => {
+                self.resuming.insert(id.clone());
+                self.schedule_elapsed_tick(cx);
+                cx.notify();
+                let view = cx.weak_entity();
+                let receiver = run_task(Ok(task));
+                cx.spawn_in(window, async move |_this, cx| {
+                    let result = receiver
+                        .await
+                        .unwrap_or_else(|_| Err(runtime_unavailable()));
+                    let applied = cx.update(|window, cx| {
+                        let Some(view) = view.upgrade() else {
+                            return;
+                        };
+                        view.update(cx, |this, cx| {
+                            this.resuming.remove(&id);
+                            match result {
+                                Ok(candidates) => {
+                                    let message = if candidates.is_empty() {
+                                        t!("tasks.notice.resume_empty")
+                                    } else {
+                                        t!("tasks.notice.resumed")
+                                    };
+                                    Toast::info(message).push(window, cx);
+                                }
+                                Err(error) => ErrorCenter::report("tasks.resume", error, cx),
+                            }
+                            cx.notify();
+                        });
+                    });
+                    if let Err(error) = applied {
+                        logging::warn!(reason = ?error, "task resume window unavailable");
+                    }
+                })
+                .detach();
+            }
+            Err(error) => ErrorCenter::report("tasks.resume", error, cx),
+        }
+    }
 }
 
 impl Render for TaskCenterPopover {
@@ -318,6 +408,7 @@ impl Render for TaskCenterPopover {
         let attention = tasks.iter().any(|task| needs_attention(task.state()));
         let cancelling = self.cancelling.clone();
         let retried = self.retried.clone();
+        let resuming = self.resuming.clone();
         let handle = self.app_state.read(cx).handle().clone();
         let weak = cx.weak_entity();
         let open_weak = weak.clone();
@@ -347,8 +438,11 @@ impl Render for TaskCenterPopover {
             .content(move |_, window, cx| {
                 render_panel(
                     tasks.clone(),
-                    cancelling.clone(),
-                    retried.clone(),
+                    TaskActionState {
+                        cancelling: &cancelling,
+                        retried: &retried,
+                        resuming: &resuming,
+                    },
                     handle.clone(),
                     close_weak.clone(),
                     window,
@@ -360,8 +454,7 @@ impl Render for TaskCenterPopover {
 
 fn render_panel(
     tasks: Vec<TaskSnapshot>,
-    cancelling: HashSet<TaskId>,
-    retried: HashSet<TaskId>,
+    actions: TaskActionState<'_>,
     handle: app::AppHandle,
     weak: WeakEntity<TaskCenterPopover>,
     window: &mut Window,
@@ -401,7 +494,7 @@ fn render_panel(
                     queue_position,
                     last: index + 1 == tasks.len(),
                 };
-                render_row(task, placement, &cancelling, &retried, &handle, &weak, cx)
+                render_row(task, placement, actions, &handle, &weak, cx)
             });
     v_flex()
         .id("task-center-panel")
@@ -430,8 +523,7 @@ fn render_panel(
 fn render_row(
     task: &TaskSnapshot,
     placement: TaskRowPlacement,
-    cancelling: &HashSet<TaskId>,
-    retried: &HashSet<TaskId>,
+    actions: TaskActionState<'_>,
     handle: &app::AppHandle,
     weak: &WeakEntity<TaskCenterPopover>,
     cx: &App,
@@ -450,7 +542,7 @@ fn render_row(
     let failure_reason = task_failure_reason(task.state());
     let elapsed = format::elapsed(task.elapsed(cx.background_executor().now()));
     let active = is_active(task.state());
-    let requesting_cancel = cancelling.contains(&id) || task.cancellation_requested();
+    let requesting_cancel = actions.cancelling.contains(&id) || task.cancellation_requested();
     let cancel_label = if requesting_cancel {
         t!("tasks.action.cancelling")
     } else {
@@ -474,25 +566,54 @@ fn render_row(
             logging::debug!(reason = ?error, "task center closed before cancel");
         }
     });
-    let retry = (task.retryable() && !retried.contains(&id)).then(|| {
-        let retry_weak = weak.clone();
-        let retry_id = id.clone();
+    let follow_up = task_follow_up(task.state(), task.task_type(), task.retryable());
+    let retry =
+        (follow_up == Some(TaskFollowUp::Retry) && !actions.retried.contains(&id)).then(|| {
+            let retry_weak = weak.clone();
+            let retry_id = id.clone();
+            action_button(
+                SharedString::from(format!("task-center-retry-{id}")),
+                true,
+                cx,
+            )
+            .ghost()
+            .xsmall()
+            .label(t!("tasks.action.retry"))
+            .on_click(move |_, _, cx| {
+                if let Err(error) = retry_weak.update(cx, |this, cx| {
+                    this.request_retry(retry_id.clone(), cx);
+                }) {
+                    logging::debug!(reason = ?error, "task center closed before retry");
+                }
+            })
+        });
+    let resume = (follow_up == Some(TaskFollowUp::Resume)).then(|| {
+        let resume_weak = weak.clone();
+        let resume_id = id.clone();
+        let resuming = actions.resuming.contains(&id);
+        let label = if resuming {
+            t!("tasks.action.resuming")
+        } else {
+            t!("tasks.action.resume")
+        };
         action_button(
-            SharedString::from(format!("task-center-retry-{id}")),
-            true,
+            SharedString::from(format!("task-center-resume-{id}")),
+            !resuming,
             cx,
         )
         .ghost()
         .xsmall()
-        .label(t!("tasks.action.retry"))
-        .on_click(move |_, _, cx| {
-            if let Err(error) = retry_weak.update(cx, |this, cx| {
-                this.request_retry(retry_id.clone(), cx);
+        .label(label)
+        .on_click(move |_, window, cx| {
+            if let Err(error) = resume_weak.update(cx, |this, cx| {
+                this.request_resume(resume_id.clone(), window, cx);
             }) {
-                logging::debug!(reason = ?error, "task center closed before retry");
+                logging::debug!(reason = ?error, "task center closed before resume");
             }
         })
     });
+    let resume_note = matches!(task.state(), TaskState::ResultUnknown(_))
+        .then(|| t!("tasks.resume.body").into_owned());
     let open = open_action_available(task, handle.open_project_id()).then(|| {
         let open_handle = handle.clone();
         let open_id = id.clone();
@@ -568,6 +689,13 @@ fn render_row(
                                     )
                                 }),
                         )
+                        .when_some(resume_note, |body, note| {
+                            body.child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(colors.status.warning)
+                                    .child(note),
+                            )
+                        })
                         .when_some(failure_reason, |body, reason| {
                             body.child(
                                 typography(div(), TypographyRole::Caption, size, cx)
@@ -604,6 +732,7 @@ fn render_row(
                         .gap(style.space.control_gap)
                         .when(active, |actions| actions.child(cancel))
                         .when_some(retry, |actions, retry| actions.child(retry))
+                        .when_some(resume, |actions, resume| actions.child(resume))
                         .when_some(open, |actions, open| actions.child(open)),
                 ),
         )
@@ -849,9 +978,10 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINISHED_TASK_RETENTION, finished_within_retention, is_active, needs_attention,
-        result_is_openable, task_failure_reason, task_progress_percent, task_source_label,
-        task_state_label, task_type_icon, task_type_label,
+        FINISHED_TASK_RETENTION, TaskFollowUp, finished_within_retention, is_active,
+        needs_attention, result_is_openable, task_failure_reason, task_follow_up,
+        task_progress_percent, task_source_label, task_state_label, task_type_icon,
+        task_type_label,
     };
     use app::{
         AppError, AssetPath, AssetType, ErrorCode, TaskId, TaskProgress, TaskResult,
@@ -1014,6 +1144,50 @@ mod tests {
         assert_eq!(
             task_progress_percent(&TaskState::Running, Some(&progress)),
             Some(50.0)
+        );
+    }
+
+    #[test]
+    fn unknown_generation_tasks_offer_resume_instead_of_retry() {
+        let unknown = TaskState::ResultUnknown(AppError::new(ErrorCode::from_static(
+            "providers.result_unknown",
+        )));
+        assert_eq!(
+            task_follow_up(&unknown, TaskType::ImageGeneration, false),
+            Some(TaskFollowUp::Resume)
+        );
+        assert_eq!(
+            task_follow_up(&unknown, TaskType::VideoGeneration, false),
+            Some(TaskFollowUp::Resume)
+        );
+        assert_eq!(
+            task_follow_up(&unknown, TaskType::Other, false),
+            Some(TaskFollowUp::Resume)
+        );
+        assert_eq!(task_follow_up(&unknown, TaskType::AgentRun, false), None);
+        assert_eq!(
+            task_follow_up(&unknown, TaskType::ProjectExport, false),
+            None
+        );
+    }
+
+    #[test]
+    fn retry_stays_limited_to_failed_or_interrupted_tasks() {
+        let failed = TaskState::Failed(AppError::new(ErrorCode::from_static(
+            "providers.task_failed",
+        )));
+        assert_eq!(
+            task_follow_up(&failed, TaskType::AssetImport, true),
+            Some(TaskFollowUp::Retry)
+        );
+        assert_eq!(task_follow_up(&failed, TaskType::AssetImport, false), None);
+        assert_eq!(
+            task_follow_up(&TaskState::Interrupted, TaskType::AssetImport, true),
+            Some(TaskFollowUp::Retry)
+        );
+        assert_eq!(
+            task_follow_up(&TaskState::Succeeded, TaskType::ImageGeneration, false),
+            None
         );
     }
 
