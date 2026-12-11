@@ -158,7 +158,17 @@ impl PoseStudioState {
             2 => -0.75,
             _ => 0.85,
         };
-        let subject_id = format!("subject_{}", index + 1);
+        let next_number = (1usize..)
+            .find(|candidate| {
+                let id = format!("subject_{candidate}");
+                !self
+                    .scene
+                    .subjects
+                    .iter()
+                    .any(|subject| subject.subject_id == id)
+            })
+            .unwrap_or(index + 1);
+        let subject_id = format!("subject_{next_number}");
         let subject = PoseSubject::standing(
             subject_id.clone(),
             index,
@@ -173,10 +183,20 @@ impl PoseStudioState {
         if self.scene.subjects.len() <= 1 {
             return false;
         }
+        let removed_id = self.selected_subject_id.clone();
         self.scene
             .subjects
-            .retain(|subject| subject.subject_id != self.selected_subject_id);
+            .retain(|subject| subject.subject_id != removed_id);
         for (index, subject) in self.scene.subjects.iter_mut().enumerate() {
+            subject.pins.retain(|pin| {
+                !matches!(
+                    &pin.target,
+                    app::ContactPinTarget::SubjectJoint {
+                        target_subject_id,
+                        ..
+                    } if target_subject_id == &removed_id
+                )
+            });
             let palette = palette_entry_for_index(index);
             subject.color_rgb = palette.rgb;
             subject.color_name = palette.name.to_owned();
@@ -757,7 +777,9 @@ impl PoseStudioPanel {
         if self.drag_task.is_none() {
             self.flush_joint_drag(cx);
         }
-        self.request_preview(PreviewQuality::Final, cx);
+        if self.drag_task.is_none() {
+            self.request_preview(PreviewQuality::Final, cx);
+        }
         cx.notify();
     }
 
@@ -808,6 +830,7 @@ impl PoseStudioPanel {
         let scene = self.state.scene().clone();
         let camera = self.state.camera();
         let compose_two_slot_sheet = self.state.compose_two_slot_sheet();
+        let effective_sheet = compose_two_slot_sheet && scene.subjects.len() > 1;
         let target_node = self.target_node.clone();
         cx.spawn_in(window, async move |this, cx| {
             let export_size = match PreviewSize::new(EXPORT_WIDTH, EXPORT_HEIGHT) {
@@ -830,7 +853,7 @@ impl PoseStudioPanel {
             let request =
                 PoseAdoptionRequest::new(pose_id.clone(), display_name, scene, camera, export_size)
                     .with_target_image_node(target_node)
-                    .with_depth_control(true)
+                    .with_depth_control(!effective_sheet)
                     .with_composite_sheet(compose_two_slot_sheet);
             let result = handle
                 .pose_adopt_to_image_node(request, CancellationToken::new())
@@ -1383,7 +1406,7 @@ mod tests {
     use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px};
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{PoseStudioPanel, SkeletonJoint};
+    use super::{PoseStudioPanel, PoseStudioState, SceneVec3, SkeletonJoint};
 
     const IMAGE_NODE: &str = r#"<image-gen id="shot01" name="Shot 01">
   <params provider="studio" model="image-preview" />
@@ -1527,5 +1550,43 @@ mod tests {
         assert!(hand_before.distance(hand_after) > 0.01);
 
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn removing_and_adding_subjects_keeps_unique_ids_and_prunes_dangling_pins() {
+        let mut state = PoseStudioState::default();
+        state.apply_preset(app::PosePreset::DualHandHold);
+        state.scene.subjects[1].pins.push(app::ContactPin::new(
+            SkeletonJoint::HandLeft,
+            app::ContactPinTarget::SubjectJoint {
+                target_subject_id: String::from("subject_1"),
+                target_joint: SkeletonJoint::HandRight,
+                offset: SceneVec3::ZERO,
+            },
+            0.9,
+        ));
+        state.select_joint("subject_1", SkeletonJoint::HandRight);
+        assert!(state.remove_selected_subject());
+        assert!(state.add_subject());
+        let ids = state
+            .scene()
+            .subjects
+            .iter()
+            .map(|subject| subject.subject_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        assert!(state.scene().validate().is_ok());
+        assert!(state.scene().subjects.iter().all(|subject| {
+            subject.pins.iter().all(|pin| {
+                !matches!(
+                    &pin.target,
+                    app::ContactPinTarget::SubjectJoint {
+                        target_subject_id,
+                        ..
+                    } if target_subject_id == "subject_1"
+                )
+            })
+        }));
     }
 }

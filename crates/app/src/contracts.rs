@@ -58,7 +58,8 @@ pub use scene::{
     PoseSubjectMapping, PreviewFrame, PreviewQuality, PreviewSize, ProjectedGizmoAxes,
     ProjectedJoint, SceneConfig, SceneContext, SceneError, SceneErrorCode, SceneProp,
     SkeletonJoint, Vec2 as SceneVec2, Vec3 as SceneVec3, build_pose_prompt,
-    compose_color_coded_reference_sheet, palette_entry_for_index, solve_pose_scene,
+    build_pose_prompt_with_slots, compose_color_coded_reference_sheet, palette_entry_for_index,
+    solve_pose_scene,
 };
 pub use types::{
     AppError, CancellationToken, ErrorCode, ErrorId, ExternalMessage, ParamValue, RunId, SessionId,
