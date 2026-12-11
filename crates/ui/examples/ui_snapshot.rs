@@ -458,9 +458,9 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         window_height: None,
     },
     RouteSpec {
-        route: Route::TrumanMap,
-        slug: "truman-map",
-        aliases: &["trumanmap"],
+        route: Route::Previz,
+        slug: "previz",
+        aliases: &["previs"],
         fixture: FixtureState::Plain,
         window_height: None,
     },
@@ -716,7 +716,7 @@ fn route_slug(route: Route) -> String {
         Route::Projects => "projects".to_owned(),
         Route::Assets => "assets".to_owned(),
         Route::Plugins => "plugins".to_owned(),
-        Route::TrumanMap => "truman-map".to_owned(),
+        Route::Previz => "previz".to_owned(),
         Route::Workspace => "workspace".to_owned(),
         Route::Settings(section) => format!("settings-{}", settings_section_slug(section)),
     }
@@ -2886,7 +2886,7 @@ mod tests {
         let parsed = parse_arguments([
             "--out=/tmp/snap".to_owned(),
             "--routes".to_owned(),
-            "home,projects,truman_map,settings-text-models".to_owned(),
+            "home,projects,previz,settings-text-models".to_owned(),
             "--overlays".to_owned(),
             "new-project,canvas_context_menu".to_owned(),
             "--modes".to_owned(),
@@ -2906,7 +2906,7 @@ mod tests {
                 vec![
                     Route::Home,
                     Route::Projects,
-                    Route::TrumanMap,
+                    Route::Previz,
                     Route::Settings(SettingsSection::TextModels),
                 ]
             );

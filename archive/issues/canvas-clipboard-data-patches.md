@@ -4,17 +4,17 @@ Module: canvas
 
 ## Background
 
-In the old version, the node `copy` event returned data patches from each node hook (`undefined` deletes a key), covering text, TrumanMap (`trumanMapSnapshot`, `trumanMapPath`) and frame analysis (`frameAnalysis`) nodes; copying and creating a duplicate shared the same mechanism. The [canvas module specification](../../docs/migration/modules/canvas.md#clipboard) requires `ClipboardPayload::copy` to accept `data_patches`, and `has_workspace_references` to accept reference keys supplied by the caller. Today `copy` in `crates/canvas/src/clipboard.rs` takes `text_snapshots: &HashMap<NodeId, String>`, and `has_workspace_references` takes no arguments and only recognizes text paths.
+In the old version, the node `copy` event returned data patches from each node hook (`undefined` deletes a key), covering text, Previz (its scene snapshot and path fields) and frame analysis (`frameAnalysis`) nodes; copying and creating a duplicate shared the same mechanism. The [canvas module specification](../../docs/migration/modules/canvas.md#clipboard) requires `ClipboardPayload::copy` to accept `data_patches`, and `has_workspace_references` to accept reference keys supplied by the caller. Today `copy` in `crates/canvas/src/clipboard.rs` takes `text_snapshots: &HashMap<NodeId, String>`, and `has_workspace_references` takes no arguments and only recognizes text paths.
 
 ## Current gap
 
-- Only text nodes have a snapshot mechanism; copy patches for TrumanMap and frame analysis nodes cannot be expressed.
+- Only text nodes have a snapshot mechanism; copy patches for Previz and frame analysis nodes cannot be expressed.
 - The "delete key" semantics in patches (`null`) and `ClipboardInvalid` when a patch target is outside the selection tree are not implemented.
-- The cross-project reference check hardcodes text keys, so references such as TrumanMap's `trumanMapPath` are not caught.
+- The cross-project reference check hardcodes text keys, so references such as a Previz scene path are not caught.
 
 ## Impact
 
-Copying a TrumanMap or frame analysis node loses the snapshot or carries a project-internal path into another project; cross-project pasting may produce dangling references.
+Copying a Previz or frame analysis node loses the snapshot or carries a project-internal path into another project; cross-project pasting may produce dangling references.
 
 ## Suggested next steps
 
@@ -28,4 +28,4 @@ Copying a TrumanMap or frame analysis node loses the snapshot or carries a proje
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-4](../../docs/migration/tasks/remediation.md#cv-4)
 - [clipboard.rs](../../crates/canvas/src/clipboard.rs)
-- Old implementation reference: `master:apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`, `master:packages/nodes/trumanMap/src/index.vue`
+- Old implementation reference: `master:apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`, `the legacy scene node source on `master``

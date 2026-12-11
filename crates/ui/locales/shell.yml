@@ -14,8 +14,8 @@ shell.sidebar.assets:
 shell.sidebar.plugins:
   en: 'Plugins'
   zh-CN: '插件'
-shell.sidebar.truman_map:
-  en: 'Previs'
+shell.sidebar.previz:
+  en: 'Previz'
   zh-CN: '白模预演'
 shell.sidebar.recent:
   en: 'Recent'

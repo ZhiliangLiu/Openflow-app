@@ -145,7 +145,7 @@ pub enum CanvasNodeType {
     Media,
     Note,
     Group,
-    TrumanMap,
+    Previz,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,12 +298,12 @@ impl GroupContent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct TrumanMapContent {
+pub struct PrevizContent {
     src: String,
     name: Option<String>,
 }
 
-impl TrumanMapContent {
+impl PrevizContent {
     pub fn new(src: String) -> Result<Self, CanvasError> {
         if !valid_scene_path(&src) {
             return Err(CanvasError::InvalidDocument("data"));
@@ -335,7 +335,7 @@ pub enum CanvasNodeData {
     Media(MediaContent),
     Note(NoteContent),
     Group(GroupContent),
-    TrumanMap(TrumanMapContent),
+    Previz(PrevizContent),
 }
 
 impl CanvasNodeData {
@@ -345,7 +345,7 @@ impl CanvasNodeData {
             Self::Media(_) => CanvasNodeType::Media,
             Self::Note(_) => CanvasNodeType::Note,
             Self::Group(_) => CanvasNodeType::Group,
-            Self::TrumanMap(_) => CanvasNodeType::TrumanMap,
+            Self::Previz(_) => CanvasNodeType::Previz,
         }
     }
 
@@ -355,7 +355,7 @@ impl CanvasNodeData {
             Self::Media(_) => "media",
             Self::Note(_) => "note",
             Self::Group(_) => "group",
-            Self::TrumanMap(_) => "trumanmap",
+            Self::Previz(_) => "previz",
         }
     }
 
@@ -397,7 +397,7 @@ impl CanvasNodeData {
                     data.insert("style".to_owned(), Value::Object(style.fields().clone()));
                 }
             }
-            Self::TrumanMap(scene) => {
+            Self::Previz(scene) => {
                 data.insert("src".to_owned(), Value::String(scene.src().to_owned()));
                 if let Some(name) = scene.name() {
                     data.insert("name".to_owned(), Value::String(name.to_owned()));
@@ -449,13 +449,13 @@ impl CanvasNodeData {
                 }
                 CanvasNodeData::Group(group)
             }
-            "trumanmap" => {
+            "previz" => {
                 let src = take_text(&mut data, "src")?;
-                let mut scene = TrumanMapContent::new(src)?;
+                let mut scene = PrevizContent::new(src)?;
                 if let Some(name) = take_optional_text(&mut data, "name")? {
                     scene = scene.with_name(name)?;
                 }
-                CanvasNodeData::TrumanMap(scene)
+                CanvasNodeData::Previz(scene)
             }
             _ => return Err(CanvasError::InvalidDocument("node")),
         };

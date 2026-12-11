@@ -1252,7 +1252,7 @@ Run at the repository root; expected results are below:
 | `cargo test -p rich-text` | All pass; unit tests and the four integration targets `editor`, `ime`, `interaction` and `table` all report results, with 89 passed in unit tests and 42 passed in integration tests (`editor` 12, `ime` 12, `interaction` 10, `table` 8) |
 | `cargo clippy -p rich-text --all-targets -- --deny warnings` | No warnings, and no `expect(dead_code)` or `allow` suppression is permitted |
 | `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | Outputs only `theme` (proving no dependency on `crates/`, `types` or `logging`) |
-| `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | No output |
+| `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|previz\|app\|ui) v'` | No output |
 | `cargo tree -p rich-text -e normal -i gpui-pre --locked` | Only one tree rooted at `gpui-pre v0.3.15` (the command errors when there are multiple versions) |
 | `cargo tree -p rich-text -e normal -d --locked \| grep -E '^(gpui\|markdown\|html5ever\|markup5ever)'` | No output (only one GPUI and one of each parser) |
 | `rg -n '//' library/rich-text/src library/rich-text/tests library/rich-text/examples \| rg -v 'https?://'` | No output (code has no comments) |

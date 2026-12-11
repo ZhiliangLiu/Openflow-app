@@ -23,14 +23,14 @@ metadata:
 - `media` (`Media`): standalone media frame with `data.src` and optional `data.label`.
 - `note` (`Note`): canvas-local annotation note in `data.text`.
 - `group` (`Group`): visual layout container with optional `data.name` and `data.style`.
-- `trumanmap` (`TrumanMap`): 3D scene layout node with `data.src` and optional `data.name`.
+- `previz` (`Previz`): 3D scene layout node with `data.src` and optional `data.name`.
 
 ## Canvas Tools
 
 Use semantic canvas tools instead of hand-editing raw canvas JSON whenever available:
 
 - `getCanvas` — inspect canvas identity, revision, node count, and each node's ID, type, and position.
-- `addCanvasNode` — mount a `ref`, `media`, `note`, `group`, or `trumanmap` node.
+- `addCanvasNode` — mount a `ref`, `media`, `note`, `group`, or `previz` node.
 - `updateCanvasNode` — replace one node's `nodeType` and `data`.
 - `moveCanvasNodes` — batch reposition nodes.
 - `deleteCanvasNodes` — remove view nodes from canvas without deleting underlying semantic files.

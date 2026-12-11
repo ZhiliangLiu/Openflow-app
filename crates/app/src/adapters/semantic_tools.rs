@@ -7,7 +7,7 @@ use agent::{
 };
 use canvas::{
     CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, GroupContent, GroupStyle,
-    MediaContent, NodeId, NoteContent, Point, ReferenceView, TrumanMapContent, ViewPatch, Viewport,
+    MediaContent, NodeId, NoteContent, Point, PrevizContent, ReferenceView, ViewPatch, Viewport,
 };
 use project_model::{
     Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SymbolCategory, SymbolId, SymbolRow,
@@ -1568,7 +1568,7 @@ fn canvas_node_type_name(node_type: CanvasNodeType) -> &'static str {
         CanvasNodeType::Media => "media",
         CanvasNodeType::Note => "note",
         CanvasNodeType::Group => "group",
-        CanvasNodeType::TrumanMap => "trumanmap",
+        CanvasNodeType::Previz => "previz",
         _ => "unknown",
     }
 }
@@ -1668,16 +1668,16 @@ fn canvas_node_data(arguments: &Value) -> Result<CanvasNodeData, ToolError> {
             }
             Ok(CanvasNodeData::Group(group))
         }
-        "trumanmap" => {
+        "previz" => {
             let src = required_text(data, "src")?;
-            let mut scene = TrumanMapContent::new(src)
+            let mut scene = PrevizContent::new(src)
                 .map_err(|_| ToolError::InvalidArguments("data.src".to_owned()))?;
             if let Some(name) = data.get("name").and_then(Value::as_str) {
                 scene = scene
                     .with_name(name.to_owned())
                     .map_err(|_| ToolError::InvalidArguments("data.name".to_owned()))?;
             }
-            Ok(CanvasNodeData::TrumanMap(scene))
+            Ok(CanvasNodeData::Previz(scene))
         }
         _ => Err(ToolError::InvalidArguments("nodeType".to_owned())),
     }
@@ -2690,5 +2690,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["project_model.alpha", "project_model.zeta"]
         );
+    }
+
+    #[test]
+    fn previz_node_arguments_keep_scene_source_and_name() {
+        let arguments = json!({
+            "nodeType": "previz",
+            "data": {
+                "src": "scenes/street/scene.json",
+                "name": "Street"
+            }
+        });
+        let data = canvas_node_data(&arguments).expect("previz node data");
+        assert_eq!(canvas_node_type_name(data.node_type()), "previz");
+        let expected = CanvasNodeData::Previz(
+            PrevizContent::new("scenes/street/scene.json".to_owned())
+                .expect("scene source")
+                .with_name("Street".to_owned())
+                .expect("scene name"),
+        );
+        assert_eq!(data, expected);
     }
 }

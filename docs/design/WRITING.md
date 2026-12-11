@@ -39,7 +39,7 @@ One concept uses only one term across the app. Add new terms to this table first
 | Model / provider | 模型 / 供应商 | Model / Provider | 引擎、服务商、厂商 |
 | Connector | 连接器 | Connector | MCP（只在技术细节中出现） |
 | Plugin | 插件 | Plugin | 扩展、插件包 |
-| Previs | 白模预演 | Previs | 预览、Truman |
+| Previz | 白模预演 | Previz | 预览 |
 | Workspace | 工作区 | Workspace | 空间 |
 | Settings | 设置 | Settings | 偏好设置、选项 |
 

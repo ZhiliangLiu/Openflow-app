@@ -358,7 +358,7 @@ All types are `Send + Sync + 'static` (`TaskEvent<Output>` when `Output` satisfi
 ### Stability
 
 - Enums and `AppError` fields only grow. `IdentifierError`, `CodeError`, `TaskEvent` and `ParamValue` are `#[non_exhaustive]`.
-- After `Interrupted` gained `resumable` and `error`, code that constructs `Interrupted { task_id }` or destructures it exhaustively must add the fields or `..`. The affected producers and consumers are the task streams of [providers](providers.md) (media recovery), [local-models](local-models.md), [media](media.md) and [trumanmap](trumanmap.md), and the task center projection of [app](app.md).
+- After `Interrupted` gained `resumable` and `error`, code that constructs `Interrupted { task_id }` or destructures it exhaustively must add the fields or `..`. The affected producers and consumers are the task streams of [providers](providers.md) (media recovery), [local-models](local-models.md), [media](media.md) and [previz](previz.md), and the task center projection of [app](app.md).
 - Adding a variant to `ParamValue` changes deserialization results (previously dropped values start being kept), which is a wire shape change and requires updating the normalization rules in this document and the parameter formatting in `ui` at the same time.
 - The safe identifier character set of `SessionId` and the stable code syntax must not be widened or narrowed: widening makes new data unreadable by released versions, and narrowing makes old data impossible to open.
 

@@ -907,10 +907,10 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
             &["plugins", "插件"][..],
         ),
         (
-            Route::TrumanMap,
-            "shell.sidebar.truman_map",
+            Route::Previz,
+            "shell.sidebar.previz",
             Concept::Scene,
-            &["previs", "truman map", "白模", "预演", "场景"][..],
+            &["previs", "previz", "白模", "预演", "场景"][..],
         ),
     ];
     for (route, page, icon, aliases) in routes {

@@ -27,7 +27,7 @@ use crate::design::{
     NavSection, StatusTone, TaskCenterPopover, typography,
 };
 use crate::home::assets::AssetLibraryView;
-use crate::home::home::{HomeView, TrumanMapHomeView};
+use crate::home::home::{HomeView, PrevizHomeView};
 use crate::home::new_project::{
     FolderPick, OpenProjectCallback, open_project_with_prompts, pick_folder,
     show_legacy_migration_dialog, show_legacy_migration_result_dialog, surface_picker_failure,
@@ -113,7 +113,7 @@ pub enum Route {
     Projects,
     Assets,
     Plugins,
-    TrumanMap,
+    Previz,
     Welcome,
     Workspace,
     Settings(SettingsSection),
@@ -126,7 +126,7 @@ impl Route {
             | Route::Projects
             | Route::Assets
             | Route::Plugins
-            | Route::TrumanMap
+            | Route::Previz
             | Route::Welcome => true,
             Route::Workspace | Route::Settings(_) => false,
         }
@@ -189,7 +189,7 @@ pub fn previous_route_after(current: Route, previous: Route) -> Route {
         | Route::Projects
         | Route::Assets
         | Route::Plugins
-        | Route::TrumanMap
+        | Route::Previz
         | Route::Welcome
         | Route::Workspace => current,
     }
@@ -248,7 +248,7 @@ pub struct AppShell {
     projects: Option<Entity<ProjectsView>>,
     assets: Option<Entity<AssetLibraryView>>,
     plugins: Option<Entity<PluginsView>>,
-    truman: Option<Entity<TrumanMapHomeView>>,
+    previz: Option<Entity<PrevizHomeView>>,
     welcome: Option<Entity<WelcomeView>>,
     projects_loaded: bool,
     workspace: Option<Entity<WorkspaceShell>>,
@@ -399,7 +399,7 @@ impl AppShell {
             projects: None,
             assets: None,
             plugins: None,
-            truman: None,
+            previz: None,
             welcome: None,
             projects_loaded: false,
             workspace: None,
@@ -1026,9 +1026,9 @@ impl AppShell {
                 |window, cx| cx.new(|cx| PluginsView::new(window, cx)),
             )
             .into(),
-            Route::TrumanMap => {
-                ensure_view(&mut self.truman, subscriptions, window, cx, |window, cx| {
-                    cx.new(|cx| TrumanMapHomeView::new(app_state, window, cx))
+            Route::Previz => {
+                ensure_view(&mut self.previz, subscriptions, window, cx, |window, cx| {
+                    cx.new(|cx| PrevizHomeView::new(app_state, window, cx))
                 })
                 .into()
             }
@@ -1204,12 +1204,7 @@ impl AppShell {
                 Concept::Plugins,
                 None,
             ),
-            (
-                Route::TrumanMap,
-                "shell.sidebar.truman_map",
-                Concept::Scene,
-                None,
-            ),
+            (Route::Previz, "shell.sidebar.previz", Concept::Scene, None),
         ];
         let mut navigation = NavSection::new("home-nav");
         for (route, label, icon, count) in nav_items {

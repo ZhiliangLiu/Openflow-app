@@ -34,7 +34,7 @@ Each type of surface has a fixed expressiveness tier. The tier decides which exp
 | --- | --- | --- | --- | --- |
 | E0 | Tools | Settings pages, forms, Dialog, menus, Popover, Tooltip, logs, tables, status bar, workspace top bar and tab strip, canvas toolbar, command palette | Neutral and accent budgets; status colors; functional motion | Gradients, generated graphics, `Display` / `Hero` type sizes, celebration, category-color areas |
 | E1 | Content | Projects page, assets page, plugins page, document editor, AI conversation, inspector, file tree | Work-image-led cards; category-color marks; generated cover art; one feature row or mixed sizes; `SectionTitle` | Page-background gradients, `Display` / `Hero` type sizes, particle-tier celebration |
-| E2 | Creation | Canvas, generation results, media viewer, home input area, Previs | Category-colored nodes; `accent_glow()` active glow; generation reveal motion; one `accent_gradient()` generate button; result-first asymmetric composition; glow-tier celebration | Page-background gradients, illustrations |
+| E2 | Creation | Canvas, generation results, media viewer, home input area, Previz | Category-colored nodes; `accent_glow()` active glow; generation reveal motion; one `accent_gradient()` generate button; result-first asymmetric composition; glow-tier celebration | Page-background gradients, illustrations |
 | E3 | Showcase | Home greeting area, welcome page, first run, empty project, empty asset library, About brand card, AI assistant empty state | `Display` / `Hero` type sizes; `hero_wash()`; generated graphics; staggered first reveal; particle-tier celebration | Stacking beyond the budget |
 
 | Tier | Expressive element cap per screen |
@@ -87,7 +87,7 @@ All are driven by theme tokens; they change with palette, style, and appearance,
 
 ### Preventing Sameness
 
-1. **Pages that must have a distinctive header**: home (E3 greeting area), welcome page (E3), projects page ("继续创作" Continue Creating feature row), assets page (type count strip + media-first grid), empty project canvas (E3 empty state), Previs (preview-first composition). Settings, plugins, and logs keep the standard header as a deliberate contrast.
+1. **Pages that must have a distinctive header**: home (E3 greeting area), welcome page (E3), projects page ("继续创作" Continue Creating feature row), assets page (type count strip + media-first grid), empty project canvas (E3 empty state), Previz (preview-first composition). Settings, plugins, and logs keep the standard header as a deliberate contrast.
 2. **When the default grid may be broken**: see [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid). As soon as search, filtering, or sorting changes, return to the regular grid so results stay predictable.
 3. **No adjacent repetition**: two adjacent blocks on the same page do not use the same composition (for example two consecutive card grids of the same size); the second block becomes a list, a horizontally scrolling row, or cards of a different size.
 4. **Silhouette test**: during acceptance, scale the home, projects, assets, plugins, and welcome routes to 240 wide side by side; any two pages must be distinguishable by outline. When they are not, the lower-tier page adjusts its expressive elements or composition.
@@ -213,7 +213,7 @@ Nesting rule: inner radius = max(0, outer radius − inner padding), rounded to 
 | `layout.page_padding_x` | 48 | Page left and right padding |
 | `layout.page_padding_bottom` | 40 | Page bottom padding |
 | `layout.section_gap` | 28 | Page section spacing |
-| `layout.reading_width` | 720 | Reading column: settings, form pages, Previs |
+| `layout.reading_width` | 720 | Reading column: settings, form pages, Previz |
 | `layout.wide_width` | 1080 | Wide column: projects, assets, plugins, home main column |
 | `layout.sidebar_width` | 232 | Default navigation sidebar width |
 | `layout.sidebar_min_width` / `sidebar_max_width` | 180 / 320 | Drag-to-resize bounds |

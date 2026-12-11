@@ -21,7 +21,7 @@ text = { path = "crates/text" }
 connectors = { path = "crates/connectors" }
 plugins = { path = "crates/plugins" }
 scene = { path = "crates/scene" }
-trumanmap = { path = "crates/trumanmap" }
+previz = { path = "crates/previz" }
 app = { path = "crates/app" }
 theme = { path = "library/theme" }
 node-graph = { path = "library/node-graph" }

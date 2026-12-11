@@ -2171,7 +2171,7 @@ impl HomeView {
     }
 }
 
-impl gpui_kit::EventEmitter<Navigate> for TrumanMapHomeView {}
+impl gpui_kit::EventEmitter<Navigate> for PrevizHomeView {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PreviewRatio {
@@ -2259,13 +2259,13 @@ impl PreviewDuration {
     ];
 }
 
-pub struct TrumanMapHomeView {
+pub struct PrevizHomeView {
     description: Entity<TextareaState>,
     ratio: PreviewRatio,
     duration: PreviewDuration,
 }
 
-impl TrumanMapHomeView {
+impl PrevizHomeView {
     pub fn new(_app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -2280,7 +2280,7 @@ impl TrumanMapHomeView {
     }
 }
 
-impl Render for TrumanMapHomeView {
+impl Render for PrevizHomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
@@ -2307,7 +2307,7 @@ impl Render for TrumanMapHomeView {
         let (preview_width, preview_height) = preview_size(
             available,
             body_height,
-            truman_preview_overhead(&theme),
+            previz_preview_overhead(&theme),
             self.ratio.value(),
         );
         let focused = self
@@ -2315,20 +2315,20 @@ impl Render for TrumanMapHomeView {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let generate = action_button("truman-generate", false, cx)
+        let generate = action_button("previz-generate", false, cx)
             .primary()
             .opacity(1.)
             .icon(Icon::new(concept(Concept::Generate)))
-            .label(t!("home.truman.generate"))
+            .label(t!("home.previz.generate"))
             .tooltip(t!("scene.generate.unavailable"));
         let ratio_control = PreviewRatio::ALL
             .into_iter()
             .fold(
-                SegmentedControl::new("truman-ratio", self.ratio),
+                SegmentedControl::new("previz-ratio", self.ratio),
                 |control, ratio| {
                     control.item(
                         SegmentedItem::text(ratio, ratio.label()).id(ElementId::Name(
-                            format!("truman-ratio-{}", ratio.id()).into(),
+                            format!("previz-ratio-{}", ratio.id()).into(),
                         )),
                     )
                 },
@@ -2340,10 +2340,10 @@ impl Render for TrumanMapHomeView {
         let duration_control = PreviewDuration::ALL
             .into_iter()
             .fold(
-                SegmentedControl::new("truman-duration", self.duration),
+                SegmentedControl::new("previz-duration", self.duration),
                 |control, duration| {
                     control.item(SegmentedItem::text(duration, duration_label(duration)).id(
-                        ElementId::Name(format!("truman-duration-{}", duration.id()).into()),
+                        ElementId::Name(format!("previz-duration-{}", duration.id()).into()),
                     ))
                 },
             )
@@ -2351,9 +2351,9 @@ impl Render for TrumanMapHomeView {
                 this.duration = *duration;
                 cx.notify();
             }));
-        PageScaffold::new("truman-page")
+        PageScaffold::new("previz-page")
             .width(PageWidth::Wide)
-            .title(t!("home.truman.title"))
+            .title(t!("home.previz.title"))
             .child(
                 v_flex()
                     .w_full()
@@ -2362,7 +2362,7 @@ impl Render for TrumanMapHomeView {
                     .items_center()
                     .child(
                         MediaFrame::new(
-                            "truman-preview",
+                            "previz-preview",
                             MediaSource::Placeholder(MediaState::PosterUnavailable),
                         )
                         .asset_type(app::AssetType::Image)
@@ -2394,11 +2394,11 @@ impl Render for TrumanMapHomeView {
                                 cx,
                             ),
                         ))
-                        .child(Field::new(t!("home.truman.ratio")).child(ratio_control))
-                        .child(Field::new(t!("home.truman.duration")).child(duration_control))
+                        .child(Field::new(t!("home.previz.ratio")).child(ratio_control))
+                        .child(Field::new(t!("home.previz.duration")).child(duration_control))
                         .child(
                             InlineAlert::new(
-                                "truman-generate-unavailable",
+                                "previz-generate-unavailable",
                                 t!("scene.generate.unavailable"),
                             )
                             .tone(StatusTone::Info),
@@ -2409,9 +2409,9 @@ impl Render for TrumanMapHomeView {
     }
 }
 
-const MIN_TRUMAN_PREVIEW_HEIGHT: f32 = 120.0;
+const MIN_PREVIZ_PREVIEW_HEIGHT: f32 = 120.0;
 
-fn truman_preview_overhead(theme: &AppTheme) -> f32 {
+fn previz_preview_overhead(theme: &AppTheme) -> f32 {
     let style = &theme.style;
     let size = style.default_size;
     let metrics = style.size_metrics(size);
@@ -2439,7 +2439,7 @@ fn truman_preview_overhead(theme: &AppTheme) -> f32 {
 }
 
 fn preview_size(available_width: f32, body_height: f32, overhead: f32, ratio: f32) -> (f32, f32) {
-    let remaining = (body_height - overhead).max(MIN_TRUMAN_PREVIEW_HEIGHT);
+    let remaining = (body_height - overhead).max(MIN_PREVIZ_PREVIEW_HEIGHT);
     let max_height = (body_height * 0.5).min(remaining);
     let width = (max_height * ratio).min(available_width).max(1.);
     (width, (width / ratio).min(max_height))
@@ -2447,9 +2447,9 @@ fn preview_size(available_width: f32, body_height: f32, overhead: f32, ratio: f3
 
 fn duration_label(duration: PreviewDuration) -> String {
     match duration.seconds() {
-        None => t!("home.truman.duration_auto").into_owned(),
+        None => t!("home.previz.duration_auto").into_owned(),
         Some(seconds) => t!(
-            "home.truman.duration_seconds",
+            "home.previz.duration_seconds",
             count = format::integer(i64::from(seconds))
         )
         .into_owned(),
@@ -2672,11 +2672,11 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ATTACHMENT_LIMIT_CODE, HomeView, MAX_ATTACHMENTS, MIN_TRUMAN_PREVIEW_HEIGHT, PreviewRatio,
-        RevealStart, StartBlock, StartInput, TrumanMapHomeView, attachment_rejection,
+        ATTACHMENT_LIMIT_CODE, HomeView, MAX_ATTACHMENTS, MIN_PREVIZ_PREVIEW_HEIGHT, PreviewRatio,
+        PrevizHomeView, RevealStart, StartBlock, StartInput, attachment_rejection,
         checklist_visible, generation_milestone_available, greeting_key, preview_size,
-        reveal_cancelled, reveal_start, start_block_reason, task_needs_attention,
-        truman_preview_overhead,
+        previz_preview_overhead, reveal_cancelled, reveal_start, start_block_reason,
+        task_needs_attention,
     };
     use crate::state::{AppState, UiPreferences};
 
@@ -2772,9 +2772,9 @@ mod tests {
     }
 
     #[test]
-    fn truman_preview_contains_every_ratio_and_leaves_room_for_the_form() {
+    fn previz_preview_contains_every_ratio_and_leaves_room_for_the_form() {
         let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
-        let overhead = truman_preview_overhead(&theme);
+        let overhead = previz_preview_overhead(&theme);
         for body in [648.0_f32, 572.0] {
             for ratio in [
                 PreviewRatio::Wide,
@@ -2788,7 +2788,7 @@ mod tests {
                 assert!((width / preview_height - ratio_value).abs() < 1e-4);
                 assert!(width <= 1280.0);
                 assert!(preview_height <= body * 0.5);
-                if overhead + MIN_TRUMAN_PREVIEW_HEIGHT <= body {
+                if overhead + MIN_PREVIZ_PREVIEW_HEIGHT <= body {
                     assert!(
                         preview_height + overhead <= body,
                         "the form action must fit below the preview"
@@ -2964,7 +2964,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn truman_options_update_preview_and_generate_is_inert(cx: &mut TestAppContext) {
+    fn previz_options_update_preview_and_generate_is_inert(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2974,19 +2974,19 @@ mod tests {
         let handle = harness.handle();
         let (view, window) = cx.add_window_view(|window, cx| {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
-            TrumanMapHomeView::new(app_state, window, cx)
+            PrevizHomeView::new(app_state, window, cx)
         });
         window.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(
-                window.find("truman-ratio-classic").role(),
+                window.find("previz-ratio-classic").role(),
                 Some(Role::RadioButton)
             );
-            window.click("truman-ratio-classic", cx);
+            window.click("previz-ratio-classic", cx);
             window.render_frame(cx);
             assert_eq!(view.read(cx).ratio, PreviewRatio::Classic);
-            assert_eq!(window.find("truman-generate").role(), Some(Role::Button));
-            window.click("truman-generate", cx);
+            assert_eq!(window.find("previz-generate").role(), Some(Role::Button));
+            window.click("previz-generate", cx);
             window.render_frame(cx);
             assert_eq!(view.read(cx).ratio, PreviewRatio::Classic);
         });

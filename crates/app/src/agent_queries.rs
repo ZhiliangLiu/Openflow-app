@@ -549,7 +549,7 @@ fn semantic_node_label(snapshot: &SemanticSnapshot, node: &CanvasNode) -> String
             .name()
             .map(str::to_owned)
             .unwrap_or_else(|| "group".to_owned()),
-        CanvasNodeData::TrumanMap(scene) => scene
+        CanvasNodeData::Previz(scene) => scene
             .name()
             .map(str::to_owned)
             .unwrap_or_else(|| scene.src().to_owned()),
@@ -564,7 +564,7 @@ fn semantic_node_type_name(node: &CanvasNode) -> &'static str {
         CanvasNodeData::Media(_) => "media",
         CanvasNodeData::Note(_) => "note",
         CanvasNodeData::Group(_) => "group",
-        CanvasNodeData::TrumanMap(_) => "trumanmap",
+        CanvasNodeData::Previz(_) => "previz",
         _ => "node",
     }
 }
@@ -590,7 +590,7 @@ fn semantic_node_candidate(
         }
         CanvasNodeData::Note(note) => ("STRING", !note.text().trim().is_empty(), None),
         CanvasNodeData::Group(_) => ("NODE", true, None),
-        CanvasNodeData::TrumanMap(scene) => (
+        CanvasNodeData::Previz(scene) => (
             "FILE",
             true,
             Some(MentionThumbnail {
@@ -622,7 +622,7 @@ fn semantic_node_value(snapshot: &SemanticSnapshot, node: &CanvasNode) -> Value 
         }
         CanvasNodeData::Note(note) => Value::String(note.text().to_owned()),
         CanvasNodeData::Group(_) => Value::Null,
-        CanvasNodeData::TrumanMap(scene) => json!({
+        CanvasNodeData::Previz(scene) => json!({
             "url": scene.src(),
             "mimeType": "application/json",
         }),
