@@ -30,8 +30,8 @@ use crate::adapters::tool_provider::AppToolProvider;
 use crate::project_library::LegacyMigrationSource;
 use crate::tasks::TaskDescriptor;
 use crate::{
-    AgentCommandResult, AgentMessage, AgentOutput, AppError, AppHandle, CanvasId, PortFuture,
-    ProjectSummary, Shared, StateMutex, TaskHandle, TaskSource, TaskState, TaskType, app_error,
+    AgentCommandResult, AgentMessage, AgentOutput, AppError, AppHandle, PortFuture, ProjectSummary,
+    Shared, StateMutex, TaskHandle, TaskSource, TaskState, TaskType, app_error,
 };
 
 const MAX_INLINE_TEXT_BYTES: usize = 400_000;

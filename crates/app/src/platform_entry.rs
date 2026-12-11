@@ -334,53 +334,25 @@ impl AppHandle {
                 .filter(|name| !name.is_empty())
                 .unwrap_or("attachment")
                 .to_owned();
-            let semantic = {
-                let state = handle.state();
-                let project = state.project()?;
-                project.semantic.is_some()
-            };
-            if semantic {
-                let bytes = tokio::fs::read(&source).await.map_err(|error| {
-                    AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
-                        .source(error)
-                        .build()
-                })?;
-                if bytes.is_empty() || bytes.len() > 100 * 1024 * 1024 {
-                    return Err(AppError::new(ErrorCode::from_static(
-                        "agent.attachment_invalid",
-                    )));
-                }
-                let extension = sanitized_extension(&source);
-                let hash = attachment_store::sha256_hex(&bytes);
-                let root = attachment_store::attachment_root();
-                let root_path = WorkspacePath::parse(root)?;
-                workspace.create_directory(&root_path).await?;
-                let target = WorkspacePath::parse(&format!("{root}/{hash}.{extension}"))?;
-                attachment_store::store_content_addressed(&workspace, &target, &bytes)
-                    .await
-                    .map_err(AppError::from)?;
-                return Ok(Attachment {
-                    name,
-                    path: target.as_str().to_owned(),
-                    mime_type: mime_type(&target).to_owned(),
-                });
+            let bytes = tokio::fs::read(&source).await.map_err(|error| {
+                AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                    .source(error)
+                    .build()
+            })?;
+            if bytes.is_empty() || bytes.len() > 100 * 1024 * 1024 {
+                return Err(AppError::new(ErrorCode::from_static(
+                    "agent.attachment_invalid",
+                )));
             }
-            workspace
-                .create_directory(&WorkspacePath::parse(".agent/attachments")?)
-                .await?;
-            let extension = source
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .unwrap_or("bin")
-                .to_owned();
-            let target = WorkspacePath::parse(&format!(
-                ".agent/attachments/{}.{}",
-                uuid::Uuid::new_v4(),
-                extension
-            ))?;
-            workspace
-                .import_external(&source, &target, &CancellationToken::new())
-                .await?;
+            let extension = sanitized_extension(&source);
+            let hash = attachment_store::sha256_hex(&bytes);
+            let root = attachment_store::attachment_root();
+            let root_path = WorkspacePath::parse(root)?;
+            workspace.create_directory(&root_path).await?;
+            let target = WorkspacePath::parse(&format!("{root}/{hash}.{extension}"))?;
+            attachment_store::store_content_addressed(&workspace, &target, &bytes)
+                .await
+                .map_err(AppError::from)?;
             Ok(Attachment {
                 name,
                 path: target.as_str().to_owned(),

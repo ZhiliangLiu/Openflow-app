@@ -1413,11 +1413,7 @@ impl AppHandle {
     pub fn project_epoch(&self) -> Result<ProjectEpoch, AppError> {
         let state = self.state();
         let project = state.project()?;
-        let semantic = project
-            .semantic
-            .as_ref()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
-        Ok(semantic.epoch().clone())
+        Ok(project.semantic.epoch().clone())
     }
 
     pub fn local_project_state(&self) -> Result<ProjectLocalState, AppError> {
@@ -2060,22 +2056,13 @@ impl AppHandle {
     pub(crate) fn semantic_project(&self) -> Result<Arc<SemanticProject>, AppError> {
         let state = self.state();
         let project = state.project()?;
-        project
-            .semantic
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))
+        Ok(Arc::clone(&project.semantic))
     }
 
     pub(crate) fn semantic_workspace(&self) -> Result<(Workspace, Arc<SemanticProject>), AppError> {
         let state = self.state();
         let project = state.project()?;
-        let semantic = project
-            .semantic
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
-        Ok((project.workspace.clone(), semantic))
+        Ok((project.workspace.clone(), Arc::clone(&project.semantic)))
     }
 
     pub(crate) async fn resolve_semantic_open(

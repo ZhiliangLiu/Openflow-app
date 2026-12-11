@@ -110,8 +110,7 @@ enum ApprovalKind {
 
 fn approval_kind(request: &ApprovalRequest) -> ApprovalKind {
     match request {
-        ApprovalRequest::GenerationCost { .. }
-        | ApprovalRequest::SemanticGenerationGate { .. }
+        ApprovalRequest::SemanticGenerationGate { .. }
         | ApprovalRequest::SemanticGenerationRequote { .. } => ApprovalKind::GenerationCost,
         ApprovalRequest::ProcessLaunch { .. }
         | ApprovalRequest::NonLoopbackHttp { .. }

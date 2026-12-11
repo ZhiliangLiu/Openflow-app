@@ -630,21 +630,6 @@ impl ProjectSummary {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CanvasId(pub(crate) u64);
-
-impl CanvasId {
-    pub fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-
-impl fmt::Display for CanvasId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)
-    }
-}
-
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SaveResolution {
@@ -929,14 +914,6 @@ pub enum ApprovalRequest {
     },
     AgentPatch {
         approval: PatchApproval,
-    },
-    GenerationCost {
-        canvas: CanvasId,
-        node: NodeId,
-        provider: String,
-        total: f64,
-        price: String,
-        reminder: CostReminder,
     },
     SemanticGenerationGate {
         quote: TaskId,
@@ -1576,17 +1553,6 @@ impl ImportedImage {
 
     pub fn mime_type(&self) -> &str {
         &self.mime_type
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct GenerationOutput {
-    pub(crate) media: Vec<GeneratedMedia>,
-}
-
-impl GenerationOutput {
-    pub fn media(&self) -> &[GeneratedMedia] {
-        &self.media
     }
 }
 
@@ -3111,90 +3077,6 @@ impl CanvasImportReport {
     }
 }
 
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct SaveToAssets {
-    pub nodes: Vec<NodeId>,
-    pub directory: AssetPath,
-    pub file_name: Option<String>,
-    pub output_id: Option<String>,
-}
-
-impl SaveToAssets {
-    pub fn new(nodes: Vec<NodeId>, directory: AssetPath) -> Self {
-        Self {
-            nodes,
-            directory,
-            file_name: None,
-            output_id: None,
-        }
-    }
-
-    pub fn with_file_name(mut self, file_name: String) -> Self {
-        self.file_name = Some(file_name);
-        self
-    }
-
-    pub fn with_output_id(mut self, output_id: String) -> Self {
-        self.output_id = Some(output_id);
-        self
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct AssetSaveReport {
-    pub(crate) saved: Vec<AssetPath>,
-    pub(crate) failed: Vec<(String, AppError)>,
-}
-
-impl AssetSaveReport {
-    pub fn saved(&self) -> &[AssetPath] {
-        &self.saved
-    }
-
-    pub fn failed(&self) -> &[(String, AppError)] {
-        &self.failed
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RunScope {
-    Node(NodeId),
-    Downstream(NodeId),
-    All,
-}
-
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum NodeRunState {
-    Waiting,
-    Running {
-        task: Option<TaskId>,
-        progress: Option<TaskProgress>,
-    },
-    Succeeded,
-    Failed(AppError),
-    ResultUnknown {
-        task: TaskId,
-        error: AppError,
-    },
-    Cancelled,
-    Blocked,
-    Skipped,
-}
-
-#[derive(Clone, Debug)]
-pub struct CanvasRunOutput {
-    pub(crate) nodes: Vec<(NodeId, NodeRunState)>,
-}
-
-impl CanvasRunOutput {
-    pub fn nodes(&self) -> &[(NodeId, NodeRunState)] {
-        &self.nodes
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MentionScope {
@@ -3817,13 +3699,11 @@ mod tests {
         let _ = contract_size::<SaveTarget>();
         let _ = contract_size::<ProjectLocation>();
         let _ = contract_size::<ProjectSummary>();
-        let _ = contract_size::<CanvasId>();
         let _ = contract_size::<SaveResolution>();
         let _ = contract_size::<ExternalFileChange>();
         let _ = contract_size::<AppEvents>();
         let _ = contract_size::<AppEventDelivery>();
         let _ = contract_size::<AppEvent>();
-        let _ = contract_size::<TaskHandle<GenerationOutput>>();
         let _ = contract_size::<QuestionId>();
         let _ = contract_size::<ApprovalId>();
         let _ = contract_size::<PendingQuestion>();
@@ -3859,7 +3739,6 @@ mod tests {
         let _ = contract_size::<ProjectEntry>();
         let _ = contract_size::<ProjectFileSource>();
         let _ = contract_size::<ImportedImage>();
-        let _ = contract_size::<GenerationOutput>();
         let _ = contract_size::<AgentMessage>();
         let _ = contract_size::<AgentOutput>();
         let _ = contract_size::<AgentCommandResult>();
@@ -3895,11 +3774,6 @@ mod tests {
         let _ = contract_size::<AssetFileSource>();
         let _ = contract_size::<AssetImportReport>();
         let _ = contract_size::<CanvasImportReport>();
-        let _ = contract_size::<SaveToAssets>();
-        let _ = contract_size::<AssetSaveReport>();
-        let _ = contract_size::<RunScope>();
-        let _ = contract_size::<NodeRunState>();
-        let _ = contract_size::<CanvasRunOutput>();
         let _ = contract_size::<MentionScope>();
         let _ = contract_size::<MentionQuery>();
         let _ = contract_size::<MentionCursor>();
@@ -3934,7 +3808,6 @@ mod tests {
         assert_send_sync::<MediaProviderSettings>();
         assert_send_sync::<DocumentView>();
         assert_send_sync::<AssetPage>();
-        assert_send_sync::<CanvasRunOutput>();
         assert_send_sync::<MentionPage>();
         assert_send_sync::<TextSearchReport>();
         assert_send_sync::<TextReplaceReport>();
@@ -3947,12 +3820,7 @@ mod tests {
             Value::String("dark".into()),
         );
         assert_eq!(patch.paths().len(), 1);
-        let save = SaveToAssets::new(Vec::new(), AssetPath::root()).with_output_id("image".into());
-        assert_eq!(save.output_id.as_deref(), Some("image"));
         assert_eq!(AssetSort::Size, AssetSort::Size);
-        let canvas = CanvasId(42);
-        assert_eq!(canvas.as_u64(), 42);
-        assert_eq!(canvas.to_string(), "42");
         let document = DocumentId(7);
         assert_eq!(document.as_u64(), 7);
         assert_eq!(document.to_string(), "7");

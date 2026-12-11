@@ -60,7 +60,7 @@ pub(crate) struct Project {
     pub(crate) workspace: Workspace,
     pub(crate) summary: ProjectSummary,
     pub(crate) documents: HashMap<DocumentId, Arc<crate::documents::DocumentSlot>>,
-    pub(crate) semantic: Option<Arc<crate::semantic::SemanticProject>>,
+    pub(crate) semantic: Arc<crate::semantic::SemanticProject>,
     pub(crate) watcher: Option<tokio::task::AbortHandle>,
     pub(crate) watch_revision: u64,
     pub(crate) file_ops: Arc<Mutex<()>>,

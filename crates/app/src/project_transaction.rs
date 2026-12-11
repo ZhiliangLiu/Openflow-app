@@ -2407,11 +2407,7 @@ impl AppHandle {
         let state = self.state();
         state.available()?;
         let project = state.project()?;
-        let semantic = project
-            .semantic
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
+        let semantic = Arc::clone(&project.semantic);
         if let Some(epoch) = epoch {
             if epoch.session() != project.id {
                 return Err(app_error("project_model.stale_plan"));

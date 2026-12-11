@@ -111,7 +111,7 @@ impl AppHandle {
                 workspace,
                 summary: summary.clone(),
                 documents: HashMap::new(),
-                semantic: Some(semantic.clone()),
+                semantic: semantic.clone(),
                 watcher,
                 watch_revision: 0,
                 file_ops: Arc::new(Mutex::new(())),
