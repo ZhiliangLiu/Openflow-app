@@ -45,7 +45,7 @@ use crate::*;
 const MAX_FACT_CONCURRENCY: usize = 4;
 const MAX_FACT_ROUNDS: usize = 6;
 const MAX_FACT_PATHS: usize = 512;
-const MAX_FRAME_EXTRACTION_EDGE: u32 = 2048;
+const MAX_FRAME_EXTRACTION_EDGE: u32 = 1024;
 const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 
 const WORKSPACE_REFERENCE_KEYS: &[&str] = &["textPath", "trumanMapPath"];
@@ -1766,12 +1766,7 @@ impl AppHandle {
                         }
                         Some(_) | None => None,
                     };
-                    let render_inputs = RenderInputs::new(
-                        plan.prompt().to_vec(),
-                        plan.slots().to_vec(),
-                        plan.params().clone(),
-                        sources,
-                    );
+                    let render_inputs = RenderInputs::new(sources);
                     let fingerprint = plan.fingerprint().to_owned();
                     return Ok(PreparedSemanticGeneration::Ready(
                         PreparedSemanticRequest::new(
@@ -2175,12 +2170,9 @@ impl AppHandle {
                     "a project-relative media path",
                 )]);
             };
-            let revision = FileRevision::from_bytes(digest.as_bytes());
             let mut source = SemanticMediaSource::new(
                 workspace_path,
-                revision,
                 selector,
-                slot.transform(),
                 providers_media_type(media_type),
             )
             .with_digest(digest);
@@ -2723,10 +2715,6 @@ fn frame_selector(
     transform: SlotTransform,
 ) -> Result<FrameSelector, AppError> {
     match (selector, transform) {
-        (_, SlotTransform::FirstFrame) | (Some(SelectorValue::First), _) => {
-            Ok(FrameSelector::First)
-        }
-        (_, SlotTransform::LastFrame) | (Some(SelectorValue::Last), _) => Ok(FrameSelector::Last),
         (Some(SelectorValue::Frame(index)), _) => Ok(FrameSelector::Index(index.get())),
         (Some(SelectorValue::Time(time)), _) => {
             Ok(FrameSelector::At(Duration::from_millis(time.get())))
@@ -2737,6 +2725,10 @@ fn frame_selector(
             Ok(FrameSelector::Ratio { basis_points })
         }
         (Some(SelectorValue::Image), _) => Ok(FrameSelector::First),
+        (_, SlotTransform::FirstFrame) | (Some(SelectorValue::First), _) => {
+            Ok(FrameSelector::First)
+        }
+        (_, SlotTransform::LastFrame) | (Some(SelectorValue::Last), _) => Ok(FrameSelector::Last),
         (
             Some(
                 SelectorValue::Name

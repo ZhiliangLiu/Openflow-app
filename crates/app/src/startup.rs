@@ -54,6 +54,13 @@ impl App {
             };
         let (events, _) = broadcast::channel(256);
         let storage = StoragePaths::from_app_config(&config);
+        let semantic_settings = settings.as_ref().map(|store| store.snapshot());
+        let ports = crate::media_generation::install_semantic_media_ports(
+            ports,
+            &config.data_directory,
+            semantic_settings.as_ref(),
+        )
+        .await;
         let credentials = config
             .credential_store
             .clone()

@@ -1466,6 +1466,27 @@ async fn quote_inner(
         Arc::new(NoopCheckpointSink) as Arc<dyn TaskCheckpointSink>,
     )
     .map_err(AppError::from)?;
+    price_cached(app, &client, price_request, cache_key, fresh, cancel).await
+}
+
+pub(crate) async fn price_cached(
+    app: &AppHandle,
+    client: &MediaClient,
+    price_request: PriceRequest,
+    cache_key: String,
+    fresh: bool,
+    cancel: CancellationToken,
+) -> Result<Option<ProviderPrice>, AppError> {
+    if !fresh
+        && let Some(price) = app
+            .0
+            .quote_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&cache_key)
+    {
+        return Ok(price);
+    }
     let result = tokio::time::timeout(QUOTE_TIMEOUT, client.price(price_request, cancel))
         .await
         .map_err(|_| provider_error("providers.network"))?
