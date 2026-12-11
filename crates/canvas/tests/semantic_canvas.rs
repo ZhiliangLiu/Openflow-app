@@ -314,6 +314,85 @@ fn version_and_root_validation_reject_bad_documents() {
 }
 
 #[test]
+fn byte_order_mark_survives_round_trip() {
+    let bytes: &[u8] =
+        b"\xef\xbb\xbf{\"openflowCanvas\":true,\"version\":2,\"id\":\"main\",\"name\":\"Main\",\"nodes\":[]}";
+    let document = CanvasDocumentV2::parse(bytes).unwrap();
+    assert_eq!(document.to_bytes().unwrap(), bytes);
+    assert_eq!(document.id(), "main");
+}
+
+#[test]
+fn legacy_roots_nodes_and_versions_are_rejected() {
+    let mut edges = minimal_value();
+    edges["edges"] = json!([]);
+    assert!(matches!(
+        parse_value(edges),
+        Err(CanvasError::InvalidDocument("root"))
+    ));
+
+    let mut legacy_version = minimal_value();
+    legacy_version["version"] = json!(1);
+    assert!(matches!(
+        parse_value(legacy_version),
+        Err(CanvasError::InvalidDocument("version"))
+    ));
+
+    let cached_path = json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "main",
+        "name": "Main",
+        "nodes": [{
+            "id": "a",
+            "type": "media",
+            "cachedPath": "media/imports/a.png",
+            "position": {"x": 0, "y": 0},
+            "data": {"src": "media/imports/a.png"}
+        }]
+    });
+    assert!(matches!(
+        parse_value(cached_path),
+        Err(CanvasError::InvalidDocument("node"))
+    ));
+
+    let root_kind = json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "main",
+        "name": "Main",
+        "nodes": [{
+            "id": "a",
+            "type": "note",
+            "rootKind": "text",
+            "position": {"x": 0, "y": 0},
+            "data": {"text": ""}
+        }]
+    });
+    assert!(matches!(
+        parse_value(root_kind),
+        Err(CanvasError::InvalidDocument("node"))
+    ));
+
+    let legacy_data = json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "main",
+        "name": "Main",
+        "nodes": [{
+            "id": "a",
+            "type": "note",
+            "position": {"x": 0, "y": 0},
+            "data": {"text": "", "promptModel": []}
+        }]
+    });
+    assert!(matches!(
+        parse_value(legacy_data),
+        Err(CanvasError::InvalidDocument("data"))
+    ));
+}
+
+#[test]
 fn reference_view_defaults_serialize_canonically() {
     let value = json!({
         "openflowCanvas": true,

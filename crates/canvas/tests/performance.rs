@@ -1,6 +1,8 @@
 use std::time::Instant;
 
-use canvas::{CanvasCommand, CanvasDocument, CanvasError, CanvasSession, NodeId, Point};
+use canvas::{
+    CanvasDocumentV2, CanvasError, CanvasPatch, CanvasSessionV2, NodeId, Point, ViewPatch,
+};
 use serde_json::json;
 
 const SIZES: [usize; 2] = [2_000, 5_000];
@@ -13,29 +15,20 @@ fn canvas_bytes(nodes: usize) -> Result<Vec<u8>, CanvasError> {
     for index in 0..nodes {
         values.push(json!({
             "id": format!("node-{index}"),
-            "type": "testNode",
+            "type": "note",
             "position": {
                 "x": (index % 100) as f64 * 160.0,
                 "y": (index / 100) as f64 * 120.0
             },
-            "data": {"label": format!("node-{index}"), "payload": payload}
-        }));
-    }
-    let mut edges = Vec::with_capacity(nodes / 5);
-    for index in (0..nodes).step_by(5) {
-        edges.push(json!({
-            "id": format!("edge-{index}"),
-            "source": format!("node-{index}"),
-            "target": format!("node-{}", index + 1),
-            "sourceHandle": "out",
-            "targetHandle": "in"
+            "data": {"text": payload}
         }));
     }
     let root = json!({
         "openflowCanvas": true,
-        "nodes": values,
-        "edges": edges,
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        "version": 2,
+        "id": "performance",
+        "name": "Performance",
+        "nodes": values
     });
     serde_json::to_vec(&root).map_err(CanvasError::Json)
 }
@@ -54,8 +47,20 @@ fn moves(count: usize, offset: f64) -> Result<Vec<(NodeId, Point)>, CanvasError>
         .collect()
 }
 
-fn open_session(bytes: &[u8]) -> Result<CanvasSession, CanvasError> {
-    CanvasDocument::parse(bytes).map(CanvasSession::open)
+fn open_session(bytes: &[u8]) -> Result<CanvasSessionV2, CanvasError> {
+    CanvasDocumentV2::parse(bytes).map(CanvasSessionV2::open)
+}
+
+fn move_patch(session: &CanvasSessionV2, moves: &[(NodeId, Point)]) -> CanvasPatch {
+    CanvasPatch::new(session.content_revision()).with_patches(
+        moves
+            .iter()
+            .map(|(node, position)| ViewPatch::MoveNode {
+                node: node.clone(),
+                position: *position,
+            })
+            .collect(),
+    )
 }
 
 fn median_ms<T, R>(
@@ -85,20 +90,18 @@ fn measure_parse_and_serialize() -> Result<(), CanvasError> {
     for nodes in SIZES {
         let bytes = canvas_bytes(nodes)?;
         {
-            let parsed = CanvasDocument::parse(&bytes)?;
+            let parsed = CanvasDocumentV2::parse(&bytes)?;
             assert_eq!(parsed.nodes().len(), nodes);
-            assert_eq!(parsed.edges().len(), nodes / 5);
         }
 
-        let parse = median_ms(|| Ok(()), |_| CanvasDocument::parse(&bytes))?;
+        let parse = median_ms(|| Ok(()), |_| CanvasDocumentV2::parse(&bytes))?;
         report(nodes, "parse", parse);
 
         let serialize = median_ms(
             || {
                 let mut session = open_session(&bytes)?;
-                session.apply(CanvasCommand::MoveNodes {
-                    moves: moves(1, 40.0)?,
-                })?;
+                let patch = move_patch(&session, &moves(1, 40.0)?);
+                session.apply(patch)?;
                 Ok(session)
             },
             |session| session.document().to_bytes(),
@@ -110,7 +113,7 @@ fn measure_parse_and_serialize() -> Result<(), CanvasError> {
 
 #[test]
 #[ignore = "performance measurement; run in release with --ignored"]
-fn measure_moves_and_history() -> Result<(), CanvasError> {
+fn measure_moves_and_snapshots() -> Result<(), CanvasError> {
     for nodes in SIZES {
         let bytes = canvas_bytes(nodes)?;
         let one_node = moves(1, 40.0)?;
@@ -119,9 +122,8 @@ fn measure_moves_and_history() -> Result<(), CanvasError> {
         let move_one = median_ms(
             || open_session(&bytes).map(|session| (session, one_node.clone())),
             |(session, command_moves)| {
-                session.apply(CanvasCommand::MoveNodes {
-                    moves: std::mem::take(command_moves),
-                })
+                let patch = move_patch(session, command_moves);
+                session.apply(patch)
             },
         )?;
         report(nodes, "move_one_node", move_one);
@@ -129,38 +131,11 @@ fn measure_moves_and_history() -> Result<(), CanvasError> {
         let move_hundred = median_ms(
             || open_session(&bytes).map(|session| (session, hundred_nodes.clone())),
             |(session, command_moves)| {
-                session.apply(CanvasCommand::MoveNodes {
-                    moves: std::mem::take(command_moves),
-                })
+                let patch = move_patch(session, command_moves);
+                session.apply(patch)
             },
         )?;
         report(nodes, "move_one_hundred_nodes", move_hundred);
-
-        let undo_redo = median_ms(
-            || {
-                let mut session = open_session(&bytes)?;
-                session.apply(CanvasCommand::MoveNodes {
-                    moves: one_node.clone(),
-                })?;
-                Ok(session)
-            },
-            |session| {
-                let undone = session.undo()?;
-                let redone = session.redo()?;
-                Ok((undone, redone))
-            },
-        )?;
-        report(nodes, "undo_then_redo", undo_redo);
-    }
-    Ok(())
-}
-
-#[test]
-#[ignore = "performance measurement; run in release with --ignored"]
-fn measure_shared_snapshot() -> Result<(), CanvasError> {
-    for nodes in SIZES {
-        let bytes = canvas_bytes(nodes)?;
-        let one_node = moves(1, 40.0)?;
 
         let shared = median_ms(
             || open_session(&bytes),
@@ -175,9 +150,8 @@ fn measure_shared_snapshot() -> Result<(), CanvasError> {
                 Ok((session, snapshot, one_node.clone()))
             },
             |(session, _snapshot, command_moves)| {
-                session.apply(CanvasCommand::MoveNodes {
-                    moves: std::mem::take(command_moves),
-                })
+                let patch = move_patch(session, command_moves);
+                session.apply(patch)
             },
         )?;
         report(nodes, "edit_with_live_snapshot", edit_with_snapshot);

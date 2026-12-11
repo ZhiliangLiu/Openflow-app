@@ -13,7 +13,7 @@ Before starting, read [Shot design, performance and review knowledge](knowledge/
 
 When the user has chosen partial generation or skipping derived assets, follow [Derived handover rules](deriveAssets.md#handoff-after-partial-generation-or-skipping) to distinguish usable images from not-yet-generated states. You may keep the complete storyboard draft and the required states, but references list only really available versions; mark affected shots as waiting for assets, do not judge the whole draft production-ready, and do not restart generation the user has skipped.
 
-Model capabilities can be queried through an existing video node's `node:getConfig`. When no capability can be queried yet, write the planning draft to the 15-second specification and mark it "pending model verification"; do not create a whole batch of media nodes early just to check parameters; before converting to production nodes you must complete the model/mode confirmation, and if duration or reference limits conflict, revise the affected shots and reconfirm.
+Model capabilities can be read from an existing generation node's schema and parameters (`semantic_query`, then `read`). When no capability can be queried yet, write the planning draft to the 15-second specification and mark it "pending model verification"; do not create a whole batch of media nodes early just to check parameters; before converting to production nodes you must complete the model/mode confirmation, and if duration or reference limits conflict, revise the affected shots and reconfirm.
 
 ## Splitting method
 

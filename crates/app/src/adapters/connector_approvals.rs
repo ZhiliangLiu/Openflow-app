@@ -361,7 +361,6 @@ impl AppHandle {
             | ApprovalRequest::RuntimeProbe { .. }
             | ApprovalRequest::AgentCommand { .. }
             | ApprovalRequest::AgentPatch { .. }
-            | ApprovalRequest::GenerationCost { .. }
             | ApprovalRequest::SemanticGenerationGate { .. }
             | ApprovalRequest::SemanticGenerationRequote { .. } => {
                 return Err(app_error("app.connector_operation_unavailable"));
@@ -481,7 +480,6 @@ fn approval_matches(approval: &PendingApproval, value: &Value) -> bool {
         | ApprovalRequest::RuntimeProbe { .. }
         | ApprovalRequest::AgentCommand { .. }
         | ApprovalRequest::AgentPatch { .. }
-        | ApprovalRequest::GenerationCost { .. }
         | ApprovalRequest::SemanticGenerationGate { .. }
         | ApprovalRequest::SemanticGenerationRequote { .. } => return true,
     };

@@ -136,47 +136,14 @@ struct MountOutcome {
     error: Option<AppError>,
 }
 
-async fn mount_media_paths(handle: &app::AppHandle, paths: &[AssetPath]) -> MountOutcome {
-    let directory = match WorkspacePath::parse("canvases") {
-        Ok(directory) => directory,
-        Err(error) => {
-            return MountOutcome {
-                mounted: 0,
-                error: Some(error.into()),
-            };
-        }
-    };
-    let entries = match handle.list_project_entries(&directory).await {
-        Ok(entries) => entries,
-        Err(error) => {
-            return MountOutcome {
-                mounted: 0,
-                error: Some(error),
-            };
-        }
-    };
-    let mut canvases = entries
-        .into_iter()
-        .filter(|entry| {
-            !entry.is_directory()
-                && entry
-                    .path()
-                    .as_str()
-                    .to_ascii_lowercase()
-                    .ends_with(".json")
-        })
-        .map(|entry| entry.path().clone())
-        .collect::<Vec<_>>();
-    canvases.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    let Some(canvas) = canvases.first().cloned() else {
-        return MountOutcome {
-            mounted: 0,
-            error: Some(AppError::builder(app::ErrorCode::from_static("app.not_found")).build()),
-        };
-    };
+async fn mount_media_paths(
+    handle: &app::AppHandle,
+    canvas: &WorkspacePath,
+    paths: &[AssetPath],
+) -> MountOutcome {
     let mut mounted = 0usize;
     for (index, path) in paths.iter().enumerate() {
-        let view = match handle.open_semantic_canvas(&canvas).await {
+        let view = match handle.open_semantic_canvas(canvas).await {
             Ok(view) => view,
             Err(error) => {
                 return MountOutcome {
@@ -1473,11 +1440,15 @@ impl AssetLibraryView {
         .detach();
     }
 
+fn active_canvas_path(&self, cx: &App) -> Option<app::WorkspacePath> {
+        self.app_state.read(cx).active_canvas().cloned()
+    }
+
     fn can_add_single(&self, entry: &MediaEntry, cx: &App) -> (bool, SharedString) {
         if entry.asset_type() == AssetType::Directory {
             return (false, t!("assets.detail.file_required").into_owned().into());
         }
-        if self.app_state.read(cx).semantic_snapshot().is_none() {
+        if self.active_canvas_path(cx).is_none() {
             return (false, t!("assets.detail.no_canvas").into_owned().into());
         }
         (true, SharedString::default())
@@ -1492,9 +1463,12 @@ impl AssetLibraryView {
         if paths.is_empty() {
             return;
         }
+        let Some(canvas) = self.active_canvas_path(cx) else {
+            return;
+        };
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |_this, cx| {
-            let outcome = mount_media_paths(&handle, &paths).await;
+            let outcome = mount_media_paths(&handle, &canvas, &paths).await;
             let applied = cx.update(|window, cx| {
                 let mounted = outcome.mounted;
                 if mounted > 0 {
@@ -2241,7 +2215,7 @@ impl AssetLibraryView {
                 .all(|entry| entry.asset_type() != AssetType::Directory);
         let bulk_add = all_files
             && selected.iter().all(|entry| supports_bulk_canvas(entry))
-            && self.app_state.read(cx).semantic_snapshot().is_some();
+            && self.active_canvas_path(cx).is_some();
         let compare =
             selected.len() == 2 && images.len() == 2 && images[0].path() != images[1].path();
         let delete = all_files.then(|| {

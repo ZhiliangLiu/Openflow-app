@@ -127,23 +127,51 @@ async fn semantic_attachments_are_content_addressed_and_reused() {
 }
 
 #[tokio::test]
-async fn legacy_projects_keep_agent_session_and_attachment_roots() {
+async fn existing_agent_directories_are_ignored_while_semantic_roots_are_used() {
     let temp = TempDir::new().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
-    let (_, directory) = common::create_project(&handle, &temp, "legacy-runtime").await;
+    let directory = temp.path().join("semantic-with-agent-directory");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.clone(), "Semantic With Agent Directory")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    std::fs::create_dir_all(directory.join(".agent/sessions")).expect("agent sessions");
+    std::fs::create_dir_all(directory.join(".agent/attachments")).expect("agent attachments");
+    std::fs::write(
+        directory.join(".agent/sessions/legacy-master.jsonl"),
+        "{\"type\":\"session\",\"version\":1,\"id\":\"legacy-1\"}\n",
+    )
+    .expect("legacy session");
+    std::fs::write(directory.join(".agent/attachments/keep.bin"), b"keep")
+        .expect("legacy attachment");
     let session = handle.open_agent_session(None).await.expect("session");
-    let session_root = directory.join(".agent/sessions");
+    let session_root = directory.join(".openflow/sessions");
     assert!(file_names(&session_root).contains(&session.file().as_str().to_owned()));
-    assert!(!directory.join(".openflow/sessions").exists());
+    let legacy_sessions = directory.join(".agent/sessions");
+    assert_eq!(
+        std::fs::read(legacy_sessions.join("legacy-master.jsonl")).expect("legacy session bytes"),
+        b"{\"type\":\"session\",\"version\":1,\"id\":\"legacy-1\"}\n"
+    );
+    assert_eq!(
+        file_names(&legacy_sessions),
+        vec!["legacy-master.jsonl".to_owned()]
+    );
     let source = temp.path().join("frame.png");
     write_png(&source);
     let attachment = handle
         .import_attachment(source)
         .await
         .expect("import attachment");
-    assert!(attachment.path().starts_with(".agent/attachments/"));
-    assert!(!directory.join(".openflow/attachments").exists());
+    assert!(attachment.path().starts_with(".openflow/attachments/"));
     assert!(directory.join(attachment.path()).exists());
+    assert_eq!(
+        std::fs::read(directory.join(".agent/attachments/keep.bin")).expect("legacy attachment"),
+        b"keep"
+    );
     app.shutdown().await.expect("shutdown");
 }
 

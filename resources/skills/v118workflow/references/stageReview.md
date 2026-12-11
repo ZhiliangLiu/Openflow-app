@@ -2,7 +2,7 @@
 
 ## How to confirm each step
 
-- First write this stage's complete, reviewable result into the canvas, and read it back through tools to confirm it was saved; long text may be split into nodes by chapter, episode, or scene, but formal content must not be truncated. Use `fitCanvas` to show this result.
+- First write this stage's complete, reviewable result into the canvas, and read it back through tools to confirm it was saved; long text may be split into nodes by chapter, episode, or scene, but formal content must not be truncated. Use `setCanvasViewport` and `getCanvas` to show and verify this result.
 - In the current canvas's "Stage record" text node, write the stage/episode number, input version, output node IDs, check results, status, and pending decisions. Status distinguishes `draft`, `pending confirmation`, `confirmed`, `generating`, `failed`, `pending review`, and `skipped`.
 - Show the canvas name and relative path, output summary, specific issues, and next-step content. Use the available `askUser` to let the user choose "confirm and move to the next step / modify specified items / redo the current step"; when there is no question tool, ask in the conversation and wait. End this stage before the user replies; do not create next-stage production nodes or trigger media generation early.
 - After the user answers, record their decision. Modify only the items the user specified, read back the revised result, and confirm again; do not treat a passed check, a cancelled question, a skipped Q&A, a timeout, or silence as approval. "Continue" advances only the next stage currently awaiting confirmation.

@@ -10,7 +10,7 @@ pub(super) async fn watch_project(
             return;
         };
         let handle = AppHandle(shared);
-        let (canvases, documents) = {
+        let documents = {
             let mut state = handle.state();
             let Some(project) = state
                 .project
@@ -21,24 +21,13 @@ pub(super) async fn watch_project(
             };
             project.watch_revision += 1;
             let insensitive = project.case_insensitive_root;
-            let paths = project
-                .canvases
-                .iter()
-                .map(|(id, canvas)| (*id, &canvas.path))
-                .collect::<Vec<_>>();
             let document_paths = project
                 .documents
                 .values()
                 .map(|document| document.path())
                 .collect::<Vec<_>>();
-            (
-                refresh_targets(&change, &paths, insensitive),
-                refresh_document_targets(&change, &document_paths, insensitive),
-            )
+            refresh_document_targets(&change, &document_paths, insensitive)
         };
-        for id in canvases {
-            handle.refresh_external_change(id).await;
-        }
         for path in documents {
             handle.refresh_document_external_change(&path).await;
         }
@@ -68,21 +57,6 @@ pub(super) fn watcher_error(cause: Option<WorkspaceError>) -> AppError {
         error = error.cause(cause.code());
     }
     error.build()
-}
-
-fn refresh_targets(
-    change: &workspace::WorkspaceChange,
-    paths: &[(CanvasId, &WorkspacePath)],
-    insensitive: bool,
-) -> Vec<CanvasId> {
-    match change {
-        workspace::WorkspaceChange::PathChanged(changed) => paths
-            .iter()
-            .filter(|(_, path)| path_matches(path.as_str(), changed.as_str(), insensitive))
-            .map(|(id, _)| *id)
-            .collect(),
-        workspace::WorkspaceChange::RescanRequired | _ => paths.iter().map(|(id, _)| *id).collect(),
-    }
 }
 
 fn refresh_document_targets(
@@ -120,53 +94,47 @@ fn path_matches(path: &str, changed: &str, insensitive: bool) -> bool {
 mod tests {
     use super::*;
 
-    fn id(value: u64) -> CanvasId {
-        CanvasId(value)
-    }
-
     fn path(text: &str) -> WorkspacePath {
         WorkspacePath::parse(text).expect("path")
     }
 
     #[test]
-    fn agent_directory_changes_do_not_refresh_canvases() {
-        let canvas_path = path("Canvas.json");
-        let paths = [(id(1), &canvas_path)];
-        let change = workspace::WorkspaceChange::PathChanged(path(".agent/session.jsonl"));
-        assert!(refresh_targets(&change, &paths, false).is_empty());
+    fn changed_documents_refresh_only_affected_files() {
+        let first = path("docs/one.md");
+        let second = path("docs/two.md");
+        let paths = [first, second];
+        let change = workspace::WorkspaceChange::PathChanged(path("docs/one.md"));
+        assert_eq!(
+            refresh_document_targets(&change, &paths, false),
+            vec![path("docs/one.md")]
+        );
     }
 
     #[test]
-    fn canvas_under_ignored_directory_is_refreshed() {
-        let canvas_path = path("assets/Canvas.json");
-        let paths = [(id(1), &canvas_path)];
-        let change = workspace::WorkspaceChange::PathChanged(path("assets/Canvas.json"));
-        assert_eq!(refresh_targets(&change, &paths, false), vec![id(1)]);
+    fn rescan_refreshes_every_document() {
+        let first = path("docs/one.md");
+        let second = path("docs/two.md");
+        let paths = [first, second];
+        let change = workspace::WorkspaceChange::RescanRequired;
+        assert_eq!(refresh_document_targets(&change, &paths, false), paths);
     }
 
     #[test]
     fn case_insensitive_paths_match() {
-        let canvas_path = path("Canvas.json");
-        let paths = [(id(1), &canvas_path)];
-        let change = workspace::WorkspaceChange::PathChanged(path("canvas.json"));
-        assert_eq!(refresh_targets(&change, &paths, true), vec![id(1)]);
-        assert!(refresh_targets(&change, &paths, false).is_empty());
+        let document = path("Canvas.md");
+        let paths = [document.clone()];
+        let change = workspace::WorkspaceChange::PathChanged(path("canvas.md"));
+        assert_eq!(
+            refresh_document_targets(&change, &paths, true),
+            vec![document]
+        );
+        assert!(refresh_document_targets(&change, &paths, false).is_empty());
     }
 
     #[test]
-    fn rescan_refreshes_all() {
-        let first = path("one.json");
-        let second = path("two.json");
-        let paths = [(id(1), &first), (id(2), &second)];
-        let change = workspace::WorkspaceChange::RescanRequired;
-        assert_eq!(refresh_targets(&change, &paths, false), vec![id(1), id(2)]);
-    }
-
-    #[test]
-    fn no_matching_canvas_means_no_refresh() {
-        let canvas_path = path("Canvas.json");
-        let paths = [(id(1), &canvas_path)];
+    fn unmatched_changes_refresh_nothing() {
+        let paths = [path("docs/one.md")];
         let change = workspace::WorkspaceChange::PathChanged(path("other/file.txt"));
-        assert!(refresh_targets(&change, &paths, false).is_empty());
+        assert!(refresh_document_targets(&change, &paths, false).is_empty());
     }
 }

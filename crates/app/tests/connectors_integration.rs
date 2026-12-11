@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use app::{
     App, AppConfig, AppHandle, ApprovalDecision, ApprovalRequest, ConnectorGrantScope,
-    ConnectorSettingsChange, ConnectorSettingsRevision, PendingApproval, PlatformPorts,
-    ProjectLocation,
+    ConnectorSettingsChange, ConnectorSettingsRevision, NewSemanticProject, PendingApproval,
+    PlatformPorts, ProjectLocation,
 };
 use connectors::{McpBundleTreeDigest, McpServerId, McpServerRecord};
 use logging::LogConfig;
@@ -263,7 +263,11 @@ async fn project_switch_expires_connector_approvals() {
     let project = root.path().join("project");
     fs::create_dir_all(&project).expect("project");
     handle
-        .open_project(ProjectLocation::new(project))
+        .create_semantic_project(NewSemanticProject::new(project.clone(), "project"))
+        .await
+        .expect("create project");
+    handle
+        .open_semantic_project(ProjectLocation::new(project))
         .await
         .expect("open project");
     let snapshot = handle.connector_settings().await.expect("settings");
