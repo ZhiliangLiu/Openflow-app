@@ -644,6 +644,17 @@ pub fn reference_addresses(source: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn reference_at_offset(source: &str, offset: usize) -> Option<String> {
+    let range = 0..source.len();
+    project_model::scan_references(source, std::slice::from_ref(&range))
+        .find(|reference| {
+            let span = reference.span();
+            (span.start <= offset && offset < span.end)
+                || (offset == span.end && span.start == span.end)
+        })
+        .map(|reference| reference.text().to_owned())
+}
+
 pub fn reference_source_address(source: &str) -> Option<&str> {
     source
         .strip_prefix("@{")

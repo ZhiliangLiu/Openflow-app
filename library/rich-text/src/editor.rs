@@ -340,6 +340,13 @@ impl RichTextEditor {
         self.session.selected_source_text()
     }
 
+    pub fn selected_reference_source(&self) -> Option<String> {
+        if self.is_composing() {
+            return None;
+        }
+        self.session.selected_reference_source()
+    }
+
     pub fn selected_display_text(&self) -> String {
         self.session.selected_display_text()
     }
@@ -352,6 +359,110 @@ impl RichTextEditor {
                 .blocks
                 .iter()
                 .any(|block| matches!(block.content, BlockContent::Opaque(_)))
+    }
+
+    pub fn reference_anchor(&self, source: &str) -> Option<Point<Pixels>> {
+        let (_, _, block, leaf) = self.reference_placement(source)?;
+        let geometry = self.geometry.get(&leaf_key(block, leaf))?;
+        let projection = self.session.projection(block, leaf)?;
+        let reference = projection
+            .references
+            .iter()
+            .find(|reference| !reference.anchor && reference.raw == source)?;
+        let position = geometry.position_for_index(reference.coordinate.start);
+        Some(point(position.x, position.y + geometry.line_height()))
+    }
+
+    pub fn focus_reference(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((anchor, head, _, _)) = self.reference_placement(source) else {
+            return false;
+        };
+        self.focus_handle.focus(window, cx);
+        let change = self.session.set_selection(Selection { anchor, head });
+        if change != SessionChange::Unchanged {
+            window.notify_text_selection_changed(&self.focus_handle);
+        }
+        self.scroll_to_caret();
+        cx.notify();
+        true
+    }
+
+    pub fn reveal_source_range(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut candidate = None;
+        let mut fallback = None;
+        for block in self.session.document().blocks() {
+            if block.content.leaves().is_empty() {
+                continue;
+            }
+            let Some(source) = block.source.as_ref() else {
+                continue;
+            };
+            fallback = Some(block.id);
+            if (source.start..=source.end).contains(&range.start) {
+                candidate = Some(block.id);
+                break;
+            }
+            if candidate.is_none() && source.start >= range.start {
+                candidate = Some(block.id);
+            }
+        }
+        let Some(block) = candidate.or(fallback) else {
+            return false;
+        };
+        self.focus_handle.focus(window, cx);
+        let change = self.session.set_selection(Selection::caret(Position {
+            block,
+            leaf: 0,
+            offset: 0,
+        }));
+        if change != SessionChange::Unchanged {
+            window.notify_text_selection_changed(&self.focus_handle);
+        }
+        self.scroll_to_caret();
+        cx.notify();
+        true
+    }
+
+    fn reference_placement(&self, source: &str) -> Option<(Position, Position, BlockId, u32)> {
+        for block in self.session.document().blocks() {
+            let leaves = block.content.leaves();
+            for (index, _) in leaves.iter().enumerate() {
+                let Ok(leaf) = u32::try_from(index) else {
+                    continue;
+                };
+                let Some(projection) = self.session.projection(block.id, leaf) else {
+                    continue;
+                };
+                if let Some(reference) = projection
+                    .references
+                    .iter()
+                    .find(|reference| !reference.anchor && reference.raw == source)
+                {
+                    let anchor = Position {
+                        block: block.id,
+                        leaf,
+                        offset: reference.source.start,
+                    };
+                    let head = Position {
+                        block: block.id,
+                        leaf,
+                        offset: reference.source.end,
+                    };
+                    return Some((anchor, head, block.id, leaf));
+                }
+            }
+        }
+        None
     }
 
     pub fn execute(
@@ -1432,6 +1543,7 @@ impl RichTextEditor {
             cx,
         );
         if event.click_count == 1
+            && !self.is_composing()
             && let Some(position) = self.position_for_point(event.position)
             && let Some(projection) = self.session.projection(position.block, position.leaf)
             && let Some(geometry) = self.geometry.get(&leaf_key(position.block, position.leaf))

@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,9 +19,10 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
-    MentionPicker, MentionState, SectionHeader, SegmentedControl, SegmentedItem, StatusTone,
-    ToolbarSeparator, action_button, check_menu_item, completion, icon_button, insert_reference,
-    reference_addresses, reference_catalog_for, typography,
+    MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent, SectionHeader,
+    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button, check_menu_item,
+    completion, icon_button, insert_reference, reference_addresses, reference_catalog_for,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -40,6 +42,17 @@ pub enum DocumentViewMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DocumentDirtyChanged;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentReferenceJump {
+    source: String,
+}
+
+impl DocumentReferenceJump {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DocumentToolbarGroup {
@@ -77,12 +90,14 @@ pub struct DocumentPanel {
     editor: Option<Entity<RichTextEditor>>,
     preview: Entity<TextViewState>,
     mention: MentionState,
+    reference_details: Entity<ReferenceDetails>,
     document: Option<app::DocumentView>,
     mode: DocumentViewMode,
     error: Option<app::AppError>,
     saved_text: Arc<str>,
     dirty: bool,
     conflict: bool,
+    pending_reveal: Option<Range<usize>>,
     autosave_task: Option<Task<()>>,
     editor_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -101,6 +116,7 @@ impl DocumentPanel {
                 .selectable(true)
                 .scrollable(true)
         });
+        let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
         let handle = app_state.read(cx).handle().clone();
         let open_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -125,12 +141,14 @@ impl DocumentPanel {
             editor: None,
             preview,
             mention: MentionState::default(),
+            reference_details,
             document: None,
             mode: DocumentViewMode::RichText,
             error: None,
             saved_text: Arc::from(""),
             dirty: false,
             conflict: false,
+            pending_reveal: None,
             autosave_task: None,
             editor_subscription: None,
             _subscriptions: Vec::new(),
@@ -158,6 +176,26 @@ impl DocumentPanel {
             },
         );
         panel._subscriptions.push(state_subscription);
+        let details_subscription = cx.subscribe_in(
+            &panel.reference_details,
+            window,
+            |panel, _, event: &ReferenceDetailsEvent, window, cx| match event {
+                ReferenceDetailsEvent::Jump { source } => {
+                    panel.jump_from_details(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Dismissed {
+                    source,
+                    restore_focus: true,
+                } => {
+                    panel.restore_reference_focus(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Dismissed {
+                    restore_focus: false,
+                    ..
+                } => {}
+            },
+        );
+        panel._subscriptions.push(details_subscription);
         panel
     }
 
@@ -178,26 +216,49 @@ impl DocumentPanel {
                 return;
             }
         };
-        self.editor_subscription = Some(cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::Changed) {
-                let panel = cx.weak_entity();
-                cx.defer(move |cx| {
-                    if let Some(panel) = panel.upgrade() {
-                        panel.update(cx, |panel, cx| panel.on_editor_changed(cx));
-                    }
-                });
-            }
-        }));
+        self.editor_subscription = Some(cx.subscribe_in(
+            &editor,
+            window,
+            |panel, editor, event: &EditorEvent, window, cx| match event {
+                EditorEvent::Changed => {
+                    let panel = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| panel.on_editor_changed(cx));
+                        }
+                    });
+                }
+                EditorEvent::ReferenceActivated(source) => {
+                    panel.open_reference_details(editor, source.clone(), window, cx);
+                }
+                EditorEvent::ReferenceJumpRequested(source) => {
+                    panel.jump_from_chip(editor, source.clone(), window, cx);
+                }
+                EditorEvent::LinkActivated(_)
+                | EditorEvent::ImageRequested(_)
+                | EditorEvent::PasteRequested { .. } => {}
+                _ => {}
+            },
+        ));
         self.editor = Some(editor);
         self.saved_text = document.text().clone();
         self.path = document.path().clone();
         self.document = Some(document);
         self.conflict = false;
         self.mention.clear();
+        self.reference_details
+            .update(cx, |details, cx| details.close(cx));
         self.apply_mode(window, cx);
         self.refresh_references(cx);
         self.refresh_dirty(cx);
         self.sync_preview(cx);
+        if let Some(range) = self.pending_reveal.take()
+            && let Some(editor) = self.editor.clone()
+        {
+            editor.update(cx, |editor, cx| {
+                editor.reveal_source_range(range, window, cx);
+            });
+        }
     }
 
     fn on_editor_changed(&mut self, cx: &mut Context<Self>) {
@@ -207,6 +268,95 @@ impl DocumentPanel {
         if self.dirty {
             self.schedule_autosave(cx);
         }
+    }
+
+    fn open_reference_details(
+        &mut self,
+        editor: &Entity<RichTextEditor>,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if editor.read(cx).is_composing() {
+            return;
+        }
+        let anchor = editor
+            .read(cx)
+            .reference_anchor(&source)
+            .unwrap_or_else(|| point(px(16.), px(16.)));
+        self.reference_details.update(cx, |details, cx| {
+            details.open(source, anchor, window, cx);
+        });
+    }
+
+    fn jump_from_chip(
+        &mut self,
+        editor: &Entity<RichTextEditor>,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if editor.read(cx).is_composing() {
+            return;
+        }
+        let anchor = editor.read(cx).reference_anchor(&source);
+        self.request_reference_jump(source, anchor, window, cx);
+    }
+
+    fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_reference_focus(source.clone(), window, cx);
+        self.request_reference_jump(source, None, window, cx);
+    }
+
+    fn request_reference_jump(
+        &mut self,
+        source: String,
+        anchor: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_composing())
+        {
+            return;
+        }
+        let resolution = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .map(|snapshot| snapshot.resolve_reference(&source));
+        if resolution.as_ref().is_some_and(|result| result.is_ok()) {
+            self.reference_details
+                .update(cx, |details, cx| details.close(cx));
+            cx.emit(DocumentReferenceJump { source });
+            return;
+        }
+        let anchor = anchor
+            .or_else(|| {
+                self.editor
+                    .as_ref()
+                    .and_then(|editor| editor.read(cx).reference_anchor(&source))
+            })
+            .unwrap_or_else(|| point(px(16.), px(16.)));
+        self.reference_details.update(cx, |details, cx| {
+            details.open(source, anchor, window, cx);
+        });
+    }
+
+    fn restore_reference_focus(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            editor.focus_reference(&source, window, cx);
+        });
     }
 
     fn refresh_references(&mut self, cx: &mut Context<Self>) {
@@ -642,7 +792,26 @@ impl DocumentPanel {
         .detach();
     }
 
-    pub fn reveal_line_column(&mut self, _line: usize, _column: usize, _cx: &mut Context<Self>) {}
+    pub fn reveal_source_range(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_reveal = Some(range);
+        if self.mode == DocumentViewMode::Preview {
+            self.set_mode(DocumentViewMode::RichText, window, cx);
+        }
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let Some(range) = self.pending_reveal.take() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            editor.reveal_source_range(range, window, cx);
+        });
+    }
 
     pub fn path(&self) -> &app::WorkspacePath {
         &self.path
@@ -982,10 +1151,13 @@ impl Render for DocumentPanel {
             .bg(colors.surface.canvas)
             .child(self.toolbar(window, cx))
             .child(body)
+            .child(self.reference_details.clone())
     }
 }
 
 impl gpui_kit::EventEmitter<DocumentDirtyChanged> for DocumentPanel {}
+
+impl gpui_kit::EventEmitter<DocumentReferenceJump> for DocumentPanel {}
 
 #[cfg(test)]
 mod tests {

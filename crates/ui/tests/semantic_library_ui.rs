@@ -366,10 +366,14 @@ fn sending_to_the_assistant_emits_the_canonical_reference(cx: &mut TestAppContex
         cx.subscribe(
             &inspector,
             move |_, event: &ui::workspace::semantic_inspector::SemanticInspectorEvent, _| {
-                let ui::workspace::semantic_inspector::SemanticInspectorEvent::SendToAssistant {
-                    reference,
-                } = event;
-                *captured.borrow_mut() = Some(reference.clone());
+                match event {
+                    ui::workspace::semantic_inspector::SemanticInspectorEvent::SendToAssistant {
+                        reference,
+                    } => *captured.borrow_mut() = Some(reference.clone()),
+                    ui::workspace::semantic_inspector::SemanticInspectorEvent::JumpToReference {
+                        ..
+                    } => {}
+                }
             },
         )
     });

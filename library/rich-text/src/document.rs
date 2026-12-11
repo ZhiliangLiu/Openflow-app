@@ -1023,6 +1023,10 @@ impl LeafProjection {
 }
 
 impl SourceDocument {
+    pub(crate) fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
     pub(crate) fn index_of(&self, id: BlockId) -> Option<usize> {
         self.blocks.iter().position(|block| block.id == id)
     }

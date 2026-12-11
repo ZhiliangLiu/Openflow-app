@@ -75,6 +75,8 @@ pub enum ComposerEvent {
         selection: Option<app::ModelSelection>,
     },
     Stop,
+    ReferenceActivated(String),
+    ReferenceJumpRequested(String),
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -100,8 +102,8 @@ impl Composer {
             }
         };
         let input_subscription = input.as_ref().map(|input| {
-            cx.subscribe(input, |_, _, event: &EditorEvent, cx| {
-                if matches!(event, EditorEvent::Changed) {
+            cx.subscribe(input, |_, _, event: &EditorEvent, cx| match event {
+                EditorEvent::Changed => {
                     let composer = cx.weak_entity();
                     cx.defer(move |cx| {
                         if let Some(composer) = composer.upgrade() {
@@ -112,6 +114,16 @@ impl Composer {
                         }
                     });
                 }
+                EditorEvent::ReferenceActivated(source) => {
+                    cx.emit(ComposerEvent::ReferenceActivated(source.clone()));
+                }
+                EditorEvent::ReferenceJumpRequested(source) => {
+                    cx.emit(ComposerEvent::ReferenceJumpRequested(source.clone()));
+                }
+                EditorEvent::LinkActivated(_)
+                | EditorEvent::ImageRequested(_)
+                | EditorEvent::PasteRequested { .. } => {}
+                _ => {}
             })
         });
         Self {
@@ -270,6 +282,12 @@ impl Composer {
         }
         if key != "enter" {
             return false;
+        }
+        if let Some(input) = self.input.as_ref()
+            && let Some(source) = input.read(cx).selected_reference_source()
+        {
+            cx.emit(ComposerEvent::ReferenceActivated(source));
+            return true;
         }
         let empty = self.text(cx).trim().is_empty();
         let composing = self

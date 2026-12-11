@@ -783,6 +783,31 @@ impl SemanticLibrary {
         }
     }
 
+    pub fn reveal(&mut self, address: &str, cx: &mut Context<Self>) {
+        if !self.entries.iter().any(|entry| entry.address == address) {
+            return;
+        }
+        let mut index = self
+            .visible_entries(cx)
+            .iter()
+            .position(|entry| entry.address == address);
+        if index.is_none() && self.filter != LibraryFilter::All {
+            self.filter = LibraryFilter::All;
+            index = self
+                .visible_entries(cx)
+                .iter()
+                .position(|entry| entry.address == address);
+        }
+        let Some(index) = index else {
+            return;
+        };
+        self.selection = vec![address.to_owned()];
+        self.selected = Some(address.to_owned());
+        self.scroll
+            .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
+        cx.notify();
+    }
+
     pub fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
         let visible = self.visible_entries(cx);
         if visible.is_empty() {

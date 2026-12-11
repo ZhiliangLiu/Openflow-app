@@ -10,6 +10,7 @@ use std::sync::Mutex as StdMutex;
 
 use chrono::SecondsFormat;
 use chrono::Utc;
+use project_model::Diagnostic;
 use project_model::DiagnosticCode;
 use project_model::FileDelta;
 use project_model::FileTextEdits;
@@ -24,6 +25,7 @@ use project_model::MarkdownSourceView;
 use project_model::ProjectManifest;
 use project_model::RelatedLocation;
 use project_model::RenameSubject;
+use project_model::ResolvedTarget;
 use project_model::SemanticSnapshot as CoreSemanticSnapshot;
 use project_model::SemanticUpdate;
 use project_model::Severity;
@@ -394,6 +396,11 @@ impl SemanticSnapshot {
 
     pub fn references(&self, target: &Target) -> &[Usage] {
         self.core.references(target)
+    }
+
+    pub fn resolve_reference(&self, source: &str) -> Result<ResolvedTarget, Diagnostic> {
+        let target = Target::parse(source)?;
+        project_model::resolve(&self.core, &target)
     }
 
     pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {

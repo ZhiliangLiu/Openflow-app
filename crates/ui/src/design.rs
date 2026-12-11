@@ -23,6 +23,7 @@ pub mod menu;
 pub mod overlay_panel;
 pub mod page;
 pub mod playground;
+pub mod reference_details;
 pub mod row;
 pub mod scroll_region;
 pub mod search_field;
@@ -58,12 +59,17 @@ pub use inline_alert::InlineAlert;
 pub use mention_picker::{
     MentionAcceptance, MentionCandidate, MentionCompletion, MentionPicker, MentionState,
     ReferenceChip, apply_mention, category_name, completion, diagnostic_key, diagnostic_message,
-    insert_reference, reference_addresses, reference_catalog, reference_catalog_for,
-    reference_category, reference_chips, reference_preview, reference_source_address,
+    insert_reference, reference_addresses, reference_at_offset, reference_catalog,
+    reference_catalog_for, reference_category, reference_chips, reference_preview,
+    reference_source_address,
 };
 pub use menu::{AppMenu, AppMenuItem};
 pub use overlay_panel::OverlayPanel;
 pub use page::{FloatingToolbar, PageScaffold, PageWidth, SectionHeader, ToolbarSeparator};
+pub use reference_details::{
+    ReferenceDetails, ReferenceDetailsContent, ReferenceDetailsEvent, ReferenceDetailsPanel,
+    ReferenceDetailsState,
+};
 pub use row::Row;
 pub use scroll_region::ScrollRegion;
 pub use search_field::SearchField;

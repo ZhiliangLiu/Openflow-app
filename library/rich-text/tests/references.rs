@@ -800,6 +800,49 @@ fn secondary_click_on_a_chip_requests_the_definition(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn focusing_a_reference_restores_the_cursor_and_the_chip_selection(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "@{linxiao} 推开木门。\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_chip_right(test_cx, "实体 林霄");
+    let restored = host.update_in(test_cx, |host, window, cx| {
+        host.editor.update(cx, |editor, cx| {
+            editor.focus_reference("@{linxiao}", window, cx)
+        })
+    });
+    assert!(restored);
+    assert_eq!(
+        host.read_with(test_cx, |host, cx| host
+            .editor
+            .read(cx)
+            .selected_source_text()),
+        "@{linxiao}"
+    );
+}
+
+#[gpui_kit::test]
+fn revealing_a_source_range_lands_on_the_section_block(cx: &mut TestAppContext) {
+    let source = "# 丙\n\n@{linxiao} 推开木门。\n";
+    let (host, test_cx) = mount(cx, source);
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let start = source.find("@{linxiao}").expect("reference offset");
+    let revealed = host.update_in(test_cx, |host, window, cx| {
+        host.editor.update(cx, |editor, cx| {
+            editor.reveal_source_range(start..start + 1, window, cx)
+        })
+    });
+    assert!(revealed);
+    let text = host.read_with(test_cx, |host, cx| {
+        host.editor
+            .read(cx)
+            .caret_source()
+            .map(|caret| caret.text().to_owned())
+    });
+    assert_eq!(text.as_deref(), Some("@{linxiao} 推开木门。"));
+}
+
+#[gpui_kit::test]
 fn heading_anchor_stays_last_when_a_following_paragraph_merges(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "## 标题 {#s01}\n\n正文\n");
     draw(test_cx);

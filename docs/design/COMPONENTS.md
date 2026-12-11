@@ -288,6 +288,10 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 
 `ReferenceChip::new(id, label, accessibility_label, category)` is the read-only chip used in Assistant replies and other reference rows. It shows the category icon and label, exposes the accessible name, and accepts `.preview(...)` for a tooltip and `.on_click(...)` for a preview action. `reference_catalog(snapshot)` builds the chip catalog from the semantic snapshot, `reference_catalog_for(snapshot, sources)` adds the selector labels and broken states of the references in an edited buffer, and `reference_chips(id_prefix, sources, snapshot, on_click)` renders a wrapping row with previews.
 
+#### ReferenceDetails, ReferenceDetailsState and ReferenceDetailsPanel
+
+`ReferenceDetails` is the anchored popover an editor opens for a reference Chip. `ReferenceDetails::open(source, anchor, window, cx)` stores the raw `@{…}` source and the anchor point below the Chip, focuses the popover, and emits `ReferenceDetailsEvent::Jump { source }` for the jump action (Enter or the visible button) or `Dismissed { source }` when Escape or a click outside closes it. The host subscribes, navigates to the target through `AppState` resolution, and returns focus and the cursor to the reference on dismissal. `ReferenceDetailsPanel::new(id, &ReferenceDetailsContent)` is the pure surface, shared with the component gallery; it shows the localized category, the resolved name path, the raw address, the diagnostic for a broken reference and the localized "jump to definition" action with its Enter shortcut. Tokens: `surface.raised`, `radius.md`, popover elevation, `border.default`, `space.*`, `Kbd`, `InlineAlert`.
+
 #### Field, FieldRow, FormSection, SettingRow
 
 | Component | API | Rule |

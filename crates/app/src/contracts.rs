@@ -39,9 +39,9 @@ pub use project_model::{
     CompilePlan, CompileResult, CreativeDefaults, Diagnostic, FileTextEdits, Freshness,
     FreshnessInput, ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema,
     ModelTask, NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RenamePlan,
-    RenameSubject, RunLayers, SkipReason, SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target,
-    TextEdit, Usage, code_actions, complete, definition, escape_xml_attribute, escape_xml_text,
-    hover,
+    RenameSubject, ResolvedTarget, RunLayers, SkipReason, SkippedNode, SymbolCategory, SymbolId,
+    SymbolRow, Target, TextEdit, Usage, code_actions, complete, definition, escape_xml_attribute,
+    escape_xml_text, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,

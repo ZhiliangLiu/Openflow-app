@@ -32,11 +32,12 @@ use super::{
     FeatureRow, Field, FieldRow, FilterBar, FloatingToolbar, FormActions, FormSection,
     GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, HorizontalScroller,
     IconButton, IconButtonVariant, InlineAlert, MentionCandidate, MentionPicker, MentionState,
-    MultiStateButton, NavItem, NavSection, OverlayPanel, Row, ScrollRegion, SearchField,
-    SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SettingRow, SimpleTable,
-    SplitPanel, StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
-    SurfaceVariant, TableColumn, TableRow, TaskCenterButton, ThemePreview, ToolbarSeparator,
-    action_button, button_state, completion, input_style, list_row, select_style, selection_switch,
+    MultiStateButton, NavItem, NavSection, OverlayPanel, ReferenceDetailsContent,
+    ReferenceDetailsPanel, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
+    SegmentedItem, SelectionBar, SettingRow, SimpleTable, SplitPanel, StageProgress, StatusBadge,
+    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
+    TaskCenterButton, ThemePreview, ToolbarSeparator, action_button, button_state, category_name,
+    completion, diagnostic_message, input_style, list_row, select_style, selection_switch,
     tab_style, textarea_style, typography,
 };
 
@@ -123,6 +124,7 @@ pub enum StoryId {
     Textarea,
     Select,
     MentionPicker,
+    ReferenceDetails,
     Switch,
     SegmentedControl,
     ChoiceAndSwatch,
@@ -245,6 +247,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::mention_picker::{MentionPicker, MentionState}",
         summary: "Keyboard-navigable @-mention completion list with a selected candidate preview.",
         icon: Concept::Assistant,
+    },
+    StoryEntry {
+        id: StoryId::ReferenceDetails,
+        name: "ReferenceDetails",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::reference_details::{ReferenceDetailsPanel, ReferenceDetails}",
+        summary: "Anchored reference details with the jump-to-definition action, shortcut and broken state.",
+        icon: Concept::Document,
     },
     StoryEntry {
         id: StoryId::Switch,
@@ -630,6 +641,7 @@ struct PlaygroundProps {
     segmented_value: &'static str,
     segmented_icon_mode: bool,
     mention_count: usize,
+    reference_broken: bool,
     choice_style: StyleTheme,
     swatch_index: usize,
     surface_variant: SurfaceVariant,
@@ -717,6 +729,7 @@ impl Default for PlaygroundProps {
             segmented_value: "canvas",
             segmented_icon_mode: false,
             mention_count: 3,
+            reference_broken: false,
             choice_style: StyleTheme::Precision,
             swatch_index: 0,
             surface_variant: SurfaceVariant::Card,
@@ -1378,6 +1391,34 @@ impl ComponentGalleryView {
                                             .unwrap_or_default();
                                         this.props.last_event =
                                             SharedString::from(format!("mention = {address}"));
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                    .into_any_element()
+            }
+            StoryId::ReferenceDetails => {
+                let content = if p.reference_broken {
+                    ReferenceDetailsContent::new("linxiao/elder", "@{linxiao/elder}")
+                        .category(category_name(app::SymbolCategory::Variant))
+                        .diagnostic(diagnostic_message("project_model.ref.root_missing"))
+                        .detail("linxiao")
+                } else {
+                    ReferenceDetailsContent::new("林霄 · 老年", "@{linxiao/elder}")
+                        .category(category_name(app::SymbolCategory::Variant))
+                };
+                let view = cx.entity().downgrade();
+                div()
+                    .w(px(360.))
+                    .child(
+                        ReferenceDetailsPanel::new("demo-reference-details", &content).on_jump(
+                            move |_, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("reference jump requested");
                                         cx.notify();
                                     });
                                 }
@@ -2643,6 +2684,15 @@ impl ComponentGalleryView {
                     ),
                 ),
             ],
+            StoryId::ReferenceDetails => vec![self.bool_control_row(
+                "Broken",
+                "prop-ref-broken",
+                p.reference_broken,
+                cx,
+                |p, value| {
+                    p.reference_broken = value;
+                },
+            )],
             StoryId::Switch => vec![
                 self.size_control_row("prop-sw-size", cx),
                 self.bool_control_row(
