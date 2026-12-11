@@ -11,9 +11,9 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, WindowAppearance,
-    div, point, px, size,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    WindowAppearance, div, point, px, size,
 };
 use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
 use theme::{
@@ -541,17 +541,47 @@ enum MediaStateKind {
     Loading,
     Broken,
     Missing,
+    PosterUnavailable,
+    Unsupported,
     TooLarge,
+    NoPermission,
     RemoteBlocked,
 }
 
 impl MediaStateKind {
+    const ALL: [Self; 8] = [
+        Self::Loading,
+        Self::Broken,
+        Self::Missing,
+        Self::PosterUnavailable,
+        Self::Unsupported,
+        Self::TooLarge,
+        Self::NoPermission,
+        Self::RemoteBlocked,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Loading => "Loading",
+            Self::Broken => "Broken",
+            Self::Missing => "Missing",
+            Self::PosterUnavailable => "NoPoster",
+            Self::Unsupported => "Unsupported",
+            Self::TooLarge => "TooLarge",
+            Self::NoPermission => "NoPerm",
+            Self::RemoteBlocked => "Blocked",
+        }
+    }
+
     fn to_state(self) -> MediaState {
         match self {
             Self::Loading => MediaState::Loading,
             Self::Broken => MediaState::Broken,
             Self::Missing => MediaState::Missing,
+            Self::PosterUnavailable => MediaState::PosterUnavailable,
+            Self::Unsupported => MediaState::Unsupported(SharedString::from("audio/wav")),
             Self::TooLarge => MediaState::TooLarge,
+            Self::NoPermission => MediaState::NoPermission,
             Self::RemoteBlocked => MediaState::RemoteBlocked,
         }
     }
@@ -764,7 +794,9 @@ pub struct ComponentGalleryView {
     demo_input: Entity<InputState>,
     demo_textarea: Entity<TextareaState>,
     demo_select: Entity<SelectState<Vec<SelectDemoChoice>>>,
-    split_state: Entity<ResizableState>,
+    split_state_h: Entity<ResizableState>,
+    split_state_v: Entity<ResizableState>,
+    overlay_focus: FocusHandle,
     mention_candidates: Vec<MentionCandidate>,
     mention_state: MentionState,
     props: PlaygroundProps,
@@ -873,7 +905,9 @@ impl ComponentGalleryView {
             demo_input,
             demo_textarea,
             demo_select,
-            split_state: cx.new(|_| ResizableState::default()),
+            split_state_h: cx.new(|_| ResizableState::default()),
+            split_state_v: cx.new(|_| ResizableState::default()),
+            overlay_focus: cx.focus_handle(),
             mention_candidates,
             mention_state,
             props: default_props,
@@ -892,9 +926,8 @@ impl ComponentGalleryView {
     fn select_story(&mut self, id: StoryId, cx: &mut Context<Self>) {
         if self.active != id {
             self.active = id;
-            self.props.click_count = 0;
-            self.props.last_event = SharedString::from("No interaction yet");
-            cx.notify();
+            self.props = PlaygroundProps::default();
+            self.refresh_mentions(cx);
         }
     }
 
@@ -1623,9 +1656,9 @@ impl ComponentGalleryView {
             }
             StoryId::Split => {
                 let split = if p.split_vertical {
-                    AppSplit::vertical("demo-split", &self.split_state).available(px(260.))
+                    AppSplit::vertical("demo-split-v", &self.split_state_v).available(px(260.))
                 } else {
-                    AppSplit::horizontal("demo-split", &self.split_state).available(px(560.))
+                    AppSplit::horizontal("demo-split-h", &self.split_state_h).available(px(560.))
                 };
                 let mut split = split.main(
                     px(160.),
@@ -1785,6 +1818,8 @@ impl ComponentGalleryView {
                     .dropdown_menu(move |menu, window, cx| {
                         let rename_view = gallery.clone();
                         let duplicate_view = gallery.clone();
+                        let projects_view = gallery.clone();
+                        let archive_view = gallery.clone();
                         let delete_view = gallery.clone();
                         AppMenu::new()
                             .item(
@@ -1823,8 +1858,34 @@ impl ComponentGalleryView {
                             .submenu(
                                 "Move to",
                                 AppMenu::new()
-                                    .item(AppMenuItem::new("Projects").concept(Concept::Projects))
-                                    .item(AppMenuItem::new("Archive").concept(Concept::Folder)),
+                                    .item(
+                                        AppMenuItem::new("Projects")
+                                            .concept(Concept::Projects)
+                                            .on_select(move |_, _, cx| {
+                                                if let Some(view) = projects_view.upgrade() {
+                                                    view.update(cx, |this, cx| {
+                                                        this.props.last_event = SharedString::from(
+                                                            "menu = Move to / Projects",
+                                                        );
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .item(
+                                        AppMenuItem::new("Archive")
+                                            .concept(Concept::Folder)
+                                            .on_select(move |_, _, cx| {
+                                                if let Some(view) = archive_view.upgrade() {
+                                                    view.update(cx, |this, cx| {
+                                                        this.props.last_event = SharedString::from(
+                                                            "menu = Move to / Archive",
+                                                        );
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    ),
                             )
                             .item(
                                 AppMenuItem::new("Delete")
@@ -2076,6 +2137,7 @@ impl ComponentGalleryView {
                 let tone = p.toast_tone;
                 let autohide = p.toast_autohide;
                 let with_action = p.toast_action;
+                let toast_view = cx.entity().downgrade();
                 action_button("demo-toast-trigger", true, cx)
                     .primary()
                     .label("Push live Toast")
@@ -2090,7 +2152,16 @@ impl ComponentGalleryView {
                         }
                         .autohide(autohide);
                         if with_action {
-                            toast = toast.action("Undo", |_, _| {});
+                            let undo_view = toast_view.clone();
+                            toast = toast.action("Undo", move |_, cx| {
+                                if let Some(view) = undo_view.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("Toast action: Undo");
+                                        cx.notify();
+                                    });
+                                }
+                            });
                         }
                         toast.push(window, cx);
                         this.props.last_event =
@@ -2163,43 +2234,45 @@ impl ComponentGalleryView {
             }
             StoryId::OverlayPanel => {
                 let view = cx.entity().downgrade();
-                let content = if p.overlay_present {
-                    OverlayPanel::new("demo-overlay-panel", p.overlay_side.side())
-                        .width(px(p.overlay_width as f32))
-                        .present(true)
-                        .on_dismiss(move |_, cx| {
-                            if let Some(view) = view.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    this.props.overlay_present = false;
-                                    this.props.last_event =
-                                        SharedString::from("OverlayPanel dismissed");
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .child(
-                            v_flex()
-                                .gap(theme.style.space.control_gap)
-                                .child(SectionHeader::new("OverlayPanel"))
-                                .child(caption(
-                                    "Press Escape or click the close button to dismiss.",
-                                    cx,
-                                )),
-                        )
-                        .into_any_element()
-                } else {
-                    v_flex()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .child(caption("Panel dismissed; enable Present to reopen.", cx))
-                        .into_any_element()
-                };
+                let panel = OverlayPanel::new("demo-overlay-panel", p.overlay_side.side())
+                    .width(px(p.overlay_width as f32))
+                    .present(p.overlay_present)
+                    .focus_handle(self.overlay_focus.clone())
+                    .on_dismiss(move |_, cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                this.props.overlay_present = false;
+                                this.props.last_event =
+                                    SharedString::from("OverlayPanel dismissed");
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .child(
+                        v_flex()
+                            .gap(theme.style.space.control_gap)
+                            .child(SectionHeader::new("OverlayPanel"))
+                            .child(caption("Press Escape or click outside to dismiss.", cx)),
+                    );
                 div()
                     .relative()
                     .w_full()
                     .h(px(260.))
-                    .child(content)
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .items_center()
+                            .justify_center()
+                            .child(caption(
+                                if p.overlay_present {
+                                    "Background canvas behind OverlayPanel"
+                                } else {
+                                    "Panel dismissed; toggle Present to reopen."
+                                },
+                                cx,
+                            )),
+                    )
+                    .child(panel)
                     .into_any_element()
             }
             StoryId::MediaFrame => {
@@ -2941,6 +3014,9 @@ impl ComponentGalleryView {
                     cx,
                     |p, v| {
                         p.alert_dismissible = v;
+                        if !v {
+                            p.alert_dismissed = false;
+                        }
                     },
                 ),
             ],
@@ -3115,19 +3191,25 @@ impl ComponentGalleryView {
             StoryId::MediaFrame => vec![
                 self.prop_row(
                     "MediaState",
-                    SegmentedControl::new("prop-mf-state", p.media_state)
-                        .small()
-                        .item(SegmentedItem::text(MediaStateKind::Loading, "Loading"))
-                        .item(SegmentedItem::text(MediaStateKind::Broken, "Broken"))
-                        .item(SegmentedItem::text(MediaStateKind::Missing, "Missing"))
-                        .item(SegmentedItem::text(MediaStateKind::TooLarge, "TooLarge"))
-                        .item(SegmentedItem::text(
-                            MediaStateKind::RemoteBlocked,
-                            "Blocked",
-                        ))
-                        .on_change(cx.listener(|this, value: &MediaStateKind, _, cx| {
-                            this.props.media_state = *value;
-                            cx.notify();
+                    h_flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .children(MediaStateKind::ALL.into_iter().map(|kind| {
+                            let selected = p.media_state == kind;
+                            let button = action_button(format!("prop-mf-state-{kind:?}"), true, cx)
+                                .small()
+                                .label(kind.label())
+                                .selected(selected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.props.media_state = kind;
+                                    cx.notify();
+                                }));
+                            if selected {
+                                button.primary()
+                            } else {
+                                button.outline()
+                            }
                         })),
                 ),
                 self.prop_row(
@@ -3645,5 +3727,57 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert!(!filtered_catalog("table").is_empty());
+
+        window.update(|window, cx| {
+            gallery.update(cx, |this, cx| {
+                this.select_story(super::StoryId::InlineAlert, cx);
+                this.props.disabled = true;
+                this.props.selected = true;
+                this.props.alert_dismissible = true;
+                this.props.alert_dismissed = true;
+                this.select_story(super::StoryId::OverlayPanel, cx);
+                assert!(!this.props.disabled);
+                assert!(!this.props.selected);
+                assert!(!this.props.alert_dismissed);
+                this.props.overlay_present = false;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        for kind in super::MediaStateKind::ALL {
+            window.update(|window, cx| {
+                gallery.update(cx, |this, cx| {
+                    this.select_story(super::StoryId::MediaFrame, cx);
+                    this.props.media_state = kind;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        for vertical in [false, true] {
+            window.update(|window, cx| {
+                gallery.update(cx, |this, cx| {
+                    this.select_story(super::StoryId::Split, cx);
+                    this.props.split_vertical = vertical;
+                    this.props.split_left = true;
+                    this.props.split_right = true;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        for present in [false, true, false] {
+            window.update(|window, cx| {
+                gallery.update(cx, |this, cx| {
+                    this.select_story(super::StoryId::OverlayPanel, cx);
+                    this.props.overlay_present = present;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
     }
 }
