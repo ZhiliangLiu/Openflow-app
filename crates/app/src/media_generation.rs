@@ -1,11 +1,3 @@
-#![cfg_attr(
-    not(feature = "test-support"),
-    expect(
-        dead_code,
-        reason = "task 3C part A wires the semantic execution entry points"
-    )
-)]
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
@@ -54,8 +46,8 @@ use crate::{
     SymbolId, TransactionReceipt, TrashId, TrashReason,
 };
 use crate::{
-    AppHandle, AssetType, CanvasId, GenerationOutput, GenerationRequest, NodeId, TaskHandle,
-    TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType, app_error,
+    AppEvent, AppHandle, AssetType, CanvasId, GenerationOutput, GenerationRequest, NodeId,
+    TaskHandle, TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType, app_error,
 };
 #[cfg(feature = "test-support")]
 use crate::{RunId, RunQuote, RunQuoteEntry, RunQuoteReason, RunQuoteState};
@@ -3013,6 +3005,50 @@ fn validate_semantic_record(
     Ok(())
 }
 
+fn semantic_file_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn create_semantic_directory(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+) -> Result<(), WorkspaceError> {
+    if workspace.stat(path).await?.is_some() {
+        return Ok(());
+    }
+    let _guard = semantic_file_lock().lock().await;
+    for _ in 0..8 {
+        match workspace.create_directory(path).await {
+            Ok(()) | Err(WorkspaceError::AlreadyExists) => return Ok(()),
+            Err(WorkspaceError::Busy) => tokio::task::yield_now().await,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(WorkspaceError::Busy)
+}
+
+async fn write_semantic_file(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    bytes: &[u8],
+    mode: WriteMode,
+    options: WriteOptions,
+) -> Result<(), WorkspaceError> {
+    let _guard = semantic_file_lock().lock().await;
+    for _ in 0..8 {
+        match workspace
+            .write_with_options(path, bytes, mode.clone(), options.clone())
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(WorkspaceError::Busy) => tokio::task::yield_now().await,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(WorkspaceError::Busy)
+}
+
 impl SemanticTaskStore {
     async fn create(
         workspace: Workspace,
@@ -3025,20 +3061,20 @@ impl SemanticTaskStore {
     ) -> Result<Arc<Self>, AppError> {
         let path = semantic_task_record_path(&task_id)?;
         let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY).map_err(AppError::from)?;
-        workspace.create_directory(&directory).await?;
+        create_semantic_directory(&workspace, &directory).await?;
         let encoded =
             serde_json::to_vec_pretty(&record).map_err(|_| app_error("app.worker_failed"))?;
         let _write_guard = coordinator
             .begin_write(runtime_id)
             .map_err(AppError::from)?;
-        workspace
-            .write_with_options(
-                &path,
-                &encoded,
-                WriteMode::CreateNew,
-                WriteOptions::default().owner_only(),
-            )
-            .await?;
+        write_semantic_file(
+            &workspace,
+            &path,
+            &encoded,
+            WriteMode::CreateNew,
+            WriteOptions::default().owner_only(),
+        )
+        .await?;
         let loaded = read_semantic_record(&workspace, &record.project_id, &task_id)
             .await?
             .ok_or_else(|| app_error("app.worker_failed"))?;
@@ -3175,25 +3211,25 @@ impl SemanticTaskStore {
             .coordinator
             .begin_write(self.runtime_id)
             .map_err(AppError::from)?;
-        self.workspace
-            .write_with_options(
-                &self.path,
-                &encoded,
-                WriteMode::Overwrite {
-                    expected: Some(state.revision.clone()),
-                },
-                WriteOptions::default()
-                    .owner_only()
-                    .with_expected_entry(state.entry_key.clone())
-                    .with_cancel(cancel.clone()),
-            )
-            .await
-            .map_err(|error| match error {
-                WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
-                    app_error("project_model.revision_conflict")
-                }
-                error => error.into(),
-            })?;
+        write_semantic_file(
+            &self.workspace,
+            &self.path,
+            &encoded,
+            WriteMode::Overwrite {
+                expected: Some(state.revision.clone()),
+            },
+            WriteOptions::default()
+                .owner_only()
+                .with_expected_entry(state.entry_key.clone())
+                .with_cancel(cancel.clone()),
+        )
+        .await
+        .map_err(|error| match error {
+            WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
+                app_error("project_model.revision_conflict")
+            }
+            error => error.into(),
+        })?;
         let content = self
             .workspace
             .read(&self.path, cancel)
@@ -3264,19 +3300,17 @@ impl SemanticTaskStore {
                     }
                     let directory = WorkspacePath::parse(SEMANTIC_CANDIDATES_DIRECTORY)
                         .map_err(|_| checkpoint_write_failed())?;
-                    self.workspace
-                        .create_directory(&directory)
+                    create_semantic_directory(&self.workspace, &directory)
                         .await
                         .map_err(|_| checkpoint_write_failed())?;
-                    match self
-                        .workspace
-                        .write_with_options(
-                            &path,
-                            bytes,
-                            WriteMode::CreateNew,
-                            WriteOptions::default().owner_only(),
-                        )
-                        .await
+                    match write_semantic_file(
+                        &self.workspace,
+                        &path,
+                        bytes,
+                        WriteMode::CreateNew,
+                        WriteOptions::default().owner_only(),
+                    )
+                    .await
                     {
                         Ok(_) => {}
                         Err(WorkspaceError::AlreadyExists | WorkspaceError::Conflict) => {
@@ -3344,16 +3378,17 @@ impl SemanticTaskStore {
         let path = semantic_text_candidate_path(&state.record.node, &self.task_id)?;
         let directory =
             WorkspacePath::parse(SEMANTIC_CANDIDATES_DIRECTORY).map_err(AppError::from)?;
-        self.workspace.create_directory(&directory).await?;
-        match self
-            .workspace
-            .write_with_options(
-                &path,
-                body.as_bytes(),
-                WriteMode::CreateNew,
-                WriteOptions::default().owner_only(),
-            )
+        create_semantic_directory(&self.workspace, &directory)
             .await
+            .map_err(AppError::from)?;
+        match write_semantic_file(
+            &self.workspace,
+            &path,
+            body.as_bytes(),
+            WriteMode::CreateNew,
+            WriteOptions::default().owner_only(),
+        )
+        .await
         {
             Ok(_) => {}
             Err(WorkspaceError::AlreadyExists | WorkspaceError::Conflict) => {
@@ -3421,12 +3456,28 @@ impl SemanticTaskStore {
                 "semantic candidate trash update failed"
             );
         }
-        let state = self.inner.lock().await;
-        Ok(stored_candidate_takes(
-            &state.record,
-            now_milliseconds(),
-            &self.project,
-        ))
+        let (takes, node) = {
+            let state = self.inner.lock().await;
+            (
+                stored_candidate_takes(&state.record, now_milliseconds(), &self.project),
+                SymbolId::parse(&state.record.node).ok(),
+            )
+        };
+        if let Some(node) = node {
+            let version = handle
+                .semantic_snapshot()
+                .map(|snapshot| snapshot.version())
+                .unwrap_or_default();
+            let mut app_state = handle.state();
+            app_state.emit(AppEvent::SemanticCandidatesChanged {
+                project: self.project.clone(),
+                epoch: self.epoch.session(),
+                version,
+                node,
+                candidates: takes.clone(),
+            });
+        }
+        Ok(takes)
     }
 
     async fn trash_ready_candidates(
@@ -4789,6 +4840,31 @@ impl AppHandle {
             loaded.clone(),
         )?;
         log_semantic_terminal(store.mark_adopted(&cancel).await);
+        if !stale_confirmed {
+            let freshness = project_model::FreshnessInput::new(
+                request.node().clone(),
+                project_model::NodeCompileState::ready(loaded.record.fingerprint.clone()),
+                project_model::OutputVerification::Verified,
+            )
+            .with_run_fingerprint(loaded.record.fingerprint.clone());
+            let mut applied = false;
+            for _ in 0..4 {
+                let version = match self.semantic_snapshot() {
+                    Ok(snapshot) => snapshot.version(),
+                    Err(_) => break,
+                };
+                if self
+                    .apply_freshness_inputs(version, vec![freshness.clone()], Vec::new())
+                    .is_ok()
+                {
+                    applied = true;
+                    break;
+                }
+            }
+            if !applied {
+                logging::warn!("semantic freshness update failed");
+            }
+        }
         Ok(receipt)
     }
 }
