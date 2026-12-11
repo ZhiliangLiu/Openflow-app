@@ -45,7 +45,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(Vec::new());
             };
-            let (project_id, workspace, default_canvas, semantic_epoch) = {
+            let (project_id, workspace, default_canvas, semantic_epoch, default_canvas_path) = {
                 let state = handle.state();
                 let project = match &state.project {
                     Some(project) => project,
@@ -59,6 +59,12 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                     .runs
                     .get(&request.run_id)
                     .and_then(|binding| binding.canvas);
+                let default_canvas_path = bound_canvas.and_then(|canvas| {
+                    project
+                        .canvases
+                        .get(&canvas)
+                        .map(|slot| slot.path.as_str().to_owned())
+                });
                 let semantic_epoch = project
                     .semantic
                     .as_ref()
@@ -68,6 +74,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                     project.workspace.clone(),
                     bound_canvas,
                     semantic_epoch,
+                    default_canvas_path,
                 )
             };
             if let Some(epoch) = semantic_epoch {
@@ -78,6 +85,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                     request.run_id,
                     epoch,
                     read_only,
+                    default_canvas_path,
                 ));
                 return Ok(build_semantic_tools(run));
             }

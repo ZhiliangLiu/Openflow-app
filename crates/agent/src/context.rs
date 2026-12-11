@@ -44,7 +44,28 @@ pub(crate) fn append_project_context(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn stored_project_contexts(
+    document: &SessionDocument,
+    session_id: &str,
+) -> HashMap<String, FrozenProjectContext> {
+    collect_project_contexts(document, session_id)
+}
+
+pub(crate) fn stored_project_contexts_for_epoch(
+    document: &SessionDocument,
+    session_id: &str,
+    epoch: Option<&str>,
+) -> HashMap<String, FrozenProjectContext> {
+    let mut contexts = collect_project_contexts(document, session_id);
+    match epoch {
+        Some(epoch) => contexts.retain(|_, context| context.epoch() == epoch),
+        None => contexts.retain(|_, context| context.epoch().is_empty()),
+    }
+    contexts
+}
+
+fn collect_project_contexts(
     document: &SessionDocument,
     session_id: &str,
 ) -> HashMap<String, FrozenProjectContext> {
@@ -77,8 +98,15 @@ impl RuntimeInner {
         let Some(port) = self.dependencies.project_context().cloned() else {
             return Ok(None);
         };
-        port.freeze(state.handle.clone(), message.clone(), cancel.clone())
-            .await
+        let frozen = port
+            .freeze(state.handle.clone(), message.clone(), cancel.clone())
+            .await?;
+        if let Some(frozen) = &frozen
+            && !frozen.epoch().is_empty()
+        {
+            state.set_project_epoch(frozen.epoch().to_owned());
+        }
+        Ok(frozen)
     }
 }
 
@@ -129,8 +157,11 @@ impl RuntimeInner {
             .is_some();
         let cheat_sheet = {
             let document = state.document.lock().expect("agent document lock");
-            let contexts =
-                stored_project_contexts(&document.document, state.handle.session_id().as_str());
+            let contexts = stored_project_contexts_for_epoch(
+                &document.document,
+                state.handle.session_id().as_str(),
+                state.project_epoch().as_deref(),
+            );
             contexts
                 .get(task_id)
                 .map(|context| context.cheat_sheet().to_owned())
@@ -215,8 +246,11 @@ impl RuntimeInner {
                 }
             }
             let (offloaded_images, offloaded_thinking) = document.offloaded_images();
-            let project_contexts =
-                stored_project_contexts(document, state.handle.session_id().as_str());
+            let project_contexts = stored_project_contexts_for_epoch(
+                document,
+                state.handle.session_id().as_str(),
+                state.project_epoch().as_deref(),
+            );
             (
                 branch,
                 metadata,

@@ -258,6 +258,8 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::CapabilitiesChanged
                 | crate::state::AppStateEvent::LocalModelsChanged
                 | crate::state::AppStateEvent::SettingsChanged
+                | crate::state::AppStateEvent::RepositoryChanged
+                | crate::state::AppStateEvent::TrashChanged
                 | crate::state::AppStateEvent::UpdateChanged => {}
             },
         );
