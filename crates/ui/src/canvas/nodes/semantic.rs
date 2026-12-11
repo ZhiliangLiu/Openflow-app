@@ -27,6 +27,8 @@ use theme::{AppTheme, Category, Elevation, TypographyRole};
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::run_bar::RunBar;
 use crate::design::icons::{Concept, concept};
+use crate::design::media::frame::{MediaItem, MediaSource};
+use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, StatusDot, StatusTone, Surface,
     SurfaceVariant, action_button, typography,
@@ -606,6 +608,20 @@ fn source_key(target: &Target) -> String {
 
 fn normalize_media_path(path: &str) -> &str {
     path.strip_prefix("media/").unwrap_or(path)
+}
+
+fn media_asset_type(path: &str) -> app::AssetType {
+    let extension = path
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" => app::AssetType::Image,
+        "mp4" | "mov" | "webm" | "mkv" | "avi" => app::AssetType::Video,
+        "wav" | "mp3" | "aac" | "flac" | "ogg" | "opus" => app::AssetType::Audio,
+        _ => app::AssetType::Other,
+    }
 }
 
 fn media_file_name(path: &str) -> String {
@@ -1762,6 +1778,28 @@ impl SemanticCanvasPanel {
         self.mount_at(addresses, None, cx);
     }
 
+    fn open_media_preview(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(path) = WorkspacePath::parse(address) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let label = address.rsplit('/').next().unwrap_or(address).to_owned();
+        let item = MediaItem::new(
+            ElementId::Name(format!("canvas-media-{address}").into()),
+            label,
+            media_asset_type(address),
+            MediaSource::ProjectFile(path),
+        );
+        let result =
+            crate::home::asset_viewer::open_image_viewer(handle, vec![item], 0, None, window, cx);
+        match result {
+            ViewerOpenResult::Opened
+            | ViewerOpenResult::Empty
+            | ViewerOpenResult::OverlayActive
+            | ViewerOpenResult::HostUnavailable => {}
+        }
+    }
+
     fn undo(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| match handle.undo_project().await {
@@ -2255,11 +2293,15 @@ impl SemanticCanvasPanel {
                 let Ok(node_id) = NodeId::parse(node.as_str()) else {
                     return;
                 };
-                if let Some(address) = self
-                    .projection
-                    .card(&node_id)
-                    .and_then(|card| card.address().map(str::to_owned))
-                {
+                let Some(card) = self.projection.card(&node_id) else {
+                    return;
+                };
+                let Some(address) = card.address().map(str::to_owned) else {
+                    return;
+                };
+                if card.card_type() == SemanticCardType::Media {
+                    self.open_media_preview(&address, window, cx);
+                } else {
                     cx.emit(SemanticCanvasEvent::OpenInspector(address));
                 }
             }
