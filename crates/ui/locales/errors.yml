@@ -8,6 +8,18 @@ error.app.not_found:
 error.app.cancelled:
   en: 'The operation was cancelled.'
   zh-CN: '操作已取消。'
+error.app.invalid_project_location:
+  en: 'Choose a target folder that is separate from the legacy project.'
+  zh-CN: '请选择与旧版项目分开的目标文件夹。'
+error.app.node_locked:
+  en: 'This node is locked. Unlock it before adopting a result.'
+  zh-CN: '该节点已锁定。请先解锁再采纳结果。'
+error.app.invalid_utf8:
+  en: 'The file is not valid UTF-8 text.'
+  zh-CN: '该文件不是有效的 UTF-8 文本。'
+error.app.file_too_large:
+  en: 'The file is too large to import.'
+  zh-CN: '该文件过大，无法导入。'
 error.app.checkpoint_title_invalid:
   en: 'Enter a checkpoint title of at most 200 characters.'
   zh-CN: '请输入不超过 200 个字符的检查点标题。'
@@ -317,3 +329,15 @@ error.connectors.invalid:
 error.connectors.saved:
   en: 'Connector settings saved.'
   zh-CN: '连接器设置已保存。'
+error.project_model.legacy_project:
+  en: 'This folder uses the legacy project format. Migrate it to a new project instead of opening it in place.'
+  zh-CN: '这个文件夹使用旧版项目格式。请把它迁移到新项目，而不是原地打开。'
+error.app.project_not_legacy:
+  en: 'This folder does not contain a legacy project to migrate.'
+  zh-CN: '这个文件夹不包含可迁移的旧版项目。'
+error.app.migration_incomplete:
+  en: 'The migrated project still has diagnostics or unresolved media references. Fix them before finishing.'
+  zh-CN: '迁移后的项目仍有诊断或未解析的媒体引用。请修复后再完成。'
+error.app.migration_adoption_invalid:
+  en: 'An adopted output does not map to an existing generation node or imported file.'
+  zh-CN: '一个采纳的输出没有对应到现有的生成节点或已导入的文件。'

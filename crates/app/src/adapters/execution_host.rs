@@ -673,6 +673,13 @@ impl ExecutionHost for ProjectExecutionHost {
         request: ExecutionRequest,
         cancel: CancellationToken,
     ) -> PortFuture<'a, Result<ExecutionEnvironment, AgentError>> {
+        if self
+            .runs
+            .get(&request.run_id)
+            .is_some_and(|binding| binding.migration_source.is_some())
+        {
+            return Box::pin(async { Err(AgentError::SandboxUnavailable) });
+        }
         Box::pin(self.sandbox_environment(request, cancel))
     }
 

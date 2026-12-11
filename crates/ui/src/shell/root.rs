@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
@@ -27,7 +28,10 @@ use crate::design::{
 };
 use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
-use crate::home::new_project::{FolderPick, pick_folder, surface_picker_failure};
+use crate::home::new_project::{
+    FolderPick, pick_folder, show_legacy_migration_dialog, show_legacy_migration_result_dialog,
+    surface_picker_failure,
+};
 use crate::home::plugins::PluginsView;
 use crate::home::projects::ProjectsView;
 use crate::home::welcome::WelcomeView;
@@ -722,6 +726,44 @@ impl AppShell {
                 }
                 None => Err("projects view is unavailable".to_owned()),
             },
+            SnapshotOverlay::LegacyMigration => {
+                let inspection =
+                    app::LegacyProjectInspection::new(PathBuf::from("legacy-project"), 2);
+                show_legacy_migration_dialog(
+                    self.app_state.clone(),
+                    inspection,
+                    Rc::new(|_: &mut Window, _: &mut App| {}),
+                    window,
+                    cx,
+                );
+                Ok(())
+            }
+            SnapshotOverlay::LegacyMigrationResult => {
+                let outcome = app::LegacyMigrationOutcome::new(
+                    PathBuf::from("migrated-project"),
+                    "Migrated project".to_owned(),
+                    app::RunOutcome::Completed,
+                    Some(
+                        "Migrated 1 canvas, 1 entity, 1 generation node, 1 doc and 1 media file. The edge whose data meaning could not be restored is reported for the user."
+                            .to_owned(),
+                    ),
+                    app::LegacyMigrationValidation::new(Vec::new(), Vec::new()),
+                )
+                .with_adoptions(vec![
+                    app::LegacyMigrationAdoption::new(
+                        "rainy-night-inn".to_owned(),
+                        "media/imports/rainy-night-inn.png".to_owned(),
+                        app::LegacyMigrationOutput::Media,
+                    ),
+                    app::LegacyMigrationAdoption::new(
+                        "opening".to_owned(),
+                        "media/imports/opening.md".to_owned(),
+                        app::LegacyMigrationOutput::Text,
+                    ),
+                ]);
+                show_legacy_migration_result_dialog(self.app_state.clone(), outcome, window, cx);
+                Ok(())
+            }
             SnapshotOverlay::WorkspaceFileRename | SnapshotOverlay::WorkspaceFileDeleteConfirm => {
                 let Some(workspace) = self.workspace.as_ref() else {
                     return Err("workspace view is unavailable".to_owned());

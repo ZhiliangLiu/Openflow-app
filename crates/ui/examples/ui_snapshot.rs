@@ -1378,6 +1378,8 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::WorkspaceFileRename
         | SnapshotOverlay::WorkspaceFileDeleteConfirm
         | SnapshotOverlay::ProjectsRename
+        | SnapshotOverlay::LegacyMigration
+        | SnapshotOverlay::LegacyMigrationResult
         | SnapshotOverlay::MediaViewer
         | SnapshotOverlay::MediaViewerCompare
         | SnapshotOverlay::TaskCenter
