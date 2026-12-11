@@ -749,6 +749,7 @@ fn compute_all(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         x += component_width + group_gap;
         row_height = row_height.max(component_height);
     }
+    positions.sort_by_key(|(id, _)| root_index.get(id).copied().unwrap_or(u32::MAX));
     if positions.len() != input.roots.len() {
         return Err(CanvasError::InvalidCommand);
     }
