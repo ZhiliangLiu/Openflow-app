@@ -27,7 +27,16 @@ pub(crate) struct AssembledMediaProviders {
     pub(crate) identities: HashMap<String, ResolvedProviderIdentity>,
 }
 
+static CONNECTION_KEY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) async fn load_or_create_connection_key(
+    data_workspace: &Workspace,
+) -> Result<[u8; 32], AppError> {
+    let _guard = CONNECTION_KEY_LOCK.lock().await;
+    load_or_create_connection_key_inner(data_workspace).await
+}
+
+async fn load_or_create_connection_key_inner(
     data_workspace: &Workspace,
 ) -> Result<[u8; 32], AppError> {
     let path = WorkspacePath::parse(CONNECTION_KEY_PATH)
@@ -50,7 +59,7 @@ pub(crate) async fn load_or_create_connection_key(
             let (bytes, _) = content.into_parts();
             let key = parse_key_bytes(&bytes)?;
             persist_connection_key(data_workspace, &path, &key).await?;
-            return read_connection_key(data_workspace, &path).await;
+            return read_connection_key_converged(data_workspace, &path).await;
         }
         Err(WorkspaceError::NotFound) => {}
         Err(error) => return Err(error.into()),
@@ -59,7 +68,28 @@ pub(crate) async fn load_or_create_connection_key(
     generated[..16].copy_from_slice(Uuid::new_v4().as_bytes());
     generated[16..].copy_from_slice(Uuid::new_v4().as_bytes());
     persist_connection_key(data_workspace, &path, &generated).await?;
-    read_connection_key(data_workspace, &path).await
+    read_connection_key_converged(data_workspace, &path).await
+}
+
+async fn read_connection_key_converged(
+    data_workspace: &Workspace,
+    path: &WorkspacePath,
+) -> Result<[u8; 32], AppError> {
+    let mut last_busy = None;
+    for _ in 0..100 {
+        match read_connection_key(data_workspace, path).await {
+            Ok(key) => return Ok(key),
+            Err(error) if error.code().as_str() == "workspace.busy" => {
+                last_busy = Some(error);
+                tokio::task::yield_now().await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    match last_busy {
+        Some(error) => Err(error),
+        None => Err(AppError::new(ErrorCode::from_static("app.worker_failed"))),
+    }
 }
 
 async fn persist_connection_key(
