@@ -67,9 +67,16 @@ pub fn run(args: CliArgs) -> ExitCode {
         log_config,
     )
     .with_runtime(runtime.handle().clone());
+    let clip_staging_root = paths.data().join("semantic-media").join("clips");
+    if let Err(error) = std::fs::create_dir_all(&clip_staging_root) {
+        logging::warn!(
+            error = %error,
+            "semantic clip staging directory unavailable"
+        );
+    }
     let (bridge, _receiver) = platform::UiPortBridge::new();
     let bridge = Arc::new(bridge);
-    let ports = platform::build_platform_ports(Arc::clone(&bridge));
+    let ports = platform::build_platform_ports(Arc::clone(&bridge), clip_staging_root);
     let mut app = match runtime.block_on(App::start(config, ports)) {
         Ok(app) => app,
         Err(error) => {

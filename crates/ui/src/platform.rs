@@ -58,8 +58,11 @@ pub(crate) fn set_application_icon() {
     unsafe { application.setApplicationIconImage(Some(&image)) };
 }
 
-pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> PlatformPorts {
-    PlatformPorts::default()
+pub fn build_platform_ports(
+    bridge: Arc<UiPortBridge>,
+    clip_staging_root: PathBuf,
+) -> PlatformPorts {
+    let ports = PlatformPorts::default()
         .with_dialogs(Arc::new(DesktopDialogs {
             bridge: Arc::clone(&bridge),
         }))
@@ -68,7 +71,17 @@ pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> PlatformPorts {
         .with_notifications(Arc::new(DesktopNotifications {
             bridge: Arc::clone(&bridge),
         }))
-        .with_clipboard(Arc::new(DesktopClipboard))
+        .with_clipboard(Arc::new(DesktopClipboard));
+    match media::clip::FfmpegClipMaterializer::from_system_path(clip_staging_root) {
+        Ok(materializer) => ports.with_semantic_clip_materializer(Arc::new(materializer)),
+        Err(error) => {
+            logging::warn!(
+                error.code = %error.code(),
+                "semantic clip materializer unavailable"
+            );
+            ports
+        }
+    }
 }
 
 pub struct DesktopDialogs {

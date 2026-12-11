@@ -67,7 +67,7 @@ pub use crate::project_overview::project_export_file_name;
 
 use crate::AppHandle;
 use crate::project_transaction::{ProjectEpoch, TransactionReceipt};
-use crate::semantic_run::{RunQuoteBinding, generation_not_ready};
+use crate::semantic_run::RunQuoteBinding;
 use workspace::DirectoryEntry;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -863,6 +863,13 @@ pub enum AppEvent {
         snapshot: Arc<crate::semantic::SemanticSnapshot>,
         paths: Vec<WorkspacePath>,
         symbols: Vec<SymbolId>,
+    },
+    SemanticCandidatesChanged {
+        project: ProjectId,
+        epoch: u64,
+        version: u64,
+        node: SymbolId,
+        candidates: Vec<CandidateTake>,
     },
     ProjectHistoryChanged {
         project: ProjectId,

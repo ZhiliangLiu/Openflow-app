@@ -1,11 +1,28 @@
 mod common;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use app::{
-    AppHandle, CreativeDefaults, NewSemanticProject, ProjectPatch, ProjectSummary,
-    ProjectTransaction, RunDisposition, RunQuote, RunQuoteReason, RunQuoteState, SymbolId,
+    App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CascadeMode, CreativeDefaults,
+    NewSemanticProject, PlatformPorts, ProjectPatch, ProjectSummary, ProjectTransaction,
+    RunDisposition, RunQuote, RunQuoteReason, RunQuoteState, SymbolId,
 };
+use futures::future::BoxFuture;
+use media::contracts::{
+    ExtractedFrame, FakeMediaFactsBackend, FrameExtractionRequest, MediaFactRequest, MediaFacts,
+    MediaFactsBackend,
+};
+use media::playback::{PixelSize, PlaybackError};
+use providers::{
+    CreativeField, InputRoleSpec, KeyBalance, MediaCancel, MediaPoll, MediaProviderPlugin,
+    MediaRequest, MediaSubmission, MediaType, ModelParameterSchema, ParameterSpec,
+    ParameterValueType, PluginContext, PriceRequest, ProviderBalance, ProviderDescriptor,
+    ProviderError, ProviderModel, ProviderModelType, ProviderPrice, ProviderTaskData,
+    ReferenceRole,
+};
+use serde_json::Value;
 use types::CancellationToken;
 
 async fn create_semantic_project(
@@ -219,5 +236,1245 @@ async fn dependency_cycles_block_planning() {
         .await
         .expect_err("cycle is blocked");
     assert_eq!(error.code().as_str(), "project_model.dependency_cycle");
+    app.shutdown().await.expect("shutdown");
+}
+
+struct TestProvider {
+    descriptor: ProviderDescriptor,
+    actions: Mutex<Vec<(String, GenerateAction)>>,
+    failures: Mutex<Vec<String>>,
+    requests: Mutex<Vec<MediaRequest>>,
+    generate_calls: AtomicUsize,
+    resume_calls: AtomicUsize,
+    price_calls: AtomicUsize,
+    price_switch_after: AtomicUsize,
+    submits: Mutex<Vec<Vec<String>>>,
+    project_directory: Mutex<Option<PathBuf>>,
+}
+
+enum GenerateAction {
+    Complete(Vec<Vec<u8>>),
+    Block {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    },
+}
+
+impl TestProvider {
+    fn new() -> Self {
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1");
+        descriptor.models.push(ProviderModel::new(
+            "image-preview",
+            "Image",
+            ProviderModelType::Image,
+        ));
+        descriptor.models.push(ProviderModel::new(
+            "video-preview",
+            "Video",
+            ProviderModelType::Video,
+        ));
+        Self {
+            descriptor,
+            actions: Mutex::new(Vec::new()),
+            failures: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
+            generate_calls: AtomicUsize::new(0),
+            resume_calls: AtomicUsize::new(0),
+            price_calls: AtomicUsize::new(0),
+            price_switch_after: AtomicUsize::new(usize::MAX),
+            submits: Mutex::new(Vec::new()),
+            project_directory: Mutex::new(None),
+        }
+    }
+
+    fn set_project_directory(&self, directory: PathBuf) {
+        *self
+            .project_directory
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(directory);
+    }
+
+    fn push_complete(&self, marker: &str, bytes: &[u8]) {
+        self.push_complete_many(marker, &[bytes]);
+    }
+
+    fn push_complete_many(&self, marker: &str, takes: &[&[u8]]) {
+        self.actions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((
+                marker.to_owned(),
+                GenerateAction::Complete(takes.iter().map(|take| take.to_vec()).collect()),
+            ));
+    }
+
+    fn switch_price_after(&self, calls: usize) {
+        self.price_switch_after.store(calls, Ordering::SeqCst);
+    }
+
+    fn push_failure(&self, marker: &str) {
+        self.failures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(marker.to_owned());
+    }
+
+    fn push_blocked(
+        &self,
+        marker: &str,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    ) {
+        self.actions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((
+                marker.to_owned(),
+                GenerateAction::Block { entered, release },
+            ));
+    }
+
+    fn scripted(&self, prompt: &str) -> Option<GenerateAction> {
+        let mut actions = self
+            .actions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let index = actions
+            .iter()
+            .position(|(marker, _)| prompt.contains(marker))?;
+        Some(actions.remove(index).1)
+    }
+
+    fn is_failure(&self, prompt: &str) -> bool {
+        self.failures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .any(|marker| prompt.contains(marker))
+    }
+
+    fn generate_calls(&self) -> usize {
+        self.generate_calls.load(Ordering::SeqCst)
+    }
+
+    fn resume_calls(&self) -> usize {
+        self.resume_calls.load(Ordering::SeqCst)
+    }
+
+    fn submits(&self) -> Vec<Vec<String>> {
+        self.submits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+fn generated(media_type: MediaType, takes: Vec<Vec<u8>>) -> Vec<providers::GeneratedMedia> {
+    let mime_type = match media_type {
+        MediaType::Image => "image/png",
+        MediaType::Video => "video/mp4",
+        MediaType::Audio => "audio/wav",
+        _ => "application/octet-stream",
+    };
+    takes
+        .into_iter()
+        .enumerate()
+        .map(|(index, bytes)| {
+            providers::GeneratedMedia::new(
+                index,
+                media_type,
+                providers::MediaSource::Bytes(bytes),
+                mime_type,
+            )
+        })
+        .collect()
+}
+
+impl MediaProviderPlugin for TestProvider {
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        match model_id {
+            "image-preview" => Some(
+                ModelParameterSchema::new("studio", "image-preview", "fake", MediaType::Image)
+                    .with_parameter(
+                        ParameterSpec::new(
+                            "aspect-ratio",
+                            ParameterValueType::Enumeration {
+                                values: vec![
+                                    Value::String("16:9".to_owned()),
+                                    Value::String("1:1".to_owned()),
+                                ],
+                            },
+                        )
+                        .with_creative(CreativeField::AspectRatio),
+                    )
+                    .with_parameter(
+                        ParameterSpec::new(
+                            "resolution",
+                            ParameterValueType::Enumeration {
+                                values: vec![
+                                    Value::String("1080p".to_owned()),
+                                    Value::String("720p".to_owned()),
+                                ],
+                            },
+                        )
+                        .with_default(Value::String("1080p".to_owned()))
+                        .with_creative(CreativeField::Resolution),
+                    )
+                    .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4)),
+            ),
+            "video-preview" => Some(
+                ModelParameterSchema::new("studio", "video-preview", "fake", MediaType::Video)
+                    .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4)),
+            ),
+            _ => None,
+        }
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "studio-adapter-1"
+    }
+
+    fn generate(
+        &self,
+        request: MediaRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        self.generate_calls.fetch_add(1, Ordering::SeqCst);
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(request.clone());
+        self.submits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(self.existing_results_without_lock());
+        let prompt = request.prompt().to_owned();
+        if self.is_failure(&prompt) {
+            return Box::pin(async { Err(ProviderError::bad_response("scripted failure")) });
+        }
+        let media_type = request.media_type();
+        match self.scripted(&prompt) {
+            Some(GenerateAction::Complete(takes)) => {
+                Box::pin(async move { Ok(MediaSubmission::Complete(generated(media_type, takes))) })
+            }
+            Some(GenerateAction::Block { entered, release }) => Box::pin(async move {
+                entered.notify_waiters();
+                release.notified().await;
+                Ok(MediaSubmission::Complete(generated(
+                    media_type,
+                    vec![b"released-image".to_vec()],
+                )))
+            }),
+            None => Box::pin(async { Err(ProviderError::unsupported("no scripted generation")) }),
+        }
+    }
+
+    fn resume(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        self.resume_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(MediaPoll::Complete(generated(
+                MediaType::Image,
+                vec![b"resumed-image".to_vec()],
+            )))
+        })
+    }
+
+    fn cancel(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+    }
+
+    fn price(
+        &self,
+        _request: PriceRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        let call = self.price_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let total = if call > self.price_switch_after.load(Ordering::SeqCst) {
+            2.0
+        } else {
+            1.0
+        };
+        let mut price = ProviderPrice::default();
+        price.total_amount = Some(total);
+        price.price = format!("{total} credits");
+        Box::pin(async move { Ok(Some(price)) })
+    }
+
+    fn balance(
+        &self,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        Box::pin(async { Ok(ProviderBalance::new(0.0, "credits", KeyBalance::Unlimited)) })
+    }
+}
+
+impl TestProvider {
+    fn existing_results_without_lock(&self) -> Vec<String> {
+        let directory = self
+            .project_directory
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let Some(directory) = directory else {
+            return Vec::new();
+        };
+        let results = directory.join("results");
+        let Ok(entries) = std::fs::read_dir(results) else {
+            return Vec::new();
+        };
+        let mut names = entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+}
+
+struct TestFacts {
+    image: MediaFacts,
+    video: MediaFacts,
+    frames: FakeMediaFactsBackend,
+    probes: AtomicUsize,
+}
+
+impl TestFacts {
+    fn new() -> Self {
+        Self {
+            image: MediaFacts::new()
+                .with_media_type(media::contracts::MediaType::Image)
+                .with_size_bytes(9)
+                .with_dimensions(PixelSize(64, 64)),
+            video: MediaFacts::new()
+                .with_media_type(media::contracts::MediaType::Video)
+                .with_size_bytes(18)
+                .with_dimensions(PixelSize(64, 64))
+                .with_frame_schedule(
+                    media::contracts::FrameSchedule::from_presentation_times(
+                        vec![
+                            std::time::Duration::ZERO,
+                            std::time::Duration::from_millis(500),
+                            std::time::Duration::from_millis(1000),
+                            std::time::Duration::from_millis(1500),
+                            std::time::Duration::from_millis(2000),
+                            std::time::Duration::from_millis(2500),
+                        ],
+                        Some(std::time::Duration::from_secs(3)),
+                    )
+                    .expect("frame schedule"),
+                ),
+            frames: FakeMediaFactsBackend::new(),
+            probes: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl MediaFactsBackend for TestFacts {
+    fn probe_facts(
+        &self,
+        request: &MediaFactRequest,
+        cancel: &CancellationToken,
+    ) -> Result<MediaFacts, PlaybackError> {
+        if cancel.is_cancelled() {
+            return Err(PlaybackError::Cancelled);
+        }
+        self.probes.fetch_add(1, Ordering::SeqCst);
+        let is_video = request
+            .path()
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| matches!(extension, "mp4" | "webm" | "mov"));
+        if is_video {
+            Ok(self.video.clone())
+        } else {
+            Ok(self.image.clone())
+        }
+    }
+
+    fn extract_frame(
+        &self,
+        request: &FrameExtractionRequest,
+        cancel: &CancellationToken,
+    ) -> Result<ExtractedFrame, PlaybackError> {
+        self.frames.extract_frame(request, cancel)
+    }
+}
+
+async fn start_with_ports(temp: &tempfile::TempDir, ports: PlatformPorts) -> (App, AppHandle) {
+    let data = temp.path().join("data");
+    let install = temp.path().join("install");
+    std::fs::create_dir_all(&data).expect("data directory");
+    std::fs::create_dir_all(&install).expect("install directory");
+    let config = AppConfig::new(
+        data,
+        install,
+        app::LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
+    )
+    .with_runtime(tokio::runtime::Handle::current())
+    .with_credential_store(Arc::new(common::MemoryCredentials::default()));
+    let app = App::start(config, ports).await.expect("start app");
+    let handle = app.handle();
+    (app, handle)
+}
+
+fn semantic_ports(facts: Arc<TestFacts>, provider: Arc<TestProvider>) -> PlatformPorts {
+    PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider)
+}
+
+async fn write_text(handle: &AppHandle, text: &str, body: &str) {
+    let path = app::WorkspacePath::parse(text).expect("workspace path");
+    handle
+        .write_project_file(&path, body, None)
+        .await
+        .expect("write project file");
+}
+
+async fn edit_file(handle: &AppHandle, text: &str, body: &str) {
+    let path = app::WorkspacePath::parse(text).expect("workspace path");
+    let revision = handle
+        .semantic_source_revision(&path)
+        .expect("source revision")
+        .expect("tracked source");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                path,
+                body.as_bytes().to_vec(),
+                Some(revision),
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("edit project file");
+}
+
+async fn create_chain_project(handle: &AppHandle, directory: &Path) -> (ProjectSummary, PathBuf) {
+    std::fs::create_dir_all(directory).expect("project directory");
+    let summary = handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.to_path_buf(), "cascade")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    let images = [
+        (
+            "nodes/a.xml",
+            r#"<image-gen id="a" name="A">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a NODE_A</prompt>
+</image-gen>
+"#,
+        ),
+        (
+            "nodes/b.xml",
+            r#"<image-gen id="b" name="B">
+  <params provider="studio" model="image-preview" />
+  <prompt>extend @{a} NODE_B</prompt>
+</image-gen>
+"#,
+        ),
+        (
+            "nodes/c.xml",
+            r#"<image-gen id="c" name="C">
+  <params provider="studio" model="image-preview" />
+  <prompt>finish @{b} NODE_C</prompt>
+</image-gen>
+"#,
+        ),
+    ];
+    for (path, body) in images {
+        write_text(handle, path, body).await;
+    }
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    (summary, directory.to_path_buf())
+}
+
+#[tokio::test]
+async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("cascade");
+    create_chain_project(&handle, &directory).await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_A", b"image-a-bytes");
+    provider.push_complete("NODE_B", b"image-b-bytes");
+    provider.push_complete("NODE_C", b"image-c-bytes");
+    let quote = plan(&handle, vec![symbol("c")])
+        .await
+        .expect("plan cascade");
+    assert_eq!(quote.layers().len(), 3);
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    for node in ["a", "b", "c"] {
+        let outcome = summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &symbol(node))
+            .expect("outcome");
+        assert_eq!(outcome.disposition(), RunDisposition::Adopted);
+        assert!(outcome.adopted().is_some());
+    }
+    assert_eq!(provider.generate_calls(), 3);
+    let submits = provider.submits();
+    assert_eq!(submits.len(), 3);
+    assert!(submits[1].contains(&"a.json".to_owned()));
+    assert!(submits[1].iter().all(|name| name != "b.json"));
+    assert!(submits[2].contains(&"a.json".to_owned()));
+    assert!(submits[2].contains(&"b.json".to_owned()));
+    for node in ["a", "b", "c"] {
+        assert!(
+            directory.join(format!("results/{node}.json")).is_file(),
+            "missing adopted result for {node}"
+        );
+    }
+    let replanned = plan(&handle, vec![symbol("c")]).await.expect("replan");
+    assert!(replanned.layers().is_empty());
+    let entry = replanned
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == &symbol("c"))
+        .expect("reused target entry");
+    assert_eq!(entry.reason(), RunQuoteReason::Reused { locked: false });
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descendants() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("branches");
+    create_chain_project(&handle, &directory).await;
+    write_text(
+        &handle,
+        "nodes/side.xml",
+        r#"<image-gen id="side" name="Side">
+  <params provider="studio" model="image-preview" />
+  <prompt>side NODE_SIDE</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    write_text(
+        &handle,
+        "nodes/bad.xml",
+        r#"<image-gen id="bad" name="Bad">
+  <params provider="studio" model="image-preview" />
+  <prompt>bad NODE_BAD</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    write_text(
+        &handle,
+        "nodes/child.xml",
+        r#"<image-gen id="child" name="Child">
+  <params provider="studio" model="image-preview" />
+  <prompt>child @{bad} NODE_CHILD</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_SIDE", b"side-bytes");
+    provider.push_failure("NODE_BAD");
+    provider.push_complete("NODE_CHILD", b"child-bytes");
+    let quote = plan(&handle, vec![symbol("side"), symbol("child")])
+        .await
+        .expect("plan branches");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let disposition = |node: &str| {
+        summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &symbol(node))
+            .map(|outcome| outcome.disposition())
+    };
+    assert_eq!(disposition("side"), Some(RunDisposition::Adopted));
+    assert_eq!(disposition("bad"), Some(RunDisposition::Failed));
+    assert_eq!(disposition("child"), Some(RunDisposition::Blocked));
+    assert_eq!(provider.generate_calls(), 2);
+    assert!(directory.join("results/side.json").is_file());
+    assert!(!directory.join("results/child.json").exists());
+    app.shutdown().await.expect("shutdown");
+}
+
+fn is_gate(request: &app::ApprovalRequest) -> bool {
+    matches!(request, app::ApprovalRequest::SemanticGenerationGate { .. })
+}
+
+fn is_requote(request: &app::ApprovalRequest) -> bool {
+    matches!(
+        request,
+        app::ApprovalRequest::SemanticGenerationRequote { .. }
+    )
+}
+
+async fn wait_for_approval(
+    handle: &AppHandle,
+    events: &mut app::AppEvents,
+    matches: fn(&app::ApprovalRequest) -> bool,
+) -> (app::ApprovalId, app::ApprovalRequest) {
+    loop {
+        match events.next().await {
+            Some(AppEventDelivery::Event {
+                event: AppEvent::ApprovalChanged { .. },
+                ..
+            })
+            | Some(AppEventDelivery::Event { .. }) => {
+                let snapshot = handle.subscribe().0;
+                let found = snapshot
+                    .pending_approvals()
+                    .iter()
+                    .find(|approval| matches(approval.request()))
+                    .map(|approval| (approval.id().clone(), approval.request().clone()));
+                if let Some(found) = found {
+                    return found;
+                }
+            }
+            Some(AppEventDelivery::ResyncRequired) => {}
+            Some(_) => {}
+            None => {
+                let snapshot = handle.subscribe().0;
+                let mut pending = snapshot.pending_approvals().to_vec();
+                if let Some(approval) = pending
+                    .drain(..)
+                    .find(|approval| matches(approval.request()))
+                {
+                    return (approval.id().clone(), approval.request().clone());
+                }
+            }
+        }
+    }
+}
+
+async fn create_video_gate_project(handle: &AppHandle, directory: &Path) -> PathBuf {
+    std::fs::create_dir_all(directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.to_path_buf(), "gate")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    write_text(
+        handle,
+        "nodes/base.xml",
+        r#"<video-gen id="base" name="Base">
+  <params provider="studio" model="video-preview" />
+  <prompt>base NODE_BASE</prompt>
+  <markers>
+    <marker id="end" name="End" t="1s" />
+  </markers>
+</video-gen>
+"#,
+    )
+    .await;
+    write_text(
+        handle,
+        "nodes/mid.xml",
+        r#"<video-gen id="mid" name="Mid">
+  <params provider="studio" model="video-preview" />
+  <prompt>mid NODE_MID @{base/end}</prompt>
+</video-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    directory.to_path_buf()
+}
+
+#[tokio::test]
+async fn step_gate_waits_for_adoption_and_requotes_after_marker_changes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) =
+        start_with_ports(&temp, semantic_ports(Arc::clone(&facts), provider.clone())).await;
+    let directory = temp.path().join("gate");
+    create_video_gate_project(&handle, &directory).await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete_many("NODE_BASE", &[b"base-take-0", b"base-take-1"]);
+    provider.push_complete("NODE_MID", b"mid-bytes");
+    provider.switch_price_after(2);
+    let quote = plan(&handle, vec![symbol("mid")]).await.expect("plan gate");
+    assert_eq!(quote.layers().len(), 2);
+    let (_snapshot, mut events) = handle.subscribe();
+    let run = handle
+        .run_semantic_plan(quote, CascadeMode::StepWithGate)
+        .expect("run handle");
+    let (gate_id, gate) = wait_for_approval(&handle, &mut events, is_gate).await;
+    assert!(matches!(
+        gate,
+        app::ApprovalRequest::SemanticGenerationGate { .. }
+    ));
+    let app::ApprovalRequest::SemanticGenerationGate {
+        layer, candidates, ..
+    } = gate
+    else {
+        return;
+    };
+    assert_eq!(layer, 0);
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(provider.generate_calls(), 1);
+    let takes = handle
+        .semantic_candidate_takes(symbol("base"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("base candidate takes");
+    assert_eq!(takes.len(), 2);
+    adopt_candidate(&handle, symbol("base"), takes[1].id().clone())
+        .await
+        .expect("adopt second take");
+    edit_file(
+        &handle,
+        "nodes/base.xml",
+        r#"<video-gen id="base" name="Base">
+  <params provider="studio" model="video-preview" />
+  <prompt>base NODE_BASE</prompt>
+  <markers>
+    <marker id="end" name="End" t="2s" />
+  </markers>
+</video-gen>
+"#,
+    )
+    .await;
+    handle
+        .answer_approval(gate_id, app::ApprovalDecision::Approve)
+        .expect("approve gate");
+    let (requote_id, requote) = wait_for_approval(&handle, &mut events, is_requote).await;
+    assert!(matches!(
+        requote,
+        app::ApprovalRequest::SemanticGenerationRequote { .. }
+    ));
+    let app::ApprovalRequest::SemanticGenerationRequote { quote } = &requote else {
+        return;
+    };
+    let mid_entry = quote
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == &symbol("mid"))
+        .expect("mid entry");
+    assert_eq!(
+        mid_entry
+            .quote()
+            .price()
+            .and_then(|price| price.total_amount),
+        Some(2.0)
+    );
+    handle
+        .answer_approval(requote_id, app::ApprovalDecision::Approve)
+        .expect("approve requote");
+    let (mid_gate_id, mid_gate) = wait_for_approval(&handle, &mut events, is_gate).await;
+    assert!(matches!(
+        mid_gate,
+        app::ApprovalRequest::SemanticGenerationGate { .. }
+    ));
+    let app::ApprovalRequest::SemanticGenerationGate {
+        layer, candidates, ..
+    } = mid_gate
+    else {
+        return;
+    };
+    assert_eq!(layer, 1);
+    assert_eq!(candidates.len(), 1);
+    handle
+        .answer_approval(mid_gate_id, app::ApprovalDecision::Approve)
+        .expect("approve mid gate");
+    let summary = run.result().await.expect("run summary");
+    assert_eq!(provider.generate_calls(), 2);
+    let submits = provider.submits();
+    assert!(submits[1].contains(&"base.json".to_owned()));
+    let frames = facts.frames.frame_requests();
+    assert!(
+        frames
+            .iter()
+            .any(|request| request.presentation_time() >= std::time::Duration::from_millis(1500)),
+        "downstream did not materialize the edited marker"
+    );
+    let mid = summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == &symbol("mid"))
+        .expect("mid outcome");
+    assert_eq!(mid.disposition(), RunDisposition::Ready);
+    assert!(!directory.join("results/mid.json").exists());
+    let mid_takes = handle
+        .semantic_candidate_takes(symbol("mid"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("mid candidate takes");
+    adopt_candidate(&handle, symbol("mid"), mid_takes[0].id().clone())
+        .await
+        .expect("adopt mid");
+    assert!(directory.join("results/mid.json").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+async fn create_node_project(
+    handle: &AppHandle,
+    directory: &Path,
+    id: &str,
+    marker: &str,
+) -> PathBuf {
+    std::fs::create_dir_all(directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.to_path_buf(), id)
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    write_text(
+        handle,
+        &format!("nodes/{id}.xml"),
+        &format!(
+            r#"<image-gen id="{id}" name="{id}">
+  <params provider="studio" model="image-preview" />
+  <prompt>{marker}</prompt>
+</image-gen>
+"#
+        ),
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    directory.to_path_buf()
+}
+
+async fn adopt_candidate(
+    handle: &AppHandle,
+    node: SymbolId,
+    take: app::CandidateTakeId,
+) -> Result<app::TransactionReceipt, app::AppError> {
+    let mut attempts = 0;
+    loop {
+        let version = handle.semantic_snapshot().expect("snapshot").version();
+        let request = app::AdoptSemanticTake::new(
+            handle.project_epoch().expect("epoch"),
+            node.clone(),
+            take.clone(),
+            version,
+        );
+        match handle
+            .adopt_semantic_take(request, CancellationToken::new())
+            .await
+        {
+            Ok(receipt) => return Ok(receipt),
+            Err(error) if error.code().as_str() == "project_model.stale_plan" && attempts < 16 => {
+                attempts += 1;
+                tokio::task::yield_now().await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn adopt_candidate_stale_confirmed(
+    handle: &AppHandle,
+    node: SymbolId,
+    take: app::CandidateTakeId,
+) -> Result<app::TransactionReceipt, app::AppError> {
+    let mut attempts = 0;
+    loop {
+        let version = handle.semantic_snapshot().expect("snapshot").version();
+        let request = app::AdoptSemanticTake::new(
+            handle.project_epoch().expect("epoch"),
+            node.clone(),
+            take.clone(),
+            version,
+        )
+        .with_stale_confirmation();
+        match handle
+            .adopt_semantic_take(request, CancellationToken::new())
+            .await
+        {
+            Ok(receipt) => return Ok(receipt),
+            Err(error) if error.code().as_str() == "project_model.stale_plan" && attempts < 16 => {
+                attempts += 1;
+                tokio::task::yield_now().await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn wait_for_candidate_event(events: &mut app::AppEvents) -> Vec<app::CandidateTake> {
+    loop {
+        match events.next().await {
+            Some(AppEventDelivery::Event {
+                event: AppEvent::SemanticCandidatesChanged { candidates, .. },
+                ..
+            }) => return candidates,
+            Some(AppEventDelivery::Event { .. }) | Some(AppEventDelivery::ResyncRequired) => {}
+            Some(_) => {}
+            None => return Vec::new(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn candidate_arrival_is_durable_and_never_changes_results() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("candidates");
+    create_node_project(&handle, &directory, "solo", "solo NODE_SOLO").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_SOLO", b"solo-bytes");
+    let quote = handle
+        .plan_semantic_node(symbol("solo"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let (_snapshot, mut events) = handle.subscribe();
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let outcome = &summary.outcomes()[0];
+    assert_eq!(outcome.disposition(), RunDisposition::Ready);
+    assert_eq!(outcome.candidates().len(), 1);
+    assert!(!directory.join("results/solo.json").exists());
+    assert!(!directory.join("results/solo.md").exists());
+    let event_candidates = wait_for_candidate_event(&mut events).await;
+    assert_eq!(event_candidates.len(), 1);
+    assert_eq!(event_candidates[0].id(), &outcome.candidates()[0]);
+    let takes = handle
+        .semantic_candidate_takes(symbol("solo"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), &outcome.candidates()[0]);
+    adopt_candidate(&handle, symbol("solo"), takes[0].id().clone())
+        .await
+        .expect("adopt candidate");
+    assert!(directory.join("results/solo.json").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("baseline");
+    create_node_project(&handle, &directory, "stale", "stale NODE_STALE").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_STALE", b"stale-bytes");
+    let quote = handle
+        .plan_semantic_node(symbol("stale"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let takes = handle
+        .semantic_candidate_takes(symbol("stale"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    let expected_version = handle.semantic_snapshot().expect("snapshot").version();
+    edit_file(
+        &handle,
+        "nodes/stale.xml",
+        r#"<image-gen id="stale" name="stale">
+  <params provider="studio" model="image-preview" />
+  <prompt>stale edited NODE_STALE</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    let error = handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("stale"),
+                takes[0].id().clone(),
+                expected_version,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("edited recipe rejects adoption");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    let current_version = handle.semantic_snapshot().expect("snapshot").version();
+    let error = handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("stale"),
+                takes[0].id().clone(),
+                current_version,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("launch baseline still rejects");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    adopt_candidate_stale_confirmed(&handle, symbol("stale"), takes[0].id().clone())
+        .await
+        .expect("confirmed stale adoption");
+    assert!(directory.join("results/stale.json").is_file());
+    let quote = handle
+        .plan_semantic_node(symbol("stale"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan after stale adoption");
+    let entry = quote
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == &symbol("stale"))
+        .expect("entry");
+    assert_eq!(
+        entry.reason(),
+        RunQuoteReason::Scheduled {
+            prerequisite: false
+        }
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("ownership");
+    create_node_project(&handle, &directory, "owner", "owner NODE_OWNER").await;
+    write_text(
+        &handle,
+        "nodes/other.xml",
+        r#"<image-gen id="other" name="other">
+  <params provider="studio" model="image-preview" />
+  <prompt>other NODE_OTHER</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_OWNER", b"owner-bytes");
+    let quote = handle
+        .plan_semantic_node(symbol("owner"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let takes = handle
+        .semantic_candidate_takes(symbol("owner"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    let expected_version = handle.semantic_snapshot().expect("snapshot").version();
+    let error = handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("other"),
+                takes[0].id().clone(),
+                expected_version,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("candidate belongs to another node");
+    assert_eq!(error.code().as_str(), "app.task_not_resumable");
+    let forged = app::CandidateTakeId::new(takes[0].id().task().clone(), 9);
+    let error = handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("owner"),
+                forged,
+                expected_version,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("forged index is unavailable");
+    assert_eq!(error.code().as_str(), "project_model.media_purged");
+    assert_eq!(takes[0].id().output_index(), 0);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn concurrent_run_and_resume_never_submit_a_paid_attempt_twice() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("concurrent");
+    create_node_project(&handle, &directory, "race", "race NODE_RACE").await;
+    provider.set_project_directory(directory.clone());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    provider.push_blocked("NODE_RACE", Arc::clone(&entered), Arc::clone(&release));
+    let quote = handle
+        .plan_semantic_node(symbol("race"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let first = handle
+        .run_semantic_plan(quote.clone(), CascadeMode::Automatic)
+        .expect("first run handle");
+    entered.notified().await;
+    let error = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("second run handle")
+        .result()
+        .await
+        .expect_err("a quote is admitted once");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    release.notify_waiters();
+    first.result().await.expect("first run summary");
+    assert_eq!(provider.generate_calls(), 1);
+    let task = app::TaskId::new();
+    let error = handle
+        .resume_semantic_generation(task)
+        .expect("resume handle")
+        .result()
+        .await
+        .expect_err("no durable record to resume");
+    assert_eq!(error.code().as_str(), "app.task_not_resumable");
+    assert_eq!(provider.generate_calls(), 1);
+    assert_eq!(provider.resume_calls(), 0);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn denied_requote_keeps_candidates_and_submits_nothing_more() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("denied");
+    create_video_gate_project(&handle, &directory).await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete_many("NODE_BASE", &[b"base-take-0", b"base-take-1"]);
+    provider.push_complete("NODE_MID", b"mid-bytes");
+    provider.switch_price_after(2);
+    let quote = plan(&handle, vec![symbol("mid")]).await.expect("plan gate");
+    let (_snapshot, mut events) = handle.subscribe();
+    let run = handle
+        .run_semantic_plan(quote, CascadeMode::StepWithGate)
+        .expect("run handle");
+    let (gate_id, gate) = wait_for_approval(&handle, &mut events, is_gate).await;
+    assert!(matches!(
+        gate,
+        app::ApprovalRequest::SemanticGenerationGate { .. }
+    ));
+    let takes = handle
+        .semantic_candidate_takes(symbol("base"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("base candidates");
+    adopt_candidate(&handle, symbol("base"), takes[1].id().clone())
+        .await
+        .expect("adopt base take");
+    handle
+        .answer_approval(gate_id, app::ApprovalDecision::Approve)
+        .expect("approve gate");
+    let (requote_id, requote) = wait_for_approval(&handle, &mut events, is_requote).await;
+    assert!(matches!(
+        requote,
+        app::ApprovalRequest::SemanticGenerationRequote { .. }
+    ));
+    handle
+        .answer_approval(requote_id, app::ApprovalDecision::Deny)
+        .expect("deny requote");
+    let summary = run.result().await.expect("run summary");
+    assert_eq!(provider.generate_calls(), 1);
+    let base = summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == &symbol("base"))
+        .expect("base outcome");
+    assert_eq!(base.disposition(), RunDisposition::Ready);
+    assert_eq!(base.candidates().len(), 2);
+    let mid = summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == &symbol("mid"))
+        .expect("mid outcome");
+    assert_eq!(mid.disposition(), RunDisposition::Cancelled);
+    assert!(directory.join("results/base.json").is_file());
+    assert!(!directory.join("results/mid.json").exists());
+    let takes = handle
+        .semantic_candidate_takes(symbol("base"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("base candidates");
+    assert_eq!(takes.len(), 2);
     app.shutdown().await.expect("shutdown");
 }

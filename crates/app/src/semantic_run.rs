@@ -1,6 +1,6 @@
 #![expect(
     dead_code,
-    reason = "the semantic generation parts implement these interfaces during task 3C"
+    reason = "the frozen 3C run value accessors are consumed by the remaining generation parts"
 )]
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -31,10 +31,6 @@ use crate::*;
 const SEMANTIC_MAX_CONCURRENCY: usize = 4;
 const SEMANTIC_QUOTE_TTL_MILLIS: u64 = 10 * 60 * 1000;
 const ADMITTED_QUOTE_LIMIT: usize = 512;
-
-pub(crate) fn generation_not_ready() -> AppError {
-    crate::app_error("generation.not_ready")
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SemanticReadToken {
@@ -842,16 +838,6 @@ fn within_price_limits(
     true
 }
 
-fn source_baselines(binding: &RunQuoteBinding) -> Vec<SemanticFileBaseline> {
-    binding
-        .source_revisions()
-        .iter()
-        .map(|(path, revision)| {
-            SemanticFileBaseline::new(path.clone(), Some(revision.clone()), None)
-        })
-        .collect()
-}
-
 fn failed_outcome(node: &SymbolId, error: &AppError) -> SemanticRunOutcome {
     SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
         .with_diagnostics(vec![diagnostic_from_error(error)])
@@ -958,7 +944,7 @@ impl AppHandle {
         }
     }
 
-    async fn semantic_media_client(&self) -> Result<MediaClient, AppError> {
+    async fn semantic_quote_media_client(&self) -> Result<MediaClient, AppError> {
         let root = WorkspaceRoot::open(&self.0.data_directory).await?;
         let data_workspace = Workspace::new(root.clone());
         let key = load_or_create_connection_key(&data_workspace).await?;
@@ -1057,7 +1043,7 @@ impl AppHandle {
         } else {
             plan_layered_nodes(&scope, &targets)?
         };
-        let client = self.semantic_media_client().await?;
+        let client = self.semantic_quote_media_client().await?;
         let scheduled = plan.scheduled();
         let scheduled_set = scheduled.iter().cloned().collect::<HashSet<_>>();
         let snapshot_version = scope.snapshot().version();
@@ -1075,11 +1061,8 @@ impl AppHandle {
                 .iter()
                 .any(|dependency| scheduled_set.contains(*dependency));
             let reason = RunQuoteReason::Scheduled { prerequisite };
-            let node_scope = self.capture_semantic_scope()?;
-            match self
-                .prepare_semantic_generation(&node_scope, node, &cancel)
-                .await?
-            {
+            let (_node_scope, prepared) = self.prepare_semantic_node(node, &cancel).await?;
+            match prepared {
                 PreparedSemanticGeneration::Invalid(diagnostics) => {
                     let quote = if prerequisite && is_pending_upstream(&diagnostics) {
                         RunQuoteState::PendingUpstream
@@ -1309,10 +1292,6 @@ impl AppHandle {
         Ok(false)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "node execution binds the scope, approved quote and prepared request"
-    )]
     async fn execute_semantic_node(
         &self,
         scope: &SemanticRunScope,
@@ -1320,7 +1299,6 @@ impl AppHandle {
         node: &SymbolId,
         prepared: PreparedSemanticRequest,
         request: SemanticProviderRequest,
-        mode: CascadeMode,
         cancel: CancellationToken,
     ) -> (SemanticRunOutcome, Vec<CandidateTake>) {
         let binding = quote.binding();
@@ -1336,51 +1314,94 @@ impl AppHandle {
             node.clone(),
             prepared.fingerprint().to_owned(),
             quote.clone(),
-            source_baselines(binding),
+            self.current_source_baselines(quote),
             output_baselines,
         );
+        let attempt_id = attempt.attempt_id().clone();
         let candidates = match self
             .execute_semantic_generation(scope, attempt, request, cancel.clone())
             .await
         {
             Ok(candidates) => candidates,
+            Err(error) if error.code().as_str() == "providers.result_unknown" => {
+                let recovered = match self.resume_semantic_generation(attempt_id) {
+                    Ok(handle) => match handle.result().await {
+                        Ok(candidates) if !candidates.is_empty() => Some(candidates),
+                        _ => None,
+                    },
+                    Err(_) => None,
+                };
+                match recovered {
+                    Some(candidates) => candidates,
+                    None => {
+                        return (
+                            SemanticRunOutcome::new(node.clone(), RunDisposition::ResultUnknown)
+                                .with_diagnostics(vec![diagnostic_from_error(&error)]),
+                            Vec::new(),
+                        );
+                    }
+                }
+            }
             Err(error) => return (failed_outcome(node, &error), Vec::new()),
         };
         let candidate_ids = candidates
             .iter()
             .map(|candidate| candidate.id().clone())
             .collect::<Vec<_>>();
-        if !matches!(mode, CascadeMode::Automatic) {
-            return (
-                SemanticRunOutcome::new(node.clone(), RunDisposition::Ready)
-                    .with_candidates(candidate_ids),
-                candidates,
-            );
-        }
+        (
+            SemanticRunOutcome::new(node.clone(), RunDisposition::Ready)
+                .with_candidates(candidate_ids),
+            candidates,
+        )
+    }
+
+    fn current_source_baselines(&self, quote: &RunQuote) -> Vec<SemanticFileBaseline> {
+        quote
+            .binding()
+            .source_revisions()
+            .keys()
+            .filter_map(|path| {
+                self.semantic_source_revision(path)
+                    .ok()
+                    .flatten()
+                    .map(|revision| SemanticFileBaseline::new(path.clone(), Some(revision), None))
+            })
+            .collect()
+    }
+
+    async fn adopt_semantic_node(
+        &self,
+        node: &SymbolId,
+        candidates: &[CandidateTake],
+        cancel: &CancellationToken,
+    ) -> Result<Option<CandidateTakeId>, AppError> {
         let Some(take) = candidates
             .iter()
             .min_by_key(|candidate| candidate.id().output_index())
             .cloned()
         else {
-            return (
-                SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
-                    .with_candidates(candidate_ids),
-                candidates,
+            return Ok(None);
+        };
+        let mut attempts = 0;
+        loop {
+            let scope = self.capture_semantic_scope()?;
+            let adoption = AdoptSemanticTake::new(
+                scope.epoch().clone(),
+                node.clone(),
+                take.id().clone(),
+                scope.snapshot().version(),
             );
-        };
-        let adoption = AdoptSemanticTake::new(
-            scope.epoch().clone(),
-            node.clone(),
-            take.id().clone(),
-            scope.snapshot().version(),
-        );
-        let outcome = match self.adopt_semantic_take(adoption, cancel).await {
-            Ok(_) => SemanticRunOutcome::new(node.clone(), RunDisposition::Adopted)
-                .with_candidates(candidate_ids)
-                .with_adopted(take.id().clone()),
-            Err(error) => failed_outcome(node, &error),
-        };
-        (outcome, candidates)
+            match self.adopt_semantic_take(adoption, cancel.clone()).await {
+                Ok(_) => return Ok(Some(take.id().clone())),
+                Err(error)
+                    if error.code().as_str() == "project_model.stale_plan" && attempts < 8 =>
+                {
+                    attempts += 1;
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     async fn node_output_is_adopted(
@@ -1505,19 +1526,15 @@ impl AppHandle {
             let mut prepared_nodes: Vec<(SymbolId, PreparedSemanticRequest)> = Vec::new();
             let mut executable: Vec<(SymbolId, PreparedSemanticRequest, SemanticProviderRequest)> =
                 Vec::new();
-            let client = self.semantic_media_client().await?;
+            let client = self.semantic_quote_media_client().await?;
             for node in &runnable {
                 if cancel.is_cancelled() {
                     cancelled = true;
                     break;
                 }
-                let node_scope = self.capture_semantic_scope()?;
-                let prepared = match self
-                    .prepare_semantic_generation(&node_scope, node, &cancel)
-                    .await
-                {
-                    Ok(PreparedSemanticGeneration::Ready(prepared)) => prepared,
-                    Ok(PreparedSemanticGeneration::Invalid(diagnostics)) => {
+                let prepared = match self.prepare_semantic_node(node, &cancel).await {
+                    Ok((_scope, PreparedSemanticGeneration::Ready(prepared))) => prepared,
+                    Ok((_scope, PreparedSemanticGeneration::Invalid(diagnostics))) => {
                         outcomes.insert(
                             node.clone(),
                             SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
@@ -1536,7 +1553,7 @@ impl AppHandle {
                     }
                 };
                 let price = self
-                    .price_prepared_request(&client, &prepared, false, &cancel)
+                    .price_prepared_request(&client, &prepared, true, &cancel)
                     .await?;
                 let authorized = self
                     .authorize_semantic_price(
@@ -1560,13 +1577,11 @@ impl AppHandle {
             if cancelled {
                 break;
             }
-            let materialize_scope = self.capture_semantic_scope()?;
             for (node, prepared) in prepared_nodes {
-                match self
-                    .materialize_semantic_request(&materialize_scope, &prepared, &cancel)
-                    .await
-                {
-                    Ok(request) => executable.push((node, prepared, request)),
+                match self.materialize_semantic_node(&prepared, &cancel).await {
+                    Ok(request) => {
+                        executable.push((node, prepared, request));
+                    }
                     Err(error) => {
                         outcomes.insert(node.clone(), failed_outcome(&node, &error));
                         blocked.insert(node);
@@ -1574,6 +1589,7 @@ impl AppHandle {
                 }
             }
             let mut layer_candidates = Vec::new();
+            let mut candidates_by_node: BTreeMap<SymbolId, Vec<CandidateTake>> = BTreeMap::new();
             for batch in executable.chunks(SEMANTIC_MAX_CONCURRENCY) {
                 let mut join = tokio::task::JoinSet::new();
                 for (node, prepared, request) in batch {
@@ -1586,9 +1602,7 @@ impl AppHandle {
                     let request = request.clone();
                     join.spawn(async move {
                         let outcome = app
-                            .execute_semantic_node(
-                                &scope, &quote, &node, prepared, request, mode, cancel,
-                            )
+                            .execute_semantic_node(&scope, &quote, &node, prepared, request, cancel)
                             .await;
                         (node, outcome)
                     });
@@ -1603,11 +1617,49 @@ impl AppHandle {
                             ) {
                                 blocked.insert(node.clone());
                             }
-                            layer_candidates.extend(candidates);
+                            layer_candidates.extend(candidates.iter().cloned());
+                            candidates_by_node.insert(node.clone(), candidates);
                             outcomes.insert(node, outcome);
                         }
                         Err(error) => {
                             return Err(join_error(error));
+                        }
+                    }
+                }
+            }
+            if matches!(mode, CascadeMode::Automatic) {
+                for node in layer {
+                    let Some(outcome) = outcomes.get(node) else {
+                        continue;
+                    };
+                    if outcome.disposition() != RunDisposition::Ready {
+                        continue;
+                    }
+                    let candidates = candidates_by_node.remove(node).unwrap_or_default();
+                    match self.adopt_semantic_node(node, &candidates, &cancel).await {
+                        Ok(Some(take)) => {
+                            let candidate_ids = candidates
+                                .iter()
+                                .map(|candidate| candidate.id().clone())
+                                .collect::<Vec<_>>();
+                            outcomes.insert(
+                                node.clone(),
+                                SemanticRunOutcome::new(node.clone(), RunDisposition::Adopted)
+                                    .with_candidates(candidate_ids)
+                                    .with_adopted(take),
+                            );
+                            available.insert(node.clone());
+                        }
+                        Ok(None) => {
+                            blocked.insert(node.clone());
+                            outcomes.insert(
+                                node.clone(),
+                                SemanticRunOutcome::new(node.clone(), RunDisposition::Failed),
+                            );
+                        }
+                        Err(error) => {
+                            blocked.insert(node.clone());
+                            outcomes.insert(node.clone(), failed_outcome(node, &error));
                         }
                     }
                 }
@@ -1786,6 +1838,53 @@ async fn output_baseline(
         Some(revision),
         Some(digest.blake3().to_owned()),
     ))
+}
+
+impl AppHandle {
+    async fn prepare_semantic_node(
+        &self,
+        node: &SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<(SemanticRunScope, PreparedSemanticGeneration), AppError> {
+        let mut attempts = 0;
+        loop {
+            let scope = self.capture_semantic_scope()?;
+            match self.prepare_semantic_generation(&scope, node, cancel).await {
+                Ok(result) => return Ok((scope, result)),
+                Err(error)
+                    if error.code().as_str() == "project_model.stale_plan" && attempts < 32 =>
+                {
+                    attempts += 1;
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    async fn materialize_semantic_node(
+        &self,
+        prepared: &PreparedSemanticRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SemanticProviderRequest, AppError> {
+        let mut attempts = 0;
+        loop {
+            let scope = self.capture_semantic_scope()?;
+            match self
+                .materialize_semantic_request(&scope, prepared, cancel)
+                .await
+            {
+                Ok(request) => return Ok(request),
+                Err(error)
+                    if error.code().as_str() == "project_model.stale_plan" && attempts < 32 =>
+                {
+                    attempts += 1;
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
 }
 
 pub(crate) fn spawn_preview_compilation(

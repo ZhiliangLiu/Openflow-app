@@ -975,7 +975,6 @@ impl AppHandle {
         Ok(change)
     }
 
-    #[expect(dead_code, reason = "generation wiring consumes this seam")]
     pub(crate) fn apply_freshness_inputs(
         &self,
         expected_version: u64,
