@@ -183,6 +183,7 @@ impl WorkspaceRegion {
 enum WorkspaceSaveState {
     Saved,
     Unsaved,
+    Saving,
 }
 
 struct SaveBadge {
@@ -1565,10 +1566,21 @@ impl WorkspaceShell {
                 highlight,
             });
         }
-        self.semantic_canvas.as_ref()?;
-        let label = t!("workspace.status.saved").into_owned();
+        let panel = self.semantic_canvas.as_ref()?;
+        let state = if panel.read(cx).is_loading() {
+            WorkspaceSaveState::Saving
+        } else {
+            WorkspaceSaveState::Saved
+        };
+        let label = match state {
+            WorkspaceSaveState::Saving => t!("workspace.status.saving"),
+            WorkspaceSaveState::Saved | WorkspaceSaveState::Unsaved => {
+                t!("workspace.status.saved")
+            }
+        }
+        .into_owned();
         Some(SaveBadge {
-            state: WorkspaceSaveState::Saved,
+            state,
             label: SharedString::from(label.clone()),
             highlight: false,
         })
@@ -2299,6 +2311,7 @@ fn save_status_tone(state: WorkspaceSaveState, highlight: bool) -> StatusTone {
         WorkspaceSaveState::Saved if highlight => StatusTone::Success,
         WorkspaceSaveState::Saved => StatusTone::Neutral,
         WorkspaceSaveState::Unsaved => StatusTone::Warning,
+        WorkspaceSaveState::Saving => StatusTone::Info,
     }
 }
 
@@ -2833,6 +2846,10 @@ mod tests {
         assert_eq!(
             super::save_status_tone(super::WorkspaceSaveState::Unsaved, true),
             StatusTone::Warning
+        );
+        assert_eq!(
+            super::save_status_tone(super::WorkspaceSaveState::Saving, true),
+            StatusTone::Info
         );
     }
 
