@@ -1561,3 +1561,44 @@ fn cleanup_temporary(parent: &DirectoryHandle, temporary: &str, identity: EntryI
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::WorkspaceRoot;
+
+    fn temporary_root() -> (tempfile::TempDir, WorkspaceRoot) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        (directory, root)
+    }
+
+    #[tokio::test]
+    async fn local_state_write_ignores_a_busy_sessions_directory() {
+        let (directory, root) = temporary_root();
+        std::fs::create_dir(directory.path().join(OPENFLOW_DIRECTORY)).expect(".openflow");
+        std::fs::create_dir(directory.path().join(".openflow/sessions")).expect("sessions");
+        let workspace = Workspace::new(root);
+        let sessions = WorkspacePath::parse(".openflow/sessions").expect("sessions path");
+        let in_flight = workspace
+            .lock_structure(&[&sessions])
+            .expect("sessions permit");
+        workspace
+            .write_local_state(
+                "project-a",
+                serde_json::json!({ "panel_width": 312 }),
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("local state write");
+        assert!(matches!(
+            workspace
+                .read_local_state("project-a", &CancellationToken::new())
+                .await
+                .expect("read local state"),
+            LocalStateStatus::Current(_)
+        ));
+        drop(in_flight);
+    }
+}
