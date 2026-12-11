@@ -218,14 +218,14 @@ fn retry_handler(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GenerationCardKind {
+pub enum GenerationOutput {
     Text,
     Image,
     Video,
     Audio,
 }
 
-impl GenerationCardKind {
+impl GenerationOutput {
     pub fn from_tag_name(tag_name: &str) -> Self {
         match tag_name {
             "text-gen" => Self::Text,
@@ -291,21 +291,48 @@ impl GenerationCardState {
     }
 
     pub fn shows_placeholder(self) -> bool {
-        matches!(
-            self,
-            Self::MissingOutput | Self::Preparing | Self::Invalid | Self::Failed | Self::Cancelled
-        )
+        match self {
+            Self::MissingOutput
+            | Self::Preparing
+            | Self::Invalid
+            | Self::Failed
+            | Self::Cancelled => true,
+            Self::Unverified
+            | Self::Ready
+            | Self::Stale
+            | Self::Locked
+            | Self::Running
+            | Self::AwaitingChoice => false,
+        }
     }
 
     pub fn run_disabled(self) -> bool {
-        matches!(
-            self,
-            Self::Running | Self::Preparing | Self::Locked | Self::Invalid
-        )
+        match self {
+            Self::Running | Self::Preparing | Self::Locked | Self::Invalid => true,
+            Self::MissingOutput
+            | Self::Unverified
+            | Self::Ready
+            | Self::Stale
+            | Self::AwaitingChoice
+            | Self::Failed
+            | Self::Cancelled => false,
+        }
     }
 
     pub fn reruns(self) -> bool {
-        !matches!(self, Self::MissingOutput)
+        match self {
+            Self::MissingOutput => false,
+            Self::Preparing
+            | Self::Invalid
+            | Self::Unverified
+            | Self::Ready
+            | Self::Stale
+            | Self::Locked
+            | Self::Running
+            | Self::AwaitingChoice
+            | Self::Failed
+            | Self::Cancelled => true,
+        }
     }
 }
 
@@ -332,7 +359,7 @@ type CardRunHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct GenerationCard {
     node: app::SymbolId,
     name: SharedString,
-    kind: GenerationCardKind,
+    output: GenerationOutput,
     state: GenerationCardState,
     result: Option<AnyElement>,
     excerpt: Option<SharedString>,
@@ -343,13 +370,13 @@ impl GenerationCard {
     pub fn new(
         node: app::SymbolId,
         name: impl Into<SharedString>,
-        kind: GenerationCardKind,
+        output: GenerationOutput,
         state: GenerationCardState,
     ) -> Self {
         Self {
             node,
             name: name.into(),
-            kind,
+            output,
             state,
             result: None,
             excerpt: None,
@@ -380,7 +407,7 @@ impl RenderOnce for GenerationCard {
         let GenerationCard {
             node,
             name,
-            kind,
+            output,
             state,
             result,
             excerpt,
@@ -422,7 +449,7 @@ impl RenderOnce for GenerationCard {
             .child(
                 typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
                     .text_color(theme.colors.text.muted)
-                    .child(t!(kind.label_key())),
+                    .child(t!(output.label_key())),
             )
             .when_some(result, |card, result| card.child(result))
             .when_none(&excerpt, |card| {

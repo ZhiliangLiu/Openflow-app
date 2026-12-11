@@ -14,7 +14,7 @@ use theme::{ThemePreference, ThemeRegistry};
 use ui::canvas::candidate_strip::{
     CandidateStrip, CandidateStripPhase, candidate_cost, remaining_days,
 };
-use ui::canvas::nodes::generation::{GenerationCardKind, GenerationCardState, semantic_card_state};
+use ui::canvas::nodes::generation::{GenerationCardState, GenerationOutput, semantic_card_state};
 use ui::canvas::run_bar::{RunBar, RunBarPhase};
 use ui::state::AppState;
 use ui::workspace::semantic_inspector::SemanticInspector;
@@ -214,8 +214,8 @@ fn card_states_cover_missing_fresh_stale_unverified_and_locked() {
     assert!(GenerationCardState::Locked.run_disabled());
     assert!(GenerationCardState::Stale.reruns());
     assert_eq!(
-        GenerationCardKind::from_tag_name("video-gen"),
-        GenerationCardKind::Video
+        GenerationOutput::from_tag_name("video-gen"),
+        GenerationOutput::Video
     );
 }
 
@@ -519,6 +519,22 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
         1,
         "the fake provider receives exactly one request"
     );
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.plan(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, _| {
+            let plan = bar.plan_view().expect("replanned view");
+            assert_eq!(plan.scheduled_count(), 0);
+            assert!(
+                plan.skipped
+                    .iter()
+                    .any(|entry| entry.name.as_ref() == "Line"),
+                "a reusable node is listed as skipped"
+            );
+            assert_eq!(plan.quoted, 0);
+            assert_eq!(plan.unknown, 0);
+        })
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

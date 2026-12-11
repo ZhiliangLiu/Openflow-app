@@ -7,7 +7,8 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::design::toast::Toast;
 use crate::design::{
-    HorizontalScroller, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, typography,
+    HorizontalScroller, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
+    diagnostic_message, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -52,7 +53,9 @@ pub fn remaining_days(expires_at_milliseconds: i64, now_milliseconds: i64) -> i6
     if remaining <= 0 {
         return 0;
     }
-    (remaining + DAY_MILLISECONDS - 1) / DAY_MILLISECONDS
+    remaining
+        .saturating_add(DAY_MILLISECONDS - 1)
+        .saturating_div(DAY_MILLISECONDS)
 }
 
 pub fn now_milliseconds() -> i64 {
@@ -115,6 +118,15 @@ pub fn preview_label(preview: &app::CandidateTakePreview) -> SharedString {
         }
         app::CandidateTakePreview::Text { excerpt, .. } => SharedString::from(excerpt.clone()),
         _ => t!("node.candidate.media.other").into_owned().into(),
+    }
+}
+
+fn candidate_error_text(error: &app::AppError) -> SharedString {
+    let code = error.code().as_str();
+    if code.starts_with("project_model.") {
+        SharedString::from(diagnostic_message(code))
+    } else {
+        SharedString::from(crate::i18n::localize_error(error).message)
     }
 }
 
@@ -244,6 +256,13 @@ impl CandidateStrip {
         if self.selected >= self.candidates.len() {
             self.selected = self.candidates.len().saturating_sub(1);
         }
+        if self
+            .stale_choice
+            .as_ref()
+            .is_some_and(|id| !self.candidates.iter().any(|take| take.id() == id))
+        {
+            self.stale_choice = None;
+        }
         if !self.candidates.is_empty() && self.phase == CandidateStripPhase::Idle {
             self.phase = CandidateStripPhase::AwaitingChoice;
         }
@@ -277,7 +296,7 @@ impl CandidateStrip {
                 match result {
                     Ok(candidates) => strip.ingest(candidates, cx),
                     Err(error) => {
-                        strip.error = Some(crate::i18n::localize_error(&error).message.into());
+                        strip.error = Some(candidate_error_text(&error));
                     }
                 }
                 cx.notify();
@@ -358,8 +377,7 @@ impl CandidateStrip {
                         strip_state.stale_choice = Some(outcome.clone());
                     }
                     Err(error) => {
-                        strip_state.error =
-                            Some(crate::i18n::localize_error(&error).message.into());
+                        strip_state.error = Some(candidate_error_text(&error));
                     }
                 }
                 window.refresh();
@@ -395,8 +413,7 @@ impl CandidateStrip {
                             match result {
                                 Ok(_) => strip_state.refresh(cx),
                                 Err(error) => {
-                                    strip_state.error =
-                                        Some(crate::i18n::localize_error(&error).message.into());
+                                    strip_state.error = Some(candidate_error_text(&error));
                                 }
                             }
                             cx.notify();
@@ -463,7 +480,7 @@ impl Render for CandidateStrip {
                     .interactive(SharedString::from(format!(
                         "candidate-{}-{}",
                         self.node.as_str(),
-                        index
+                        take.id()
                     )))
                     .selected(selected)
                     .w_full()
@@ -540,8 +557,9 @@ impl Render for CandidateStrip {
                                     .child(
                                         action_button(
                                             SharedString::from(format!(
-                                                "candidate-adopt-{}-{index}",
-                                                self.node.as_str()
+                                                "candidate-adopt-{}-{}",
+                                                self.node.as_str(),
+                                                take.id()
                                             )),
                                             !self.adopting,
                                             cx,
@@ -604,7 +622,12 @@ impl Render for CandidateStrip {
                 )
             })
             .when(!self.candidates.is_empty(), |strip| {
-                strip.child(HorizontalScroller::new("candidate-strip-row").children(rows))
+                strip.child(
+                    HorizontalScroller::new(ElementId::Name(
+                        format!("candidate-strip-row-{}", self.node.as_str()).into(),
+                    ))
+                    .children(rows),
+                )
             })
             .when_some(stale, |strip, _| {
                 strip.child(
@@ -622,22 +645,40 @@ impl Render for CandidateStrip {
                             h_flex()
                                 .gap(theme.style.space.control_gap)
                                 .child(
-                                    action_button("candidate-stale-confirm", !self.adopting, cx)
-                                        .xsmall()
-                                        .label(t!("node.candidate.adopt_stale"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    action_button(
+                                        SharedString::from(format!(
+                                            "candidate-stale-confirm-{}",
+                                            self.node.as_str()
+                                        )),
+                                        !self.adopting,
+                                        cx,
+                                    )
+                                    .xsmall()
+                                    .label(t!("node.candidate.adopt_stale"))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             this.confirm_stale_adoption(window, cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    action_button("candidate-stale-cancel", true, cx)
-                                        .xsmall()
-                                        .outline()
-                                        .label(t!("node.candidate.cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    action_button(
+                                        SharedString::from(format!(
+                                            "candidate-stale-cancel-{}",
+                                            self.node.as_str()
+                                        )),
+                                        true,
+                                        cx,
+                                    )
+                                    .xsmall()
+                                    .outline()
+                                    .label(t!("node.candidate.cancel"))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.stale_choice = None;
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
