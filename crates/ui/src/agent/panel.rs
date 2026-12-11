@@ -68,6 +68,7 @@ pub struct AgentPanel {
     error: Option<ChatError>,
     retry_task: Option<Task<()>>,
     last_message: Option<LastMessage>,
+    pending_prompt: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,13 +98,18 @@ impl AgentPanel {
             error: None,
             retry_task: None,
             last_message: None,
+            pending_prompt: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription =
             cx.subscribe(
                 &app_state,
                 |this, _, event: &AppStateEvent, cx| match event {
-                    AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced => {
+                    AppStateEvent::ProjectChanged => {
+                        this.pending_prompt = None;
+                        this.open_session(cx);
+                    }
+                    AppStateEvent::SnapshotReplaced => {
                         this.open_session(cx);
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
@@ -223,6 +229,9 @@ impl AgentPanel {
                     return None;
                 }
                 panel.session = Some(session.clone());
+                if let Some(prompt) = panel.pending_prompt.take() {
+                    panel.send(prompt, None, cx);
+                }
                 let running = snapshot.running;
                 let context_usage = snapshot.context_usage.clone();
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
@@ -360,6 +369,10 @@ impl AgentPanel {
         });
     }
 
+    pub fn submit_external_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.send(prompt, None, cx);
+    }
+
     pub fn jump_to_approval(&mut self, _approval_id: &app::ApprovalId, _cx: &mut Context<Self>) {}
 
     fn answer(
@@ -417,6 +430,7 @@ impl AgentPanel {
             return;
         }
         let Some(session) = self.session.clone() else {
+            self.pending_prompt = Some(text);
             self.open_session(cx);
             return;
         };

@@ -1542,6 +1542,14 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    pub fn selected_node_ids(&self) -> Vec<app::NodeId> {
+        self.selection
+            .nodes()
+            .iter()
+            .filter_map(|id| app::NodeId::parse(id.as_str()).ok())
+            .collect()
+    }
+
     pub fn from_projection(
         app_state: Entity<AppState>,
         path: WorkspacePath,

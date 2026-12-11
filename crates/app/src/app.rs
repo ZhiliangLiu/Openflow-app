@@ -3,6 +3,7 @@ mod agent_queries;
 mod asset_library;
 mod builtin_assets;
 pub mod contracts;
+pub mod creative_workflow;
 mod credentials;
 mod directories;
 mod documents;
@@ -37,6 +38,9 @@ mod watcher;
 pub mod test_support;
 
 pub use contracts::*;
+pub use creative_workflow::{
+    AudioFirstPlan, BudgetedMatrixPlan, CreativeWorkflowService, NleExportFormat,
+};
 pub use pose_studio::{
     PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome, PosePreviewOutput,
 };
