@@ -2,7 +2,8 @@ use scene::{
     ContactPin, ContactPinTarget, HorizontalPlacement, JointDragTarget, OrbitCamera, PosePreset,
     PoseRenderChannel, PoseRenderer, PoseScene, PoseSubject, PreviewQuality, PreviewSize,
     SceneConfig, SceneContext, SceneErrorCode, SkeletonJoint, Vec3, build_pose_prompt,
-    compose_color_coded_reference_sheet, encode_frame_png, solve_pose_scene,
+    build_pose_prompt_with_slots, compose_color_coded_reference_sheet, encode_frame_png,
+    solve_pose_scene,
 };
 use types::CancellationToken;
 
@@ -238,4 +239,47 @@ async fn pose_renderer_exports_three_channels_and_reference_sheet() {
         assert!(!exported.depth_png.is_empty());
         assert!(!exported.openpose_png.is_empty());
     }
+}
+
+#[test]
+fn prompt_slots_account_for_depth_map_and_enforce_two_slot_sheet_budget() {
+    let mut scene = PoseScene::dual_default();
+    scene.subjects[0].entity_reference = Some(String::from("@{linxiao}"));
+    scene.subjects[1].entity_reference = Some(String::from("@{suqing}"));
+    let camera = OrbitCamera::default();
+
+    let with_depth = build_pose_prompt_with_slots(&scene, camera, false, true);
+    assert!(with_depth.is_ok());
+    if let Ok(compiled) = with_depth {
+        assert_eq!(compiled.required_reference_images, 4);
+        assert_eq!(compiled.mappings[0].reference_image_slot, 3);
+        assert_eq!(compiled.mappings[1].reference_image_slot, 4);
+        assert!(compiled.prompt.contains("Image 2 (3D depth map)"));
+        assert!(compiled.prompt.contains("Image 3 (@{linxiao})"));
+        assert!(compiled.prompt.contains("Image 4 (@{suqing})"));
+    }
+
+    let two_slot = build_pose_prompt_with_slots(&scene, camera, true, true);
+    assert!(two_slot.is_ok());
+    if let Ok(compiled) = two_slot {
+        assert_eq!(compiled.required_reference_images, 2);
+        assert_eq!(compiled.mappings[0].reference_image_slot, 2);
+        assert_eq!(compiled.mappings[1].reference_image_slot, 2);
+        assert!(
+            compiled
+                .prompt
+                .contains("panel #1 (blue border, @{linxiao}) in Image 2")
+        );
+    }
+}
+
+#[test]
+fn duplicate_subject_ids_are_rejected_by_scene_validation() {
+    let mut scene = PoseScene::dual_default();
+    scene.subjects[1].subject_id = String::from("subject_1");
+    let result = solve_pose_scene(&mut scene, None);
+    assert!(matches!(
+        result,
+        Err(error) if error.code() == SceneErrorCode::InvalidPose
+    ));
 }

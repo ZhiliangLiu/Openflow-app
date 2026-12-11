@@ -2,7 +2,7 @@ mod common;
 
 use app::{
     AppHandle, CreativeDefaults, NewSemanticProject, PoseAdoptionRequest, ProjectPatch,
-    ProjectTransaction, SymbolId, WorkspacePath,
+    ProjectTransaction, SemanticInputBindingRequest, SymbolId, WorkspacePath,
 };
 use scene::{
     ContactPin, ContactPinTarget, JointDragTarget, OrbitCamera, PoseScene, PreviewFrame,
@@ -199,7 +199,19 @@ async fn pose_adoption_writes_entity_channels_and_binds_image_node() {
         "entities/poses/pose_duo.xml"
     );
     assert!(receipt.reference_sheet_path().is_none());
-    assert_eq!(receipt.compiled_prompt().required_reference_images, 3);
+    assert_eq!(receipt.compiled_prompt().required_reference_images, 4);
+    assert!(
+        receipt
+            .compiled_prompt()
+            .prompt
+            .contains("Image 3 (linxiao)")
+    );
+    assert!(
+        receipt
+            .compiled_prompt()
+            .prompt
+            .contains("Image 4 (suqing)")
+    );
     assert!(
         receipt
             .compiled_prompt()
@@ -343,7 +355,7 @@ async fn pose_adoption_composes_two_slot_reference_sheet() {
         .expect("node xml text");
     assert!(node_xml.contains("role=\"reference-image\" target=\"pose_sheet/sheet\""));
     assert!(node_xml.contains("role=\"control-pose\" target=\"pose_sheet/render\""));
-    assert!(node_xml.contains("role=\"control-depth\" target=\"pose_sheet/depth\""));
+    assert!(!node_xml.contains("role=\"control-depth\""));
 
     handle
         .refresh_semantic_snapshot()
@@ -388,6 +400,14 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(symbol("shot"), "style-reference", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("style reference binding");
 
     let first_scene = pose_scene_with_pin(&handle).await;
     let first_request = PoseAdoptionRequest::new(
@@ -442,6 +462,73 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
             .matches("role=\"reference-image\" target=\"suqing\"")
             .count(),
         1
+    );
+
+    let sheet_scene = pose_scene_with_pin(&handle).await;
+    let sheet_request = PoseAdoptionRequest::new(
+        symbol("pose_repeat"),
+        "Repeat Pose",
+        sheet_scene,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"))
+    .with_composite_sheet(true);
+    handle
+        .pose_adopt_to_image_node(sheet_request, CancellationToken::new())
+        .await
+        .expect("switch to two-slot sheet");
+
+    let switched_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+        .expect("switched node xml text");
+    assert!(switched_xml.contains("role=\"control-pose\" target=\"pose_repeat/render\""));
+    assert!(switched_xml.contains("role=\"reference-image\" target=\"pose_repeat/sheet\""));
+    assert!(!switched_xml.contains("role=\"control-depth\""));
+    assert!(!switched_xml.contains("role=\"reference-image\" target=\"linxiao\""));
+    assert!(!switched_xml.contains("role=\"reference-image\" target=\"suqing\""));
+    assert!(switched_xml.contains("role=\"style-reference\" target=\"linxiao\""));
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn pose_adoption_rejects_missing_character_before_writing_orphan_files() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write_text(&handle, "entities/linxiao.xml", FIRST_CHARACTER_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/linxiao.png",
+        portrait_png([52, 92, 160, 255]),
+    )
+    .await;
+    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
+    let mut scene = PoseScene::dual_default();
+    scene.subjects[0].entity_reference = Some(String::from("linxiao"));
+    scene.subjects[1].entity_reference = Some(String::from("ghost_character"));
+    let request = PoseAdoptionRequest::new(
+        symbol("pose_orphan"),
+        "Orphan Guard Pose",
+        scene,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"));
+    let result = handle
+        .pose_adopt_to_image_node(request, CancellationToken::new())
+        .await;
+    assert!(result.is_err());
+    assert!(
+        handle
+            .read_project_file(&path("entities/poses/pose_orphan.xml"))
+            .await
+            .is_err()
     );
 
     app.shutdown().await.expect("shutdown");
