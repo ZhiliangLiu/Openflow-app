@@ -128,6 +128,12 @@ assets.empty:
 assets.empty.drop:
   en: 'Drag images, videos, or audio here to import them.'
   zh-CN: '将图像、视频或音频拖到这里导入。'
+assets.empty.no_project:
+  en: 'Open a project to browse its assets'
+  zh-CN: '打开项目后浏览素材'
+assets.empty.no_project_description:
+  en: 'Assets belong to a project. Open an existing project or create one from Home.'
+  zh-CN: '素材属于项目。请从主页打开已有项目或新建项目。'
 assets.empty.filtered:
   en: 'No matching assets'
   zh-CN: '没有符合条件的素材'
