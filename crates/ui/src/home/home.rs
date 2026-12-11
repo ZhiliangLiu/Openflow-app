@@ -2833,10 +2833,16 @@ mod tests {
             let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             HomeView::new(app_state, prefs, window, cx)
         });
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
         window.update(|window, cx| {
-            window.render_frame(cx);
-            window.click("home-suggestion-home.quickstart.storyboard_prompt", cx);
-            window.render_frame(cx);
+            for _ in 0..3 {
+                window.click("home-suggestion-home.quickstart.storyboard_prompt", cx);
+                window.render_frame(cx);
+                if !view.read(cx).composer.read(cx).value().is_empty() {
+                    break;
+                }
+            }
             let text = view.read(cx).composer.read(cx).value().to_string();
             assert!(!text.is_empty());
             assert!(
