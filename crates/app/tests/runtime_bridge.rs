@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -7,16 +7,15 @@ use std::time::Duration;
 use app::App;
 use app::AppConfig;
 use app::AppHandle;
-use app::ArrangeScope;
-use app::AssetPath;
-use app::AssetQuery;
-use app::CanvasCommand;
-use app::CanvasDocument;
+use app::CanvasNode;
+use app::CanvasNodeData;
 use app::CostReminder;
 use app::FileManager;
 use app::MediaProviderChange;
 use app::ModelConfig;
+use app::NewSemanticProject;
 use app::NodeId;
+use app::NoteContent;
 use app::PersonalizationDocument;
 use app::PlatformPorts;
 use app::Point;
@@ -24,13 +23,14 @@ use app::PortFuture;
 use app::ProjectLocation;
 use app::Protocol;
 use app::ProviderConfig;
-use app::SaveToAssets;
-use app::Size;
+use app::SemanticCanvasCreation;
+use app::SemanticCanvasEdit;
 use app::TextProviderChange;
-use app::Viewport;
+use app::ViewPatch;
 use app::WorkspacePath;
 use futures::executor::block_on;
 use logging::LogConfig;
+use types::CancellationToken;
 use workspace::{Workspace, WorkspaceRoot, WriteMode};
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -84,13 +84,40 @@ fn path(text: &str) -> WorkspacePath {
     WorkspacePath::parse(text).expect("path")
 }
 
-fn project_with_canvases(names: &[&str]) -> tempfile::TempDir {
-    let project = tempfile::tempdir().expect("project");
-    let bytes = CanvasDocument::new().to_bytes().expect("canvas");
-    for name in names {
-        std::fs::write(project.path().join(name), &bytes).expect("canvas file");
-    }
-    project
+fn create_project(handle: &AppHandle, root: &Path, name: &str) -> PathBuf {
+    let directory = root.join(name);
+    std::fs::create_dir_all(&directory).expect("project directory");
+    block_on(handle.create_semantic_project(NewSemanticProject::new(directory.clone(), name)))
+        .expect("create semantic project");
+    directory
+}
+
+fn note_node(text: &str, x: f64) -> CanvasNode {
+    CanvasNode::new(
+        NodeId::new(),
+        CanvasNodeData::Note(NoteContent::new(text.to_owned())),
+        Point::new(x, 10.0).expect("point"),
+    )
+}
+
+async fn add_note(handle: &AppHandle, canvas: &WorkspacePath, text: &str) -> u64 {
+    let view = handle
+        .open_semantic_canvas(canvas)
+        .await
+        .expect("open canvas");
+    let receipt = handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas.clone())
+                .expected_revision(view.revision().clone())
+                .with_patch(ViewPatch::AddNode {
+                    index: 0,
+                    node: note_node(text, 0.0),
+                }),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("add note");
+    receipt.snapshot_version()
 }
 
 fn big_canvas(count: usize) -> Vec<u8> {
@@ -98,17 +125,18 @@ fn big_canvas(count: usize) -> Vec<u8> {
         .map(|index| {
             serde_json::json!({
                 "id": format!("n{index}"),
-                "type": "testNode",
+                "type": "note",
                 "position": {"x": index as f64, "y": 0},
-                "data": {"label": format!("n{index}")}
+                "data": {"text": format!("n{index}")}
             })
         })
         .collect::<Vec<_>>();
     serde_json::to_vec(&serde_json::json!({
         "openflowCanvas": true,
-        "nodes": nodes,
-        "edges": [],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        "version": 2,
+        "id": "big",
+        "name": "Big",
+        "nodes": nodes
     }))
     .expect("canvas")
 }
@@ -117,32 +145,32 @@ fn big_canvas(count: usize) -> Vec<u8> {
 fn async_methods_work_outside_tokio() {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let handle = app();
-    let project = project_with_canvases(&["画布1.json"]);
-    let summary = futures::executor::block_on(
-        handle.open_project(ProjectLocation::new(project.path().to_path_buf())),
-    )
-    .expect("open");
-    assert_eq!(
-        summary.name(),
-        project
-            .path()
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .as_ref()
-    );
+
+    let project = tempfile::tempdir().expect("project");
+    let directory = project.path().canonicalize().expect("canonical");
+    let error =
+        futures::executor::block_on(handle.open_project(ProjectLocation::new(directory.clone())))
+            .expect_err("an arbitrary directory is not a project");
+    assert_eq!(error.code().as_str(), "project_model.unsupported_project");
+
+    let project = tempfile::tempdir().expect("project");
+    let directory = create_project(&handle, project.path(), "bridge");
+    let summary =
+        futures::executor::block_on(handle.open_project(ProjectLocation::new(directory.clone())))
+            .expect("open");
+    assert_eq!(summary.name(), "bridge");
     let projects = futures::executor::block_on(handle.list_projects()).expect("list");
-    let canonical = project.path().canonicalize().expect("canonical");
+    let canonical = directory.canonicalize().expect("canonical");
     assert!(projects.iter().any(|entry| entry.directory() == canonical));
     let entries =
         futures::executor::block_on(handle.list_project_entries(&path(""))).expect("entries");
     assert!(
         entries
             .iter()
-            .any(|entry| entry.path().as_str() == "画布1.json")
+            .any(|entry| entry.path().as_str() == "canvases")
     );
-    let bytes =
-        futures::executor::block_on(handle.read_project_file(&path("画布1.json"))).expect("read");
+    let bytes = futures::executor::block_on(handle.read_project_file(&path("canvases/main.json")))
+        .expect("read");
     assert!(!bytes.is_empty());
     assert!(
         futures::executor::block_on(handle.list_skills())
@@ -216,11 +244,11 @@ fn settings_and_personalization_work_outside_tokio() -> Result<(), Box<dyn std::
 }
 
 #[test]
-fn project_and_asset_methods_work_outside_tokio() -> Result<(), Box<dyn std::error::Error>> {
+fn project_methods_work_outside_tokio() -> Result<(), Box<dyn std::error::Error>> {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let handle = app();
-    let project = project_with_canvases(&["assets.json"]);
-    let directory = project.path().canonicalize()?;
+    let project = tempfile::tempdir().expect("project");
+    let directory = create_project(&handle, project.path(), "overview");
     block_on(handle.open_project(ProjectLocation::new(directory.clone())))?;
     assert_eq!(
         block_on(handle.project_overview(&directory))?.canvas_count(),
@@ -232,166 +260,125 @@ fn project_and_asset_methods_work_outside_tokio() -> Result<(), Box<dyn std::err
     );
     block_on(handle.reveal_registered_project(&directory))?;
     block_on(handle.reveal_storage_path(handle.storage_paths().data().to_path_buf()))?;
-
-    let root = AssetPath::root();
-    let folder = AssetPath::parse("original")?;
-    let renamed = AssetPath::parse("renamed")?;
-    block_on(handle.create_asset_directory(&folder))?;
-    block_on(handle.rename_asset(&folder, &renamed))?;
-    let page = block_on(handle.list_assets(&root, AssetQuery::default()))?;
-    assert!(page.entries().iter().any(|entry| entry.path() == &renamed));
-    let notes = path("notes.txt");
-    let workspace = Workspace::new(runtime().block_on(WorkspaceRoot::open(&directory))?);
-    runtime().block_on(workspace.write(&notes, b"notes", WriteMode::CreateNew))?;
-    let canvas = block_on(handle.open_canvas(&path("assets.json")))?;
-    let position = Point::new(10.0, 10.0)?;
-    let imported = block_on(handle.import_files_to_canvas(
-        canvas.id(),
-        vec![directory.join(notes.as_str())],
-        position,
-    ))?;
-    assert_eq!(imported.nodes().len(), 1);
-    let saved = block_on(handle.save_selection_to_assets(
-        canvas.id(),
-        SaveToAssets::new(imported.nodes().to_vec(), renamed.clone()),
-    ))?;
-    assert_eq!(saved.saved().len(), 1);
-    let source = block_on(handle.asset_file_source(&saved.saved()[0]))?;
-    assert_eq!(source.size(), 5);
-    let added =
-        block_on(handle.add_asset_to_canvas(canvas.id(), saved.saved().to_vec(), position))?;
-    assert_eq!(added.nodes().len(), 1);
-    let size = Size::new(100.0, 100.0)?;
-    let measured = imported
-        .nodes()
-        .iter()
-        .chain(added.nodes())
-        .cloned()
-        .map(|node| (node, size))
-        .collect();
-    block_on(handle.arrange_canvas(canvas.id(), ArrangeScope::All, measured, None))?;
-    block_on(handle.delete_asset(&renamed, true))?;
     block_on(handle.close_project())?;
     Ok(())
 }
 
 #[test]
-fn long_command_does_not_block_other_slots_or_subscribe() {
+fn long_transaction_does_not_block_reads_or_subscribe() {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let handle = app();
-    let project = project_with_canvases(&["small.json"]);
-    std::fs::write(project.path().join("big.json"), big_canvas(2000)).expect("big");
+
+    let project = tempfile::tempdir().expect("project");
+    let directory = create_project(&handle, project.path(), "long");
+    let big = path("canvases/big.json");
+    let small = path("canvases/small.json");
     runtime()
-        .block_on(handle.open_project(ProjectLocation::new(project.path().to_path_buf())))
+        .block_on(handle.open_project(ProjectLocation::new(directory.clone())))
         .expect("open");
-    let big = runtime()
-        .block_on(handle.open_canvas(&path("big.json")))
-        .expect("big canvas");
-    let small = runtime()
-        .block_on(handle.open_canvas(&path("small.json")))
+    runtime()
+        .block_on(handle.create_semantic_canvas(
+            SemanticCanvasCreation::new(small.clone(), "small", "Small"),
+            CancellationToken::new(),
+        ))
         .expect("small canvas");
+    let workspace = Workspace::new(
+        runtime()
+            .block_on(WorkspaceRoot::open(&directory))
+            .expect("root"),
+    );
+    runtime()
+        .block_on(workspace.write(&big, &big_canvas(2000), WriteMode::CreateNew))
+        .expect("big canvas");
+    let view = runtime()
+        .block_on(handle.open_semantic_canvas(&big))
+        .expect("big view");
     let moves = (0..1000)
-        .map(|index| {
-            (
-                NodeId::parse(&format!("n{index}")).expect("node"),
-                Point::new(index as f64, 10.0).expect("point"),
-            )
+        .map(|index| ViewPatch::MoveNode {
+            node: NodeId::parse(&format!("n{index}")).expect("node"),
+            position: Point::new(index as f64, 10.0).expect("point"),
         })
         .collect::<Vec<_>>();
     let applying = {
         let handle = handle.clone();
-        let id = *big.id();
+        let big = big.clone();
+        let revision = view.revision().clone();
         runtime().spawn(async move {
             handle
-                .apply_canvas(&id, CanvasCommand::MoveNodes { moves })
+                .apply_semantic_canvas_edit(
+                    SemanticCanvasEdit::new(big)
+                        .expected_revision(revision)
+                        .with_patches(moves),
+                    CancellationToken::new(),
+                )
                 .await
         })
     };
     runtime().block_on(async {
         tokio::time::sleep(Duration::from_millis(20)).await;
+        let small_view = handle
+            .open_semantic_canvas(&small)
+            .await
+            .expect("small canvas stays readable");
+        assert_eq!(small_view.document().nodes().len(), 0);
         for _ in 0..20 {
-            let _ = handle.canvas_view(small.id()).expect("view");
+            let _ = handle.semantic_snapshot().expect("snapshot");
             let _ = handle.subscribe();
             tokio::task::yield_now().await;
         }
         applying.await.expect("join").expect("command");
     });
-    let view = handle.canvas_view(small.id()).expect("view");
-    assert_eq!(view.edit_revision(), 0);
+    let version = handle
+        .semantic_snapshot()
+        .expect("semantic snapshot")
+        .version();
+    assert!(version > 0);
     runtime().block_on(handle.close_project()).expect("close");
 }
 
 #[test]
-fn canvas_view_shares_published_snapshot() {
+fn semantic_snapshot_sharing_is_stable_between_transactions() {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let handle = app();
-    let project = project_with_canvases(&["shared.json"]);
+    let project = tempfile::tempdir().expect("project");
+    let directory = create_project(&handle, project.path(), "shared");
     runtime()
-        .block_on(handle.open_project(ProjectLocation::new(project.path().to_path_buf())))
+        .block_on(handle.open_project(ProjectLocation::new(directory.clone())))
         .expect("open");
-    let view = runtime()
-        .block_on(handle.open_canvas(&path("shared.json")))
-        .expect("canvas");
-    let id = *view.id();
-    let first = handle.canvas_view(&id).expect("first");
-    let second = handle.canvas_view(&id).expect("second");
-    assert!(std::sync::Arc::ptr_eq(
-        &first.shared_document(),
-        &second.shared_document()
-    ));
-    let before = first.document().viewport().x();
-    runtime()
-        .block_on(handle.apply_canvas(
-            &id,
-            CanvasCommand::SetViewport {
-                viewport: Viewport::new(1.0, 2.0, 1.0).expect("viewport"),
-            },
-        ))
-        .expect("command");
-    let after = handle.canvas_view(&id).expect("after");
-    assert!(!std::sync::Arc::ptr_eq(
-        &second.shared_document(),
-        &after.shared_document()
-    ));
-    assert_eq!(first.document().viewport().x(), before);
-    assert_eq!(second.document().viewport().x(), before);
+    let first = handle.semantic_snapshot().expect("first");
+    let second = handle.semantic_snapshot().expect("second");
+    assert!(Arc::ptr_eq(&first, &second));
+    let before = first.version();
+    let after_version = runtime().block_on(add_note(&handle, &path("canvases/main.json"), "note"));
+    let after = handle.semantic_snapshot().expect("after");
+    assert!(!Arc::ptr_eq(&first, &after));
+    assert!(after_version > before);
+    assert_eq!(after.version(), after_version);
+    assert_eq!(first.version(), before);
     runtime().block_on(handle.close_project()).expect("close");
 }
 
 #[test]
 #[ignore]
-fn measure_canvas_slot_latency() {
+fn measure_semantic_canvas_latency() {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let handle = app();
     for count in [2000_usize, 5000] {
         let project = tempfile::tempdir().expect("project");
-        std::fs::write(project.path().join("big.json"), big_canvas(count)).expect("big");
+        let directory = create_project(&handle, project.path(), &format!("measure-{count}"));
         runtime()
-            .block_on(handle.open_project(ProjectLocation::new(project.path().to_path_buf())))
+            .block_on(handle.open_project(ProjectLocation::new(directory)))
             .expect("open");
-        let view = runtime()
-            .block_on(handle.open_canvas(&path("big.json")))
-            .expect("canvas");
-        let id = *view.id();
+        let canvas = path("canvases/main.json");
         let mut apply = Vec::new();
         let mut read = Vec::new();
         let mut subscribe = Vec::new();
         for step in 0..5 {
             let started = std::time::Instant::now();
-            runtime()
-                .block_on(handle.apply_canvas(
-                    &id,
-                    CanvasCommand::MoveNodes {
-                        moves: vec![(
-                            NodeId::parse("n0").expect("node"),
-                            Point::new(step as f64, 10.0).expect("point"),
-                        )],
-                    },
-                ))
-                .expect("command");
+            runtime().block_on(add_note(&handle, &canvas, &format!("step-{step}")));
             apply.push(started.elapsed().as_secs_f64() * 1000.0);
             let started = std::time::Instant::now();
-            let _ = handle.canvas_view(&id).expect("view");
+            let _ = handle.semantic_snapshot().expect("snapshot");
             read.push(started.elapsed().as_secs_f64() * 1000.0);
             let started = std::time::Instant::now();
             let _ = handle.subscribe();
@@ -399,7 +386,7 @@ fn measure_canvas_slot_latency() {
         }
         for (name, times) in [
             ("apply", &mut apply),
-            ("view", &mut read),
+            ("snapshot", &mut read),
             ("subscribe", &mut subscribe),
         ] {
             times.sort_by(|left, right| left.total_cmp(right));

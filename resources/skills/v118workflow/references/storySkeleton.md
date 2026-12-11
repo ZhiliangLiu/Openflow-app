@@ -28,10 +28,10 @@ This stage determines the story line, character arc and episode plan; the legacy
 
 The default location is the workspace `画布/剧本.json`; the skeleton and the outlines of all episodes are all in this main canvas.
 
-- "故事骨架" (story skeleton) node: story core, desire and obstacle, key events of the character arc, five-element mini-biography, ability boundary/cost, way of speaking, appearance design, three-act structure.
+- "故事骨架" (story skeleton) section: story core, desire and obstacle, key events of the character arc, five-element mini-biography, ability boundary/cost, way of speaking, appearance design, three-act structure.
 - "分集大纲" (episode outline) node, or nodes grouped by episode: source handling, goal/obstacle/choice/result, emotional changes, new information and the knowledge gap between audience and characters, ending expectation.
-- "改编决策记录" (adaptation decision record) node: global cut basis, foreshadowing sources and planting/payoff positions, applicable distribution beats.
-- "叙事方法决策" (narrative method decision) node: main/auxiliary genres, selected paragraph beats, relationship or power changes, concrete performance actions, sound intent and the abandoned templates with reasons; do not write only genre tags.
+- "改编决策记录" (adaptation decision record) section: global cut basis, foreshadowing sources and planting/payoff positions, applicable distribution beats.
+- "叙事方法决策" (narrative method decision) section: main/auxiliary genres, selected paragraph beats, relationship or power changes, concrete performance actions, sound intent and the abandoned templates with reasons; do not write only genre tags.
 - Update the corresponding existing nodes, and preserve real node locations according to [Canvas operations](canvasOperations.md).
 
 The per-episode outline contains at minimum:

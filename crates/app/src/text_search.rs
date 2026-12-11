@@ -635,10 +635,7 @@ fn is_binary_extension(path: &WorkspacePath) -> bool {
 
 fn is_canvas_bytes(path: &WorkspacePath, bytes: &[u8]) -> bool {
     path.as_str().to_ascii_lowercase().ends_with(".json")
-        && matches!(
-            canvas::is_canvas_header(bytes, true),
-            canvas::CanvasHeader::Candidate
-        )
+        && canvas::CanvasDocumentV2::parse(bytes).is_ok()
 }
 
 fn is_canvas_text(path: &WorkspacePath, text: &str) -> bool {

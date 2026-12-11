@@ -54,7 +54,7 @@ Semantic modules consume pure data, and internal dependencies are limited to `ty
 | `providers` | Text protocols, media generation and queries, checkpoints and duplicate submission control. | types, logging | [providers](modules/providers.md) |
 | `media` | Recording, playback, probing, preview, transcoding, export. | types, logging | [media](modules/media.md) |
 | `local-models` | Model catalog, download, in-process inference and speech processing. | types, logging | [local-models](modules/local-models.md) |
-| `text` | Document formats, encoding, original-text bytes, legacy data round trips and document extraction. | types, logging | [text](modules/text.md) |
+| `text` | Document formats, encoding, original-text bytes, supported text round trips and document extraction. | types, logging | [text](modules/text.md) |
 | `connectors` | Outbound MCP, A2A, browser CDP, web search and fetching. | types, logging | [connectors](modules/connectors.md) |
 | `plugins` | Wasmtime host, WIT, permissions, plugin data and declarative UI. | types, logging | [plugins](modules/plugins.md) |
 | `scene` | Panorama, lighting and multi-angle previews. A standalone wgpu device whose initial output is CPU preview frames. | types, logging | [scene](modules/scene.md) |
@@ -165,7 +165,7 @@ The following are acceptance items. First fix the input with `master` behavior a
 | Acceptance | Sample and operation | Result to verify |
 |---|---|---|
 | New project format and global data | With legacy project samples, test rejection of opening and migration replay; with new project samples, test open, edit, restore and export. Global settings use their historical samples. | Both rejection of opening and migration write nothing to the legacy project; new project media references are valid and semantic diagnostics are clean; global settings are accepted under the corresponding compatibility rules. |
-| Write safety and undo | Concurrent saves, external modification, cross-project paste, deleting the last canvas, interrupted publishing, Unix symbolic links and Windows reparse points. | A complete file is published exclusively, an old revision never overwrites new content, and edits remain unsaved after a failure. Canvas commands and undo can be compared, and the last canvas is preserved. |
+| Write safety and undo | Concurrent saves, external modification, cross-project paste, deleting the last canvas, interrupted publishing, Unix symbolic links and Windows reparse points. | A complete file is published atomically. A stale revision cannot overwrite newer content. Project undo reverses a committed user gesture or Agent turn. Operations preserve the last valid canvas. |
 | Task and subscription recovery | Session fixtures with scripted model streams and a local fake provider, simulating subscription lag, re-subscribing while awaiting approval, quitting, and a crash after automation claim. | Re-fetchable snapshots, approvals and terminal states are preserved. Verify streaming tool fragments, cancellation, branching, compaction and recovery, with no duplicate claims or dispatch. |
 | Duplicate paid submission | A fake provider accepts the request and then times out, returns 5xx, or the application fails to write the checkpoint or restarts. | Shows the result as unknown, prefers recovering the remote ID and verified artifacts, and keeps the submission count at one when there is no idempotency support. |
 | Three-platform build and IME | On each platform, run the GPUI prototype and `cargo tree` with the target toolchain, type Chinese pinyin and edit complex tables for real. | Dependency sources are consistent, windows work, composition input and undo are reliable, and legacy document structures are preserved. |
@@ -211,5 +211,5 @@ After the native version passes feature compatibility, performance and platform 
 
 ## 6. Prerequisites and risks
 
-- **Rust conventions are in AGENTS.md**: naming follows Rust conventions (`snake_case` / `UpperCamelCase`), and the `rust` branch allows and requires new tests, focusing on legacy data round trips, agent behavior comparison, write safety and canvas undo.
+- **Rust conventions are in AGENTS.md**: naming follows Rust conventions (`snake_case` / `UpperCamelCase`), and the `rust` branch allows and requires new tests. Required tests cover semantic project and canvas round trips, read-only legacy refusal and AI migration replay, supported settings round trips, Agent behavior, write safety and project undo.
 - **Main risks**: version consistency between GPUI snapshots and Kit and assistive technology support, texture handoff across GPU backends, legacy format compatibility for rich text and TrumanMap, the closure scope of Codex copies, and automation recovery.

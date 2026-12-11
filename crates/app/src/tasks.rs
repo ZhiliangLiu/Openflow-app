@@ -33,11 +33,6 @@ struct TaskRecord {
 
 #[derive(Clone, Debug)]
 pub(crate) enum TaskRetryInput {
-    Generation(Arc<GenerationRequest>),
-    CanvasRun {
-        canvas: CanvasId,
-        scope: RunScope,
-    },
     AssetImport {
         sources: Vec<std::path::PathBuf>,
         directory: AssetPath,
@@ -101,7 +96,6 @@ fn retry_available(state: &TaskState, retry: &Option<TaskRetryInput>) -> bool {
 
 fn retry_inputs_available(retry: &TaskRetryInput) -> bool {
     match retry {
-        TaskRetryInput::Generation(_) | TaskRetryInput::CanvasRun { .. } => true,
         TaskRetryInput::AssetImport { sources, .. } => sources
             .iter()
             .all(|source| std::fs::metadata(source).is_ok()),
@@ -116,8 +110,7 @@ enum ApprovalKind {
 
 fn approval_kind(request: &ApprovalRequest) -> ApprovalKind {
     match request {
-        ApprovalRequest::GenerationCost { .. }
-        | ApprovalRequest::SemanticGenerationGate { .. }
+        ApprovalRequest::SemanticGenerationGate { .. }
         | ApprovalRequest::SemanticGenerationRequote { .. } => ApprovalKind::GenerationCost,
         ApprovalRequest::ProcessLaunch { .. }
         | ApprovalRequest::NonLoopbackHttp { .. }
@@ -162,8 +155,6 @@ pub(crate) struct TaskRegistry {
     expired_agent_approval_order: VecDeque<ApprovalId>,
     expired_generation_approvals: HashSet<ApprovalId>,
     expired_generation_approval_order: VecDeque<ApprovalId>,
-    node_last_published: HashMap<(CanvasId, NodeId), Instant>,
-    node_flush: HashMap<(CanvasId, NodeId), tokio::task::AbortHandle>,
 }
 
 impl TaskRegistry {
@@ -805,6 +796,25 @@ impl AppHandle {
         self.clear_all_connector_approvals();
     }
 
+    pub(crate) fn cancel_project_tasks(&self, project_id: u64) {
+        let cancel_tasks: Vec<(TaskId, u64)> = {
+            let state = self.state();
+            state
+                .tasks
+                .tasks
+                .iter()
+                .filter(|(_, record)| {
+                    record.project_id == Some(project_id)
+                        && !is_terminal_state(&record.snapshot.state)
+                })
+                .map(|(id, record)| (id.clone(), record.execution_id))
+                .collect()
+        };
+        for (task_id, execution_id) in cancel_tasks {
+            let _ = self.cancel_task_execution(&task_id, execution_id);
+        }
+    }
+
     pub fn pending_question(&self, id: &QuestionId) -> Option<PendingQuestion> {
         self.state()
             .tasks
@@ -823,138 +833,6 @@ impl AppHandle {
         self.connector_pending_approvals()
             .into_iter()
             .find(|approval| approval.id() == id)
-    }
-
-    pub(crate) fn emit_node_run_progress(
-        &self,
-        canvas: CanvasId,
-        node: NodeId,
-        run_state: NodeRunState,
-        progress_only: bool,
-    ) {
-        let now = Instant::now();
-        let key = (canvas, node.clone());
-        let weak = Arc::downgrade(&self.0);
-        let runtime = self.0.runtime.clone();
-        let mut state = self.state();
-        {
-            let Some(project) = state.project.as_mut() else {
-                return;
-            };
-            if !project.canvases.contains_key(&canvas) {
-                return;
-            }
-            project.node_runs.insert(key.clone(), run_state.clone());
-        }
-        let last = state.tasks.node_last_published.get(&key).copied();
-        let running = matches!(run_state, NodeRunState::Running { .. });
-        if progress_only
-            && running
-            && last.is_some_and(|published| now.duration_since(published) < PROGRESS_WINDOW)
-        {
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                state.tasks.node_flush.entry(key.clone())
-            {
-                let published = last.unwrap_or(now);
-                let deadline = published + PROGRESS_WINDOW;
-                let flush_key = key;
-                let flush = runtime.spawn(async move {
-                    if let Some(delay) = deadline.checked_duration_since(Instant::now()) {
-                        tokio::time::sleep(delay).await;
-                    }
-                    let Some(shared) = weak.upgrade() else {
-                        return;
-                    };
-                    AppHandle(shared).flush_node_run(flush_key);
-                });
-                entry.insert(flush.abort_handle());
-            }
-            return;
-        }
-        if !running {
-            if let Some(flush) = state.tasks.node_flush.remove(&key) {
-                flush.abort();
-            }
-            state.tasks.node_last_published.remove(&key);
-        } else {
-            state.tasks.node_last_published.insert(key.clone(), now);
-            if let Some(flush) = state.tasks.node_flush.remove(&key) {
-                flush.abort();
-            }
-        }
-        state.emit(AppEvent::NodeRunChanged {
-            canvas,
-            node,
-            state: run_state,
-        });
-    }
-
-    fn flush_node_run(&self, key: (CanvasId, NodeId)) {
-        let mut state = self.state();
-        state.tasks.node_flush.remove(&key);
-        let Some(project) = state.project.as_ref() else {
-            return;
-        };
-        if !project.canvases.contains_key(&key.0) {
-            return;
-        }
-        let Some(run_state) = project.node_runs.get(&key).cloned() else {
-            return;
-        };
-        if !matches!(run_state, NodeRunState::Running { .. }) {
-            return;
-        }
-        state
-            .tasks
-            .node_last_published
-            .insert(key.clone(), Instant::now());
-        state.emit(AppEvent::NodeRunChanged {
-            canvas: key.0,
-            node: key.1,
-            state: run_state,
-        });
-    }
-
-    pub(crate) fn register_generation_cost_approval(
-        &self,
-        project_id: u64,
-        summary: ProjectSummary,
-        task_id: TaskId,
-        execution_id: u64,
-        request: ApprovalRequest,
-    ) -> (
-        ApprovalId,
-        oneshot::Receiver<Result<ApprovalDecision, AppError>>,
-    ) {
-        let id = ApprovalId::from_host(Uuid::new_v4().to_string());
-        let (responder, receiver) = oneshot::channel();
-        let kind = approval_kind(&request);
-        let approval = PendingApproval {
-            id: id.clone(),
-            project: Some(summary),
-            task: Some(task_id.clone()),
-            session: None,
-            request,
-        };
-        let mut state = self.state();
-        state.tasks.pending_approvals.insert(
-            id.clone(),
-            PendingApprovalRecord {
-                project_id: Some(project_id),
-                execution_id: Some(execution_id),
-                approval,
-                kind,
-                responder,
-            },
-        );
-        state.emit(AppEvent::ApprovalChanged { id: id.clone() });
-        drop(state);
-        logging::info!(
-            approval_id = %id,
-            task_id = %task_id,
-            "generation cost approval registered"
-        );
-        (id, receiver)
     }
 
     pub fn task(&self, task: &TaskId) -> Option<TaskSnapshot> {
@@ -999,16 +877,12 @@ impl AppHandle {
             (record.snapshot.state.clone(), retry)
         };
         match task_state {
-            TaskState::ResultUnknown(_) => {
-                return self
-                    .resume_generation(task)
-                    .map(|handle| handle.id().clone());
-            }
             TaskState::Failed(_) | TaskState::Interrupted => {}
             TaskState::Queued
             | TaskState::Running
             | TaskState::Succeeded
-            | TaskState::Cancelled => {
+            | TaskState::Cancelled
+            | TaskState::ResultUnknown(_) => {
                 return Err(app_error("app.task_not_retryable"));
             }
         }
@@ -1019,12 +893,6 @@ impl AppHandle {
             return Err(app_error("app.task_not_retryable"));
         }
         let result = match &retry {
-            TaskRetryInput::Generation(request) => self
-                .generate((**request).clone())
-                .map(|handle| handle.id().clone()),
-            TaskRetryInput::CanvasRun { canvas, scope } => self
-                .run_canvas(canvas, scope.clone())
-                .map(|handle| handle.id().clone()),
             TaskRetryInput::AssetImport { sources, directory } => self
                 .import_assets(sources.clone(), directory.clone())
                 .map(|handle| handle.id().clone()),
@@ -1517,27 +1385,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_retry_keeps_the_original_inputs() {
-        let temp = tempfile::tempdir().expect("temp");
-        let (_app, handle) = test_app(&temp).await;
-        let task_id = TaskId::new();
-        let descriptor =
-            TaskDescriptor::new(TaskType::CanvasRun).with_retry(TaskRetryInput::CanvasRun {
-                canvas: CanvasId(3),
-                scope: RunScope::All,
-            });
-        let registration =
-            handle.register_task_with(task_id.clone(), None, TaskState::Running, descriptor, None);
-        handle.finish_task_execution(
-            &task_id,
-            registration.execution_id,
-            TaskState::Failed(app_error("app.worker_failed")),
-        );
-        handle.retry(&task_id).expect_err("canvas is not open");
-        assert!(handle.task(&task_id).expect("task").retryable());
-    }
-
-    #[tokio::test]
     async fn tasks_registered_in_a_terminal_state_have_a_frozen_elapsed() {
         let temp = tempfile::tempdir().expect("temp");
         let (_app, handle) = test_app(&temp).await;
@@ -1644,9 +1491,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp");
         let (_app, handle) = test_app(&temp).await;
         let task_id = TaskId::new();
-        let descriptor = TaskDescriptor::new(TaskType::CanvasRun)
-            .named("Canvas")
-            .with_source(TaskSource::default().with_canvas(CanvasId(4)));
+        let descriptor = TaskDescriptor::new(TaskType::CanvasRun).named("Canvas");
         let first =
             handle.register_task_with(task_id.clone(), None, TaskState::Running, descriptor, None);
         handle.finish_task_execution(&task_id, first.execution_id, TaskState::Interrupted);
@@ -1654,7 +1499,6 @@ mod tests {
         let snapshot = handle.task(&task_id).expect("resumed task");
         assert_eq!(snapshot.name(), "Canvas");
         assert_eq!(snapshot.task_type(), TaskType::CanvasRun);
-        assert_eq!(snapshot.source().canvas, Some(CanvasId(4)));
         assert!(!snapshot.retryable());
         handle.cancel(&task_id).expect("cancel resumed");
         assert!(second.execution_id > first.execution_id);

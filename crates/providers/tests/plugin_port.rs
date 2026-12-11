@@ -133,6 +133,20 @@ impl MediaProviderPlugin for ScriptedPlugin {
         descriptor
     }
 
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        let media_type = match model_id {
+            "qwen-image" => MediaType::Image,
+            "minimax-h3" => MediaType::Video,
+            _ => return None,
+        };
+        Some(ModelParameterSchema::new(
+            &self.config.id,
+            model_id,
+            "scripted",
+            media_type,
+        ))
+    }
+
     fn adapter_identity(&self) -> &str {
         IDENTITY
     }

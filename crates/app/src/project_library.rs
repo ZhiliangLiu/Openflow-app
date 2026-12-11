@@ -4,11 +4,9 @@ use std::sync::Arc;
 
 use agent::SessionMessageRole;
 use types::CancellationToken;
-use workspace::WriteMode;
 
 use crate::*;
 
-const INITIAL_CANVAS: &str = "画布1.json";
 const LEGACY_MIGRATION_GUIDE: &str =
     include_str!("../../../resources/skills/project-migration/SKILL.md");
 const MIGRATION_SOURCE_MOUNT: &str = "legacy";
@@ -225,100 +223,6 @@ impl LegacyMigrationSource {
 }
 
 impl AppHandle {
-    pub async fn create_project(&self, request: NewProject) -> Result<ProjectSummary, AppError> {
-        let handle = self.clone();
-        self.on_runtime(async move { handle.create_project_inner(request).await })
-            .await
-    }
-
-    async fn create_project_inner(&self, request: NewProject) -> Result<ProjectSummary, AppError> {
-        self.state().available()?;
-        let root = WorkspaceRoot::open(&request.directory).await?;
-        super::project_checks::check_project_location(&self.0, &root)?;
-        let workspace = Workspace::new(root.clone());
-        let empty_path = WorkspacePath::parse("")?;
-        let empty = workspace.list(&empty_path).await?.is_empty();
-        if !empty && request.message.is_some() {
-            return Err(app_error("app.project_not_empty"));
-        }
-        let created = if empty {
-            let path = WorkspacePath::parse(INITIAL_CANVAS)?;
-            let bytes = CanvasDocument::new().to_bytes()?;
-            let revision = workspace.write(&path, &bytes, WriteMode::CreateNew).await?;
-            Some((path, revision))
-        } else {
-            None
-        };
-        let summary = match self
-            .open_project(ProjectLocation::new(root.path().to_path_buf()))
-            .await
-        {
-            Ok(summary) => summary,
-            Err(error) => {
-                if let Some((path, revision)) = &created {
-                    cleanup_created_canvas(&workspace, path, revision).await;
-                }
-                return Err(error);
-            }
-        };
-        if let Some(message) = request.message
-            && (!message.content().trim().is_empty() || !message.attachments().is_empty())
-        {
-            self.store_pending_agent_message(message)?;
-        }
-        logging::info!("project created");
-        Ok(summary)
-    }
-
-    pub async fn relocate_project(
-        &self,
-        previous: &Path,
-        location: ProjectLocation,
-    ) -> Result<ProjectSummary, AppError> {
-        let handle = self.clone();
-        let previous = previous.to_path_buf();
-        self.on_runtime(async move { handle.relocate_project_inner(&previous, location).await })
-            .await
-    }
-
-    async fn relocate_project_inner(
-        &self,
-        previous: &Path,
-        location: ProjectLocation,
-    ) -> Result<ProjectSummary, AppError> {
-        let summary = self.open_project(location).await?;
-        let root = {
-            let state = self.state();
-            state.project()?.root.clone()
-        };
-        self.register_relocated(&root, previous).await?;
-        self.state().emit(AppEvent::ProjectsChanged);
-        logging::info!("project relocated");
-        Ok(summary)
-    }
-
-    async fn register_relocated(
-        &self,
-        root: &WorkspaceRoot,
-        previous: &Path,
-    ) -> Result<(), AppError> {
-        let Some(registry) = &self.0.registry else {
-            return Ok(());
-        };
-        match registry.register(root, None, Some(previous)).await {
-            Ok(_) => Ok(()),
-            Err(WorkspaceError::Conflict) => {
-                let Some(settings) = &self.0.settings else {
-                    return Err(WorkspaceError::Conflict.into());
-                };
-                settings.reload().await?;
-                registry.register(root, None, Some(previous)).await?;
-                Ok(())
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
     pub async fn forget_project(&self, directory: &Path) -> Result<(), AppError> {
         let handle = self.clone();
         let directory = directory.to_path_buf();
@@ -691,33 +595,6 @@ fn project_io_error(error: std::io::Error) -> AppError {
         .build()
 }
 
-async fn cleanup_created_canvas(
-    workspace: &Workspace,
-    path: &WorkspacePath,
-    revision: &workspace::FileRevision,
-) {
-    let Ok(content) = workspace
-        .read(path, &types::CancellationToken::default())
-        .await
-    else {
-        return;
-    };
-    let (_, current) = content.into_parts();
-    if &current != revision {
-        return;
-    }
-    let Ok(target) = workspace.prepare_deletion(path, false).await else {
-        return;
-    };
-    if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
-        logging::warn!(
-            state = "degraded",
-            "error.code" = %error.code(),
-            "new project canvas cleanup failed"
-        );
-    }
-}
-
 fn parse_migration_adoptions(report: Option<&str>) -> Vec<LegacyMigrationAdoption> {
     let Some(report) = report else {
         return Vec::new();
@@ -893,38 +770,4 @@ async fn migration_report(handle: &AppHandle, session: &SessionHandle) -> Option
         .find(|message| message.role == SessionMessageRole::Assistant)
         .map(|message| message.content.clone())
         .filter(|content| !content.trim().is_empty())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn cleanup_removes_only_the_unchanged_new_canvas() {
-        let directory = tempfile::tempdir().expect("project");
-        let workspace = Workspace::new(
-            WorkspaceRoot::open(directory.path())
-                .await
-                .expect("workspace"),
-        );
-        let path = WorkspacePath::parse(INITIAL_CANVAS).expect("path");
-        let revision = workspace
-            .write(&path, b"created", WriteMode::CreateNew)
-            .await
-            .expect("write");
-        cleanup_created_canvas(&workspace, &path, &revision).await;
-        assert!(workspace.stat(&path).await.expect("stat").is_none());
-
-        let other = WorkspacePath::parse("other.json").expect("path");
-        let old = workspace
-            .write(&other, b"old", WriteMode::CreateNew)
-            .await
-            .expect("write");
-        workspace
-            .write(&other, b"new", WriteMode::Overwrite { expected: None })
-            .await
-            .expect("overwrite");
-        cleanup_created_canvas(&workspace, &other, &old).await;
-        assert!(workspace.stat(&other).await.expect("stat").is_some());
-    }
 }

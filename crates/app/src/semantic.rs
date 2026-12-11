@@ -1391,7 +1391,6 @@ pub(crate) struct SemanticStateSnapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectOpenMode {
-    Auto,
     Semantic,
     SemanticCopy,
     SemanticRelocate,
@@ -1414,11 +1413,7 @@ impl AppHandle {
     pub fn project_epoch(&self) -> Result<ProjectEpoch, AppError> {
         let state = self.state();
         let project = state.project()?;
-        let semantic = project
-            .semantic
-            .as_ref()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
-        Ok(semantic.epoch().clone())
+        Ok(project.semantic.epoch().clone())
     }
 
     pub fn local_project_state(&self) -> Result<ProjectLocalState, AppError> {
@@ -1891,7 +1886,7 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move {
             handle
-                .switch_project_with_mode(location, ProjectOpenMode::Semantic)
+                .switch_project(location, ProjectOpenMode::Semantic, None)
                 .await
         })
         .await
@@ -1904,7 +1899,7 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move {
             handle
-                .switch_project_with_mode(location, ProjectOpenMode::SemanticCopy)
+                .switch_project(location, ProjectOpenMode::SemanticCopy, None)
                 .await
         })
         .await
@@ -2003,9 +1998,10 @@ impl AppHandle {
             return Err(error.into());
         }
         let summary = self
-            .switch_project_with_mode(
+            .switch_project(
                 ProjectLocation::new(root.path().to_path_buf()),
                 ProjectOpenMode::Semantic,
+                None,
             )
             .await?;
         if let Some(message) = request.message
@@ -2070,22 +2066,13 @@ impl AppHandle {
     pub(crate) fn semantic_project(&self) -> Result<Arc<SemanticProject>, AppError> {
         let state = self.state();
         let project = state.project()?;
-        project
-            .semantic
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))
+        Ok(Arc::clone(&project.semantic))
     }
 
     pub(crate) fn semantic_workspace(&self) -> Result<(Workspace, Arc<SemanticProject>), AppError> {
         let state = self.state();
         let project = state.project()?;
-        let semantic = project
-            .semantic
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
-        Ok((project.workspace.clone(), semantic))
+        Ok((project.workspace.clone(), Arc::clone(&project.semantic)))
     }
 
     pub(crate) async fn resolve_semantic_open(
@@ -2093,41 +2080,8 @@ impl AppHandle {
         root: &WorkspaceRoot,
         workspace: &Workspace,
         mode: ProjectOpenMode,
-    ) -> Result<Option<SemanticOpenPlan>, AppError> {
-        if mode != ProjectOpenMode::Auto {
-            check_project_format(workspace, &CancellationToken::new()).await?;
-        }
-        let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
-        match workspace.stat(&manifest_path).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                let legacy = match mode {
-                    ProjectOpenMode::Auto => None,
-                    ProjectOpenMode::Semantic
-                    | ProjectOpenMode::SemanticCopy
-                    | ProjectOpenMode::SemanticRelocate => {
-                        crate::project_checks::scan_legacy_project(
-                            workspace,
-                            &CancellationToken::new(),
-                        )
-                        .await?
-                    }
-                };
-                return match mode {
-                    ProjectOpenMode::Auto => Ok(None),
-                    ProjectOpenMode::Semantic
-                    | ProjectOpenMode::SemanticCopy
-                    | ProjectOpenMode::SemanticRelocate => {
-                        if legacy.is_some() {
-                            Err(app_error("project_model.legacy_project"))
-                        } else {
-                            Err(app_error("project_model.unsupported_project"))
-                        }
-                    }
-                };
-            }
-            Err(error) => return Err(error.into()),
-        }
+    ) -> Result<SemanticOpenPlan, AppError> {
+        check_project_format(workspace, &CancellationToken::new()).await?;
         let (manifest, revision) = read_manifest(workspace).await?;
         let registry = self.0.registry.as_ref();
         let mut conflict = None;
@@ -2150,32 +2104,32 @@ impl AppHandle {
             }
         }
         match mode {
-            ProjectOpenMode::Auto | ProjectOpenMode::Semantic => {
+            ProjectOpenMode::Semantic => {
                 if conflict.is_some() {
                     return Err(app_error("app.project_identity_conflict"));
                 }
-                Ok(Some(SemanticOpenPlan {
+                Ok(SemanticOpenPlan {
                     manifest,
                     revision,
                     copy: false,
                     skip_recovery: false,
                     relocate_from: None,
-                }))
+                })
             }
-            ProjectOpenMode::SemanticCopy => Ok(Some(SemanticOpenPlan {
+            ProjectOpenMode::SemanticCopy => Ok(SemanticOpenPlan {
                 manifest,
                 revision,
                 copy: conflict.is_some(),
                 skip_recovery: false,
                 relocate_from: None,
-            })),
-            ProjectOpenMode::SemanticRelocate => Ok(Some(SemanticOpenPlan {
+            }),
+            ProjectOpenMode::SemanticRelocate => Ok(SemanticOpenPlan {
                 manifest,
                 revision,
                 copy: false,
                 skip_recovery: false,
                 relocate_from: None,
-            })),
+            }),
         }
     }
 

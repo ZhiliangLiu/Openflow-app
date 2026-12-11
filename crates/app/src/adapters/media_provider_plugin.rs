@@ -10,8 +10,9 @@ use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMo
 
 use crate::adapters::attachment_store::{sha256, sha256_hex};
 
-const MEDIA_TASKS_V2_DIR: &str = "mediaTasks/v2";
-const CONNECTION_KEY_PATH: &str = "mediaTasks/v2/connection.key";
+const CONNECTION_KEY_DIRECTORY: &str = "media-connections";
+const CONNECTION_KEY_PATH: &str = "media-connections/connection.key";
+const LEGACY_CONNECTION_KEY_PATH: &str = "mediaTasks/v2/connection.key";
 const PROVIDER_TEMPLATES_DIR: &str = "providerTemplates";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,9 +30,6 @@ pub(crate) struct AssembledMediaProviders {
 pub(crate) async fn load_or_create_connection_key(
     data_workspace: &Workspace,
 ) -> Result<[u8; 32], AppError> {
-    let directory = WorkspacePath::parse(MEDIA_TASKS_V2_DIR)
-        .map_err(|_| AppError::new(ErrorCode::from_static("app.worker_failed")))?;
-    data_workspace.create_directory(&directory).await?;
     let path = WorkspacePath::parse(CONNECTION_KEY_PATH)
         .map_err(|_| AppError::new(ErrorCode::from_static("app.worker_failed")))?;
     match data_workspace.read(&path, &CancellationToken::new()).await {
@@ -42,28 +40,61 @@ pub(crate) async fn load_or_create_connection_key(
         Err(WorkspaceError::NotFound) => {}
         Err(error) => return Err(error.into()),
     }
+    let legacy_path = WorkspacePath::parse(LEGACY_CONNECTION_KEY_PATH)
+        .map_err(|_| AppError::new(ErrorCode::from_static("app.worker_failed")))?;
+    match data_workspace
+        .read(&legacy_path, &CancellationToken::new())
+        .await
+    {
+        Ok(content) => {
+            let (bytes, _) = content.into_parts();
+            let key = parse_key_bytes(&bytes)?;
+            persist_connection_key(data_workspace, &path, &key).await?;
+            return read_connection_key(data_workspace, &path).await;
+        }
+        Err(WorkspaceError::NotFound) => {}
+        Err(error) => return Err(error.into()),
+    }
     let mut generated = [0u8; 32];
     generated[..16].copy_from_slice(Uuid::new_v4().as_bytes());
     generated[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    persist_connection_key(data_workspace, &path, &generated).await?;
+    read_connection_key(data_workspace, &path).await
+}
+
+async fn persist_connection_key(
+    data_workspace: &Workspace,
+    path: &WorkspacePath,
+    key: &[u8; 32],
+) -> Result<(), AppError> {
+    let directory = WorkspacePath::parse(CONNECTION_KEY_DIRECTORY)
+        .map_err(|_| AppError::new(ErrorCode::from_static("app.worker_failed")))?;
+    match data_workspace.create_directory(&directory).await {
+        Ok(()) | Err(WorkspaceError::AlreadyExists) => {}
+        Err(error) => return Err(error.into()),
+    }
     match data_workspace
         .write_with_options(
-            &path,
-            &generated,
+            path,
+            key,
             WriteMode::CreateNew,
             WriteOptions::default().owner_only(),
         )
         .await
     {
-        Ok(_) => Ok(generated),
-        Err(WorkspaceError::AlreadyExists | WorkspaceError::Conflict) => {
-            let content = data_workspace
-                .read(&path, &CancellationToken::new())
-                .await?;
-            let (bytes, _) = content.into_parts();
-            parse_key_bytes(&bytes)
-        }
+        Ok(_) => Ok(()),
+        Err(WorkspaceError::AlreadyExists | WorkspaceError::Conflict) => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+async fn read_connection_key(
+    data_workspace: &Workspace,
+    path: &WorkspacePath,
+) -> Result<[u8; 32], AppError> {
+    let content = data_workspace.read(path, &CancellationToken::new()).await?;
+    let (bytes, _) = content.into_parts();
+    parse_key_bytes(&bytes)
 }
 
 fn parse_key_bytes(bytes: &[u8]) -> Result<[u8; 32], AppError> {
@@ -388,9 +419,13 @@ fn collect_provider_configs(value: &Value, target: &mut BTreeMap<String, Map<Str
 
 #[cfg(test)]
 mod tests {
-    use super::{hmac_sha256_hex, load_template_bytes};
+    use super::{
+        CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, hmac_sha256_hex,
+        load_or_create_connection_key, load_template_bytes,
+    };
     use serde_json::Map;
-    use workspace::{Workspace, WorkspaceRoot};
+    use types::CancellationToken;
+    use workspace::{Workspace, WorkspacePath, WorkspaceRoot, WriteMode};
 
     #[test]
     fn hmac_sha256_matches_rfc_4231_vectors() {
@@ -443,5 +478,81 @@ mod tests {
                 .is_none()
         );
         assert!(load_template_bytes(&workspace, "", &config).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn connection_key_relocates_the_legacy_key_and_preserves_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = WorkspaceRoot::open_or_create(temp.path())
+            .await
+            .expect("root");
+        let workspace = Workspace::new(root);
+        workspace
+            .create_directory(&WorkspacePath::parse("mediaTasks/v2").expect("directory"))
+            .await
+            .expect("legacy directory");
+        let legacy_path = WorkspacePath::parse(LEGACY_CONNECTION_KEY_PATH).expect("legacy path");
+        let key = [7u8; 32];
+        workspace
+            .write_with_options(
+                &legacy_path,
+                &key,
+                WriteMode::CreateNew,
+                workspace::WriteOptions::default().owner_only(),
+            )
+            .await
+            .expect("legacy key");
+
+        let loaded = load_or_create_connection_key(&workspace)
+            .await
+            .expect("connection key");
+        assert_eq!(loaded, key);
+
+        let canonical = workspace
+            .read(
+                &WorkspacePath::parse(CONNECTION_KEY_PATH).expect("canonical path"),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("canonical key");
+        let (bytes, _) = canonical.into_parts();
+        assert_eq!(bytes, key.to_vec());
+
+        let preserved = workspace
+            .read(&legacy_path, &CancellationToken::new())
+            .await
+            .expect("legacy preserved");
+        let (bytes, _) = preserved.into_parts();
+        assert_eq!(bytes, key.to_vec());
+    }
+
+    #[tokio::test]
+    async fn concurrent_connection_key_creation_converges_on_one_key() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = WorkspaceRoot::open_or_create(temp.path())
+            .await
+            .expect("root");
+        let workspace = Workspace::new(root);
+        let first = {
+            let workspace = workspace.clone();
+            tokio::spawn(async move { load_or_create_connection_key(&workspace).await })
+        };
+        let second = {
+            let workspace = workspace.clone();
+            tokio::spawn(async move { load_or_create_connection_key(&workspace).await })
+        };
+        let first = first.await.expect("first task").expect("first key");
+        let second = second.await.expect("second task").expect("second key");
+        assert_eq!(first, second);
+
+        let canonical = workspace
+            .read(
+                &WorkspacePath::parse(CONNECTION_KEY_PATH).expect("canonical path"),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("canonical key");
+        let (bytes, _) = canonical.into_parts();
+        assert_eq!(bytes, first.to_vec());
     }
 }
