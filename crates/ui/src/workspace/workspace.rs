@@ -2390,7 +2390,7 @@ impl WorkspaceShell {
     fn handle_creative_studio_event(
         &mut self,
         event: &CreativeStudioEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
