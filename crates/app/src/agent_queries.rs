@@ -913,7 +913,7 @@ impl ProjectAgentContext for AppProjectAgentContext {
                 "{}:{}:{}",
                 semantic.epoch().project().as_str(),
                 semantic.epoch().session(),
-                snapshot.version()
+                session.session_id().as_str()
             );
             Ok(Some(
                 FrozenProjectContext::new(CHEAT_SHEET.to_owned(), overview, cards)
