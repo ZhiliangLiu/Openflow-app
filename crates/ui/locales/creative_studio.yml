@@ -1,0 +1,136 @@
+_version: 2
+studio.staleness.locked_protected:
+  en: 'Protected by lock — skipped in cascade run'
+  zh-CN: '已锁定保护 — 级联运行时跳过'
+studio.staleness.cause.upstream_symbol:
+  en: 'Upstream symbol changed'
+  zh-CN: '上游实体或节点已变更'
+studio.staleness.cause.prompt_changed:
+  en: 'Prompt text changed since last adoption'
+  zh-CN: '提示词自上次采纳后已修改'
+studio.staleness.cause.params_changed:
+  en: 'Generation parameters changed'
+  zh-CN: '生成参数已修改'
+studio.matrix.title:
+  en: 'Matrix Shoot'
+  zh-CN: '矩阵试拍'
+studio.matrix.estimated_total:
+  en: 'Estimated total'
+  zh-CN: '预估总费用'
+studio.lightbox.title:
+  en: 'Synced Take Triage'
+  zh-CN: '同步选片台'
+studio.lightbox.shortcuts:
+  en: '1-4 Focus · S Shortlist · X Reject · Enter Adopt · Space Sync Play · , / . Step Frame'
+  zh-CN: '1-4 切换 · S 候选 · X 淘汰 · Enter 采纳 · 空格 同步播放 · , / . 逐帧步进'
+studio.lightbox.pin_to_fix:
+  en: 'Pin to Fix'
+  zh-CN: '画面批注返工'
+studio.rough_cut.title:
+  en: 'Rough-Cut & Animatic Strip'
+  zh-CN: '动态分镜与粗剪条'
+studio.rough_cut.cut_inspector:
+  en: 'Cut-Point Inspector (#last vs #first)'
+  zh-CN: '切点衔接检视器（尾帧 vs 首帧）'
+studio.rough_cut.export.otio:
+  en: 'Export OpenTimelineIO (.otio)'
+  zh-CN: '导出 OpenTimelineIO (.otio)'
+studio.rough_cut.export.fcpxml:
+  en: 'Export FCPXML 1.10 (.fcpxml)'
+  zh-CN: '导出 FCPXML 1.10 (.fcpxml)'
+studio.rough_cut.export.capcut:
+  en: 'Export CapCut / Jianying Draft (.json)'
+  zh-CN: '导出剪映 / CapCut 草稿 (.json)'
+studio.recipe.title:
+  en: 'Subgraph Recipes'
+  zh-CN: '可复用镜头配方'
+studio.audio_first.title:
+  en: 'Audio-First Timing & SRT'
+  zh-CN: '音画先行配音与定长'
+studio.audio_first.voice_binding:
+  en: 'Entity Voice Binding'
+  zh-CN: '角色声线绑定'
+studio.continuity.title:
+  en: 'Visual Continuity Linter'
+  zh-CN: '视觉连续性巡检'
+studio.contact_sheet.title:
+  en: 'Entity Visual Bible'
+  zh-CN: '实体视觉圣经'
+studio.budget.title:
+  en: 'Budget Guardrails'
+  zh-CN: '算力预算护栏'
+studio.budget.exceeded_run:
+  en: 'Planned run exceeds per-run soft budget cap'
+  zh-CN: '本次运行预估费用超出单次预算软上限'
+studio.budget.exceeded_project:
+  en: 'Projected spend exceeds project soft budget cap'
+  zh-CN: '预计总花费超出项目预算软上限'
+studio.inline_prompt.placeholder:
+  en: 'Edit selected nodes with AI (Cmd/Ctrl+K)…'
+  zh-CN: '对已框选节点下达 AI 修改指令（Cmd/Ctrl+K）…'
+studio.inline_prompt.nodes:
+  en: '%{count} nodes'
+  zh-CN: '%{count} 个节点'
+studio.rough_cut.source.video:
+  en: 'Video'
+  zh-CN: '视频'
+studio.rough_cut.source.animatic:
+  en: 'Animatic'
+  zh-CN: '动态分镜'
+studio.rough_cut.source.placeholder:
+  en: 'Placeholder'
+  zh-CN: '占位'
+studio.rough_cut.source.unknown:
+  en: 'Unknown'
+  zh-CN: '未知'
+studio.rough_cut.summary:
+  en: '%{shots} shots · %{duration} · %{coverage} video'
+  zh-CN: '%{shots} 个镜头 · %{duration} · 视频覆盖 %{coverage}'
+studio.rough_cut.focus:
+  en: 'Focus'
+  zh-CN: '定位'
+studio.lightbox.status.adopted:
+  en: 'Adopted'
+  zh-CN: '已采纳'
+studio.lightbox.status.shortlisted:
+  en: 'Shortlisted'
+  zh-CN: '候选'
+studio.lightbox.status.rejected:
+  en: 'Rejected'
+  zh-CN: '已淘汰'
+studio.lightbox.status.pending:
+  en: 'Pending'
+  zh-CN: '待定'
+studio.lightbox.annotations:
+  en: '%{count} annotations'
+  zh-CN: '%{count} 条批注'
+studio.lightbox.adopt:
+  en: 'Adopt'
+  zh-CN: '采纳'
+studio.matrix.projected:
+  en: 'Projected %{projected} / %{cap}'
+  zh-CN: '预计 %{projected} / %{cap}'
+studio.matrix.total:
+  en: '%{total} · %{cells} cells'
+  zh-CN: '%{total} · %{cells} 个组合'
+studio.contact_sheet.locked:
+  en: 'Locked'
+  zh-CN: '已锁定'
+studio.contact_sheet.locate:
+  en: 'Locate'
+  zh-CN: '定位'
+studio.contact_sheet.summary:
+  en: '%{name} · %{count} shots'
+  zh-CN: '%{name} · %{count} 个镜头'
+studio.audio_first.measured:
+  en: 'Measured'
+  zh-CN: '实测音频'
+studio.audio_first.estimated:
+  en: 'Estimated'
+  zh-CN: '语速估算'
+studio.audio_first.shot_summary:
+  en: '%{lines} lines · target %{duration}'
+  zh-CN: '%{lines} 句台词 · 目标时长 %{duration}'
+studio.audio_first.summary:
+  en: '%{lines} dialogue lines · %{shots} shots'
+  zh-CN: '%{lines} 句台词 · %{shots} 个镜头'

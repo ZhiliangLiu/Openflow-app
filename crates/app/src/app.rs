@@ -4,6 +4,7 @@ mod asset_library;
 mod canvas_run;
 mod canvas_slot;
 pub mod contracts;
+pub mod creative_workflow;
 mod credentials;
 mod directories;
 mod documents;
@@ -37,6 +38,9 @@ mod watcher;
 pub mod test_support;
 
 pub use contracts::*;
+pub use creative_workflow::{
+    AudioFirstPlan, BudgetedMatrixPlan, CreativeWorkflowService, NleExportFormat,
+};
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,

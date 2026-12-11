@@ -37,6 +37,8 @@ use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route, control_size};
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
+use crate::workspace::creative_studio::CreativeStudioDrawer;
+use crate::workspace::creative_studio_view::{CreativeStudioEvent, CreativeStudioPanel};
 use crate::workspace::file_tree::{DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry};
 use crate::workspace::project_history::ProjectHistoryPanel;
 use crate::workspace::project_trash::ProjectTrashPanel;
@@ -59,7 +61,9 @@ actions!(
         ShowVersionHistory,
         ShowTrash,
         CloseWorkspaceTab,
-        ReopenWorkspaceTab
+        ReopenWorkspaceTab,
+        ToggleCreativeStudio,
+        OpenCanvasInlinePrompt
     ]
 );
 
@@ -75,6 +79,12 @@ pub fn workspace_key_bindings() -> Vec<(&'static str, Option<&'static str>, Box<
         ("secondary-shift-r", None, Box::new(ShowTrash)),
         ("secondary-w", None, Box::new(CloseWorkspaceTab)),
         ("shift-secondary-t", None, Box::new(ReopenWorkspaceTab)),
+        ("secondary-shift-s", None, Box::new(ToggleCreativeStudio)),
+        (
+            "secondary-k",
+            Some("Workspace && !RichTextEditor"),
+            Box::new(OpenCanvasInlinePrompt),
+        ),
         ("f2", None, Box::new(RenameEntry)),
         ("secondary-backspace", None, Box::new(DeleteEntry)),
     ]
@@ -211,6 +221,7 @@ pub struct WorkspaceShell {
     mini_player: Entity<MiniPlayer>,
     history: Entity<ProjectHistoryPanel>,
     trash: Entity<ProjectTrashPanel>,
+    creative_studio: Entity<CreativeStudioPanel>,
     history_open: bool,
     trash_open: bool,
     compact_left_visible: bool,
@@ -260,6 +271,7 @@ impl WorkspaceShell {
         let mini_player = cx.new(MiniPlayer::new);
         let history = cx.new(|cx| ProjectHistoryPanel::new(app_state.clone(), window, cx));
         let trash = cx.new(|cx| ProjectTrashPanel::new(app_state.clone(), window, cx));
+        let creative_studio = cx.new(|cx| CreativeStudioPanel::new(window, cx));
         let search_for_subscription = search.clone();
         let mut shell = Self {
             app_state: app_state.clone(),
@@ -283,6 +295,7 @@ impl WorkspaceShell {
             mini_player,
             history,
             trash,
+            creative_studio,
             history_open: false,
             trash_open: false,
             compact_left_visible: true,
@@ -418,6 +431,17 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(agent_subscription);
+        let studio_subscription = cx.subscribe_in(
+            &shell.creative_studio,
+            window,
+            |this, _, event: &CreativeStudioEvent, window, cx| {
+                this.handle_creative_studio_event(event, window, cx);
+            },
+        );
+        shell._subscriptions.push(studio_subscription);
+        shell
+            ._subscriptions
+            .push(cx.observe(&shell.creative_studio, |_, _, cx| cx.notify()));
         shell
             ._subscriptions
             .push(cx.observe_window_bounds(window, |this, window, cx| {
@@ -455,6 +479,22 @@ impl WorkspaceShell {
             self.mode = CenterMode::Canvas;
         }
         self.local_state = self.app_state.read(cx).local_project_state();
+        if let Some(local) = self.local_state.clone() {
+            let handle = self.app_state.read(cx).handle().clone();
+            let recipes = match handle.load_subgraph_recipes() {
+                Ok(recipes) => recipes,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = error.code().as_str(),
+                        "creative recipes could not be loaded"
+                    );
+                    Vec::new()
+                }
+            };
+            self.creative_studio.update(cx, |panel, cx| {
+                panel.set_project_studio_state(local.budget_ledger(), recipes, cx);
+            });
+        }
         self.load_layout(cx);
         if self.app_state.read(cx).project().is_none() {
             self.canvas = None;
@@ -2047,7 +2087,7 @@ impl WorkspaceShell {
         }
     }
 
-    fn columns(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn columns(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let group_id = self
             .project_key(cx)
             .map(|key| format!("workspace-columns-{key}"))
@@ -2164,6 +2204,24 @@ impl WorkspaceShell {
         if self.trash_open {
             container = container.child(self.trash_overlay(cx));
         }
+        if self.creative_studio.read(cx).is_drawer_open() {
+            container = container.child(self.creative_studio_overlay(cx));
+        }
+        if let Some(inline_bar) = self
+            .creative_studio
+            .update(cx, |panel, cx| panel.render_inline_prompt_bar(window, cx))
+        {
+            container = container.child(
+                div()
+                    .absolute()
+                    .bottom(px(48.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(div().w(px(560.0)).child(inline_bar)),
+            );
+        }
         container.into_any_element()
     }
 
@@ -2246,6 +2304,127 @@ impl WorkspaceShell {
                     .p(padding)
                     .child(self.library.clone().cached(full_size())),
             )
+            .into_any_element()
+    }
+
+    fn handle_creative_studio_event(
+        &mut self,
+        event: &CreativeStudioEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            CreativeStudioEvent::CloseDrawer => cx.notify(),
+            CreativeStudioEvent::ExportRoughCut(format) => {
+                let Some(timeline) = self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .rough_cut
+                    .as_ref()
+                    .cloned()
+                else {
+                    return;
+                };
+                let format = *format;
+                let handle = self.app_state.read(cx).handle().clone();
+                let file_name = format!("rough-cut.{}", format.file_extension());
+                cx.spawn(async move |this, cx| {
+                    let target = match handle.select_save_file(file_name).await {
+                        Ok(Some(target)) => target,
+                        Ok(None) => return,
+                        Err(error) => {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_this, cx| {
+                                    ErrorCenter::report("creative_studio.export", error, cx);
+                                });
+                            }
+                            return;
+                        }
+                    };
+                    if let Err(error) = handle
+                        .export_rough_cut_to_path(&timeline, format, target.path())
+                        .await
+                        && let Some(this) = this.upgrade()
+                    {
+                        this.update(cx, |_this, cx| {
+                            ErrorCenter::report("creative_studio.export", error, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::SelectCanvasNode(node_id) => {
+                let Ok(node) = app::NodeId::parse(node_id) else {
+                    return;
+                };
+                self.mode = CenterMode::Canvas;
+                if let Some(canvas) = &self.semantic_canvas {
+                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                } else if let Some(canvas) = &self.canvas {
+                    canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+                }
+                cx.notify();
+            }
+            CreativeStudioEvent::SubmitInlinePrompt { compiled_prompt } => {
+                let prompt = compiled_prompt.clone();
+                self.agent
+                    .update(cx, |agent, cx| agent.submit_external_prompt(prompt, cx));
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.compact_right_open = true;
+                self.reset_columns(cx);
+                cx.notify();
+            }
+            CreativeStudioEvent::AdoptTake { node_id, take_id } => {
+                let handle = self.app_state.read(cx).handle().clone();
+                let node_id = node_id.clone();
+                let take_id = take_id.clone();
+                cx.spawn(async move |this, cx| {
+                    if let Err(error) = handle.adopt_semantic_take_by_id(&node_id, &take_id).await
+                        && let Some(this) = this.upgrade()
+                    {
+                        this.update(cx, |_this, cx| {
+                            ErrorCenter::report("creative_studio.adopt", error, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn selected_canvas_node_ids(&self, cx: &App) -> Vec<String> {
+        if let Some(canvas) = &self.semantic_canvas {
+            return canvas
+                .read(cx)
+                .selected_node_ids()
+                .iter()
+                .map(|node| node.as_str().to_owned())
+                .collect();
+        }
+        if let Some(canvas) = &self.canvas {
+            return canvas
+                .read(cx)
+                .selected_node_ids()
+                .iter()
+                .map(|node| node.as_str().to_owned())
+                .collect();
+        }
+        Vec::new()
+    }
+
+    fn creative_studio_overlay(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let studio = self.creative_studio.clone();
+        OverlayPanel::new("creative-studio-overlay", Side::Right)
+            .width(px(460.0))
+            .restore_focus(self.main_focus.clone())
+            .on_dismiss(move |_, cx| {
+                studio.update(cx, |panel, cx| {
+                    panel.open_drawer(CreativeStudioDrawer::Closed, cx);
+                });
+            })
+            .child(self.creative_studio.clone())
             .into_any_element()
     }
 
@@ -2413,7 +2592,7 @@ fn document_type_key(path: &str) -> &'static str {
 impl gpui_kit::EventEmitter<Navigate> for WorkspaceShell {}
 
 impl Render for WorkspaceShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project_name = self
             .app_state
             .read(cx)
@@ -2578,7 +2757,7 @@ impl Render for WorkspaceShell {
                     .child(run_button),
             );
         let tab_bar = self.tab_bar(cx);
-        let columns = self.columns(cx);
+        let columns = self.columns(window, cx);
         let muted = theme.colors.text.muted;
         let status_bar = h_flex()
             .min_h_6()
@@ -2703,6 +2882,32 @@ impl Render for WorkspaceShell {
             }))
             .on_action(cx.listener(|this, _: &ShowVersionHistory, window, cx| {
                 this.open_version_history(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCreativeStudio, window, cx| {
+                let open = this.creative_studio.update(cx, |panel, cx| {
+                    panel.toggle_drawer(CreativeStudioDrawer::RoughCutStrip, cx);
+                    panel.is_drawer_open()
+                });
+                if open {
+                    this.creative_studio
+                        .update(cx, |panel, cx| panel.focus(window, cx));
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OpenCanvasInlinePrompt, window, cx| {
+                let selected = this.selected_canvas_node_ids(cx);
+                let Ok(snapshot) = this.app_state.read(cx).handle().semantic_snapshot() else {
+                    return;
+                };
+                this.creative_studio.update(cx, |panel, cx| {
+                    panel.open_inline_prompt_for_selection(
+                        selected,
+                        snapshot.core().clone().into(),
+                        window,
+                        cx,
+                    );
+                });
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowTrash, window, cx| {
                 this.open_trash(window, cx);
