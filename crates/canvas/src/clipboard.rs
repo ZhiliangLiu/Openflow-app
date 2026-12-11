@@ -822,6 +822,19 @@ impl CanvasClipboard {
             .iter()
             .any(|node| node.node_type() == CanvasNodeType::Reference)
     }
+
+    pub fn with_project_nodes(
+        source_project: &str,
+        nodes: Vec<CanvasNode>,
+    ) -> Result<Self, CanvasError> {
+        if source_project.is_empty() || nodes.is_empty() {
+            return Err(CanvasError::ClipboardInvalid);
+        }
+        Ok(Self {
+            source_project: source_project.to_owned(),
+            nodes,
+        })
+    }
 }
 
 pub fn paste_canvas_nodes(

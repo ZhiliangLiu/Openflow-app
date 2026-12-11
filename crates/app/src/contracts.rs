@@ -76,9 +76,10 @@ pub use crate::semantic::{
     SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
-    SemanticCanvasCreation, SemanticCanvasEdit, SemanticCanvasMount, SemanticCanvasReceipt,
-    SemanticCanvasView, SemanticEntityMountReceipt, SemanticInputBindingRequest,
-    SemanticInputRemoval, SemanticMediaImport, SemanticMediaImportReceipt, SemanticMediaMount,
+    SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit, SemanticCanvasMount,
+    SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView, SemanticEntityMountReceipt,
+    SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
+    SemanticMediaImportReceipt, SemanticMediaMount,
 };
 pub use crate::semantic_run::{CompiledPrompt, CompiledPromptPart, compiled_prompt};
 pub use providers::FinishReason;

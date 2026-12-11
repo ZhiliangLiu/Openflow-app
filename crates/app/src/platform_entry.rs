@@ -32,7 +32,6 @@ use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath, Workspac
 use crate::adapters::{
     attachment_store, chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
 };
-use crate::runtime::ClipboardEntry;
 use crate::semantic_run::{
     PreparedSemanticGeneration, PreparedSemanticRequest, RenderInputs, SemanticMediaRange,
     SemanticMediaSource, SemanticProviderIdentity, SemanticProviderRequest, SemanticReadToken,
@@ -46,8 +45,6 @@ const MAX_FACT_ROUNDS: usize = 6;
 const MAX_FACT_PATHS: usize = 512;
 const MAX_FRAME_EXTRACTION_EDGE: u32 = 1024;
 const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
-
-const WORKSPACE_REFERENCE_KEYS: &[&str] = &["textPath", "trumanMapPath"];
 
 fn port_unavailable() -> AppError {
     app_error("app.port_unavailable")
@@ -393,145 +390,6 @@ impl AppHandle {
         .await
     }
 
-    pub async fn import_node_file(
-        &self,
-        canvas: &CanvasId,
-        node: &NodeId,
-        source: PathBuf,
-        expected_content_revision: u64,
-    ) -> Result<CanvasChange, AppError> {
-        let handle = self.clone();
-        let canvas = *canvas;
-        let node = node.clone();
-        self.on_runtime(async move {
-            handle.state().available()?;
-            let view = handle.canvas_view(&canvas)?;
-            if view.content_revision() != expected_content_revision {
-                return Err(app_error("app.stale_edit"));
-            }
-            let node_type = view
-                .document()
-                .node(&node)
-                .and_then(|node| node.node_type())
-                .unwrap_or_default()
-                .to_owned();
-            let (workspace, _) = handle.current_project()?;
-            if node_type.contains("text") {
-                let bytes = tokio::fs::read(&source).await.map_err(|error| {
-                    AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
-                        .source(error)
-                        .build()
-                })?;
-                let text = String::from_utf8(bytes).map_err(|_| {
-                    AppError::new(ErrorCode::from_static("agent.attachment_invalid"))
-                })?;
-                let directory = WorkspacePath::parse(&format!("assets/{}", node.as_str()))?;
-                workspace.create_directory(&directory).await?;
-                let target = WorkspacePath::parse(&format!(
-                    "assets/{}/content-{}.md",
-                    node.as_str(),
-                    uuid::Uuid::new_v4()
-                ))?;
-                workspace
-                    .write(&target, text.as_bytes(), WriteMode::CreateNew)
-                    .await?;
-                let mut set = Map::new();
-                set.insert(
-                    "textPath".to_owned(),
-                    Value::String(target.as_str().to_owned()),
-                );
-                return match handle
-                    .apply_canvas(
-                        &canvas,
-                        CanvasCommand::PatchNodeData {
-                            id: node,
-                            set,
-                            remove: vec!["textSnapshot".to_owned()],
-                        },
-                    )
-                    .await
-                {
-                    Ok(change) => Ok(change),
-                    Err(error) => {
-                        remove_imported_file(&workspace, &target).await;
-                        Err(error)
-                    }
-                };
-            }
-            let kind = if node_type.contains("video") {
-                "video"
-            } else if node_type.contains("audio") {
-                "audio"
-            } else {
-                "image"
-            };
-            let data_type = match kind {
-                "video" => "VIDEO",
-                "audio" => "AUDIO",
-                _ => "IMAGE",
-            };
-            let directory = WorkspacePath::parse(&format!("assets/{}", node.as_str()))?;
-            workspace.create_directory(&directory).await?;
-            let extension = source
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .unwrap_or("bin")
-                .to_owned();
-            let target = WorkspacePath::parse(&format!(
-                "assets/{}/{}.{}",
-                node.as_str(),
-                uuid::Uuid::new_v4(),
-                extension
-            ))?;
-            workspace
-                .import_external(&source, &target, &CancellationToken::new())
-                .await?;
-            let current = handle.canvas_view(&canvas)?;
-            if current.content_revision() != expected_content_revision {
-                remove_imported_file(&workspace, &target).await;
-                return Err(app_error("app.stale_edit"));
-            }
-            let mut outputs = current
-                .document()
-                .node(&node)
-                .and_then(|node| node.data())
-                .and_then(|data| data.get("outputs"))
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            outputs.insert(
-                kind.to_owned(),
-                serde_json::json!({
-                    "dataType": data_type,
-                    "value": {
-                        "url": target.as_str(),
-                        "mimeType": mime_type(&target),
-                    }
-                }),
-            );
-            let mut set = Map::new();
-            set.insert("outputs".to_owned(), Value::Object(outputs));
-            match handle
-                .apply_canvas(
-                    &canvas,
-                    CanvasCommand::PatchNodeData {
-                        id: node,
-                        set,
-                        remove: Vec::new(),
-                    },
-                )
-                .await
-            {
-                Ok(change) => Ok(change),
-                Err(error) => {
-                    remove_imported_file(&workspace, &target).await;
-                    Err(error)
-                }
-            }
-        })
-        .await
-    }
-
     pub async fn rename_project_entry(
         &self,
         from: &WorkspacePath,
@@ -722,40 +580,25 @@ impl AppHandle {
                 )
             };
             let _guard = file_ops.lock().await;
-            let affected: Vec<(CanvasId, Arc<CanvasSlot>)> = {
+            {
                 let state = handle.state();
                 let project = state.project()?;
                 if project.id != project_id {
                     return Err(app_error("app.no_project"));
                 }
-                project
-                    .canvases
-                    .iter()
-                    .filter(|(_, slot)| {
-                        deletion_affects(&slot.path, &path, recursive, case_insensitive)
-                    })
-                    .map(|(id, slot)| (*id, Arc::clone(slot)))
-                    .collect()
-            };
-            for (_, slot) in &affected {
-                slot.cancel_timer();
-                let _writer = slot.lane.lock().await;
             }
             let target = workspace.prepare_deletion(&path, recursive).await?;
             ensure_not_last_canvas(&workspace, &path, recursive, case_insensitive).await?;
             workspace.remove(target.confirmed_by_user()).await?;
             handle.coordinate_entry_change(&path, None).await;
-            if !affected.is_empty() {
-                for (id, _) in &affected {
-                    handle.cancel_for_canvas(*id);
-                }
-                let mut state = handle.state();
-                if let Some(project) = &mut state.project
-                    && project.id == project_id
-                {
-                    for (id, slot) in &affected {
-                        slot.cancel_timer();
-                        project.canvases.remove(id);
+            if let Ok(mut local_state) = handle.local_project_state() {
+                if local_state.last_canvas() == Some(path.as_str()) {
+                    local_state.set_last_canvas(None);
+                    if let Err(error) = handle.save_local_project_state(local_state).await {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "local state update after entry deletion failed"
+                        );
                     }
                 }
             }
@@ -763,182 +606,9 @@ impl AppHandle {
         })
         .await
     }
-
-    pub async fn copy_canvas_nodes(
-        &self,
-        canvas: &CanvasId,
-        selection: &[NodeId],
-    ) -> Result<(), AppError> {
-        let handle = self.clone();
-        let canvas = *canvas;
-        let selection = selection.to_vec();
-        self.on_runtime(async move {
-            handle.state().available()?;
-            let (project_id, workspace, slot) = {
-                let state = handle.state();
-                let project = state.project()?;
-                let slot = Arc::clone(state.canvas(&canvas)?);
-                (project.id, project.workspace.clone(), slot)
-            };
-            let document = slot.shared_view().shared_document();
-            let data_patches = collect_copy_data_patches(&workspace, &document, &selection).await;
-            let payload = canvas::ClipboardPayload::copy(&document, &selection, &data_patches)?;
-            let clipboard = handle
-                .0
-                .ports
-                .clipboard()
-                .cloned()
-                .ok_or_else(port_unavailable)?;
-            let _clipboard_guard = handle.0.clipboard_lock.lock().await;
-            let token = format!("openflow:paste-node:{}", uuid::Uuid::new_v4());
-            clipboard.write_text(token.clone()).await?;
-            *handle
-                .0
-                .clipboard
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(ClipboardEntry {
-                token,
-                project_id,
-                payload,
-            });
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn paste_canvas_nodes(
-        &self,
-        canvas: &CanvasId,
-        token: &str,
-        position: Point,
-    ) -> Result<CanvasChange, AppError> {
-        let handle = self.clone();
-        let canvas = *canvas;
-        let token = token.to_owned();
-        self.on_runtime(async move {
-            handle.state().available()?;
-            let current_project_id = {
-                let state = handle.state();
-                let project = state.project()?;
-                state.canvas(&canvas)?;
-                project.id
-            };
-            let payload = {
-                let clipboard = handle
-                    .0
-                    .clipboard
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                let Some(entry) = clipboard.as_ref() else {
-                    return Err(app_error("app.clipboard_expired"));
-                };
-                if entry.token != token {
-                    return Err(app_error("app.clipboard_expired"));
-                }
-                if entry.project_id != current_project_id
-                    && entry
-                        .payload
-                        .has_workspace_references(WORKSPACE_REFERENCE_KEYS)
-                {
-                    return Err(app_error("app.clipboard_project_mismatch"));
-                }
-                entry.payload.clone()
-            };
-            handle
-                .apply_canvas(
-                    &canvas,
-                    CanvasCommand::Paste {
-                        payload,
-                        at: position,
-                    },
-                )
-                .await
-        })
-        .await
-    }
 }
 
 const MAX_CANVAS_BYTES: u64 = 20 * 1024 * 1024;
-
-fn selection_tree_ids(document: &CanvasDocument, selection: &[NodeId]) -> Vec<NodeId> {
-    let mut selected: HashSet<NodeId> = selection
-        .iter()
-        .filter(|id| document.node(id).is_some())
-        .cloned()
-        .collect();
-    if selected.is_empty() {
-        return Vec::new();
-    }
-    let mut expanded = true;
-    while expanded {
-        expanded = false;
-        for node in document.nodes() {
-            if selected.contains(node.id()) {
-                continue;
-            }
-            if let Some(parent) = node.parent().and_then(|parent| NodeId::parse(parent).ok())
-                && selected.contains(&parent)
-            {
-                selected.insert(node.id().clone());
-                expanded = true;
-            }
-        }
-    }
-    document
-        .nodes()
-        .iter()
-        .filter(|node| selected.contains(node.id()))
-        .map(|node| node.id().clone())
-        .collect()
-}
-
-const MAX_TEXT_SNAPSHOT_BYTES: u64 = 400_000;
-
-async fn collect_copy_data_patches(
-    workspace: &Workspace,
-    document: &CanvasDocument,
-    selection: &[NodeId],
-) -> HashMap<NodeId, Map<String, Value>> {
-    let mut patches = HashMap::new();
-    let cancel = CancellationToken::new();
-    for id in selection_tree_ids(document, selection) {
-        let Some(node) = document.node(&id) else {
-            continue;
-        };
-        let Some(text_path) = node
-            .data()
-            .and_then(|data| data.get("textPath"))
-            .and_then(Value::as_str)
-            .filter(|path| !path.is_empty())
-        else {
-            continue;
-        };
-        let Ok(path) = WorkspacePath::parse(text_path) else {
-            continue;
-        };
-        if path
-            .as_str()
-            .split('/')
-            .any(|segment| segment.eq_ignore_ascii_case(".agent"))
-        {
-            continue;
-        }
-        let Ok(content) = workspace
-            .read_limited(&path, MAX_TEXT_SNAPSHOT_BYTES, &cancel)
-            .await
-        else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(content.into_parts().0) else {
-            continue;
-        };
-        let mut patch = Map::new();
-        patch.insert("textSnapshot".to_owned(), Value::String(text));
-        patch.insert("textPath".to_owned(), Value::Null);
-        patches.insert(id, patch);
-    }
-    patches
-}
 
 async fn ensure_not_last_canvas(
     workspace: &Workspace,
@@ -947,15 +617,17 @@ async fn ensure_not_last_canvas(
     case_insensitive: bool,
 ) -> Result<(), AppError> {
     let cancel = CancellationToken::new();
-    let mut pending = vec![WorkspacePath::parse("").map_err(AppError::from)?];
+    let mut pending = vec![WorkspacePath::parse("canvases").map_err(AppError::from)?];
     let mut removes_canvas = false;
     let mut remaining_canvas = false;
     while let Some(directory) = pending.pop() {
-        for entry in workspace.list(&directory).await? {
+        let entries = match workspace.list(&directory).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
             let entry_path = entry.path();
-            if has_ignored_canvas_segment(entry_path) {
-                continue;
-            }
             if entry.entry_type() == EntryType::Directory {
                 pending.push(entry_path.clone());
                 continue;
@@ -980,9 +652,13 @@ async fn ensure_not_last_canvas(
                 Err(error) => return Err(error.into()),
             };
             let (bytes, _) = content.into_parts();
-            let parsed = tokio::task::spawn_blocking(move || CanvasDocument::parse(&bytes))
-                .await
-                .map_err(join_error)?;
+            if crate::project_checks::is_legacy_canvas_bytes(&bytes) {
+                continue;
+            }
+            let parsed =
+                tokio::task::spawn_blocking(move || canvas::CanvasDocumentV2::parse(&bytes))
+                    .await
+                    .map_err(join_error)?;
             if parsed.is_err() {
                 continue;
             }
@@ -1000,12 +676,6 @@ async fn ensure_not_last_canvas(
         return Err(app_error("app.last_canvas"));
     }
     Ok(())
-}
-
-fn has_ignored_canvas_segment(path: &WorkspacePath) -> bool {
-    path.as_str().split('/').any(|segment| {
-        segment.eq_ignore_ascii_case("assets") || segment.eq_ignore_ascii_case(".agent")
-    })
 }
 
 fn deletion_affects(
@@ -1036,23 +706,6 @@ fn absolute_path(root: &Path, path: &WorkspacePath) -> PathBuf {
         .split('/')
         .filter(|segment| !segment.is_empty())
         .fold(root.to_path_buf(), |joined, segment| joined.join(segment))
-}
-
-async fn remove_imported_file(workspace: &Workspace, path: &WorkspacePath) {
-    match workspace.prepare_deletion(path, false).await {
-        Ok(deletion) => {
-            if let Err(error) = workspace.remove(deletion.confirmed_by_user()).await {
-                logging::warn!(
-                    error.code = %AppError::from(error).code(),
-                    "failed to remove imported node file"
-                );
-            }
-        }
-        Err(error) => logging::warn!(
-            error.code = %AppError::from(error).code(),
-            "failed to prepare imported node file removal"
-        ),
-    }
 }
 
 fn sanitized_extension(source: &Path) -> String {
