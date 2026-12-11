@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use app::AssetType;
+
+use crate::assets::{EmptyArtScene, empty_art_path};
 use gpui_kit::base::{
     ReduceMotionPreference, ResizableState, Side, h_flex, set_reduce_motion_preference, v_flex,
 };
@@ -405,7 +407,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Feedback,
         origin: ComponentOrigin::Custom,
         module_path: "design::empty_state::EmptyState",
-        summary: "Zero-data placeholder supporting Page, Inline and Compact density variants.",
+        summary: "Zero-data placeholder supporting Page, Inline and Compact density variants with optional curated artwork.",
         icon: Concept::AssetLibrary,
     },
     StoryEntry {
@@ -667,6 +669,7 @@ struct PlaygroundProps {
     empty_description: bool,
     empty_action: bool,
     empty_art: bool,
+    empty_artwork: bool,
     stage_index: usize,
     stage_failed: bool,
     toast_tone: ToastToneKind,
@@ -753,7 +756,8 @@ impl Default for PlaygroundProps {
             empty_variant: EmptyStateVariant::Page,
             empty_description: true,
             empty_action: true,
-            empty_art: false,
+            empty_art: true,
+            empty_artwork: true,
             stage_index: 1,
             stage_failed: false,
             toast_tone: ToastToneKind::Success,
@@ -2100,6 +2104,12 @@ impl ComponentGalleryView {
                 if p.empty_art {
                     empty = empty.art(Some(GenerativeArt::new(p.art_seed).tone(p.art_tone)));
                 }
+                if p.empty_artwork {
+                    empty = empty.artwork(empty_art_path(
+                        EmptyArtScene::Assets,
+                        cx.global::<AppTheme>().mode,
+                    ));
+                }
                 div()
                     .w_full()
                     .max_w(px(440.))
@@ -3052,6 +3062,15 @@ impl ComponentGalleryView {
                     cx,
                     |p, v| {
                         p.empty_art = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Artwork (Page)",
+                    "prop-emp-artwork",
+                    p.empty_artwork,
+                    cx,
+                    |p, v| {
+                        p.empty_artwork = v;
                     },
                 ),
             ],
