@@ -1,5 +1,4 @@
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
 
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
@@ -70,25 +69,60 @@ impl AppHandle {
             Err(WorkspaceError::NotFound) => return Err(app_error("app.not_found")),
             Err(error) => return Err(error.into()),
         };
+        crate::project_checks::check_project_location(&self.0, &root)?;
         let workspace = Workspace::new(root.clone());
-        let mut truncated = false;
-        let (cover, cover_truncated) = scan_cover(&workspace, root.path()).await;
-        truncated |= cover_truncated;
-        let (canvas_count, canvas_truncated) = scan_canvases(&workspace).await;
-        truncated |= canvas_truncated;
-        let last_opened_ms = self.0.registry.as_ref().and_then(|registry| {
+        let format =
+            crate::semantic::check_project_format(&workspace, &CancellationToken::new()).await;
+        if let Err(error) = format {
+            if error.code().as_str() != "project_model.legacy_project"
+                && error.code().as_str() != "project_model.unsupported_project"
+            {
+                return Err(error);
+            }
+            let canvas_count =
+                crate::project_checks::scan_legacy_project(&workspace, &CancellationToken::new())
+                    .await?
+                    .map(|scan| scan.canvas_count)
+                    .unwrap_or_default();
+            let last_opened_ms = self.last_opened_ms(directory);
+            return Ok(ProjectOverview {
+                cover: None,
+                canvas_count,
+                last_opened_ms,
+                truncated: false,
+            });
+        }
+        let (manifest, _) = crate::semantic::read_manifest(&workspace).await?;
+        let cover = match manifest.cover() {
+            Some(cover) => {
+                let path = WorkspacePath::parse(cover)?;
+                match workspace.stat(&path).await {
+                    Ok(Some(info)) if info.entry_type() == EntryType::File => {
+                        Some(root.path().join(path.as_str()))
+                    }
+                    Ok(_) | Err(_) => None,
+                }
+            }
+            None => None,
+        };
+        let (canvas_count, truncated) = semantic_canvas_count(&workspace).await;
+        let last_opened_ms = self.last_opened_ms(directory);
+        Ok(ProjectOverview {
+            cover,
+            canvas_count,
+            last_opened_ms,
+            truncated,
+        })
+    }
+
+    fn last_opened_ms(&self, directory: &Path) -> Option<u64> {
+        self.0.registry.as_ref().and_then(|registry| {
             registry.recent().ok().and_then(|entries| {
                 entries
                     .into_iter()
                     .find(|entry| entry.directory() == directory)
                     .map(|entry| entry.last_opened_at())
             })
-        });
-        Ok(ProjectOverview {
-            cover,
-            canvas_count,
-            last_opened_ms,
-            truncated,
         })
     }
 
@@ -109,6 +143,135 @@ impl AppHandle {
         directory: &Path,
         name: &str,
     ) -> Result<ProjectSummary, AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(WorkspaceError::InvalidName.into());
+        }
+        let root = WorkspaceRoot::open(directory).await?;
+        crate::project_checks::check_project_location(&self.0, &root)?;
+        let workspace = Workspace::new(root.clone());
+        let format =
+            crate::semantic::check_project_format(&workspace, &CancellationToken::new()).await;
+        if let Err(error) = format {
+            if error.code().as_str() != "project_model.legacy_project"
+                && error.code().as_str() != "project_model.unsupported_project"
+            {
+                return Err(error);
+            }
+            return self.rename_registry_only(directory, name).await;
+        }
+        let active = {
+            let state = self.state();
+            state
+                .project
+                .as_ref()
+                .is_some_and(|project| project.root.same_directory(&root))
+        };
+        let manifest = if active {
+            self.rename_active_project_manifest(name).await?
+        } else {
+            self.rename_registered_project_manifest(&root, &workspace, name)
+                .await?
+        };
+        let registry = self
+            .0
+            .registry
+            .as_ref()
+            .ok_or_else(|| app_error("app.settings_unavailable"))?;
+        let entry = match registry.rename(directory, manifest.name()).await {
+            Ok(entry) => entry,
+            Err(WorkspaceError::Conflict) => {
+                let Some(settings) = &self.0.settings else {
+                    return Err(app_error("app.settings_unavailable"));
+                };
+                settings.reload().await?;
+                registry.rename(directory, manifest.name()).await?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let summary = ProjectSummary::new(
+            entry.directory().to_path_buf(),
+            manifest.name().to_owned(),
+            Some(manifest.id().as_str().to_owned()),
+        );
+        if active {
+            let mut state = self.state();
+            if let Some(project) = &mut state.project {
+                project.summary = summary.clone();
+            }
+            state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
+            state.emit(AppEvent::ProjectsChanged);
+        } else {
+            self.state().emit(AppEvent::ProjectsChanged);
+        }
+        logging::info!("project renamed");
+        Ok(summary)
+    }
+
+    async fn rename_active_project_manifest(
+        &self,
+        name: &str,
+    ) -> Result<ProjectManifest, AppError> {
+        let epoch = self.project_epoch()?;
+        let manifest_path = WorkspacePath::parse(crate::semantic::MANIFEST_PATH_TEXT)?;
+        let semantic = self.semantic_project()?;
+        let expected = semantic
+            .source_revision(&manifest_path)
+            .ok_or_else(|| app_error("project_model.invalid_manifest"))?;
+        let edits = vec![ManifestEdit::new(
+            ManifestField::Name,
+            ManifestValue::Text(name.to_owned()),
+        )];
+        let transaction =
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::manifest(expected, edits));
+        self.commit_project_edit(transaction, CancellationToken::new())
+            .await?;
+        let (manifest, _) = crate::semantic::read_manifest(&self.semantic_workspace()?.0).await?;
+        Ok(manifest)
+    }
+
+    async fn rename_registered_project_manifest(
+        &self,
+        root: &WorkspaceRoot,
+        workspace: &Workspace,
+        name: &str,
+    ) -> Result<ProjectManifest, AppError> {
+        let lease = root.try_lock_editing(&self.0.lock_directory).await?;
+        let (_, revision) = crate::semantic::read_manifest(workspace).await?;
+        let manifest_path = WorkspacePath::parse(crate::semantic::MANIFEST_PATH_TEXT)?;
+        let content = workspace
+            .read_checked(&manifest_path, &revision, &CancellationToken::new())
+            .await?;
+        let entry = content.entry_key().clone();
+        let (bytes, _) = content.into_parts();
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| app_error("project_model.invalid_manifest"))?;
+        let edits = vec![ManifestEdit::new(
+            ManifestField::Name,
+            ManifestValue::Text(name.to_owned()),
+        )];
+        let updated = project_model::update_manifest(text, revision.as_str(), &edits)
+            .map_err(|_| app_error("project_model.invalid_manifest"))?;
+        workspace
+            .write_checked(
+                &manifest_path,
+                updated.source().as_bytes(),
+                workspace::WriteMode::Overwrite {
+                    expected: Some(revision),
+                },
+                &entry,
+            )
+            .await?;
+        drop(lease);
+        let (manifest, _) = crate::semantic::read_manifest(workspace).await?;
+        Ok(manifest)
+    }
+
+    async fn rename_registry_only(
+        &self,
+        directory: &Path,
+        name: &str,
+    ) -> Result<ProjectSummary, AppError> {
         let registry = self
             .0
             .registry
@@ -125,39 +288,28 @@ impl AppHandle {
             }
             Err(error) => return Err(error.into()),
         };
-        let current_root = {
-            let state = self.state();
-            state.project.as_ref().map(|project| project.root.clone())
-        };
-        if let Some(root) = current_root {
-            let same = match WorkspaceRoot::open(directory).await {
-                Ok(candidate) => root.same_directory(&candidate),
-                Err(_) => false,
-            };
-            if same {
-                let mut state = self.state();
-                let summary = if let Some(project) = &mut state.project {
-                    project.summary = ProjectSummary::new(
-                        entry.directory().to_path_buf(),
-                        entry.name().to_owned(),
-                        entry.project_id().map(str::to_owned),
-                    );
-                    Some(project.summary.clone())
-                } else {
-                    None
-                };
-                if let Some(summary) = summary {
-                    state.emit(AppEvent::ProjectChanged(Some(summary)));
-                }
-            }
-        }
-        self.state().emit(AppEvent::ProjectsChanged);
-        logging::info!("project renamed");
-        Ok(ProjectSummary::new(
+        let summary = ProjectSummary::new(
             entry.directory().to_path_buf(),
             entry.name().to_owned(),
             entry.project_id().map(str::to_owned),
-        ))
+        );
+        let active = {
+            let state = self.state();
+            state
+                .project
+                .as_ref()
+                .is_some_and(|project| project.root.path() == directory)
+        };
+        let mut state = self.state();
+        if active {
+            if let Some(project) = &mut state.project {
+                project.summary = summary.clone();
+            }
+            state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
+        }
+        state.emit(AppEvent::ProjectsChanged);
+        logging::info!("project renamed");
+        Ok(summary)
     }
 
     pub fn export_registered_project(
@@ -332,68 +484,16 @@ impl AppHandle {
     }
 }
 
-async fn scan_cover(workspace: &Workspace, root_path: &Path) -> (Option<PathBuf>, bool) {
-    let root = match WorkspacePath::parse("assets") {
-        Ok(path) => path,
-        Err(_) => return (None, false),
-    };
-    let mut queue = vec![(root, 0usize)];
-    let mut inspected = 0usize;
-    let mut best: Option<(SystemTime, PathBuf)> = None;
-    let mut truncated = false;
-    while let Some((directory, depth)) = queue.pop() {
-        if inspected >= 2000 {
-            truncated = true;
-            break;
-        }
-        let entries = match workspace.list(&directory).await {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        for entry in entries {
-            inspected += 1;
-            if inspected > 2000 {
-                truncated = true;
-                break;
-            }
-            let path = entry.path().clone();
-            if entry.entry_type() == EntryType::Directory {
-                if depth < 3 {
-                    queue.push((path, depth + 1));
-                } else {
-                    truncated = true;
-                }
-                continue;
-            }
-            if !is_cover_image(&path) {
-                continue;
-            }
-            let Ok(Some(info)) = workspace.stat(&path).await else {
-                continue;
-            };
-            let modified = info.modified();
-            let absolute = root_path.join(path.as_str());
-            if best.as_ref().is_none_or(|(current, _)| modified > *current) {
-                best = Some((modified, absolute));
-            }
-        }
-        if truncated {
-            break;
-        }
-    }
-    (best.map(|(_, path)| path), truncated)
-}
-
-async fn scan_canvases(workspace: &Workspace) -> (usize, bool) {
-    let root = match WorkspacePath::parse("") {
+async fn semantic_canvas_count(workspace: &Workspace) -> (usize, bool) {
+    let root = match WorkspacePath::parse("canvases") {
         Ok(path) => path,
         Err(_) => return (0, false),
     };
-    let mut queue = vec![(root, 0usize)];
+    let mut queue = vec![root];
     let mut inspected = 0usize;
     let mut count = 0usize;
     let mut truncated = false;
-    while let Some((directory, depth)) = queue.pop() {
+    while let Some(directory) = queue.pop() {
         let entries = match workspace.list(&directory).await {
             Ok(entries) => entries,
             Err(_) => continue,
@@ -404,33 +504,26 @@ async fn scan_canvases(workspace: &Workspace) -> (usize, bool) {
                 truncated = true;
                 break;
             }
-            let path = entry.path().clone();
-            let leaf = path.as_str().rsplit('/').next().unwrap_or_default();
-            if leaf.eq_ignore_ascii_case("assets") || leaf.eq_ignore_ascii_case(".agent") {
-                continue;
-            }
             if entry.entry_type() == EntryType::Directory {
-                if depth < 3 {
-                    queue.push((path, depth + 1));
-                } else {
-                    truncated = true;
-                }
+                queue.push(entry.path().clone());
                 continue;
             }
-            if !path.as_str().to_ascii_lowercase().ends_with(".json") {
+            if !entry
+                .path()
+                .as_str()
+                .to_ascii_lowercase()
+                .ends_with(".json")
+            {
                 continue;
             }
             let Ok(snapshot) = workspace
-                .read_limited(&path, 2 * 1024 * 1024, &CancellationToken::new())
+                .read_limited(entry.path(), 2 * 1024 * 1024, &CancellationToken::new())
                 .await
             else {
                 continue;
             };
             let (bytes, _) = snapshot.into_parts();
-            if matches!(
-                canvas::is_canvas_header(&bytes, true),
-                canvas::CanvasHeader::Candidate
-            ) {
+            if canvas::CanvasDocumentV2::parse(&bytes).is_ok() {
                 count += 1;
             }
         }
@@ -439,14 +532,4 @@ async fn scan_canvases(workspace: &Workspace) -> (usize, bool) {
         }
     }
     (count, truncated)
-}
-
-fn is_cover_image(path: &WorkspacePath) -> bool {
-    let Some((_, extension)) = path.as_str().rsplit_once('.') else {
-        return false;
-    };
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "bmp"
-    )
 }
