@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use project_model::{
     Diagnostic, FileDelta, GenerationRecipeAttribute, GenerationRecipeSource, SourceFile,
-    escape_xml_attribute, escape_xml_text, is_generation_parameter_name,
+    SymbolCategory, SymbolId, escape_xml_attribute, escape_xml_text, is_generation_parameter_name,
     parse_generation_recipe_source, parse_source,
 };
 use types::CancellationToken;
@@ -96,7 +96,7 @@ impl SemanticGenerationRecipeReceipt {
 impl AppHandle {
     pub async fn update_semantic_generation_recipe(
         &self,
-        node: project_model::SymbolId,
+        node: SymbolId,
         edit: SemanticGenerationRecipeEdit,
         expected_revision: FileRevision,
     ) -> Result<SemanticGenerationRecipeReceipt, AppError> {
@@ -111,7 +111,7 @@ impl AppHandle {
             let row = snapshot
                 .row(node.as_str())
                 .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
-            if row.category() != project_model::SymbolCategory::GenerationNode
+            if row.category() != SymbolCategory::GenerationNode
                 || row.root() != &node
                 || !row.members().is_empty()
             {
@@ -205,19 +205,25 @@ fn recipe_edits(
         }
     }
     if !insertions.is_empty() {
-        let mut replacement = String::new();
-        for (name, value) in &insertions {
-            replacement.push(' ');
-            replacement.push_str(name);
-            replacement.push_str("=\"");
-            replacement.push_str(&escape_xml_attribute(value));
-            replacement.push('"');
-        }
+        let attributes = insertions
+            .iter()
+            .map(|(name, value)| format!("{name}=\"{}\"", escape_xml_attribute(value)))
+            .collect::<Vec<_>>()
+            .join(" ");
         let range = recipe.insertion().range().clone();
         let expected = source
             .get(range.clone())
             .ok_or_else(|| app_error("project_model.invalid_schema"))?
             .to_owned();
+        let separated = range
+            .start
+            .checked_sub(1)
+            .and_then(|index| source.as_bytes().get(index))
+            .is_some_and(|byte| byte.is_ascii_whitespace());
+        let replacement = match separated {
+            true => format!("{attributes} "),
+            false => format!(" {attributes}"),
+        };
         edits.push(RecipeTextEdit {
             range,
             expected,
@@ -337,6 +343,12 @@ fn prompt_edit(
 }
 
 fn apply_descending_edits(source: &str, edits: &[RecipeTextEdit]) -> Result<String, AppError> {
+    if edits
+        .windows(2)
+        .any(|pair| pair[1].range.end > pair[0].range.start)
+    {
+        return Err(app_error("project_model.revision_conflict"));
+    }
     let mut updated = source.to_owned();
     for edit in edits {
         if updated.get(edit.range.clone()) != Some(edit.expected.as_str()) {
@@ -362,10 +374,9 @@ fn checked_diagnostics(
         .diagnostics()
         .iter()
         .filter(|diagnostic| {
-            !before
-                .diagnostics()
-                .iter()
-                .any(|existing| existing.code() == diagnostic.code())
+            !before.diagnostics().iter().any(|existing| {
+                existing.code() == diagnostic.code() && existing.field() == diagnostic.field()
+            })
         })
         .cloned()
         .collect::<Vec<_>>();

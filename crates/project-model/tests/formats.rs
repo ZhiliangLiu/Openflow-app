@@ -2,16 +2,20 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use project_model::{
-    Diagnostic, DiagnosticCode, Entity, EntityKind, GenerationKind, GenerationNode,
-    GenerationParams, IdLocation, InputBinding, MarkerTime, MediaBinding, MediaOutput, NameEntry,
-    OutputRecordRef, Parsed, SymbolId, TextOutput, TimeMarker, TimeMilliseconds, Variant,
-    ascii_short_name, check_duplicate_ids, duplicate_search_names, escape_xml_attribute,
-    escape_xml_text, generate_id, is_generation_parameter_name, is_object_file_name,
-    normalize_search_text, output_ownership_conflicts, parse_entity, parse_generation_node,
-    parse_generation_recipe_source, parse_id, parse_media_output, parse_text_output, transliterate,
-    validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,
+    CompileResult, CreativeDefaults, Diagnostic, DiagnosticCode, Entity, EntityKind,
+    GenerationKind, GenerationNode, GenerationParams, IdLocation, InputBinding, MarkerTime,
+    MediaBinding, MediaFacts, MediaOutput, ModelSchema, NameEntry, OutputRecordRef, ParameterRule,
+    ParameterValueType, Parsed, PromptPart, SemanticUpdate, SourceFile, SymbolId, TextOutput,
+    TimeMarker, TimeMilliseconds, Variant, ascii_short_name, check_duplicate_ids, compile,
+    duplicate_search_names, escape_xml_attribute, escape_xml_text, generate_id,
+    is_generation_parameter_name, is_object_file_name, normalize_search_text,
+    output_ownership_conflicts, parse_entity, parse_generation_node,
+    parse_generation_recipe_source, parse_id, parse_media_output, parse_source, parse_text_output,
+    transliterate, update_snapshot, validate_alias_list, validate_alias_value,
+    validate_media_output_source, validate_media_source,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -1088,5 +1092,46 @@ fn generation_node_rejects_unknown_and_repeated_elements() -> TestResult {
     let prompt_parsed = parse_generation_node(&prompt_source, "revision-1");
     let prompt_diagnostic = first_diagnostic(&prompt_parsed, DiagnosticCode::INVALID_XML)?;
     assert_eq!(field_of(&prompt_diagnostic)?, "prompt");
+    Ok(())
+}
+
+#[test]
+fn escaped_recipe_values_round_trip_through_the_compiler() -> TestResult {
+    let prompt = "say \"hi\" & <bye> 'quoted' 中文";
+    let note = "a > b & \"c\" 'd'";
+    let source = format!(
+        "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"image-preview\" note=\"{}\" />\n  <prompt>{}</prompt>\n</image-gen>\n",
+        escape_xml_attribute(note),
+        escape_xml_text(prompt)
+    );
+    let recipe = parse_generation_recipe_source("nodes/shot.xml", &source, "rev-1");
+    assert!(recipe.is_valid(), "{:?}", recipe.diagnostics());
+    let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
+    update = update.with_file(parse_source(
+        SourceFile::new(
+            "nodes/shot.xml".to_owned(),
+            "rev-1".to_owned(),
+            Arc::from(source.as_bytes()),
+        ),
+        None,
+    ));
+    let snapshot = update_snapshot(None, update);
+    let schema = ModelSchema::new("studio", "image-preview")
+        .with_parameter("note", ParameterRule::new(ParameterValueType::Text));
+    let CompileResult::Ready(plan) = compile(&snapshot, &id("shot")?, &schema, &MediaFacts::new())
+    else {
+        return Err("the generation plan compiles".into());
+    };
+    let compiled_prompt = plan
+        .prompt()
+        .iter()
+        .find_map(|part| match part {
+            PromptPart::Text(text) => Some(text.as_str()),
+            PromptPart::Slot(_) | PromptPart::Language(_) => None,
+            _ => None,
+        })
+        .ok_or("the compiled prompt has text")?;
+    assert_eq!(compiled_prompt, prompt);
+    assert_eq!(plan.params().get("note"), Some(note));
     Ok(())
 }

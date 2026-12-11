@@ -274,3 +274,110 @@ async fn one_undo_step_restores_the_exact_original_bytes() {
         .expect("undo step");
     assert_eq!(read(&handle, "nodes/shot.xml").await, RECIPE);
 }
+
+#[tokio::test]
+async fn edits_leave_bytes_outside_the_changed_ranges_identical() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    let original = "\u{feff}<image-gen id=\"shot\" name=\"镜头\">\r\n  <params provider=\"studio\" model=\"image-preview\" note=\"旧 &amp; 值\" />\r\n  <prompt>旧文本 &amp; 更多</prompt>\r\n</image-gen>\r\n";
+    write(&handle, "nodes/shot.xml", original).await;
+    refresh(&handle).await;
+    let shot = SymbolId::parse("shot").expect("node id");
+
+    let receipt = handle
+        .update_semantic_generation_recipe(
+            shot,
+            SemanticGenerationRecipeEdit::new()
+                .with_parameter("note", "新 \"值\" & <x>")
+                .with_prompt("新文本 & <更多> 中文"),
+            revision(&handle, "nodes/shot.xml"),
+        )
+        .await
+        .expect("recipe updated");
+    let updated = read(&handle, "nodes/shot.xml").await;
+    let expected = original
+        .replace(
+            "note=\"旧 &amp; 值\"",
+            "note=\"新 &quot;值&quot; &amp; &lt;x&gt;\"",
+        )
+        .replace("旧文本 &amp; 更多", "新文本 &amp; &lt;更多&gt; 中文");
+    assert_eq!(updated, expected);
+    assert!(updated.starts_with('\u{feff}'));
+    assert_eq!(
+        receipt.revision(),
+        &FileRevision::from_bytes(updated.as_bytes())
+    );
+    assert!(receipt.diagnostics().is_empty());
+}
+
+#[tokio::test]
+async fn an_explicit_model_on_an_empty_params_element_inserts_the_pair() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    let original =
+        "<text-gen id=\"line\" name=\"Line\">\n  <params />\n  <prompt>old</prompt>\n</text-gen>\n";
+    write(&handle, "nodes/line.xml", original).await;
+    refresh(&handle).await;
+    let line = SymbolId::parse("line").expect("node id");
+
+    handle
+        .update_semantic_generation_recipe(
+            line,
+            SemanticGenerationRecipeEdit::new()
+                .with_model(SemanticGenerationModel::explicit("studio", "text-preview")),
+            revision(&handle, "nodes/line.xml"),
+        )
+        .await
+        .expect("recipe updated");
+    assert_eq!(
+        read(&handle, "nodes/line.xml").await,
+        original.replace(
+            "<params />",
+            "<params provider=\"studio\" model=\"text-preview\" />"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_that_breaks_xml_is_refused_without_writing() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "nodes/shot.xml", RECIPE).await;
+    refresh(&handle).await;
+    let shot = SymbolId::parse("shot").expect("node id");
+
+    let error = handle
+        .update_semantic_generation_recipe(
+            shot,
+            SemanticGenerationRecipeEdit::new().with_prompt("bad \u{0} prompt"),
+            revision(&handle, "nodes/shot.xml"),
+        )
+        .await
+        .expect_err("invalid prompt refused");
+    assert_eq!(error.code().as_str(), "project_model.invalid_schema");
+    assert_eq!(read(&handle, "nodes/shot.xml").await, RECIPE);
+}
+
+#[tokio::test]
+async fn clearing_a_prompt_in_a_self_closing_element_keeps_it_self_closing() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    let original = "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt />\n</text-gen>\n";
+    write(&handle, "nodes/line.xml", original).await;
+    refresh(&handle).await;
+    let line = SymbolId::parse("line").expect("node id");
+
+    handle
+        .update_semantic_generation_recipe(
+            line,
+            SemanticGenerationRecipeEdit::new().with_prompt(""),
+            revision(&handle, "nodes/line.xml"),
+        )
+        .await
+        .expect("recipe unchanged");
+    assert_eq!(read(&handle, "nodes/line.xml").await, original);
+}
