@@ -1553,15 +1553,7 @@ fn capture_all_snapshots(
     let mut current_mode: Option<ResolvedMode> = None;
     for mode in &options.modes {
         if current_mode != Some(*mode) {
-            let appearance = appearance_for_mode(*mode);
-            cx.update(|cx| {
-                preferences.update(cx, |preferences, cx| {
-                    let mut theme = preferences.theme_preference().clone();
-                    theme.appearance = appearance;
-                    preferences.set_theme_preference(theme, cx);
-                });
-                cx.refresh_windows();
-            });
+            apply_snapshot_mode(&preferences, *mode, cx);
             current_mode = Some(*mode);
         }
         for spec in &options.routes {
@@ -1575,7 +1567,11 @@ fn capture_all_snapshots(
                 cx,
             )?;
         }
-        for overlay in &options.overlays {
+        for overlay in options
+            .overlays
+            .iter()
+            .filter(|overlay| !captures_in_panel_window(**overlay))
+        {
             capture_overlay(
                 window_handle,
                 &shell,
@@ -1618,7 +1614,49 @@ fn capture_all_snapshots(
             });
         }
     }
+    for mode in &options.modes {
+        apply_snapshot_mode(&preferences, *mode, cx);
+        for overlay in options
+            .overlays
+            .iter()
+            .filter(|overlay| captures_in_panel_window(**overlay))
+        {
+            capture_overlay(
+                window_handle,
+                &shell,
+                harness,
+                runtime,
+                &options,
+                *mode,
+                *overlay,
+                cx,
+            )?;
+        }
+    }
     Ok(())
+}
+
+fn apply_snapshot_mode(
+    preferences: &Entity<UiPreferences>,
+    mode: ResolvedMode,
+    cx: &mut HeadlessAppContext,
+) {
+    let appearance = appearance_for_mode(mode);
+    cx.update(|cx| {
+        preferences.update(cx, |preferences, cx| {
+            let mut theme = preferences.theme_preference().clone();
+            theme.appearance = appearance;
+            preferences.set_theme_preference(theme, cx);
+        });
+        cx.refresh_windows();
+    });
+}
+
+fn captures_in_panel_window(overlay: SnapshotOverlay) -> bool {
+    matches!(
+        overlay,
+        SnapshotOverlay::WorkspaceVersionHistory | SnapshotOverlay::WorkspaceTrash
+    )
 }
 
 fn open_snapshot_window(
