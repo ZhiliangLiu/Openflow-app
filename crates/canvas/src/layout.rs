@@ -4,10 +4,10 @@ use std::time::Instant;
 use rust_sugiyama::configure::{Config, CrossingMinimization, RankingType};
 use rust_sugiyama::from_vertices_and_edges;
 
-use crate::document::{CanvasDocument, CanvasDocumentV2, CanvasNodeType, NodeId, Point, Size};
+use crate::document::{CanvasDocumentV2, CanvasNodeType, NodeId, Point, Size};
 use crate::error::CanvasError;
-use crate::session::{Edit, ViewPatch};
-use crate::structure::{fit_group_bounds, selection_roots, selection_roots_v2};
+use crate::session::ViewPatch;
+use crate::structure::selection_roots_v2;
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -72,7 +72,6 @@ struct LayoutNode {
     parent: Option<String>,
     position: Option<Point>,
     is_group: bool,
-    draggable: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -146,156 +145,6 @@ impl Arrangement {
         }
         Ok(patches)
     }
-
-    pub(crate) fn into_edit(self, document: &CanvasDocument) -> Result<Edit, CanvasError> {
-        let mut edit = Edit::new();
-        for (id, position) in &self.positions {
-            let node = document.node(id).ok_or(CanvasError::InvalidCommand)?;
-            if node.position() == Some(*position) {
-                continue;
-            }
-            if node.position().is_none() {
-                return Err(CanvasError::InvalidCommand);
-            }
-            edit.set_node_field(
-                document,
-                id,
-                &["position", "x"],
-                Some(serde_json::Value::from(position.x())),
-            )?;
-            edit.set_node_field(
-                document,
-                id,
-                &["position", "y"],
-                Some(serde_json::Value::from(position.y())),
-            )?;
-        }
-        if !self.groups.is_empty() {
-            let mut staged = document.clone();
-            drop(edit.apply(&mut staged, true));
-            let groups: HashSet<NodeId> = self.groups.iter().cloned().collect();
-            fit_group_bounds(&staged, &groups, &self.measured, &mut edit)?;
-        }
-        Ok(edit)
-    }
-}
-
-impl CanvasDocument {
-    pub fn arrangement_input(
-        &self,
-        scope: ArrangeScope,
-        measured: &[(NodeId, Size)],
-        available: Option<Size>,
-    ) -> Result<ArrangementInput, CanvasError> {
-        let mut sizes = HashMap::new();
-        for (id, size) in measured {
-            if sizes.insert(id.clone(), *size).is_some() {
-                return Err(CanvasError::InvalidCommand);
-            }
-        }
-        let mut nodes = Vec::with_capacity(self.nodes().len());
-        for node in self.nodes() {
-            let parent = node.parent();
-            if matches!(&scope, ArrangeScope::All)
-                && let Some(parent) = parent
-            {
-                NodeId::parse(parent).map_err(|_| CanvasError::InvalidCommand)?;
-            }
-            nodes.push(LayoutNode {
-                id: node.id().clone(),
-                parent: parent.map(str::to_owned),
-                position: node.position(),
-                is_group: node.node_type() == Some("canvasGroup"),
-                draggable: node
-                    .fields()
-                    .get("draggable")
-                    .and_then(serde_json::Value::as_bool)
-                    != Some(false),
-            });
-        }
-        let edges = self
-            .edges()
-            .iter()
-            .map(|edge| (edge.source().clone(), edge.target().clone()))
-            .collect();
-        let roots = match &scope {
-            ArrangeScope::All => nodes
-                .iter()
-                .filter(|node| node.parent.is_none())
-                .map(|node| node.id.clone())
-                .collect(),
-            ArrangeScope::Horizontal(selection)
-            | ArrangeScope::Vertical(selection)
-            | ArrangeScope::Grid(selection) => selection_roots(self, selection)?,
-        };
-        let index = nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (node.id.as_str().to_owned(), position))
-            .collect();
-        let mut input = LayoutInput {
-            scope,
-            nodes,
-            index,
-            edges,
-            measured: sizes,
-            available,
-            roots,
-            groups: Vec::new(),
-        };
-        if !matches!(&input.scope, ArrangeScope::All) && input.roots.len() >= 2 {
-            let mut groups = Vec::new();
-            let mut seen = HashSet::new();
-            for root in &input.roots {
-                let mut current =
-                    node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
-                let mut visited = HashSet::new();
-                while let Some(parent) = current.parent.as_deref() {
-                    if !visited.insert(current.id.as_str()) {
-                        return Err(CanvasError::InvalidCommand);
-                    }
-                    if !seen.insert(parent) {
-                        break;
-                    }
-                    current = node_of(&input, parent).ok_or(CanvasError::InvalidCommand)?;
-                    if current.is_group {
-                        groups.push(current.id.clone());
-                    }
-                }
-            }
-            for group in &groups {
-                world_position_in(&input, group.as_str())?;
-                for child in input
-                    .nodes
-                    .iter()
-                    .filter(|node| node.parent.as_deref() == Some(group.as_str()))
-                {
-                    if !input.measured.contains_key(&child.id) {
-                        return Err(CanvasError::MissingDimensions);
-                    }
-                }
-            }
-            input.groups = groups;
-        }
-        if input.roots.len() >= 2 || matches!(&input.scope, ArrangeScope::All) {
-            for root in &input.roots {
-                let node = node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
-                if node.position.is_none() {
-                    return Err(CanvasError::InvalidCommand);
-                }
-                if !node.draggable {
-                    return Err(CanvasError::NotMovable);
-                }
-                if !input.measured.contains_key(root) {
-                    return Err(CanvasError::MissingDimensions);
-                }
-                if node.parent.is_some() {
-                    world_position_in(&input, root.as_str())?;
-                }
-            }
-        }
-        Ok(ArrangementInput { input })
-    }
 }
 
 impl CanvasDocumentV2 {
@@ -319,7 +168,6 @@ impl CanvasDocumentV2 {
                 parent: node.parent().map(|parent| parent.as_str().to_owned()),
                 position: Some(node.position()),
                 is_group: node.node_type() == CanvasNodeType::Group,
-                draggable: true,
             });
         }
         let index: HashMap<String, usize> = nodes
