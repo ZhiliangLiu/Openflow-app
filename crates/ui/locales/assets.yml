@@ -2,6 +2,15 @@ _version: 2
 assets.title:
   en: 'Asset library'
   zh-CN: '素材库'
+assets.section.all:
+  en: 'All media'
+  zh-CN: '全部素材'
+assets.section.imports:
+  en: 'Imports'
+  zh-CN: '导入'
+assets.section.outputs:
+  en: 'Outputs'
+  zh-CN: '输出'
 assets.action.import:
   en: 'Import assets…'
   zh-CN: '导入素材…'
@@ -143,6 +152,9 @@ assets.detail.file_required:
 assets.detail.no_canvas:
   en: 'Open a canvas to add assets'
   zh-CN: '打开画布后即可添加素材'
+assets.detail.section:
+  en: 'Location: %{section}'
+  zh-CN: '位置：%{section}'
 assets.import.picker_failed:
   en: 'Couldn’t open the file picker'
   zh-CN: '无法打开文件选择器'
@@ -192,3 +204,6 @@ assets.search.placeholder:
 assets.notice.added:
   en: 'Added to canvas'
   zh-CN: '已添加到画布'
+assets.notice.retained:
+  en: '%{count} assets are still referenced and were kept'
+  zh-CN: '%{count} 个素材仍被引用，已保留'
