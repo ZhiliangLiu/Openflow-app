@@ -155,6 +155,8 @@ impl DocumentPanel {
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
+                | AppStateEvent::RepositoryChanged
+                | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged => {}
             },
         );
