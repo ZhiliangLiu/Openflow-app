@@ -388,6 +388,9 @@ impl TakeLightboxSession {
             TriageCommand::RejectActive => {
                 let take_id = {
                     let take = self.takes.get_mut(self.active_index)?;
+                    if take.decision == TakeDecision::Adopted {
+                        return None;
+                    }
                     take.decision = TakeDecision::Rejected;
                     take.take_id.clone()
                 };
@@ -395,7 +398,8 @@ impl TakeLightboxSession {
                 Some(take_id)
             }
             TriageCommand::AdoptActive => {
-                if self.active_index >= self.takes.len() {
+                let take = self.takes.get(self.active_index)?;
+                if take.decision == TakeDecision::Adopted {
                     return None;
                 }
                 for (i, take) in self.takes.iter_mut().enumerate() {
@@ -537,6 +541,9 @@ mod tests {
         assert_eq!(session.active_index, 1);
 
         session.apply(TriageCommand::AdoptActive);
+        assert_eq!(session.takes[1].decision, TakeDecision::Adopted);
+        assert_eq!(session.apply(TriageCommand::AdoptActive), None);
+        assert_eq!(session.apply(TriageCommand::RejectActive), None);
         assert_eq!(session.takes[1].decision, TakeDecision::Adopted);
 
         session.apply(TriageCommand::StepFrames { delta: 12, fps: 24 });

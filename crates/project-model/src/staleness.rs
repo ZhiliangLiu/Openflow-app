@@ -86,74 +86,76 @@ pub fn explain_staleness(
         Freshness::PendingFacts => causes.push(StalenessCause::PendingMediaFacts),
         Freshness::Invalid => causes.push(StalenessCause::InvalidNode),
         Freshness::Fresh => {}
-        Freshness::Stale => {
-            if let Some(record) = previous {
-                if let (Some(prev_prompt), Some(curr_prompt)) =
-                    (record.prompt_digest.as_deref(), row.generation_prompt())
-                {
-                    let current_digest = content_digest_hex(curr_prompt);
-                    if prev_prompt != current_digest {
-                        causes.push(StalenessCause::PromptChanged {
-                            previous_digest: prev_prompt.to_string(),
-                            current_digest,
-                        });
-                    }
-                }
+        Freshness::Stale => {}
+    }
 
-                if let (Some(prev_params), Some(curr_params)) =
-                    (record.params_digest.as_deref(), row.generation_params())
-                {
-                    let serialized = format!("{curr_params:?}");
-                    let current_digest = content_digest_hex(&serialized);
-                    if prev_params != current_digest {
-                        causes.push(StalenessCause::ParametersChanged {
-                            previous_digest: prev_params.to_string(),
-                            current_digest,
-                        });
-                    }
+    if freshness != Freshness::Fresh {
+        if let Some(record) = previous {
+            if let (Some(prev_prompt), Some(curr_prompt)) =
+                (record.prompt_digest.as_deref(), row.generation_prompt())
+            {
+                let current_digest = content_digest_hex(curr_prompt);
+                if prev_prompt != current_digest {
+                    causes.push(StalenessCause::PromptChanged {
+                        previous_digest: prev_prompt.to_string(),
+                        current_digest,
+                    });
                 }
+            }
 
-                for dep in snapshot.dependencies(node) {
-                    if let Some(dep_row) = snapshot.row(dep.as_str()) {
-                        let prev_rev = record.upstream_revisions.get(dep.as_str());
-                        if prev_rev.map(String::as_str) != Some(dep_row.revision()) {
-                            causes.push(StalenessCause::UpstreamSymbolChanged {
-                                symbol: dep.as_str().to_string(),
-                                display_name: dep_row.display_name().to_string(),
-                                previous_revision: prev_rev.cloned(),
-                                current_revision: dep_row.revision().to_string(),
-                            });
-                        }
-                        if let Some(media_path) = dep_row.media_source() {
-                            let current_digest = snapshot
-                                .facts()
-                                .get(media_path)
-                                .and_then(|entry| entry.source_digest())
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| content_digest_hex(dep_row.revision()));
-                            let prev_digest = record.media_digests.get(media_path);
-                            if prev_digest.is_some()
-                                && prev_digest.map(String::as_str) != Some(current_digest.as_str())
-                            {
-                                causes.push(StalenessCause::UpstreamMediaChanged {
-                                    media_path: media_path.to_string(),
-                                    previous_digest: prev_digest.cloned(),
-                                    current_digest,
-                                });
-                            }
-                        }
-                    }
+            if let (Some(prev_params), Some(curr_params)) =
+                (record.params_digest.as_deref(), row.generation_params())
+            {
+                let serialized = format!("{curr_params:?}");
+                let current_digest = content_digest_hex(&serialized);
+                if prev_params != current_digest {
+                    causes.push(StalenessCause::ParametersChanged {
+                        previous_digest: prev_params.to_string(),
+                        current_digest,
+                    });
                 }
-            } else {
-                for dep in snapshot.dependencies(node) {
-                    if let Some(dep_row) = snapshot.row(dep.as_str()) {
+            }
+
+            for dep in snapshot.dependencies(node) {
+                if let Some(dep_row) = snapshot.row(dep.as_str()) {
+                    let prev_rev = record.upstream_revisions.get(dep.as_str());
+                    if prev_rev.map(String::as_str) != Some(dep_row.revision()) {
                         causes.push(StalenessCause::UpstreamSymbolChanged {
                             symbol: dep.as_str().to_string(),
                             display_name: dep_row.display_name().to_string(),
-                            previous_revision: None,
+                            previous_revision: prev_rev.cloned(),
                             current_revision: dep_row.revision().to_string(),
                         });
                     }
+                    if let Some(media_path) = dep_row.media_source() {
+                        let current_digest = snapshot
+                            .facts()
+                            .get(media_path)
+                            .and_then(|entry| entry.source_digest())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| content_digest_hex(dep_row.revision()));
+                        let prev_digest = record.media_digests.get(media_path);
+                        if prev_digest.is_some()
+                            && prev_digest.map(String::as_str) != Some(current_digest.as_str())
+                        {
+                            causes.push(StalenessCause::UpstreamMediaChanged {
+                                media_path: media_path.to_string(),
+                                previous_digest: prev_digest.cloned(),
+                                current_digest,
+                            });
+                        }
+                    }
+                }
+            }
+        } else if freshness == Freshness::Stale {
+            for dep in snapshot.dependencies(node) {
+                if let Some(dep_row) = snapshot.row(dep.as_str()) {
+                    causes.push(StalenessCause::UpstreamSymbolChanged {
+                        symbol: dep.as_str().to_string(),
+                        display_name: dep_row.display_name().to_string(),
+                        previous_revision: None,
+                        current_revision: dep_row.revision().to_string(),
+                    });
                 }
             }
         }

@@ -32,6 +32,9 @@ studio.rough_cut.title:
 studio.rough_cut.cut_inspector:
   en: 'Cut-Point Inspector (#last vs #first)'
   zh-CN: '切点衔接检视器（尾帧 vs 首帧）'
+studio.rough_cut.cut:
+  en: 'Cut %{index}'
+  zh-CN: '切点 %{index}'
 studio.rough_cut.export.otio:
   en: 'Export OpenTimelineIO (.otio)'
   zh-CN: '导出 OpenTimelineIO (.otio)'
@@ -71,6 +74,9 @@ studio.inline_prompt.placeholder:
 studio.inline_prompt.nodes:
   en: '%{count} nodes'
   zh-CN: '%{count} 个节点'
+studio.inline_prompt.invalid:
+  en: 'The selection has no editable unlocked nodes'
+  zh-CN: '选区中没有可编辑的未锁定节点'
 studio.rough_cut.source.video:
   en: 'Video'
   zh-CN: '视频'
@@ -134,3 +140,6 @@ studio.audio_first.shot_summary:
 studio.audio_first.summary:
   en: '%{lines} dialogue lines · %{shots} shots'
   zh-CN: '%{lines} 句台词 · %{shots} 个镜头'
+studio.audio_first.srt_preview:
+  en: 'SRT Preview'
+  zh-CN: 'SRT 预览'

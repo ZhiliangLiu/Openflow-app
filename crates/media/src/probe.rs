@@ -256,7 +256,7 @@ pub fn build_rough_cut_ffmpeg_args(
                 let dur_s = ((segments[index].duration_ms.max(100)) as f64) / 1000.0;
                 match input {
                     Some(input) => filter_parts.push(format!(
-                        "[{input}:a]atrim=duration={dur_s:.3},asetpts=PTS-STARTPTS,aresample=48000[a{index}]"
+                        "[{input}:a]atrim=duration={dur_s:.3},asetpts=PTS-STARTPTS,aresample=48000,apad=whole_dur={dur_s:.3}[a{index}]"
                     )),
                     None => filter_parts.push(format!(
                         "aevalsrc=0:d={dur_s:.3}:s=48000[a{index}]"
@@ -375,6 +375,7 @@ format_duration=\"4.500000\"
         assert!(args.iter().any(|a| a == "-loop"));
         assert!(args.iter().any(|a| a.contains("concat=n=2:v=1:a=0[vout]")));
         assert!(args.iter().any(|a| a.contains("[1:a]atrim=duration=3.000")));
+        assert!(args.iter().any(|a| a.contains("apad=whole_dur=3.000")));
         assert!(
             args.iter()
                 .any(|a| a.contains("aevalsrc=0:d=2.000:s=48000[a1]"))

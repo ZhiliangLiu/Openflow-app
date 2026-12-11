@@ -25,6 +25,7 @@ pub struct CanvasInlinePromptState {
     pub selected_nodes: Vec<String>,
     pub draft_instruction: String,
     pub respect_locked_nodes: bool,
+    pub error: Option<String>,
 }
 
 impl CanvasInlinePromptState {
@@ -32,6 +33,7 @@ impl CanvasInlinePromptState {
         self.open = !selected_nodes.is_empty();
         self.selected_nodes = selected_nodes;
         self.respect_locked_nodes = true;
+        self.error = None;
         if !self.open {
             self.draft_instruction.clear();
         }
@@ -40,6 +42,7 @@ impl CanvasInlinePromptState {
     pub fn close(&mut self) {
         self.open = false;
         self.draft_instruction.clear();
+        self.error = None;
     }
 
     pub fn compile(&self, snapshot: &SemanticSnapshot) -> Option<String> {

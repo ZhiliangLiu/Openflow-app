@@ -535,7 +535,17 @@ impl ProjectLocalState {
         self.value
             .get("creative_studio")
             .and_then(|s| s.get("adopted_digests"))
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(serde_json::Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(node, value)| {
+                        serde_json::from_value(value.clone())
+                            .ok()
+                            .map(|record| (node.clone(), record))
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -563,7 +573,13 @@ impl ProjectLocalState {
         self.value
             .get("creative_studio")
             .and_then(|s| s.get("recipes"))
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .and_then(serde_json::Value::as_array)
+            .map(|recipes| {
+                recipes
+                    .iter()
+                    .filter_map(|recipe| serde_json::from_value(recipe.clone()).ok())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 

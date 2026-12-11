@@ -4,7 +4,9 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::{Diagnostic, DiagnosticCode, Severity, SymbolId};
-use crate::schema::{GenerationKind, escape_xml_attribute, escape_xml_text};
+use crate::schema::{
+    GenerationKind, escape_xml_attribute, escape_xml_text, is_generation_parameter_name,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -92,6 +94,22 @@ impl SubgraphRecipe {
         }
 
         let mut slots = BTreeSet::new();
+        let mut parameter_keys = BTreeSet::new();
+        for spec in &self.params {
+            if spec.key.trim().is_empty() {
+                errors.push(recipe_error(
+                    "project_model.recipe.invalid_param_key",
+                    "params",
+                    "a non-empty parameter key",
+                ));
+            } else if !parameter_keys.insert(spec.key.clone()) {
+                errors.push(recipe_error(
+                    "project_model.recipe.duplicate_param",
+                    &spec.key,
+                    "unique parameter keys within recipe",
+                ));
+            }
+        }
         for node in &self.nodes {
             if SymbolId::parse(&node.slot_id).is_err() {
                 errors.push(recipe_error(
@@ -113,6 +131,15 @@ impl SubgraphRecipe {
                     &node.kind,
                     "text-gen, image-gen, video-gen, or audio-gen",
                 ));
+            }
+            for key in node.params.keys() {
+                if !is_generation_parameter_name(key) {
+                    errors.push(recipe_error(
+                        "project_model.recipe.invalid_param_name",
+                        key,
+                        "a lowercase hyphenated parameter name",
+                    ));
+                }
             }
         }
 
@@ -229,47 +256,46 @@ impl SubgraphRecipe {
 
             let mut xml = String::new();
             xml.push_str(&format!(
-                "<{} id=\"{}\" name=\"{}\"",
+                "<{} id=\"{}\" name=\"{}\">\n",
                 node.kind,
                 escape_xml_attribute(&node_id),
                 escape_xml_attribute(&display_name)
             ));
+
+            xml.push_str("  <params");
+            let mut attributes = BTreeMap::new();
             if let Some(provider) = node.provider.as_deref() {
-                xml.push_str(&format!(" provider=\"{}\"", escape_xml_attribute(provider)));
+                attributes.insert("provider", provider.to_owned());
             }
             if let Some(model) = node.model.as_deref() {
-                xml.push_str(&format!(" model=\"{}\"", escape_xml_attribute(model)));
+                attributes.insert("model", model.to_owned());
             }
-            xml.push_str(">\n");
+            for (key, value) in &node.params {
+                let resolved = interpolate_template(value, &resolved_params, &slot_to_node_id);
+                attributes.insert(key.as_str(), resolved);
+            }
+            for (key, value) in attributes {
+                xml.push_str(&format!(" {}=\"{}\"", key, escape_xml_attribute(&value)));
+            }
+            xml.push_str(" />\n");
 
             if !incoming.is_empty() {
                 xml.push_str("  <inputs>\n");
                 for edge in incoming {
                     let from_id = &slot_to_node_id[&edge.from_slot];
-                    let ref_expr = match edge.from_selector.as_deref() {
-                        Some(sel) if !sel.is_empty() => format!("@{{{from_id}#{sel}}}"),
-                        _ => format!("@{{{from_id}}}"),
+                    let target = match edge.from_selector.as_deref() {
+                        Some(selector) if !selector.is_empty() => {
+                            format!("{from_id}#{selector}")
+                        }
+                        _ => from_id.clone(),
                     };
                     xml.push_str(&format!(
-                        "    <input role=\"{}\" ref=\"{}\"/>\n",
+                        "    <ref role=\"{}\" target=\"{}\" />\n",
                         escape_xml_attribute(&edge.role),
-                        escape_xml_attribute(&ref_expr)
+                        escape_xml_attribute(&target)
                     ));
                 }
                 xml.push_str("  </inputs>\n");
-            }
-
-            if !node.params.is_empty() {
-                xml.push_str("  <params>\n");
-                for (k, v) in &node.params {
-                    let resolved = interpolate_template(v, &resolved_params, &slot_to_node_id);
-                    xml.push_str(&format!(
-                        "    <param name=\"{}\" value=\"{}\"/>\n",
-                        escape_xml_attribute(k),
-                        escape_xml_attribute(&resolved)
-                    ));
-                }
-                xml.push_str("  </params>\n");
             }
 
             xml.push_str(&format!(
@@ -405,6 +431,7 @@ impl ScriptCanvasLinkIndex {
     pub fn nodes_for_cursor(&self, doc_path: &str, byte_offset: usize) -> Vec<&str> {
         self.anchors
             .iter()
+            .rev()
             .find(|a| {
                 a.doc_path == doc_path
                     && byte_offset >= a.byte_range.start
@@ -527,7 +554,7 @@ mod tests {
                 from_slot: "keyframe".into(),
                 from_selector: None,
                 to_slot: "video".into(),
-                role: "first_frame".into(),
+                role: "first-frame".into(),
             }],
         };
 
@@ -541,11 +568,31 @@ mod tests {
         assert_eq!(out.nodes[0].node_id, "ep01_s03_keyframe");
         assert_eq!(out.nodes[1].node_id, "ep01_s03_video");
         assert!(
+            out.nodes[0]
+                .xml_content
+                .contains("<params aspect-ratio=\"16:9\" model=\"imagen\" provider=\"google\" />")
+        );
+        assert!(
             out.nodes[1]
                 .xml_content
-                .contains("ref=\"@{ep01_s03_keyframe}\"")
+                .contains("<ref role=\"first-frame\" target=\"ep01_s03_keyframe\" />")
         );
         assert!((out.nodes[1].canvas_x - 460.0).abs() < 0.01);
+
+        let parsed = crate::schema::parse_generation_node(&out.nodes[1].xml_content, "rev-1");
+        assert!(
+            parsed.diagnostics().is_empty(),
+            "{:?}",
+            parsed.diagnostics()
+        );
+        let node = parsed.value().expect("generated node parses");
+        assert_eq!(node.inputs().len(), 1);
+        assert_eq!(node.inputs()[0].role(), "first-frame");
+        assert_eq!(node.inputs()[0].target(), "ep01_s03_keyframe");
+        assert_eq!(
+            node.prompt(),
+            "Animate @{ep01_s03_keyframe} with subtle rain"
+        );
     }
 
     #[test]
@@ -615,6 +662,11 @@ mod tests {
         let index = ScriptCanvasLinkIndex::build(&docs, &nodes);
 
         assert_eq!(index.nodes_for_cursor("docs/ep01.md", 12), vec!["shot_01"]);
+        let shot_two_offset = docs["docs/ep01.md"].find("# Shot 2").expect("heading");
+        assert_eq!(
+            index.nodes_for_cursor("docs/ep01.md", shot_two_offset),
+            vec!["shot_02"]
+        );
         let anchors = index.anchors_for_node("shot_02");
         assert_eq!(anchors.len(), 1);
         assert_eq!(anchors[0].heading, "Shot 2");

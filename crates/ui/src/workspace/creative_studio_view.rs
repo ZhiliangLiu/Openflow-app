@@ -4,7 +4,7 @@ use app::NleExportFormat;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Sizable as _, Size as ControlSize};
+use gpui_kit::component::{Selectable as _, Sizable as _, Size as ControlSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
@@ -24,6 +24,7 @@ use crate::workspace::creative_studio::{CreativeStudioDrawer, CreativeStudioStat
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreativeStudioEvent {
     CloseDrawer,
+    InlinePromptClosed,
     ExportRoughCut(NleExportFormat),
     AdoptTake { node_id: String, take_id: String },
     SubmitInlinePrompt { compiled_prompt: String },
@@ -52,12 +53,14 @@ impl CreativeStudioPanel {
             move |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.state.inline_prompt.draft_instruction = input.read(cx).value().to_string();
+                    this.state.inline_prompt.error = None;
                     cx.notify();
                 }
                 InputEvent::PressEnter { shift, .. } if !shift => {
                     this.submit_inline_prompt(window, cx);
                 }
-                InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
+                InputEvent::PressEnter { .. } => {}
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         ));
         Self {
@@ -132,6 +135,8 @@ impl CreativeStudioPanel {
         self.state.inline_prompt.draft_instruction =
             self.inline_prompt_input.read(cx).value().to_string();
         let Some(compiled) = self.state.inline_prompt.compile(snapshot) else {
+            self.state.inline_prompt.error = Some(t!("studio.inline_prompt.invalid").to_string());
+            cx.notify();
             return;
         };
         self.state.inline_prompt.close();
@@ -171,8 +176,9 @@ impl CreativeStudioPanel {
             .focus_handle(cx)
             .is_focused(window);
         let can_submit = !self.state.inline_prompt.draft_instruction.trim().is_empty();
+        let error = self.state.inline_prompt.error.clone();
 
-        let bar = Surface::new()
+        let content = Surface::new()
             .variant(SurfaceVariant::Floating)
             .padding(space.control_gap)
             .child(
@@ -228,10 +234,20 @@ impl CreativeStudioPanel {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.inline_prompt.close();
                                 this.inline_prompt_snapshot = None;
+                                cx.emit(CreativeStudioEvent::InlinePromptClosed);
                                 cx.notify();
                             })),
                     ),
             )
+            .into_any_element();
+
+        let bar = v_flex()
+            .w_full()
+            .gap(space.control_gap)
+            .child(content)
+            .when_some(error, |el, error| {
+                el.child(InlineAlert::new("studio-inline-error", error).tone(StatusTone::Danger))
+            })
             .into_any_element();
 
         Some(
@@ -242,6 +258,7 @@ impl CreativeStudioPanel {
                     }
                     this.state.inline_prompt.close();
                     this.inline_prompt_snapshot = None;
+                    cx.emit(CreativeStudioEvent::InlinePromptClosed);
                     cx.stop_propagation();
                     cx.notify();
                 }))
@@ -283,6 +300,60 @@ impl CreativeStudioPanel {
                 })),
             )
             .into_any_element()
+    }
+
+    fn render_drawer_nav(&self, cx: &mut Context<Self>) -> AnyElement {
+        let space = cx.global::<AppTheme>().style.space.clone();
+        let entries = [
+            (
+                "studio-nav-rough-cut",
+                CreativeStudioDrawer::RoughCutStrip,
+                Concept::Video,
+                "studio.rough_cut.title",
+            ),
+            (
+                "studio-nav-lightbox",
+                CreativeStudioDrawer::LightboxTriage,
+                Concept::Image,
+                "studio.lightbox.title",
+            ),
+            (
+                "studio-nav-matrix",
+                CreativeStudioDrawer::MatrixShoot,
+                Concept::MediaModels,
+                "studio.matrix.title",
+            ),
+            (
+                "studio-nav-contact-sheet",
+                CreativeStudioDrawer::EntityContactSheet,
+                Concept::AssetLibrary,
+                "studio.contact_sheet.title",
+            ),
+            (
+                "studio-nav-audio-first",
+                CreativeStudioDrawer::AudioFirstPlanner,
+                Concept::Audio,
+                "studio.audio_first.title",
+            ),
+        ];
+        let mut row = h_flex()
+            .w_full()
+            .gap(space.control_gap)
+            .px(space.control_padding_x)
+            .py(space.control_gap);
+        for (id, drawer, icon, label) in entries {
+            let selected = self.state.active_drawer == drawer;
+            row = row.child(
+                icon_button(id, concept(icon), t!(label).to_string(), true, cx)
+                    .selected(selected)
+                    .with_size(ControlSize::Small)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_drawer(drawer, cx);
+                        this.focus(window, cx);
+                    })),
+            );
+        }
+        row.into_any_element()
     }
 
     fn render_rough_cut(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -408,6 +479,28 @@ impl CreativeStudioPanel {
                 })
         });
 
+        let mut cut_picker = h_flex().w_full().gap(space.control_gap);
+        for cut in &tl.cut_points {
+            let cut_index = cut.cut_index;
+            let selected = self.state.selected_cut_index == Some(cut_index);
+            let button = action_button(
+                SharedString::from(format!("rough-cut-point-{cut_index}")),
+                true,
+                cx,
+            )
+            .label(t!("studio.rough_cut.cut", index = cut_index + 1).to_string())
+            .with_size(ControlSize::XSmall);
+            let button = if selected {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            cut_picker = cut_picker.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                this.state.selected_cut_index = Some(cut_index);
+                cx.notify();
+            })));
+        }
+
         v_flex()
             .w_full()
             .gap(space.section_gap)
@@ -463,6 +556,7 @@ impl CreativeStudioPanel {
                             })),
                     ),
             )
+            .when(tl.cut_points.len() > 1, |el| el.child(cut_picker))
             .when_some(cut_section, |el, cut| el.child(cut))
             .child(list)
             .into_any_element()
@@ -502,6 +596,7 @@ impl CreativeStudioPanel {
                 ),
             };
             let is_active = idx == session.active_index;
+            let can_adopt = take.decision != TakeDecision::Adopted;
             let node_id = session.node_id.clone();
             let take_id = take.take_id.clone();
 
@@ -550,7 +645,7 @@ impl CreativeStudioPanel {
                                     .child(
                                         action_button(
                                             SharedString::from(format!("lightbox-adopt-{idx}")),
-                                            true,
+                                            can_adopt,
                                             cx,
                                         )
                                         .label(t!("studio.lightbox.adopt").to_string())
@@ -558,15 +653,23 @@ impl CreativeStudioPanel {
                                         .with_size(ControlSize::XSmall)
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
+                                                if !can_adopt {
+                                                    return;
+                                                }
                                                 let _ = this.state.handle_lightbox_key(
                                                     &(idx + 1).to_string(),
                                                     24,
                                                 );
-                                                let _ = this.state.handle_lightbox_key("enter", 24);
-                                                cx.emit(CreativeStudioEvent::AdoptTake {
-                                                    node_id: node_id.clone(),
-                                                    take_id: take_id.clone(),
-                                                });
+                                                if this
+                                                    .state
+                                                    .handle_lightbox_key("enter", 24)
+                                                    .is_some()
+                                                {
+                                                    cx.emit(CreativeStudioEvent::AdoptTake {
+                                                        node_id: node_id.clone(),
+                                                        take_id: take_id.clone(),
+                                                    });
+                                                }
                                                 cx.notify();
                                             }),
                                         ),
@@ -866,6 +969,25 @@ impl CreativeStudioPanel {
                 cx,
             ))
             .child(shots)
+            .when(!plan.srt_preview.is_empty(), |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap(space.control_gap)
+                        .child(typography(
+                            div().child(t!("studio.audio_first.srt_preview").to_string()),
+                            TypographyRole::Eyebrow,
+                            ControlSize::Small,
+                            cx,
+                        ))
+                        .child(typography(
+                            div().child(plan.srt_preview.clone()),
+                            TypographyRole::Code,
+                            ControlSize::Small,
+                            cx,
+                        )),
+                )
+            })
             .into_any_element()
     }
 }
@@ -893,15 +1015,24 @@ impl CreativeStudioPanel {
         ) {
             return;
         }
+        let fps = self
+            .state
+            .rough_cut
+            .as_ref()
+            .map(|timeline| timeline.fps)
+            .unwrap_or(24);
         let adopted = if key == "enter" {
             self.state.lightbox.as_ref().and_then(|session| {
-                let take_id = session.active_take()?.take_id.clone();
-                Some((session.node_id.clone(), take_id))
+                let take = session.active_take()?;
+                if take.decision == TakeDecision::Adopted {
+                    return None;
+                }
+                Some((session.node_id.clone(), take.take_id.clone()))
             })
         } else {
             None
         };
-        self.state.handle_lightbox_key(key, 24);
+        self.state.handle_lightbox_key(key, fps);
         if let Some((node_id, take_id)) = adopted {
             cx.emit(CreativeStudioEvent::AdoptTake { node_id, take_id });
         }
@@ -945,6 +1076,7 @@ impl Render for CreativeStudioPanel {
             .border_l_1()
             .border_color(colors.border.subtle)
             .child(self.render_drawer_header(title, cx))
+            .child(self.render_drawer_nav(cx))
             .child(ScrollRegion::new("creative-studio-scroll").child(body))
             .into_any_element()
     }

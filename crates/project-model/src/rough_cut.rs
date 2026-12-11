@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::contracts::{SemanticSnapshot, SymbolId};
+use crate::contracts::{MediaType, SemanticSnapshot, SymbolId};
 use crate::schema::escape_xml_attribute;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,9 +90,21 @@ impl RoughCutTimeline {
                     (ShotSourceKind::AdoptedVideo, Some(path))
                 }
                 Some(path) => (ShotSourceKind::AnimaticKeyframe, Some(path)),
-                None => match row.and_then(|r| r.media_source()).map(str::to_string) {
-                    Some(path) => (ShotSourceKind::AnimaticKeyframe, Some(path)),
-                    None => (ShotSourceKind::Placeholder, None),
+                None => match snapshot.output_media(shot_id) {
+                    Some((path, MediaType::Video)) => {
+                        (ShotSourceKind::AdoptedVideo, Some(path.to_string()))
+                    }
+                    Some((path, _)) => (ShotSourceKind::AnimaticKeyframe, Some(path.to_string())),
+                    None => match row.and_then(|r| {
+                        r.media_source()
+                            .map(|path| (path.to_string(), r.media_type()))
+                    }) {
+                        Some((path, Some(MediaType::Video))) => {
+                            (ShotSourceKind::AdoptedVideo, Some(path))
+                        }
+                        Some((path, _)) => (ShotSourceKind::AnimaticKeyframe, Some(path)),
+                        None => (ShotSourceKind::Placeholder, None),
+                    },
                 },
             };
 
@@ -316,6 +328,17 @@ pub fn export_fcpxml(timeline: &RoughCutTimeline) -> String {
                 fps
             ));
         }
+        if let Some(audio_path) = shot.scratch_audio_path.as_deref() {
+            let dur_frames = ms_to_frames(shot.duration_ms, fps).max(1);
+            xml.push_str(&format!(
+                "    <asset id=\"r{}\" name=\"{}\" src=\"{}\" start=\"0s\" duration=\"{}/{}s\" hasVideo=\"0\" hasAudio=\"1\"/>\n",
+                timeline.shots.len() + idx + 2,
+                escape_xml_attribute(&format!("{} (Audio)", shot.title)),
+                escape_xml_attribute(audio_path),
+                dur_frames,
+                fps
+            ));
+        }
     }
 
     xml.push_str("  </resources>\n");
@@ -354,6 +377,17 @@ pub fn export_fcpxml(timeline: &RoughCutTimeline) -> String {
             xml.push_str(&format!(
                 "            <gap name=\"{}\" offset=\"{}/{}s\" duration=\"{}/{}s\"/>\n",
                 escape_xml_attribute(&shot.title),
+                offset_frames,
+                fps,
+                dur_frames,
+                fps
+            ));
+        }
+        if shot.scratch_audio_path.is_some() {
+            xml.push_str(&format!(
+                "            <asset-clip ref=\"r{}\" lane=\"1\" name=\"{}\" offset=\"{}/{}s\" start=\"0s\" duration=\"{}/{}s\" audioRole=\"dialogue\"/>\n",
+                timeline.shots.len() + idx + 2,
+                escape_xml_attribute(&format!("{} (Audio)", shot.title)),
                 offset_frames,
                 fps,
                 dur_frames,
@@ -558,6 +592,9 @@ mod tests {
         let fcpxml = export_fcpxml(&tl);
         assert!(fcpxml.contains("<fcpxml version=\"1.10\">"));
         assert!(fcpxml.contains("results/shot_01.mp4"));
+        assert!(fcpxml.contains("hasAudio=\"1\""));
+        assert!(fcpxml.contains("lane=\"1\""));
+        assert!(fcpxml.contains("line_01.wav"));
 
         let capcut = export_capcut_draft_json(&tl);
         let parsed_capcut: serde_json::Value =

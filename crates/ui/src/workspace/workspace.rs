@@ -2315,6 +2315,7 @@ impl WorkspaceShell {
     ) {
         match event {
             CreativeStudioEvent::CloseDrawer => cx.notify(),
+            CreativeStudioEvent::InlinePromptClosed => cx.notify(),
             CreativeStudioEvent::ExportRoughCut(format) => {
                 let Some(timeline) = self
                     .creative_studio
@@ -2395,27 +2396,37 @@ impl WorkspaceShell {
     }
 
     fn selected_canvas_node_ids(&self, cx: &App) -> Vec<String> {
-        if let Some(canvas) = &self.semantic_canvas {
-            return canvas
-                .read(cx)
-                .selected_node_ids()
-                .iter()
-                .map(|node| node.as_str().to_owned())
-                .collect();
+        let semantic = self
+            .semantic_canvas
+            .as_ref()
+            .map(|canvas| {
+                canvas
+                    .read(cx)
+                    .selected_node_ids()
+                    .iter()
+                    .map(|node| node.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !semantic.is_empty() {
+            return semantic;
         }
-        if let Some(canvas) = &self.canvas {
-            return canvas
-                .read(cx)
-                .selected_node_ids()
-                .iter()
-                .map(|node| node.as_str().to_owned())
-                .collect();
-        }
-        Vec::new()
+        self.canvas
+            .as_ref()
+            .map(|canvas| {
+                canvas
+                    .read(cx)
+                    .selected_node_ids()
+                    .iter()
+                    .map(|node| node.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
-    fn creative_studio_overlay(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn creative_studio_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let studio = self.creative_studio.clone();
+        let workspace = cx.entity().downgrade();
         OverlayPanel::new("creative-studio-overlay", Side::Right)
             .width(px(460.0))
             .restore_focus(self.main_focus.clone())
@@ -2423,6 +2434,9 @@ impl WorkspaceShell {
                 studio.update(cx, |panel, cx| {
                     panel.open_drawer(CreativeStudioDrawer::Closed, cx);
                 });
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |_workspace, cx| cx.notify());
+                }
             })
             .child(self.creative_studio.clone())
             .into_any_element()

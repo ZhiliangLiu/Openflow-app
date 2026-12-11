@@ -331,7 +331,10 @@ impl Entity {
         if let Some(summary) = &self.summary {
             writer.text_element(1, "summary", summary);
         }
-        if let Some(voice) = &self.voice {
+        if let Some(voice) = &self.voice
+            && !voice.provider.trim().is_empty()
+            && !voice.voice_id.trim().is_empty()
+        {
             let speech_rate = format!("{:.2}", voice.speech_rate.clamp(0.5, 2.0));
             let pitch_semitones = format!("{:.1}", voice.pitch_semitones.clamp(-12.0, 12.0));
             let reference_audio = voice.reference_audio.as_deref().unwrap_or("");

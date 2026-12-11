@@ -286,7 +286,6 @@ impl AppHandle {
     ) -> Result<TransactionReceipt, AppError> {
         let node =
             SymbolId::parse(node_id).map_err(|_| app_error("project_model.invalid_schema"))?;
-        let snapshot = self.semantic_snapshot()?;
         let epoch = self.project_epoch()?;
         let takes = self
             .semantic_candidate_takes(node.clone())?
@@ -296,6 +295,7 @@ impl AppHandle {
             .into_iter()
             .find(|take| take.id().to_string() == take_id)
             .ok_or_else(|| app_error("app.task_not_resumable"))?;
+        let snapshot = self.semantic_snapshot()?;
         let request =
             AdoptSemanticTake::new(epoch, node, candidate.id().clone(), snapshot.version());
         self.adopt_semantic_take(request, CancellationToken::new())
@@ -307,6 +307,9 @@ impl AppHandle {
     }
 
     pub async fn save_subgraph_recipe(&self, recipe: SubgraphRecipe) -> Result<(), AppError> {
+        if recipe.validate().is_err() {
+            return Err(app_error("project_model.recipe.invalid"));
+        }
         let mut local = self.local_project_state()?;
         let mut recipes = local.subgraph_recipes();
         if let Some(existing) = recipes.iter_mut().find(|r| r.id == recipe.id) {
@@ -322,10 +325,17 @@ impl AppHandle {
         &self,
         instantiated: &InstantiatedSubgraph,
     ) -> Result<TransactionReceipt, AppError> {
+        if instantiated.nodes.is_empty() {
+            return Err(app_error("project_model.recipe.empty_nodes"));
+        }
         let epoch = self.project_epoch()?;
         let mut transaction = ProjectTransaction::new(epoch);
+        let mut paths = BTreeSet::new();
         for draft in &instantiated.nodes {
             let path = WorkspacePath::parse(&draft.relative_path)?;
+            if !paths.insert(path.as_str().to_owned()) {
+                return Err(app_error("project_model.recipe.duplicate_node"));
+            }
             transaction = transaction.with_patch(ProjectPatch::write(
                 path,
                 draft.xml_content.clone().into_bytes(),

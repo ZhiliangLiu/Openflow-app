@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use project_model::{
     AdoptedDigestRecord, CanvasSelectionPrompt, CreativeDefaults, FileDelta, FreshnessInput,
-    NodeCompileState, OutputVerification, SemanticSnapshot, SemanticUpdate, SourceFile,
-    StalenessCause, SymbolId, build_entity_contact_sheet, content_digest_hex, explain_staleness,
-    parse_entity, parse_source, plan_run, summarize_cascade_impact, update_snapshot,
+    NodeCompileState, OutputVerification, RoughCutTimeline, SemanticSnapshot, SemanticUpdate,
+    ShotSourceKind, SourceFile, StalenessCause, SymbolId, build_entity_contact_sheet,
+    content_digest_hex, explain_staleness, parse_entity, parse_source, plan_run,
+    summarize_cascade_impact, update_snapshot,
 };
 
 fn source(path: &str, text: &str) -> SourceFile {
@@ -102,6 +103,53 @@ fn entity_voice_binding_round_trips_through_entity_xml() {
             .and_then(|entity| entity.voice())
             .map(|voice| voice.voice_id.as_str()),
         Some("lin_calm")
+    );
+}
+
+#[test]
+fn rough_cut_classifies_node_media_by_media_type() {
+    let update = SemanticUpdate::new()
+        .with_file(file_delta(
+            "nodes/shot_video.xml",
+            r#"<image-gen id="shot_video" name="视频镜头">
+  <params provider="studio" model="image-preview" />
+  <prompt>雨夜街头</prompt>
+</image-gen>
+"#,
+        ))
+        .with_file(file_delta(
+            "results/shot_video.json",
+            r#"{"version":2,"node":"shot_video","src":"media/outputs/shot_video.mp4"}"#,
+        ))
+        .with_file(file_delta(
+            "nodes/shot_image.xml",
+            r#"<image-gen id="shot_image" name="关键帧">
+  <params provider="studio" model="image-preview" />
+  <prompt>雨夜街头</prompt>
+</image-gen>
+"#,
+        ))
+        .with_file(file_delta(
+            "results/shot_image.json",
+            r#"{"version":2,"node":"shot_image","src":"media/outputs/shot_image.png"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let timeline = RoughCutTimeline::project(
+        "Media Types",
+        &snapshot,
+        &[symbol("shot_video"), symbol("shot_image")],
+        &BTreeMap::new(),
+        2000,
+    );
+
+    assert_eq!(timeline.shots[0].source_kind, ShotSourceKind::AdoptedVideo);
+    assert_eq!(
+        timeline.shots[0].visual_path.as_deref(),
+        Some("media/outputs/shot_video.mp4")
+    );
+    assert_eq!(
+        timeline.shots[1].source_kind,
+        ShotSourceKind::AnimaticKeyframe
     );
 }
 

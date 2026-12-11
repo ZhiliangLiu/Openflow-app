@@ -105,7 +105,11 @@ impl AgentPanel {
             cx.subscribe(
                 &app_state,
                 |this, _, event: &AppStateEvent, cx| match event {
-                    AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced => {
+                    AppStateEvent::ProjectChanged => {
+                        this.pending_prompt = None;
+                        this.open_session(cx);
+                    }
+                    AppStateEvent::SnapshotReplaced => {
                         this.open_session(cx);
                     }
                     AppStateEvent::PendingInteractionsUpdated => {

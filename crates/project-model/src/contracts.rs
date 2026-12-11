@@ -2066,6 +2066,11 @@ impl SemanticSnapshot {
         self.facts.as_ref()
     }
 
+    pub fn output_media(&self, node: &SymbolId) -> Option<(&str, MediaType)> {
+        let path = self.media_outputs.get(node)?;
+        Some((path.as_str(), MediaType::from_path(path)))
+    }
+
     pub fn generation_nodes(&self) -> impl Iterator<Item = &SymbolRow> {
         self.rows
             .values()
