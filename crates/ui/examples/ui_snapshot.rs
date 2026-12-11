@@ -1719,7 +1719,7 @@ fn capture_semantic_canvas(
         .semantic_snapshot()
         .map_err(|error| format!("semantic snapshot unavailable: {error:?}"))?;
     let projection = project_semantic_canvas(&document, &snapshot);
-    let (window_handle, view) = cx.update(|cx| {
+    let (window_handle, _view) = cx.update(|cx| {
         let window_options = snapshot_window_options("Openflow canvas", options.window_size);
         let handle = handle.clone();
         let path = path.clone();
@@ -1746,9 +1746,6 @@ fn capture_semantic_canvas(
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         save_capture(window_handle, &output_path, spec.slug, cx)
     })();
-    if let Some(notice) = cx.update(|cx| view.read(cx).notice().map(|notice| notice.to_string())) {
-        eprintln!("semantic canvas notice: {notice}");
-    }
     cx.update_window(window_handle, |_, window, _| window.remove_window())
         .map_err(|error| format!("failed to close semantic canvas window: {error}"))?;
     cx.update_window(main_window, |_, window, _| window.activate_window())
@@ -2857,7 +2854,6 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             &mut cx,
         )
         .and_then(|(window_handle, shell, preferences)| {
-            eprintln!("snapshot: capturing");
             capture_all_snapshots(
                 window_handle,
                 shell,
