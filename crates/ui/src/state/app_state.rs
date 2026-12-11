@@ -59,6 +59,7 @@ pub struct AppState {
     local_model: LocalModelSummary,
     asr_ready: bool,
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
+    semantic_candidates: HashMap<app::SymbolId, Vec<app::CandidateTake>>,
     resync_count: u64,
     update_status: UpdateStatus,
     queue: Vec<AppEventDelivery>,
@@ -96,6 +97,7 @@ impl AppState {
             local_model: LocalModelSummary::Disabled,
             asr_ready: false,
             semantic_snapshot: handle.semantic_snapshot().ok(),
+            semantic_candidates: HashMap::new(),
             resync_count: 0,
             update_status: handle.update_status(),
             snapshot,
@@ -200,6 +202,7 @@ impl AppState {
         match event {
             AppEvent::ProjectChanged(project) => {
                 self.project = project;
+                self.semantic_candidates.clear();
                 self.refresh_semantic_snapshot();
                 cx.emit(AppStateEvent::ProjectChanged);
                 true
@@ -284,6 +287,13 @@ impl AppState {
             AppEvent::SemanticSnapshotChanged { snapshot, .. } => {
                 self.semantic_snapshot = Some(snapshot);
                 true
+            }
+            AppEvent::SemanticCandidatesChanged {
+                node, candidates, ..
+            } => {
+                self.semantic_candidates.insert(node, candidates);
+                cx.emit(AppStateEvent::TasksUpdated);
+                false
             }
             AppEvent::SettingsChanged { .. } => {
                 cx.emit(AppStateEvent::SettingsChanged);
@@ -381,6 +391,10 @@ impl AppState {
 
     pub fn tasks(&self) -> &[TaskSnapshot] {
         &self.tasks
+    }
+
+    pub fn semantic_candidates(&self, node: &app::SymbolId) -> Option<&[app::CandidateTake]> {
+        self.semantic_candidates.get(node).map(Vec::as_slice)
     }
 
     pub fn approvals(&self) -> &[PendingApproval] {
