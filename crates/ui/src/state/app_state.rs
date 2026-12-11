@@ -292,8 +292,8 @@ impl AppState {
         self.semantic_snapshot.as_ref()
     }
 
-    pub fn active_canvas(&self) -> Option<&WorkspacePath> {
-        self.active_canvas.as_ref()
+    pub fn active_canvas(&self) -> Option<WorkspacePath> {
+        local_state_canvas(&self.handle).or_else(|| self.active_canvas.clone())
     }
 
     pub fn set_active_canvas(&mut self, canvas: Option<WorkspacePath>) {
