@@ -15,18 +15,10 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move {
             handle
-                .switch_project(location, crate::semantic::ProjectOpenMode::Auto, None)
+                .switch_project(location, crate::semantic::ProjectOpenMode::Semantic, None)
                 .await
         })
         .await
-    }
-
-    pub(crate) async fn switch_project_with_mode(
-        &self,
-        location: ProjectLocation,
-        mode: crate::semantic::ProjectOpenMode,
-    ) -> Result<ProjectSummary, AppError> {
-        self.switch_project(location, mode, None).await
     }
 
     pub(crate) async fn switch_project(
@@ -42,64 +34,46 @@ impl AppHandle {
         if let Some(project) = &self.state().project
             && project.root.same_directory(&root)
         {
-            let current_is_semantic = project.semantic.is_some();
-            let reuse = match mode {
-                crate::semantic::ProjectOpenMode::Auto => true,
-                crate::semantic::ProjectOpenMode::Semantic
-                | crate::semantic::ProjectOpenMode::SemanticCopy
-                | crate::semantic::ProjectOpenMode::SemanticRelocate => current_is_semantic,
-            };
-            if reuse {
-                return Ok(project.summary.clone());
-            }
+            return Ok(project.summary.clone());
         }
         let workspace = Workspace::new(root.clone());
-        let mut semantic_plan = self.resolve_semantic_open(&root, &workspace, mode).await?;
+        let plan = self.resolve_semantic_open(&root, &workspace, mode).await?;
         let lease = root.try_lock_editing(&self.0.lock_directory).await?;
-        if let Some(plan) = semantic_plan.take() {
-            let plan = if plan.copy {
-                self.rewrite_copy_identity(&workspace, plan).await?
-            } else {
-                plan
-            };
-            let plan = crate::semantic::SemanticOpenPlan {
-                relocate_from: relocate_from.clone(),
-                ..plan
-            };
-            semantic_plan = Some(plan);
-        }
+        let plan = if plan.copy {
+            self.rewrite_copy_identity(&workspace, plan).await?
+        } else {
+            plan
+        };
+        let plan = crate::semantic::SemanticOpenPlan {
+            relocate_from: relocate_from.clone(),
+            ..plan
+        };
         let ids = self.freeze_project();
         let previous_id = self.state().project.as_ref().map(|project| project.id);
         let runtime_id = self.state().id();
-        let result: Result<(ProjectSummary, Option<crate::semantic::SemanticOpen>), AppError> =
-            async {
-                self.settle_project_operations().await?;
-                self.flush_canvases(ids).await?;
-                if previous_id.is_some() {
-                    self.close_history_hooks().await;
-                }
-                if let Some(previous_id) = previous_id {
-                    self.close_all_for_project(previous_id).await;
-                    self.cancel_all_for_project(previous_id);
-                }
-                match semantic_plan {
-                    Some(plan) => {
-                        let epoch = ProjectEpoch::new(plan.manifest.id().clone(), runtime_id);
-                        let opened = self
-                            .prepare_semantic_project(&root, &workspace, plan, epoch)
-                            .await?;
-                        let (project_id, name) = opened.project.manifest_summary();
-                        let summary = ProjectSummary::new(
-                            root.path().to_path_buf(),
-                            name,
-                            Some(project_id.as_str().to_owned()),
-                        );
-                        Ok((summary, Some(opened)))
-                    }
-                    None => Ok((self.register_project(&root).await?, None)),
-                }
+        let result: Result<(ProjectSummary, crate::semantic::SemanticOpen), AppError> = async {
+            self.settle_project_operations().await?;
+            self.flush_canvases(ids).await?;
+            if previous_id.is_some() {
+                self.close_history_hooks().await;
             }
-            .await;
+            if let Some(previous_id) = previous_id {
+                self.close_all_for_project(previous_id).await;
+                self.cancel_all_for_project(previous_id);
+            }
+            let epoch = ProjectEpoch::new(plan.manifest.id().clone(), runtime_id);
+            let opened = self
+                .prepare_semantic_project(&root, &workspace, plan, epoch)
+                .await?;
+            let (project_id, name) = opened.project.manifest_summary();
+            let summary = ProjectSummary::new(
+                root.path().to_path_buf(),
+                name,
+                Some(project_id.as_str().to_owned()),
+            );
+            Ok((summary, opened))
+        }
+        .await;
         let (summary, semantic_open) = match result {
             Ok(result) => result,
             Err(error) => {
@@ -114,10 +88,8 @@ impl AppHandle {
         }
         let case_insensitive_root = super::project_checks::case_insensitive_root(root.path());
         let watcher = workspace.watch().await;
-        let (warnings, semantic) = match semantic_open {
-            Some(opened) => (opened.warnings, Some(opened.project)),
-            None => (Vec::new(), None),
-        };
+        let warnings = semantic_open.warnings;
+        let semantic = semantic_open.project;
         let previous = {
             let mut state = self.state();
             state.clear_watcher_failure();
@@ -142,7 +114,7 @@ impl AppHandle {
                 canvases: HashMap::new(),
                 documents: HashMap::new(),
                 node_runs: HashMap::new(),
-                semantic: semantic.clone(),
+                semantic: Some(semantic.clone()),
                 watcher,
                 watch_revision: 0,
                 file_ops: Arc::new(Mutex::new(())),
@@ -151,7 +123,8 @@ impl AppHandle {
             state.closing = false;
             state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
             state.emit(AppEvent::ProjectsChanged);
-            if let Some(semantic) = &semantic {
+            {
+                let semantic = &semantic;
                 let snapshot = semantic.snapshot();
                 let symbols = crate::semantic::snapshot_symbols(&snapshot);
                 let project = semantic.epoch().project().clone();
@@ -192,32 +165,6 @@ impl AppHandle {
         }
         logging::info!("project opened");
         Ok(summary)
-    }
-
-    async fn register_project(&self, root: &WorkspaceRoot) -> Result<ProjectSummary, AppError> {
-        if let Some(registry) = &self.0.registry {
-            let result = registry.register(root, None, None).await;
-            let entry = if matches!(result, Err(WorkspaceError::Conflict))
-                && let Some(settings) = &self.0.settings
-            {
-                settings.reload().await?;
-                registry.register(root, None, None).await?
-            } else {
-                result?
-            };
-            return Ok(ProjectSummary::new(
-                entry.directory().to_path_buf(),
-                entry.name().to_owned(),
-                entry.project_id().map(str::to_owned),
-            ));
-        }
-        let name = root
-            .path()
-            .file_name()
-            .unwrap_or(root.path().as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        Ok(ProjectSummary::new(root.path().to_path_buf(), name, None))
     }
 
     pub async fn list_projects(&self) -> Result<Vec<ProjectSummary>, AppError> {
