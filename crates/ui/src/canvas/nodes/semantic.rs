@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use app::{
     AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, ErrorCode, Freshness,
-    NodeId, Point, ProjectPatch, ProjectTransaction, ReferenceView, SemanticEntityRequest,
-    SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target, ViewPatch, WorkspacePath,
+    GroupContent, NodeId, Point, ProjectPatch, ProjectTransaction, ReferenceView,
+    SemanticEntityRequest, SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target,
+    ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Icon, Sizable, Size};
@@ -1699,9 +1701,10 @@ impl SemanticCanvasPanel {
             .projection
             .card(&node_id)
             .and_then(|card| card.address().map(str::to_owned));
+        let multi = self.selection.nodes().len() > 1;
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            node_menu(panel.clone(), address.clone())
+            node_menu(panel.clone(), address.clone(), multi)
                 .build_in(menu, window, cx)
                 .min_w(px(220.0))
         });
@@ -1757,6 +1760,149 @@ impl SemanticCanvasPanel {
 
     pub fn mount_at_center(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
         self.mount_at(addresses, None, cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| match handle.undo_project().await {
+            Ok(Some(_)) => {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |panel, cx| panel.reload(cx));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                cx.update(|cx| ErrorCenter::report("canvas.undo", error, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| match handle.redo_project().await {
+            Ok(Some(_)) => {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |panel, cx| panel.reload(cx));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                cx.update(|cx| ErrorCenter::report("canvas.redo", error, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn group_selection(&mut self, cx: &mut Context<Self>) {
+        let cards = self
+            .selection
+            .nodes()
+            .iter()
+            .filter_map(|id| NodeId::parse(id.as_str()).ok())
+            .filter_map(|id| self.projection.card(&id).cloned())
+            .collect::<Vec<_>>();
+        if cards.len() < 2 {
+            return;
+        }
+        let (min_x, min_y, max_x, max_y) = cards.iter().fold(
+            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |(min_x, min_y, max_x, max_y), card| {
+                let (x, y) = (card.position().x(), card.position().y());
+                (min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y))
+            },
+        );
+        let Ok(position) = Point::new(min_x, min_y) else {
+            return;
+        };
+        let Ok(size) = app::Size::new(
+            (max_x - min_x).max(320.0) + 80.0,
+            (max_y - min_y).max(240.0) + 80.0,
+        ) else {
+            return;
+        };
+        let name = t!("canvas.semantic.node_menu.group").into_owned();
+        let Ok(content) = GroupContent::new().with_name(name) else {
+            return;
+        };
+        let group_id = NodeId::new();
+        let group = CanvasNode::new(group_id.clone(), CanvasNodeData::Group(content), position)
+            .with_size(size);
+        let mut patches = vec![ViewPatch::AddNode {
+            index: 0,
+            node: group,
+        }];
+        patches.extend(cards.iter().map(|card| ViewPatch::SetParent {
+            node: card.id().clone(),
+            parent: Some(group_id.clone()),
+        }));
+        self.move_nodes_patches(patches, cx);
+    }
+
+    fn arrange_selection(&mut self, cx: &mut Context<Self>) {
+        let mut cards = self
+            .selection
+            .nodes()
+            .iter()
+            .filter_map(|id| NodeId::parse(id.as_str()).ok())
+            .filter_map(|id| self.projection.card(&id).cloned())
+            .collect::<Vec<_>>();
+        if cards.len() < 2 {
+            return;
+        }
+        cards.sort_by(|left, right| {
+            left.position()
+                .y()
+                .partial_cmp(&right.position().y())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    left.position()
+                        .x()
+                        .partial_cmp(&right.position().x())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        let origin = cards
+            .iter()
+            .map(|card| (card.position().x(), card.position().y()))
+            .fold((f64::MAX, f64::MAX), |(x, y), (card_x, card_y)| {
+                (x.min(card_x), y.min(card_y))
+            });
+        let patches = cards
+            .iter()
+            .enumerate()
+            .filter_map(|(index, card)| {
+                let column = index % 4;
+                let row = index / 4;
+                let position = Point::new(
+                    origin.0 + column as f64 * 340.0,
+                    origin.1 + row as f64 * 220.0,
+                )
+                .ok()?;
+                Some(ViewPatch::MoveNode {
+                    node: card.id().clone(),
+                    position,
+                })
+            })
+            .collect::<Vec<_>>();
+        self.move_nodes_patches(patches, cx);
+    }
+
+    fn move_nodes_patches(&mut self, patches: Vec<ViewPatch>, cx: &mut Context<Self>) {
+        if patches.is_empty() {
+            return;
+        }
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.move_nodes(patches).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(()) => panel.reload(cx),
+                    Err(error) => ErrorCenter::report("canvas.semantic.move", error, cx),
+                });
+            }
+        })
+        .detach();
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
@@ -2309,6 +2455,12 @@ impl SemanticCanvasPanel {
             .on_action(cx.listener(|this, _: &SemanticCanvasAddNode, window, cx| {
                 this.open_add_menu(None, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| {
+                this.undo(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| {
+                this.redo(cx);
+            }))
             .on_action(cx.listener(|this, _: &SemanticCanvasCopy, _, cx| {
                 this.copy_selection(cx);
             }))
@@ -2706,15 +2858,36 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
     AppMenu::new().submenu(t!("canvas.semantic.new_entity"), entity_menu)
 }
 
-fn node_menu(panel: WeakEntity<SemanticCanvasPanel>, address: Option<String>) -> AppMenu {
+fn node_menu(
+    panel: WeakEntity<SemanticCanvasPanel>,
+    address: Option<String>,
+    multi: bool,
+) -> AppMenu {
     let delete_panel = panel.clone();
-    let mut menu = AppMenu::new().item(
-        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, _, cx| {
-            if let Some(panel) = delete_panel.upgrade() {
-                panel.update(cx, |panel, cx| panel.delete_selection(cx));
-            }
-        }),
-    );
+    let group_panel = panel.clone();
+    let arrange_panel = panel.clone();
+    let mut menu = AppMenu::new()
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.node_menu.group")).on_select(move |_, _, cx| {
+                if let Some(panel) = group_panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.group_selection(cx));
+                }
+            }),
+        )
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.node_menu.arrange")).on_select(move |_, _, cx| {
+                if let Some(panel) = arrange_panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.arrange_selection(cx));
+                }
+            }),
+        )
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, _, cx| {
+                if let Some(panel) = delete_panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.delete_selection(cx));
+                }
+            }),
+        );
     if let Some(address) = address {
         menu = menu.item(
             AppMenuItem::new(t!("canvas.semantic.node_menu.copy_address")).on_select(
