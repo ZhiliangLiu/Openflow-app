@@ -275,16 +275,7 @@ impl TableDelegate for LogsDelegate {
                 }
                 None => div().into_any_element(),
             },
-            Some(LogRow::Field { record, field }) => {
-                let pair = self
-                    .records
-                    .get(record)
-                    .and_then(|record| record.fields().get(field));
-                match pair {
-                    Some((key, value)) => render_field_cell(key, value, col_ix, cx),
-                    None => div().into_any_element(),
-                }
-            }
+            Some(LogRow::Field { .. }) => div().into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -296,14 +287,51 @@ impl TableDelegate for LogsDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         let theme = cx.global::<AppTheme>().clone();
-        let is_field = matches!(self.rows.get(row_ix), Some(LogRow::Field { .. }));
+        let field_detail = match self.rows.get(row_ix).copied() {
+            Some(LogRow::Field { record, field }) => self
+                .records
+                .get(record)
+                .and_then(|record| record.fields().get(field))
+                .map(|(key, value)| {
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            caption(key.clone(), cx)
+                                .flex_shrink_0()
+                                .text_color(theme.colors.text.muted),
+                        )
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.primary)
+                            .child(value.clone()),
+                        )
+                        .into_any_element()
+                }),
+            Some(LogRow::Record(_)) | None => None,
+        };
         div()
             .id(self.row_element_id(row_ix))
-            .when(is_field, |row| {
-                row.bg(theme.colors.surface.sunken)
-                    .border_l(theme.style.border.width)
-                    .border_color(theme.colors.border.default)
-                    .pl(theme.style.space.panel_padding)
+            .when_some(field_detail, |row, detail| {
+                row.relative().bg(theme.colors.surface.sunken).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .border_l(theme.style.border.width)
+                        .border_color(theme.border_hairline())
+                        .pl(theme.style.space.panel_padding)
+                        .pr(theme.style.space.panel_padding)
+                        .child(detail),
+                )
             })
             .on_click(cx.listener(move |state, _, _, cx| {
                 state.delegate_mut().toggle_row(row_ix);
@@ -440,30 +468,6 @@ fn render_record_cell(
         )
         .child(record.message().to_owned())
         .into_any_element(),
-    }
-}
-
-fn render_field_cell(
-    key: &str,
-    value: &str,
-    col_ix: usize,
-    cx: &Context<TableState<LogsDelegate>>,
-) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    match col_ix {
-        2 => caption(key.to_owned(), cx)
-            .text_color(theme.colors.text.muted)
-            .into_any_element(),
-        3 => typography(
-            div().truncate(),
-            TypographyRole::Caption,
-            theme.style.default_size,
-            cx,
-        )
-        .text_color(theme.colors.text.primary)
-        .child(value.to_owned())
-        .into_any_element(),
-        _ => div().into_any_element(),
     }
 }
 
@@ -999,6 +1003,7 @@ impl Render for LogsDiagnosticsPage {
             .gap_5()
             .child(page_header(
                 t!("settings.section.logs"),
+                None,
                 Some(export_action.into_any_element()),
                 cx,
             ))

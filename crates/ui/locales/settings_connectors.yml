@@ -102,8 +102,8 @@ connectors.mcp.test:
   en: 'Test connection'
   zh-CN: '测试连接'
 connectors.mcp.next_turn_hint:
-  en: 'Takes effect on the next Agent turn.'
-  zh-CN: '保存后在下一轮 Agent 对话生效。'
+  en: 'Takes effect on the next Assistant turn.'
+  zh-CN: '保存后在下一轮 AI 助手对话生效。'
 connectors.mcp.delete_title:
   en: 'Delete the connector "%{name}"?'
   zh-CN: '删除连接器“%{name}”？'
@@ -173,6 +173,12 @@ connectors.web_search.provider:
 connectors.web_search.max_results:
   en: 'Max results'
   zh-CN: '最大结果数'
+connectors.web_search.results_value:
+  en: '%{count} results'
+  zh-CN: '%{count} 条'
+connectors.web_search.results_value_one:
+  en: '%{count} result'
+  zh-CN: '%{count} 条'
 connectors.web_search.timeout:
   en: 'Timeout (ms)'
   zh-CN: '超时（毫秒）'
@@ -225,8 +231,8 @@ connectors.approval.runtime_probe:
   en: 'Allow probing the configured runtime.'
   zh-CN: '允许探测已配置的运行时。'
 connectors.approval.agent_command:
-  en: 'Allow the Agent to run this command.'
-  zh-CN: '允许 Agent 运行此命令。'
+  en: 'Allow the Assistant to run this command.'
+  zh-CN: '允许 AI 助手运行此命令。'
 connectors.approval.agent_patch:
   en: 'Apply this patch.'
   zh-CN: '应用此补丁。'

@@ -41,7 +41,8 @@ pub use project_model::{
     FreshnessInput, ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema,
     ModelTask, NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RenamePlan,
     RenameSubject, RunLayers, SkipReason, SkippedNode, SymbolCategory, SymbolId, SymbolRow, Target,
-    TextEdit, Usage, code_actions, complete, definition, hover,
+    TextEdit, Usage, code_actions, complete, definition, escape_xml_attribute, escape_xml_text,
+    hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
@@ -79,6 +80,9 @@ pub use crate::semantic_canvas::{
     SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView, SemanticEntityMountReceipt,
     SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
     SemanticMediaImportReceipt, SemanticMediaMount,
+};
+pub use crate::semantic_recipe::{
+    SemanticGenerationModel, SemanticGenerationRecipeEdit, SemanticGenerationRecipeReceipt,
 };
 pub use crate::semantic_run::{CompiledPrompt, CompiledPromptPart, compiled_prompt};
 pub use providers::FinishReason;

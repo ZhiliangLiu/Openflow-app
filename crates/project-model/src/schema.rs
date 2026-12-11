@@ -10,7 +10,8 @@ use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::contracts::{
-    Diagnostic, DiagnosticCode, Parsed, RelatedLocation, Severity, SymbolId, TextEdit, is_valid_id,
+    Diagnostic, DiagnosticCode, Parsed, RelatedLocation, Severity, SourceLocation, SymbolId,
+    TextEdit, is_valid_id,
 };
 use crate::syntax::{TimeMilliseconds, parse_time_literal};
 
@@ -407,6 +408,84 @@ impl GenerationParams {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GenerationRecipeAttribute {
+    name: String,
+    value: String,
+    value_location: SourceLocation,
+    attribute_location: SourceLocation,
+}
+
+impl GenerationRecipeAttribute {
+    fn new(
+        name: String,
+        value: String,
+        value_location: SourceLocation,
+        attribute_location: SourceLocation,
+    ) -> Self {
+        Self {
+            name,
+            value,
+            value_location,
+            attribute_location,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    pub fn value_location(&self) -> &SourceLocation {
+        &self.value_location
+    }
+
+    pub fn attribute_location(&self) -> &SourceLocation {
+        &self.attribute_location
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GenerationRecipeSource {
+    params: SourceLocation,
+    insertion: SourceLocation,
+    attributes: Vec<GenerationRecipeAttribute>,
+    prompt: SourceLocation,
+    prompt_content: SourceLocation,
+    prompt_self_closing: bool,
+}
+
+impl GenerationRecipeSource {
+    pub fn params(&self) -> &SourceLocation {
+        &self.params
+    }
+
+    pub fn insertion(&self) -> &SourceLocation {
+        &self.insertion
+    }
+
+    pub fn attributes(&self) -> &[GenerationRecipeAttribute] {
+        &self.attributes
+    }
+
+    pub fn prompt(&self) -> &SourceLocation {
+        &self.prompt
+    }
+
+    pub fn prompt_content(&self) -> &SourceLocation {
+        &self.prompt_content
+    }
+
+    pub fn prompt_self_closing(&self) -> bool {
+        self.prompt_self_closing
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputBinding {
     role: String,
     target: String,
@@ -670,7 +749,7 @@ impl XmlWriter {
             self.text.push_str(" />\n");
             return;
         }
-        self.text.push_str(&escape_text(value));
+        self.text.push_str(&escape_xml_text(value));
         self.text.push_str("</");
         self.text.push_str(name);
         self.text.push_str(">\n");
@@ -688,7 +767,7 @@ impl XmlWriter {
             self.text.push(' ');
             self.text.push_str(name);
             self.text.push_str("=\"");
-            self.text.push_str(&escape_attribute(value));
+            self.text.push_str(&escape_xml_attribute(value));
             self.text.push('"');
         }
     }
@@ -704,7 +783,7 @@ impl XmlWriter {
     }
 }
 
-fn escape_text(value: &str) -> String {
+pub fn escape_xml_text(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {
@@ -717,8 +796,8 @@ fn escape_text(value: &str) -> String {
     escaped
 }
 
-fn escape_attribute(value: &str) -> String {
-    let mut escaped = escape_text(value);
+pub fn escape_xml_attribute(value: &str) -> String {
+    let mut escaped = escape_xml_text(value);
     escaped = escaped.replace('"', "&quot;");
     escaped
 }
@@ -755,6 +834,69 @@ pub fn parse_generation_node(source: &str, revision: &str) -> Parsed<GenerationN
         Ok(node) => Parsed::valid(node),
         Err(diagnostics) => Parsed::invalid(diagnostics),
     }
+}
+
+pub fn parse_generation_recipe_source(
+    path: &str,
+    source: &str,
+    revision: &str,
+) -> Parsed<GenerationRecipeSource> {
+    let node = parse_generation_node(source, revision);
+    if node.value().is_none() {
+        return Parsed::invalid(node.diagnostics().to_vec());
+    }
+    let (document, context) = match parse_document(source, revision) {
+        Ok(parsed) => parsed,
+        Err(diagnostics) => return Parsed::invalid(diagnostics),
+    };
+    let root = document.root_element();
+    let params = root
+        .children()
+        .find(|child| child.is_element() && child.tag_name().name() == "params");
+    let prompt = root
+        .children()
+        .find(|child| child.is_element() && child.tag_name().name() == "prompt");
+    let (Some(params), Some(prompt)) = (params, prompt) else {
+        return Parsed::invalid(Vec::new());
+    };
+    let insertion = insertion_point(context.text, params);
+    let start_tag = start_tag_range(context.text, prompt);
+    let prompt_self_closing = context
+        .text
+        .get(start_tag.start..start_tag.end.saturating_sub(1))
+        .is_some_and(|tag| tag.trim_end().ends_with('/'));
+    let prompt_content = if prompt_self_closing {
+        start_tag.end..start_tag.end
+    } else {
+        let close = context
+            .text
+            .get(start_tag.end..prompt.range().end)
+            .and_then(|text| text.rfind("</prompt"))
+            .map(|offset| start_tag.end + offset);
+        let Some(close) = close else {
+            return Parsed::invalid(Vec::new());
+        };
+        start_tag.end..close
+    };
+    let attributes = params
+        .attributes()
+        .map(|attribute| {
+            GenerationRecipeAttribute::new(
+                attribute.name().to_owned(),
+                attribute.value().to_owned(),
+                SourceLocation::new(path, context.full_range(attribute.range_value()), revision),
+                SourceLocation::new(path, context.full_range(attribute.range()), revision),
+            )
+        })
+        .collect();
+    Parsed::valid(GenerationRecipeSource {
+        params: SourceLocation::new(path, context.full_range(params.range()), revision),
+        insertion: SourceLocation::new(path, context.full_range(insertion), revision),
+        attributes,
+        prompt: SourceLocation::new(path, context.full_range(prompt.range()), revision),
+        prompt_content: SourceLocation::new(path, context.full_range(prompt_content), revision),
+        prompt_self_closing,
+    })
 }
 
 struct ParseContext<'a> {
@@ -2295,7 +2437,7 @@ fn parse_generation_params(
     let mut attributes = BTreeMap::new();
     for attribute in element.attributes() {
         let name = attribute.name();
-        if !is_parameter_name(name) {
+        if !is_generation_parameter_name(name) {
             context.error(
                 DiagnosticCode::INVALID_XML,
                 attribute.range_qname(),
@@ -2394,7 +2536,7 @@ fn parse_generation_params(
     Some(GenerationParams { attributes: values })
 }
 
-fn is_parameter_name(value: &str) -> bool {
+pub fn is_generation_parameter_name(value: &str) -> bool {
     let mut bytes = value.bytes();
     let Some(first) = bytes.next() else {
         return false;
@@ -2496,7 +2638,7 @@ fn parse_inputs(
 }
 
 fn is_role_name(value: &str) -> bool {
-    is_parameter_name(value)
+    is_generation_parameter_name(value)
 }
 
 fn is_input_target(value: &str) -> bool {

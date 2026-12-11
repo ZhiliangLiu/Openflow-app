@@ -7,7 +7,9 @@ use gpui_kit::{
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Toggled, Window, div, px,
 };
-use theme::{AppTheme, FocusRingPlacement, Interaction, TypographyRole};
+use theme::{
+    AppTheme, Elevation, FocusRingPlacement, Interaction, StyleTheme, StyleTokens, TypographyRole,
+};
 
 use super::{focusable_row, typography};
 
@@ -270,6 +272,12 @@ impl ThemePreview {
             theme: theme.clone(),
         }
     }
+
+    pub fn style(mut self, style: StyleTheme) -> Self {
+        self.theme.style = StyleTokens::for_style(style).clone();
+        self.theme.style_theme = style;
+        self
+    }
 }
 
 impl RenderOnce for ThemePreview {
@@ -311,7 +319,10 @@ impl RenderOnce for ThemePreview {
                         div()
                             .flex_1()
                             .rounded(theme.style.radius.sm)
-                            .bg(theme.colors.surface.raised),
+                            .border(theme.style.border.control_width)
+                            .border_color(theme.colors.border.default)
+                            .bg(theme.colors.surface.raised)
+                            .shadow(theme.shadow(Elevation::Control)),
                     )
                     .child(
                         div()

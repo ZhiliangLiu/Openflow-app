@@ -6,8 +6,8 @@ use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEn
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, ParentElement, Pixels, SharedString, Styled as _,
-    Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -104,15 +104,17 @@ impl DialogActions {
             }
         });
         h_flex()
-            .w_full()
             .flex_none()
             .flex_wrap()
             .items_center()
             .gap(metrics.gap)
+            .px(theme.style.space.panel_padding)
             .py(theme.style.space.panel_padding)
+            .mx(-theme.style.space.panel_padding)
             .bg(theme.colors.surface.sunken)
             .border_t(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
+            .rounded_b(theme.style.radius.overlay)
             .when(leading.is_some(), |footer| footer.justify_between())
             .when(leading.is_none(), |footer| footer.justify_end())
             .when_some(leading, |footer, leading| footer.child(leading))
@@ -227,17 +229,25 @@ impl AppDialog {
         let has_body = subtitle.is_some() || !children.is_empty();
         let body = has_body.then(|| {
             v_flex()
+                .id((id.clone(), "body"))
                 .w_full()
+                .max_h(dialog_body_max_height(&theme, viewport.height))
+                .overflow_y_scroll()
                 .gap(theme.style.space.section_gap)
                 .py(theme.style.size_metrics(Size::XSmall).button_height)
                 .when_some(subtitle, |body, subtitle| {
                     body.child(
                         styled_text(div(), TypographyRole::Body, theme.style.default_size, cx)
+                            .flex_shrink_0()
                             .text_color(theme.colors.text.secondary)
                             .child(subtitle),
                     )
                 })
-                .children(children)
+                .children(
+                    children
+                        .into_iter()
+                        .map(|child| div().w_full().min_w_0().flex_shrink_0().child(child)),
+                )
         });
         let dialog = dialog
             .width(clamp_dialog_width(&theme, size, viewport.width))
@@ -248,6 +258,7 @@ impl AppDialog {
             .rounded(theme.style.radius.overlay)
             .shadow(theme.floating_shadow(Elevation::Overlay))
             .px(theme.style.space.panel_padding)
+            .pt(theme.style.space.panel_padding)
             .pb(Pixels::ZERO)
             .footer(footer)
             .when_some(title, |dialog, title| dialog.title(title))
@@ -467,6 +478,24 @@ fn dialog_top_margin(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
         .max(viewport_height * 0.15)
 }
 
+fn dialog_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
+    (viewport_height
+        - dialog_top_margin(theme, viewport_height)
+        - theme.style.layout.overlay_edge_margin)
+        .max(Pixels::ZERO)
+}
+
+fn dialog_body_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
+    let size = theme.style.default_size;
+    let padding = theme.style.space.panel_padding;
+    let title = theme
+        .style
+        .typography(TypographyRole::ModalTitle, size)
+        .line_height;
+    let footer = theme.style.size_metrics(size).button_height + padding * 2.;
+    (dialog_max_height(theme, viewport_height) - padding * 3. - title - footer).max(Pixels::ZERO)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CancelOutcome {
     Close,
@@ -488,13 +517,14 @@ mod tests {
 
     use super::{
         AppDialog, AppDialogWindowExt, CancelOutcome, DialogActions, DialogSize, cancel_outcome,
-        clamp_dialog_width,
+        clamp_dialog_width, dialog_body_max_height, dialog_max_height, dialog_top_margin,
     };
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render,
-        Styled as _, TestAppContext, Window, div, point, px,
+        App, AppContext as _, Context, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, Window,
+        div, point, px,
     };
     use std::cell::Cell;
     use std::rc::Rc;
@@ -532,6 +562,22 @@ mod tests {
     }
 
     #[test]
+    fn dialog_height_keeps_the_top_and_bottom_margins() {
+        let theme = theme();
+        let viewport = px(700.);
+        let top = dialog_top_margin(&theme, viewport);
+        assert!((top / px(1.) - 105.).abs() < 0.001);
+        assert_eq!(
+            dialog_max_height(&theme, viewport),
+            viewport - top - theme.style.layout.overlay_edge_margin
+        );
+        assert!(
+            dialog_body_max_height(&theme, viewport) < dialog_max_height(&theme, viewport),
+            "the body leaves room for the dialog title and footer"
+        );
+    }
+
+    #[test]
     fn dirty_cancel_requires_affirmative_discard() {
         assert_eq!(cancel_outcome(false, false), CancelOutcome::Close);
         assert_eq!(cancel_outcome(true, false), CancelOutcome::VetoToDiscard);
@@ -551,6 +597,46 @@ mod tests {
             );
         }
         assert_eq!(cancel_outcome(false, false), CancelOutcome::Close);
+    }
+
+    #[gpui_kit::test]
+    fn tall_dialog_body_scrolls_under_the_fixed_title_and_footer(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("tall-form")
+                    .title("Edit")
+                    .size(DialogSize::Large)
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .child(
+                        div()
+                            .debug_selector(|| "body-probe".into())
+                            .h(px(1200.))
+                            .child("body"),
+                    )
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        let before = window
+            .debug_bounds("body-probe")
+            .expect("body probe is rendered");
+        window.simulate_event(ScrollEvent {
+            position: before.center(),
+            delta: ScrollDelta::Lines(point(0., -5.)),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        let after = window
+            .debug_bounds("body-probe")
+            .expect("body probe is rendered");
+        assert!(after.top() < before.top(), "the dialog body did not scroll");
     }
 
     #[gpui_kit::test]

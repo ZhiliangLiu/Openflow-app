@@ -38,23 +38,33 @@ fn protocol_queue() -> &'static Mutex<Vec<String>> {
 }
 
 pub fn sync_keymap_and_menus(cx: &mut App) {
-    let mut bindings: Vec<(&'static str, Box<dyn Action>)> = vec![
-        ("secondary-k", Box::new(OpenCommandPalette)),
-        ("secondary-p", Box::new(QuickOpen)),
-        ("secondary-,", Box::new(OpenSettings)),
-        ("secondary-n", Box::new(NewProject)),
-        ("secondary-o", Box::new(OpenProject)),
-        ("secondary-q", Box::new(QuitApplication)),
-        ("secondary-\\", Box::new(ToggleSidebar)),
-        ("f6", Box::new(CycleRegionForward)),
-        ("shift-f6", Box::new(CycleRegionBackward)),
-        ("cmd-m", Box::new(MinimizeWindow)),
+    let mut bindings: Vec<(&'static str, Option<&'static str>, Box<dyn Action>)> = vec![
+        ("secondary-k", None, Box::new(OpenCommandPalette)),
+        ("secondary-p", None, Box::new(QuickOpen)),
+        ("secondary-,", None, Box::new(OpenSettings)),
+        ("secondary-n", None, Box::new(NewProject)),
+        ("secondary-o", None, Box::new(OpenProject)),
+        ("secondary-q", None, Box::new(QuitApplication)),
+        ("secondary-\\", None, Box::new(ToggleSidebar)),
+        ("f6", None, Box::new(CycleRegionForward)),
+        ("shift-f6", None, Box::new(CycleRegionBackward)),
+        ("cmd-m", None, Box::new(MinimizeWindow)),
     ];
     bindings.extend(crate::workspace::workspace::workspace_key_bindings());
     let bindings = bindings
         .into_iter()
-        .filter_map(|(keystrokes, action)| {
-            match KeyBinding::load(keystrokes, action, None, false, None, cx) {
+        .filter_map(|(keystrokes, context, action)| {
+            let context = match context {
+                Some(source) => match KeyBindingContextPredicate::parse(source) {
+                    Ok(predicate) => Some(Rc::new(predicate)),
+                    Err(error) => {
+                        logging::warn!(source, reason = ?error, "key binding context rejected");
+                        return None;
+                    }
+                },
+                None => None,
+            };
+            match KeyBinding::load(keystrokes, action, context, false, None, cx) {
                 Ok(binding) => Some(binding),
                 Err(error) => {
                     logging::warn!(keystrokes, reason = ?error, "key binding rejected");

@@ -121,7 +121,7 @@ node.run.result_unknown_next:
   zh-CN: '请在任务入口查看详情。'
 node.generation.idle:
   en: 'Run this node to generate a result'
-  zh-CN: '运行此节点以生成结果'
+  zh-CN: '运行节点生成结果'
 node.generation.viewer_unavailable:
   en: 'The media viewer is unavailable'
   zh-CN: '暂时无法打开媒体查看器'

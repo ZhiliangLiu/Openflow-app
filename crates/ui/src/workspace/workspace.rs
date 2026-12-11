@@ -60,16 +60,20 @@ actions!(
     ]
 );
 
-pub fn workspace_key_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
+pub fn workspace_key_bindings() -> Vec<(&'static str, Option<&'static str>, Box<dyn Action>)> {
     vec![
-        ("secondary-b", Box::new(ToggleLeftPanel)),
-        ("secondary-j", Box::new(ToggleRightPanel)),
-        ("secondary-shift-h", Box::new(ShowVersionHistory)),
-        ("secondary-shift-r", Box::new(ShowTrash)),
-        ("secondary-w", Box::new(CloseWorkspaceTab)),
-        ("shift-secondary-t", Box::new(ReopenWorkspaceTab)),
-        ("f2", Box::new(RenameEntry)),
-        ("secondary-backspace", Box::new(DeleteEntry)),
+        (
+            "secondary-b",
+            Some("Workspace && !RichTextEditor"),
+            Box::new(ToggleLeftPanel),
+        ),
+        ("secondary-j", None, Box::new(ToggleRightPanel)),
+        ("secondary-shift-h", None, Box::new(ShowVersionHistory)),
+        ("secondary-shift-r", None, Box::new(ShowTrash)),
+        ("secondary-w", None, Box::new(CloseWorkspaceTab)),
+        ("shift-secondary-t", None, Box::new(ReopenWorkspaceTab)),
+        ("f2", None, Box::new(RenameEntry)),
+        ("secondary-backspace", None, Box::new(DeleteEntry)),
     ]
 }
 
@@ -210,13 +214,15 @@ pub struct WorkspaceShell {
     trash: Entity<ProjectTrashPanel>,
     history_open: bool,
     trash_open: bool,
-    compact_open: Option<Side>,
+    compact_left_visible: bool,
+    compact_left_overlay: bool,
+    compact_right_open: bool,
     library_overlay: bool,
     left_auto_collapsed: bool,
     library_width: f32,
     right_tab: WorkspaceRightTab,
     local_state: Option<app::ProjectLocalState>,
-    active_project: Option<String>,
+    active_project_key: Option<String>,
     region: WorkspaceRegion,
     left_focus: FocusHandle,
     main_focus: FocusHandle,
@@ -278,13 +284,15 @@ impl WorkspaceShell {
             trash,
             history_open: false,
             trash_open: false,
-            compact_open: None,
+            compact_left_visible: true,
+            compact_left_overlay: false,
+            compact_right_open: false,
             library_overlay: false,
             left_auto_collapsed: false,
             library_width: LIBRARY_WIDTH_DEFAULT,
             right_tab: WorkspaceRightTab::Assistant,
             local_state: None,
-            active_project: None,
+            active_project_key: None,
             region: WorkspaceRegion::Main,
             left_focus: cx.focus_handle(),
             main_focus: cx.focus_handle(),
@@ -372,7 +380,8 @@ impl WorkspaceShell {
                     this.right_tab = WorkspaceRightTab::Assistant;
                     this.layout.right_collapsed = false;
                     this.library_overlay = false;
-                    this.compact_open = None;
+                    this.compact_left_overlay = false;
+                    this.compact_right_open = false;
                     this.reset_columns(cx);
                     cx.notify();
                 }
@@ -410,7 +419,7 @@ impl WorkspaceShell {
                     let was_compact = this.is_compact();
                     this.viewport_width = width;
                     if was_compact != this.is_compact() {
-                        this.compact_open = None;
+                        this.reset_compact_panels();
                     }
                     if this.inspector_active(cx) {
                         this.left_auto_collapsed = this.needs_left_collapse(cx);
@@ -420,19 +429,17 @@ impl WorkspaceShell {
                     this.reset_columns(cx);
                 }
             }));
+        shell
+            ._subscriptions
+            .push(cx.observe(&shell.mini_player, |_, _, cx| cx.notify()));
         shell.refresh_project(cx);
         shell
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
-        let project_id = self
-            .app_state
-            .read(cx)
-            .project()
-            .and_then(|project| project.project_id())
-            .map(str::to_owned);
-        if project_id != self.active_project {
-            self.active_project = project_id.clone();
+        let project_key = self.project_key(cx);
+        if project_key != self.active_project_key {
+            self.active_project_key = project_key.clone();
             self.semantic_canvas = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
@@ -444,7 +451,7 @@ impl WorkspaceShell {
         }
         self.local_state = self.app_state.read(cx).local_project_state();
         self.load_layout(cx);
-        if project_id.is_none() {
+        if project_key.is_none() {
             self.semantic_canvas = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
@@ -805,7 +812,8 @@ impl WorkspaceShell {
         if self.is_compact() && self.has_semantic_project(cx) {
             self.library_overlay = !self.library_overlay;
             if self.library_overlay {
-                self.compact_open = None;
+                self.compact_left_overlay = false;
+                self.compact_right_open = false;
                 self.history_open = false;
                 self.trash_open = false;
                 self.deactivate_history(cx);
@@ -817,10 +825,14 @@ impl WorkspaceShell {
         }
         if self.is_compact() {
             self.library_overlay = false;
-            self.compact_open = match self.compact_open {
-                Some(Side::Left) => None,
-                Some(Side::Right) | None => Some(Side::Left),
-            };
+            if self.compact_left_overlay {
+                self.compact_left_overlay = false;
+            } else if self.compact_right_open {
+                self.compact_left_visible = true;
+                self.compact_left_overlay = true;
+            } else {
+                self.compact_left_visible = !self.compact_left_visible;
+            }
             self.reset_columns(cx);
             return;
         }
@@ -847,10 +859,10 @@ impl WorkspaceShell {
         }
         if self.is_compact() {
             self.library_overlay = false;
-            self.compact_open = match self.compact_open {
-                Some(Side::Right) => None,
-                Some(Side::Left) | None => Some(Side::Right),
-            };
+            self.compact_right_open = !self.compact_right_open;
+            if !self.compact_right_open {
+                self.compact_left_overlay = false;
+            }
             self.reset_columns(cx);
             return;
         }
@@ -871,7 +883,8 @@ impl WorkspaceShell {
         self.deactivate_trash(cx);
         if self.is_compact() {
             self.library_overlay = true;
-            self.compact_open = None;
+            self.compact_left_overlay = false;
+            self.compact_right_open = false;
         } else {
             self.layout.left_collapsed = false;
             self.left_auto_collapsed = false;
@@ -900,11 +913,12 @@ impl WorkspaceShell {
         self.right_tab = WorkspaceRightTab::Inspector;
         self.layout.right_collapsed = false;
         self.library_overlay = false;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
         self.history_open = false;
         self.trash_open = false;
         self.deactivate_history(cx);
         self.deactivate_trash(cx);
-        self.compact_open = None;
         self.inspector
             .update(cx, |inspector, cx| inspector.select(address, window, cx));
         if self.is_compact() || self.needs_left_collapse(cx) {
@@ -926,7 +940,8 @@ impl WorkspaceShell {
             self.layout.right_collapsed = false;
         }
         self.library_overlay = false;
-        self.compact_open = None;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
         self.left_auto_collapsed = false;
         self.persist_local_state(cx);
         self.reset_columns(cx);
@@ -941,7 +956,8 @@ impl WorkspaceShell {
         self.deactivate_history(cx);
         self.deactivate_trash(cx);
         self.library_overlay = false;
-        self.compact_open = None;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
         if self.is_compact() {
             self.left_auto_collapsed = true;
         }
@@ -953,7 +969,8 @@ impl WorkspaceShell {
     pub fn open_version_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trash_open = false;
         self.library_overlay = false;
-        self.compact_open = None;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
         self.history_open = true;
         self.history.update(cx, |history, cx| {
             history.set_active(true, cx);
@@ -967,7 +984,8 @@ impl WorkspaceShell {
     pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history_open = false;
         self.library_overlay = false;
-        self.compact_open = None;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
         self.trash_open = true;
         self.trash.update(cx, |trash, cx| {
             trash.set_active(true, cx);
@@ -1069,6 +1087,12 @@ impl WorkspaceShell {
         WindowClass::from_width(self.viewport_width) == WindowClass::Compact
     }
 
+    fn reset_compact_panels(&mut self) {
+        self.compact_left_visible = true;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
+    }
+
     pub fn cycle_region(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let compact = self.is_compact();
         let show_left = !compact && !self.layout.left_collapsed;
@@ -1094,10 +1118,18 @@ impl WorkspaceShell {
     }
 
     fn dismiss_side_panel(&mut self, side: Side, cx: &mut Context<Self>) {
-        if self.compact_open == Some(side) {
-            self.compact_open = None;
-            self.reset_columns(cx);
+        let open = match side {
+            Side::Left => self.compact_left_overlay,
+            Side::Right => self.compact_right_open,
+        };
+        if !open {
+            return;
         }
+        match side {
+            Side::Left => self.compact_left_overlay = false,
+            Side::Right => self.compact_right_open = false,
+        }
+        self.reset_columns(cx);
     }
 
     pub fn open_target(
@@ -1873,9 +1905,21 @@ impl WorkspaceShell {
             .test_support();
         let inspector = self.inspector_active(cx);
         let compact = self.is_compact();
-        let show_left = !compact && !self.layout.left_collapsed && !self.left_auto_collapsed;
-        let show_right = !self.layout.right_collapsed
-            && (!compact || self.right_tab == WorkspaceRightTab::Inspector);
+        let show_left = if compact {
+            !self.compact_right_open
+                && !self.library_overlay
+                && !self.left_auto_collapsed
+                && self.compact_left_visible
+                && !self.compact_left_overlay
+        } else {
+            !self.layout.left_collapsed && !self.left_auto_collapsed
+        };
+        let show_right = if compact {
+            self.compact_right_open
+                || (self.right_tab == WorkspaceRightTab::Inspector && !self.layout.right_collapsed)
+        } else {
+            !self.layout.right_collapsed
+        };
         let left_priority = if inspector { 0 } else { 1 };
         let right_priority = if inspector { 1 } else { 0 };
         let mut split = AppSplit::horizontal(group_id, &self.columns_state)
@@ -1898,10 +1942,15 @@ impl WorkspaceShell {
             );
         }
         if show_right {
+            let right_width = if compact && self.right_tab != WorkspaceRightTab::Inspector {
+                RIGHT_WIDTH_MIN
+            } else {
+                self.right_width()
+            };
             split = split.panel(
                 SplitPanel::new("workspace-right")
                     .side(Side::Right)
-                    .default(px(self.right_width()))
+                    .default(px(right_width))
                     .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
                     .collapsed(false)
                     .priority(right_priority)
@@ -1941,8 +1990,8 @@ impl WorkspaceShell {
             });
         });
         let mut container = div().relative().size_full().child(split);
-        if compact && let Some(side) = self.compact_open {
-            container = container.child(self.compact_panel(side, cx));
+        if self.is_compact() && self.compact_left_overlay && self.compact_left_visible {
+            container = container.child(self.compact_panel(Side::Left, cx));
         }
         if self.library_overlay {
             container = container.child(self.library_overlay_panel(cx));
@@ -1994,10 +2043,11 @@ impl WorkspaceShell {
                             if *tab == WorkspaceRightTab::Assistant {
                                 this.left_auto_collapsed = false;
                                 if this.is_compact() {
-                                    this.compact_open = Some(Side::Right);
+                                    this.compact_right_open = true;
+                                    this.compact_left_overlay = false;
                                 }
                             } else {
-                                this.compact_open = None;
+                                this.compact_left_overlay = false;
                                 if this.is_compact() {
                                     this.left_auto_collapsed = true;
                                 }
@@ -2299,7 +2349,6 @@ impl Render for WorkspaceShell {
             .min_h(rems(2.75))
             .flex_shrink_0()
             .items_center()
-            .justify_between()
             .gap_3()
             .px_3p5()
             .bg(theme.colors.surface.panel)
@@ -2311,7 +2360,10 @@ impl Render for WorkspaceShell {
             })
             .child(
                 h_flex()
+                    .flex_1()
+                    .min_w_0()
                     .flex_shrink_0()
+                    .justify_end()
                     .gap_1p5()
                     .items_center()
                     .child(
@@ -2381,7 +2433,9 @@ impl Render for WorkspaceShell {
                     .gap_3()
                     .items_center()
                     .min_w_0()
-                    .child(div().min_w_0().w(px(260.)).child(self.mini_player.clone()))
+                    .when(self.mini_player.read(cx).visible(cx), |row| {
+                        row.child(div().min_w_0().w(px(260.)).child(self.mini_player.clone()))
+                    })
                     .child(self.task_center.clone()),
             )
             .child(
@@ -2450,6 +2504,7 @@ impl Render for WorkspaceShell {
         v_flex()
             .size_full()
             .min_h_0()
+            .key_context("Workspace")
             .bg(theme.colors.surface.canvas)
             .on_action(cx.listener(|this, _: &ToggleLeftPanel, window, cx| {
                 if rich_text_editor_focused(&window.context_stack()) {
@@ -2513,7 +2568,14 @@ impl Render for WorkspaceShell {
                 if !this.is_compact() {
                     return;
                 }
-                if let Some(side) = this.compact_open {
+                let side = if this.compact_left_overlay {
+                    Some(Side::Left)
+                } else if this.compact_right_open {
+                    Some(Side::Right)
+                } else {
+                    None
+                };
+                if let Some(side) = side {
                     this.dismiss_side_panel(side, cx);
                     cx.stop_propagation();
                 }
@@ -2552,13 +2614,42 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, px, size};
+    use gpui_kit::{
+        AppContext as _, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
+        ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px, size,
+    };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{WorkspaceRegion, WorkspaceShell};
+    use super::{ToggleLeftPanel, WorkspaceRegion, WorkspaceShell};
     use crate::design::StatusTone;
     use crate::state::{AppState, UiPreferences};
+    use rich_text::RichTextEditor;
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
+
+    struct ShortcutProbe {
+        editor: gpui_kit::Entity<RichTextEditor>,
+        host_focus: gpui_kit::FocusHandle,
+        toggles: Rc<Cell<u32>>,
+    }
+
+    impl Render for ShortcutProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let toggles = self.toggles.clone();
+            div()
+                .size_full()
+                .key_context("Workspace")
+                .track_focus(&self.host_focus)
+                .on_action(move |_: &ToggleLeftPanel, window, _| {
+                    if super::rich_text_editor_focused(&window.context_stack()) {
+                        return;
+                    }
+                    toggles.set(toggles.get() + 1);
+                })
+                .child(self.editor.clone())
+        }
+    }
 
     #[test]
     fn mention_sources_resolve_to_their_navigation_targets() {
@@ -2717,7 +2808,7 @@ mod tests {
 
         for (width, expected, center_width) in [
             (1400., vec![330., 540., 530.], 540.),
-            (960., vec![960.], 960.),
+            (960., vec![330., 630.], 630.),
             (1400., vec![330., 540., 530.], 540.),
         ] {
             window.update(|window, cx| {
@@ -2765,17 +2856,128 @@ mod tests {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
             assert!(window.try_find("workspace-left-overlay").is_none());
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(728.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(960.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(728.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(640.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(960.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
             shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
             assert!(window.try_find("workspace-left-overlay").is_some());
-            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
-            window.draw(cx).clear(cx);
-            window.draw(cx).clear(cx);
-            assert!(window.try_find("workspace-left-overlay").is_none());
         });
 
         runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn editor_bold_shortcut_does_not_toggle_the_left_panel(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            let (keystrokes, context, action) = super::workspace_key_bindings()
+                .into_iter()
+                .find(|(keystrokes, _, _)| *keystrokes == "secondary-b")
+                .expect("left panel binding");
+            let context = context.map(|source| {
+                Rc::new(
+                    gpui_kit::KeyBindingContextPredicate::parse(source).expect("panel key context"),
+                )
+            });
+            let binding = KeyBinding::load(keystrokes, action, context, false, None, cx)
+                .expect("panel binding");
+            cx.bind_keys([binding]);
+        });
+        let toggles = Rc::new(Cell::new(0_u32));
+        let (probe, window) = cx.add_window_view(|window, cx| {
+            let editor = RichTextEditor::open("Hello\n", window, cx).expect("editor opens");
+            ShortcutProbe {
+                editor,
+                host_focus: cx.focus_handle(),
+                toggles: toggles.clone(),
+            }
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(600.), px(400.)));
+            window.bounds_changed(cx);
+        });
+        window.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let editor_bounds = window.update(|window, _| window.find("rich-text-editor").bounds());
+        let editor_focus = window.update(|_, cx| probe.read(cx).editor.read(cx).focus_handle(cx));
+        window.simulate_click(editor_bounds.center(), gpui_kit::Modifiers::default());
+        window.run_until_parked();
+        assert!(window.update(|window, cx| window.focused(cx) == Some(editor_focus.clone())));
+        let secondary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let bold = format!("{secondary}-b");
+        window.simulate_keystrokes(&format!("{secondary}-a"));
+        window.run_until_parked();
+        window.simulate_keystrokes(&bold);
+        window.run_until_parked();
+        assert_eq!(toggles.get(), 0);
+        let source = window.update(|_, cx| {
+            probe
+                .read(cx)
+                .editor
+                .read(cx)
+                .edited_source()
+                .map(str::to_string)
+        });
+        assert_eq!(source, Some("**Hello**\n".to_string()));
+        window.update(|window, cx| {
+            let host_focus = probe.read(cx).host_focus.clone();
+            window.focus(&host_focus, cx);
+        });
+        window.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(window.update(|window, cx| {
+            window.focused(cx) == Some(probe.read(cx).host_focus.clone())
+        }));
+        window.simulate_keystrokes(&bold);
+        window.run_until_parked();
+        assert_eq!(toggles.get(), 1);
     }
 
     #[test]

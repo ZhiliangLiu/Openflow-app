@@ -78,8 +78,8 @@ home.quickstart.storyboard:
   en: 'Novel to storyboard'
   zh-CN: '小说 → 分镜'
 home.quickstart.storyboard_description:
-  en: 'Import chapters and let the Agent split shots'
-  zh-CN: '导入章节，Agent 拆分镜头'
+  en: 'Import chapters and let the Assistant split shots'
+  zh-CN: '导入章节，AI 助手拆分镜头'
 home.quickstart.character:
   en: 'Character sheet'
   zh-CN: '角色设定集'
@@ -138,8 +138,8 @@ home.tasks.cancel_requested:
   en: 'Cancellation requested'
   zh-CN: '已请求取消'
 home.activity.title:
-  en: 'Agent activity'
-  zh-CN: 'Agent 动态'
+  en: 'Assistant activity'
+  zh-CN: 'AI 助手动态'
 home.activity.all:
   en: 'All'
   zh-CN: '全部'

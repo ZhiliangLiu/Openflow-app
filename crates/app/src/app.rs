@@ -22,6 +22,7 @@ mod provider_settings;
 mod runtime;
 mod semantic;
 mod semantic_canvas;
+mod semantic_recipe;
 mod semantic_run;
 mod startup;
 mod tasks;

@@ -2097,7 +2097,8 @@ impl AssetLibraryView {
             .child(type_trigger)
             .child(sort_trigger);
         let select = action_button("assets-select", true, cx)
-            .ghost()
+            .outline()
+            .icon(Icon::new(IconName::MousePointer2))
             .label(t!("assets.action.select"))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.selection_mode = true;

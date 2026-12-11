@@ -12,7 +12,7 @@ use gpui::base::{
     ElementExt as _, FocusTrapElement as _, Root, RootPlugin, VirtualListScrollHandle,
     h_virtual_list,
 };
-use gpui::component::button::ButtonVariants as _;
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::tooltip::Tooltip;
 use gpui::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, Size as ControlSize, WindowExt as _,
@@ -40,8 +40,8 @@ use super::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
 use super::video::VideoPlayer;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::{
-    IconButton, IconButtonVariant, InlineAlert, ScrollRegion, SegmentedControl, SegmentedItem,
-    StatusTone, action_button, typography,
+    IconButton, InlineAlert, ScrollRegion, SegmentedControl, SegmentedItem, StatusTone,
+    action_button, typography,
 };
 use crate::format;
 use crate::layout::{HeightClass, WindowClass};
@@ -707,6 +707,52 @@ fn frame_bounds(
     )
 }
 
+fn centered_frame_bounds(native: Option<NativeExtent>, center: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = center.size;
+    let Some(native) = native else {
+        return Bounds::new(
+            Point {
+                x: px(0.),
+                y: px(0.),
+            },
+            size,
+        );
+    };
+    if native.size.width <= 0. || native.size.height <= 0. {
+        return Bounds::new(
+            Point {
+                x: px(0.),
+                y: px(0.),
+            },
+            size,
+        );
+    }
+    let width = size.width.as_f32();
+    let height = size.height.as_f32();
+    let fit = (width / native.size.width).min(height / native.size.height);
+    if !fit.is_finite() || fit <= 0. {
+        return Bounds::new(
+            Point {
+                x: px(0.),
+                y: px(0.),
+            },
+            size,
+        );
+    }
+    let displayed_width = native.size.width * fit;
+    let displayed_height = native.size.height * fit;
+    Bounds::new(
+        Point {
+            x: px((width - displayed_width) / 2.),
+            y: px((height - displayed_height) / 2.),
+        },
+        GeometrySize {
+            width: px(displayed_width),
+            height: px(displayed_height),
+        },
+    )
+}
+
 fn lerp_bounds(from: Bounds<Pixels>, to: Bounds<Pixels>, progress: f32) -> Bounds<Pixels> {
     let progress = progress.clamp(0., 1.);
     let lerp = |start: f32, end: f32| start + (end - start) * progress;
@@ -943,6 +989,7 @@ pub struct MediaViewer {
     backdrop_chosen: bool,
     info_preference: bool,
     chrome_hovered: bool,
+    nav_hovered: bool,
     chrome_task: Option<Task<()>>,
     filmstrip_scroll: VirtualListScrollHandle,
     generation: u64,
@@ -981,6 +1028,7 @@ impl MediaViewer {
             backdrop_chosen: false,
             info_preference: false,
             chrome_hovered: false,
+            nav_hovered: false,
             chrome_task: None,
             filmstrip_scroll: VirtualListScrollHandle::new(),
             generation: 0,
@@ -1126,6 +1174,7 @@ impl MediaViewer {
         if self.compare_state.is_none() {
             self.compare_state = Some(cx.new(CompareState::new));
         }
+        self.nav_hovered = false;
         let restore_focus = window.focused(cx).map(|focus| focus.downgrade());
         let item = items.get(index).cloned();
         let sprite = item.as_ref().and_then(|item| {
@@ -1630,8 +1679,12 @@ impl MediaViewer {
         let layout = layout_for(session.window_viewport, info_open, filmstrip);
         if let Some(pair) = session.compare.as_ref() {
             let gap = cx.global::<AppTheme>().style.space.control_gap.as_f32();
+            let width = match session.compare_mode {
+                CompareMode::SideBySide => ((layout.center.size.width.as_f32() - gap) / 2.).max(1.),
+                CompareMode::Slider => layout.center.size.width.as_f32().max(1.),
+            };
             let plane = GeometrySize {
-                width: px(((layout.center.size.width.as_f32() - gap) / 2.).max(1.)),
+                width: px(width),
                 height: layout.center.size.height,
             };
             let before = request_for(&pair.before, plane, scale, DecodeTier::Viewer);
@@ -1829,6 +1882,7 @@ impl MediaViewer {
         self.cancel_chrome_timer();
         self.clear_interest(window, cx);
         self.chrome_hovered = false;
+        self.nav_hovered = false;
         if let Some(origin) = session.origin {
             origin.restore_focus(window, cx);
         } else if let Some(focus) = session.restore_focus.and_then(|focus| focus.upgrade()) {
@@ -2022,6 +2076,14 @@ impl MediaViewer {
         if let Some(session) = self.session.as_mut() {
             session.chrome_visible = false;
         }
+        cx.notify();
+    }
+
+    fn set_nav_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.nav_hovered == hovered {
+            return;
+        }
+        self.nav_hovered = hovered;
         cx.notify();
     }
 
@@ -2898,14 +2960,20 @@ impl Render for MediaViewer {
             let mode = session.compare_mode;
             actions.push(
                 SegmentedControl::new("media-viewer-mode", mode)
-                    .item(SegmentedItem::text(
-                        CompareMode::SideBySide,
-                        t!("media.viewer.side_by_side").into_owned(),
-                    ))
-                    .item(SegmentedItem::text(
-                        CompareMode::Slider,
-                        t!("media.viewer.slider").into_owned(),
-                    ))
+                    .item(
+                        SegmentedItem::text(
+                            CompareMode::SideBySide,
+                            t!("media.viewer.side_by_side").into_owned(),
+                        )
+                        .id("media-viewer-mode-side-by-side"),
+                    )
+                    .item(
+                        SegmentedItem::text(
+                            CompareMode::Slider,
+                            t!("media.viewer.slider").into_owned(),
+                        )
+                        .id("media-viewer-mode-slider"),
+                    )
                     .on_change(cx.listener(|this, mode: &CompareMode, window, cx| {
                         this.set_compare_mode(*mode, window, cx);
                     }))
@@ -3091,16 +3159,20 @@ impl Render for MediaViewer {
         let nav_visible = opened && compare.is_none() && session.items.len() > 1;
         let nav_center = layout.center.origin.y.as_f32() + layout.center.size.height.as_f32() / 2.
             - NAV_HIT_SIZE / 2.;
+        let nav_opacity = if self.nav_hovered { 1. } else { 0. };
         let prev_tooltip = prev_label.clone();
         let next_tooltip = next_label.clone();
+        let prev_aria = prev_label.clone();
+        let next_aria = next_label.clone();
         let prev = div()
             .id("media-viewer-prev-hover")
             .absolute()
             .left(theme.style.layout.canvas_edge_margin)
             .top(px(nav_center))
-            .opacity(chrome_opacity)
+            .opacity(nav_opacity)
             .on_hover(cx.listener(|this, hovered, window, cx| {
                 this.set_chrome_hovered(*hovered, window, cx);
+                this.set_nav_hovered(*hovered, cx);
             }))
             .when(nav_visible, |slot| {
                 slot.child(
@@ -3111,19 +3183,17 @@ impl Render for MediaViewer {
                             Tooltip::new(prev_tooltip.clone()).build(window, cx)
                         })
                         .child(
-                            IconButton::new(
-                                "media-viewer-prev",
-                                Icon::new(IconName::ChevronLeft),
-                                prev_label,
-                            )
-                            .variant(IconButtonVariant::Outline)
-                            .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
-                            .disabled(!prev_enabled || !chrome_visible)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
+                            Button::new("media-viewer-prev")
+                                .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
+                                .size(px(NAV_HIT_SIZE))
+                                .rounded(px(NAV_HIT_SIZE / 2.))
+                                .outline()
+                                .disabled(!prev_enabled)
+                                .accessibility_label(prev_aria)
+                                .icon(Icon::new(IconName::ChevronLeft))
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.navigate(-1, window, cx);
-                                },
-                            )),
+                                })),
                         ),
                 )
             });
@@ -3134,9 +3204,10 @@ impl Render for MediaViewer {
                 - NAV_HIT_SIZE
                 - theme.style.layout.canvas_edge_margin.as_f32()))
             .top(px(nav_center))
-            .opacity(chrome_opacity)
+            .opacity(nav_opacity)
             .on_hover(cx.listener(|this, hovered, window, cx| {
                 this.set_chrome_hovered(*hovered, window, cx);
+                this.set_nav_hovered(*hovered, cx);
             }))
             .when(nav_visible, |slot| {
                 slot.child(
@@ -3147,24 +3218,25 @@ impl Render for MediaViewer {
                             Tooltip::new(next_tooltip.clone()).build(window, cx)
                         })
                         .child(
-                            IconButton::new(
-                                "media-viewer-next",
-                                Icon::new(IconName::ChevronRight),
-                                next_label,
-                            )
-                            .variant(IconButtonVariant::Outline)
-                            .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
-                            .disabled(!next_enabled || !chrome_visible)
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
+                            Button::new("media-viewer-next")
+                                .with_size(ControlSize::Size(px(NAV_HIT_SIZE)))
+                                .size(px(NAV_HIT_SIZE))
+                                .rounded(px(NAV_HIT_SIZE / 2.))
+                                .outline()
+                                .disabled(!next_enabled)
+                                .accessibility_label(next_aria)
+                                .icon(Icon::new(IconName::ChevronRight))
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.navigate(1, window, cx);
-                                },
-                            )),
+                                })),
                         ),
                 )
             });
 
         let player_element = self.player_element();
+        let player_frame = player_element
+            .as_ref()
+            .map(|_| centered_frame_bounds(native, layout.center));
         let player_viewer = cx.weak_entity();
 
         let center_surface = div()
@@ -3204,7 +3276,7 @@ impl Render for MediaViewer {
             )
             .when_some(compare.clone(), |surface, pair| {
                 let (before_presentation, after_presentation) =
-                    self.compare_presentations(&pair, &layout, scale, cx);
+                    self.compare_presentations(&pair, &layout, session.compare_mode, scale, cx);
                 let Some(state) = self.compare_state.clone() else {
                     return surface;
                 };
@@ -3230,13 +3302,14 @@ impl Render for MediaViewer {
                 match player_element {
                     Some(player) => {
                         let viewer = player_viewer.clone();
+                        let bounds = player_frame.unwrap_or(layout.center);
                         surface.child(
                             div()
                                 .absolute()
-                                .left(px(0.))
-                                .top(px(0.))
-                                .w(layout.center.size.width)
-                                .h(layout.center.size.height)
+                                .left(bounds.origin.x)
+                                .top(bounds.origin.y)
+                                .w(bounds.size.width)
+                                .h(bounds.size.height)
                                 .opacity(frame_opacity)
                                 .on_prepaint(move |bounds, window, cx| {
                                     let size = bounds.size;
@@ -3438,6 +3511,7 @@ impl Render for MediaViewer {
             let entry = self.merged_item(&item, presentation.as_ref());
             div()
                 .id("media-viewer-info-pane")
+                .test_support()
                 .absolute()
                 .left(info_bounds.origin.x)
                 .top(info_bounds.origin.y)
@@ -3573,6 +3647,7 @@ impl MediaViewer {
         &self,
         pair: &ComparePair,
         layout: &ViewerLayout,
+        mode: CompareMode,
         scale: f32,
         cx: &App,
     ) -> (Option<ThumbnailPresentation>, Option<ThumbnailPresentation>) {
@@ -3581,8 +3656,14 @@ impl MediaViewer {
         };
         let cache = cache.read(cx);
         let gap = cx.global::<AppTheme>().style.space.control_gap;
+        let width = match mode {
+            CompareMode::SideBySide => {
+                ((layout.center.size.width.as_f32() - gap.as_f32()) / 2.).max(1.)
+            }
+            CompareMode::Slider => layout.center.size.width.as_f32().max(1.),
+        };
         let plane = GeometrySize {
-            width: px(((layout.center.size.width.as_f32() - gap.as_f32()) / 2.).max(1.)),
+            width: px(width),
             height: layout.center.size.height,
         };
         (
