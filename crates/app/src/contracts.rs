@@ -86,9 +86,10 @@ pub use crate::semantic::{
     SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
-    SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit, SemanticCanvasMount,
-    SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView, SemanticEntityMountReceipt,
-    SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
+    MOUNT_ROW_STEP, SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit,
+    SemanticCanvasMount, SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView,
+    SemanticEntityMountReceipt, SemanticImageDrop, SemanticImageDropReceipt,
+    SemanticImagePlacement, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
     SemanticMediaImportReceipt, SemanticMediaMount,
 };
 pub use crate::semantic_recipe::{

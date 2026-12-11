@@ -17,6 +17,8 @@ const MAX_CANVAS_SCAN_ENTRIES: usize = 500;
 const MAX_CANVAS_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_COPY_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
 
+pub const MOUNT_ROW_STEP: f64 = 288.0;
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SemanticCanvasView {
@@ -176,6 +178,89 @@ impl SemanticEntityMountReceipt {
 
     pub fn canvas(&self) -> &SemanticCanvasReceipt {
         &self.canvas
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SemanticImagePlacement {
+    MediaNode,
+    Entity,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticImageDrop {
+    canvas: WorkspacePath,
+    position: canvas::Point,
+    sources: Vec<PathBuf>,
+    placement: SemanticImagePlacement,
+    category: String,
+}
+
+impl SemanticImageDrop {
+    pub fn new(
+        canvas: WorkspacePath,
+        position: canvas::Point,
+        sources: Vec<PathBuf>,
+        placement: SemanticImagePlacement,
+    ) -> Self {
+        Self {
+            canvas,
+            position,
+            sources,
+            placement,
+            category: "other".to_owned(),
+        }
+    }
+
+    pub fn with_category(mut self, category: impl Into<String>) -> Self {
+        self.category = category.into();
+        self
+    }
+
+    pub fn canvas(&self) -> &WorkspacePath {
+        &self.canvas
+    }
+
+    pub fn position(&self) -> canvas::Point {
+        self.position
+    }
+
+    pub fn sources(&self) -> &[PathBuf] {
+        &self.sources
+    }
+
+    pub fn placement(&self) -> SemanticImagePlacement {
+        self.placement
+    }
+
+    pub fn category(&self) -> &str {
+        &self.category
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticImageDropReceipt {
+    canvas: SemanticCanvasReceipt,
+    entities: Vec<crate::SemanticEntityReceipt>,
+}
+
+impl SemanticImageDropReceipt {
+    pub(crate) fn new(
+        canvas: SemanticCanvasReceipt,
+        entities: Vec<crate::SemanticEntityReceipt>,
+    ) -> Self {
+        Self { canvas, entities }
+    }
+
+    pub fn canvas(&self) -> &SemanticCanvasReceipt {
+        &self.canvas
+    }
+
+    pub fn entities(&self) -> &[crate::SemanticEntityReceipt] {
+        &self.entities
     }
 }
 
@@ -508,6 +593,112 @@ impl AppHandle {
             .expected_revision(request.expected)
             .with_patch(ViewPatch::AddNode { index, node });
         self.apply_semantic_canvas_edit(edit, cancel).await
+    }
+
+    pub async fn place_semantic_images_on_canvas(
+        &self,
+        request: SemanticImageDrop,
+        cancel: CancellationToken,
+    ) -> Result<SemanticImageDropReceipt, AppError> {
+        let SemanticImageDrop {
+            canvas,
+            position,
+            sources,
+            placement,
+            category,
+        } = request;
+        if sources.is_empty() {
+            return Err(app_error("app.asset_unsupported_type"));
+        }
+        match placement {
+            SemanticImagePlacement::MediaNode => {
+                self.import_images_as_media_nodes(canvas, position, sources, cancel)
+                    .await
+            }
+            SemanticImagePlacement::Entity => {
+                let mount = SemanticCanvasMount::new(canvas, position);
+                self.create_semantic_entities_from_images_on_canvas(
+                    sources, &category, mount, cancel,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn import_images_as_media_nodes(
+        &self,
+        canvas: WorkspacePath,
+        position: canvas::Point,
+        sources: Vec<PathBuf>,
+        cancel: CancellationToken,
+    ) -> Result<SemanticImageDropReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let mut prepared = Vec::with_capacity(sources.len());
+            for source in sources {
+                crate::semantic::entity_image_extension(&source)?;
+                let bytes = tokio::fs::read(&source).await.map_err(|error| {
+                    AppError::builder(types::ErrorCode::from_static(
+                        "agent.attachment_read_failed",
+                    ))
+                    .source(error)
+                    .build()
+                })?;
+                if bytes.is_empty() || bytes.len() > crate::semantic::ENTITY_IMAGE_BYTE_LIMIT {
+                    return Err(app_error("agent.attachment_invalid"));
+                }
+                prepared.push((source, bytes));
+            }
+            let epoch = handle.project_epoch()?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let content = workspace.read(&canvas, &cancel).await?;
+            let (canvas_bytes, revision) = content.into_parts();
+            let document = CanvasDocumentV2::parse(&canvas_bytes)?;
+            let base_index = document.nodes().len();
+            let mut patches = Vec::new();
+            let mut mount_patches = Vec::new();
+            let mut node_ids = Vec::new();
+            for (offset, (source, bytes)) in prepared.into_iter().enumerate() {
+                let target =
+                    unique_media_path(&workspace, &SemanticMediaImport::new(source), &cancel)
+                        .await?;
+                let content =
+                    MediaContent::new(target.as_str().to_owned()).map_err(AppError::from)?;
+                let node_position = canvas::Point::new(
+                    position.x() + MOUNT_ROW_STEP * offset as f64,
+                    position.y(),
+                )?;
+                let node_id = NodeId::new();
+                let node = CanvasNode::new(
+                    node_id.clone(),
+                    CanvasNodeData::Media(content),
+                    node_position,
+                );
+                patches.push(ProjectPatch::write(target, bytes, None));
+                mount_patches.push(ViewPatch::AddNode {
+                    index: base_index + offset,
+                    node,
+                });
+                node_ids.push(node_id);
+            }
+            patches.push(ProjectPatch::canvas(
+                canvas.clone(),
+                revision,
+                mount_patches,
+            ));
+            let receipt = handle
+                .commit_locked(ProjectTransaction::new(epoch).with_patches(patches), cancel)
+                .await?;
+            drop(lane);
+            Ok(SemanticImageDropReceipt::new(
+                SemanticCanvasReceipt::new(canvas, receipt.snapshot_version(), node_ids),
+                Vec::new(),
+            ))
+        })
+        .await
     }
 
     pub async fn open_semantic_canvas(
