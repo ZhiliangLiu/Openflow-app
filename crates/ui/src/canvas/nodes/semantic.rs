@@ -1466,6 +1466,10 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.selection = Selection::default();
         self.menu = None;
