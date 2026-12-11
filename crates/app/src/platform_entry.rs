@@ -111,7 +111,7 @@ impl AppHandle {
                     return Err(app_error("app.cancelled"));
                 }
                 opener
-                    .open_project(ProjectLocation::new(summary.directory().to_path_buf()))
+                    .open_semantic_project(ProjectLocation::new(summary.directory().to_path_buf()))
                     .await
             }
             .await;

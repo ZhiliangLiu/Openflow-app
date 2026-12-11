@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use app::{
-    App, AppConfig, AppError, AppHandle, CredentialKey, CredentialStore, NewProject, PlatformPorts,
-    ProjectSummary, Secret, WorkspacePath,
+    App, AppConfig, AppError, AppHandle, CredentialKey, CredentialStore, NewProject,
+    NewSemanticProject, PlatformPorts, ProjectSummary, Secret, WorkspacePath,
 };
 use logging::LogConfig;
 
@@ -81,6 +81,48 @@ pub async fn create_project(
         .await
         .expect("create project");
     (summary, directory)
+}
+
+pub async fn create_semantic_project(
+    handle: &AppHandle,
+    temp: &tempfile::TempDir,
+    name: &str,
+) -> (ProjectSummary, PathBuf) {
+    let directory = empty_project_directory(temp, name);
+    let summary = handle
+        .create_semantic_project(NewSemanticProject::new(directory.clone(), name))
+        .await
+        .expect("create semantic project");
+    (summary, directory)
+}
+
+pub fn empty_project_directory(temp: &tempfile::TempDir, name: &str) -> PathBuf {
+    let directory = temp.path().join(name);
+    std::fs::create_dir_all(&directory).expect("project dir");
+    directory
+}
+
+pub fn semantic_manifest_text(directory: &std::path::Path) -> String {
+    std::fs::read_to_string(directory.join("openflow.toml")).expect("manifest")
+}
+
+pub fn semantic_initial_canvas_text(directory: &std::path::Path) -> String {
+    std::fs::read_to_string(directory.join("canvases/main.json")).expect("initial canvas")
+}
+
+pub fn copy_project_directory(source: &std::path::Path, target: &std::path::Path) {
+    std::fs::create_dir_all(target).expect("copy target");
+    for entry in std::fs::read_dir(source).expect("copy source") {
+        let entry = entry.expect("copy entry");
+        let name = entry.file_name();
+        let from = entry.path();
+        let to = target.join(&name);
+        if entry.file_type().expect("copy file type").is_dir() {
+            copy_project_directory(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).expect("copy file");
+        }
+    }
 }
 
 pub fn path(text: &str) -> WorkspacePath {

@@ -560,6 +560,7 @@ mod tests {
                 events: None,
                 unavailable: Vec::new(),
                 tasks: crate::tasks::TaskRegistry::default(),
+                refused_legacy_project: None,
             }),
         }));
         (handle, id, path, workspace)

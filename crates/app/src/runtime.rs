@@ -49,6 +49,7 @@ pub(crate) struct State {
     pub(crate) events: Option<broadcast::Sender<(u64, AppEvent)>>,
     pub(crate) unavailable: Vec<AppError>,
     pub(crate) tasks: crate::tasks::TaskRegistry,
+    pub(crate) refused_legacy_project: Option<PathBuf>,
 }
 
 pub(crate) struct Project {
@@ -215,6 +216,12 @@ impl AppHandle {
 
 pub(crate) fn app_error(code: &'static str) -> AppError {
     AppError::new(ErrorCode::from_static(code))
+}
+
+impl AppHandle {
+    pub fn take_refused_legacy_project(&self) -> Option<PathBuf> {
+        self.state().refused_legacy_project.take()
+    }
 }
 
 pub(crate) fn join_error(error: tokio::task::JoinError) -> AppError {

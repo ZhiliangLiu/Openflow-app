@@ -10,10 +10,19 @@ const MAX_LEGACY_CANVAS_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LEGACY_SCAN_ENTRIES: usize = 4096;
 const LEGACY_SCAN_SKIPPED_DIRECTORIES: [&str; 5] =
     ["assets", ".agent", ".git", ".openflow", "node_modules"];
+const TOONFLOW_CANVAS_MARKER: &str = "\"toonflowCanvas\"";
+const OPENFLOW_CANVAS_MARKER: &str = "\"openflowCanvas\"";
+const CANVAS_VERSION_KEY: &str = "\"version\"";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LegacyProjectScan {
     pub(crate) canvas_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LegacyCanvasMarker {
+    Toonflow,
+    UnversionedOpenflow,
 }
 
 pub(crate) async fn scan_legacy_project(
@@ -69,8 +78,18 @@ async fn is_legacy_canvas(
     path: &WorkspacePath,
     cancel: &CancellationToken,
 ) -> Result<bool, AppError> {
+    Ok(legacy_canvas_marker(workspace, path, cancel)
+        .await?
+        .is_some())
+}
+
+pub(crate) async fn legacy_canvas_marker(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Option<LegacyCanvasMarker>, AppError> {
     if !path.as_str().to_ascii_lowercase().ends_with(".json") {
-        return Ok(false);
+        return Ok(None);
     }
     let header = workspace
         .read_limited(path, LEGACY_CANVAS_HEADER_BYTES, cancel)
@@ -78,31 +97,76 @@ async fn is_legacy_canvas(
     let header = match header {
         Ok(content) => content.into_parts().0,
         Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
-    let compact: String = header
+    let Some(header_marker) = marker_in_bytes(&header) else {
+        return Ok(None);
+    };
+    let content = workspace
+        .read_limited(path, MAX_LEGACY_CANVAS_BYTES, cancel)
+        .await;
+    let marker = match content {
+        Ok(content) => marker_in_bytes(&content.into_parts().0),
+        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+        Err(WorkspaceError::FileTooLarge) => Some(header_marker),
+        Err(_) => Some(header_marker),
+    };
+    Ok(marker)
+}
+
+pub(crate) fn is_legacy_canvas_bytes(bytes: &[u8]) -> bool {
+    marker_in_bytes(bytes).is_some()
+}
+
+fn marker_in_bytes(bytes: &[u8]) -> Option<LegacyCanvasMarker> {
+    if let Ok(serde_json::Value::Object(root)) = serde_json::from_slice::<serde_json::Value>(bytes)
+    {
+        if root.get("toonflowCanvas") == Some(&serde_json::Value::Bool(true)) {
+            return Some(LegacyCanvasMarker::Toonflow);
+        }
+        if root.get("openflowCanvas") == Some(&serde_json::Value::Bool(true)) {
+            return match root.get("version") {
+                Some(_) => None,
+                None => Some(LegacyCanvasMarker::UnversionedOpenflow),
+            };
+        }
+        return None;
+    }
+    header_marker(bytes)
+}
+
+fn header_marker(bytes: &[u8]) -> Option<LegacyCanvasMarker> {
+    let compact: String = bytes
         .iter()
         .filter(|byte| !byte.is_ascii_whitespace())
         .map(|byte| char::from(*byte))
         .collect();
-    if !compact.contains("\"toonflowCanvas\":true") {
-        return Ok(false);
+    if marker_is_true(&compact, TOONFLOW_CANVAS_MARKER) {
+        return Some(LegacyCanvasMarker::Toonflow);
     }
-    let content = workspace
-        .read_limited(path, MAX_LEGACY_CANVAS_BYTES, cancel)
-        .await;
-    let content = match content {
-        Ok(content) => content.into_parts().0,
-        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
-        Err(_) => return Ok(false),
+    let start = compact.find(OPENFLOW_CANVAS_MARKER)?;
+    if !marker_is_true(&compact, OPENFLOW_CANVAS_MARKER) {
+        return None;
+    }
+    let root_prefix = compact.get(start..).unwrap_or_default();
+    let root_prefix = root_prefix
+        .get(..root_prefix.len().min(200))
+        .unwrap_or_default();
+    if root_prefix.contains(CANVAS_VERSION_KEY) {
+        return None;
+    }
+    Some(LegacyCanvasMarker::UnversionedOpenflow)
+}
+
+fn marker_is_true(compact: &str, marker: &str) -> bool {
+    let Some(start) = compact.find(marker) else {
+        return false;
     };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&content) else {
-        return Ok(false);
+    let Some(colon) = compact.get(start + marker.len()..) else {
+        return false;
     };
-    Ok(value
-        .get("toonflowCanvas")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true))
+    let value = colon.strip_prefix(':').unwrap_or_default();
+    value.starts_with("true")
 }
 
 pub(crate) fn check_project_location(
@@ -185,4 +249,65 @@ fn toggle_case(name: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    async fn scan(files: &[(&str, &[u8])]) -> Option<LegacyProjectScan> {
+        let directory = tempfile::tempdir().expect("directory");
+        for (name, bytes) in files {
+            let path = directory.path().join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("fixture directory");
+            }
+            fs::write(path, bytes).expect("fixture");
+        }
+        let root = WorkspaceRoot::open(directory.path())
+            .await
+            .expect("workspace root");
+        let workspace = Workspace::new(root);
+        scan_legacy_project(&workspace, &CancellationToken::new())
+            .await
+            .expect("scan")
+    }
+
+    #[tokio::test]
+    async fn detects_both_legacy_canvas_markers() {
+        let toonflow = scan(&[(
+            "canvases/a.json",
+            br#"{"toonflowCanvas":true,"nodes":[],"edges":[]}"#,
+        )])
+        .await;
+        assert_eq!(toonflow.map(|scan| scan.canvas_count), Some(1));
+        let openflow = scan(&[(
+            "Canvas.json",
+            br#"{"openflowCanvas":true,"nodes":[],"edges":[],"viewport":{"x":0,"y":0,"zoom":1}}"#,
+        )])
+        .await;
+        assert_eq!(openflow.map(|scan| scan.canvas_count), Some(1));
+    }
+
+    #[tokio::test]
+    async fn ignores_version_two_canvases_and_arbitrary_json() {
+        let files: [(&str, &[u8]); 3] = [
+            (
+                "canvases/main.json",
+                br#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[]}"#,
+            ),
+            ("data.json", br#"{"version":2,"value":true}"#),
+            ("broken.json", b"not json"),
+        ];
+        assert!(scan(&files).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn detects_a_malformed_legacy_canvas_by_its_header() {
+        let files: [(&str, &[u8]); 1] =
+            [("canvases/old.json", br#"{"toonflowCanvas":true,"nodes":["#)];
+        assert_eq!(scan(&files).await.map(|scan| scan.canvas_count), Some(1));
+    }
 }

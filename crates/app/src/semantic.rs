@@ -1805,7 +1805,7 @@ impl AppHandle {
             let mut last_error = None;
             for entry in entries {
                 match handle
-                    .open_project(ProjectLocation::new(entry.directory().to_path_buf()))
+                    .open_semantic_project(ProjectLocation::new(entry.directory().to_path_buf()))
                     .await
                 {
                     Ok(summary) => return Ok(summary),
@@ -2040,6 +2040,7 @@ impl AppHandle {
             };
             let root = WorkspaceRoot::open(&location.0).await?;
             let workspace = Workspace::new(root.clone());
+            check_project_format(&workspace, &CancellationToken::new()).await?;
             let (manifest, _) = read_manifest(&workspace).await?;
             if manifest.id().as_str() != original_id {
                 return Err(app_error("app.project_identity_mismatch"));
@@ -2083,6 +2084,9 @@ impl AppHandle {
         workspace: &Workspace,
         mode: ProjectOpenMode,
     ) -> Result<Option<SemanticOpenPlan>, AppError> {
+        if mode != ProjectOpenMode::Auto {
+            check_project_format(workspace, &CancellationToken::new()).await?;
+        }
         let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
         match workspace.stat(&manifest_path).await {
             Ok(Some(_)) => {}
@@ -3598,6 +3602,79 @@ async fn require_repository(workspace: &Workspace) -> Result<(), AppError> {
             Err(app_error("project_model.git_unavailable"))
         }
     }
+}
+
+pub(crate) async fn check_project_format(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
+    match workspace.stat(&manifest_path).await {
+        Ok(Some(_)) => {
+            read_manifest(workspace).await?;
+            require_repository(workspace).await
+        }
+        Ok(None) | Err(WorkspaceError::NotFound) => {
+            if crate::project_checks::scan_legacy_project(workspace, cancel)
+                .await?
+                .is_some()
+            {
+                Err(app_error("project_model.legacy_project"))
+            } else {
+                Err(app_error("project_model.unsupported_project"))
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) async fn validate_semantic_package(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    check_project_format(workspace, cancel).await?;
+    let canvases = WorkspacePath::parse("canvases")?;
+    let mut queue = vec![canvases];
+    let mut inspected = 0usize;
+    while let Some(directory) = queue.pop() {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let entries = match workspace.list(&directory).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            inspected = inspected.saturating_add(1);
+            if inspected > 500 {
+                break;
+            }
+            if entry.entry_type() == EntryType::Directory {
+                queue.push(entry.path().clone());
+                continue;
+            }
+            if !entry
+                .path()
+                .as_str()
+                .to_ascii_lowercase()
+                .ends_with(".json")
+            {
+                continue;
+            }
+            let Ok(content) = workspace
+                .read_limited(entry.path(), 2 * 1024 * 1024, cancel)
+                .await
+            else {
+                continue;
+            };
+            let (bytes, _) = content.into_parts();
+            if canvas::CanvasDocumentV2::parse(&bytes).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    Err(app_error("project_model.unsupported_project"))
 }
 
 async fn read_manifest(workspace: &Workspace) -> Result<(ProjectManifest, FileRevision), AppError> {

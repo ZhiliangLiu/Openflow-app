@@ -1,8 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use canvas::{
-    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2, NodeId, ViewPatch,
-    Viewport,
+    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2, MediaContent,
+    NodeId, ViewPatch, Viewport,
 };
 use project_model::{Target, resolve};
 use types::CancellationToken;
@@ -210,7 +211,154 @@ impl SemanticInputBindingRequest {
     }
 }
 
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticMediaImport {
+    source: PathBuf,
+    name: Option<String>,
+}
+
+impl SemanticMediaImport {
+    pub fn new(source: PathBuf) -> Self {
+        Self { source, name: None }
+    }
+
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn source(&self) -> &std::path::Path {
+        &self.source
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticMediaImportReceipt {
+    path: WorkspacePath,
+    bytes: u64,
+}
+
+impl SemanticMediaImportReceipt {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticMediaMount {
+    canvas: WorkspacePath,
+    expected: FileRevision,
+    media: WorkspacePath,
+    position: canvas::Point,
+    label: Option<String>,
+    index: Option<usize>,
+}
+
+impl SemanticMediaMount {
+    pub fn new(
+        canvas: WorkspacePath,
+        expected: FileRevision,
+        media: WorkspacePath,
+        position: canvas::Point,
+    ) -> Self {
+        Self {
+            canvas,
+            expected,
+            media,
+            position,
+            label: None,
+            index: None,
+        }
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn with_index(mut self, index: usize) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    pub fn canvas(&self) -> &WorkspacePath {
+        &self.canvas
+    }
+
+    pub fn expected(&self) -> &FileRevision {
+        &self.expected
+    }
+
+    pub fn media(&self) -> &WorkspacePath {
+        &self.media
+    }
+
+    pub fn position(&self) -> canvas::Point {
+        self.position
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub fn index(&self) -> Option<usize> {
+        self.index
+    }
+}
+
 impl AppHandle {
+    pub async fn import_semantic_media(
+        &self,
+        request: SemanticMediaImport,
+        cancel: CancellationToken,
+    ) -> Result<SemanticMediaImportReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(None)?;
+            let _lane = semantic.lane.lock().await;
+            let target = unique_media_path(&workspace, &request, &cancel).await?;
+            let info = workspace
+                .import_external(request.source(), &target, &cancel)
+                .await?;
+            Ok(SemanticMediaImportReceipt {
+                path: target,
+                bytes: info.size(),
+            })
+        })
+        .await
+    }
+
+    pub async fn mount_semantic_media(
+        &self,
+        request: SemanticMediaMount,
+        cancel: CancellationToken,
+    ) -> Result<SemanticCanvasReceipt, AppError> {
+        let id = NodeId::new();
+        let mut content =
+            MediaContent::new(request.media.as_str().to_owned()).map_err(AppError::from)?;
+        if let Some(label) = &request.label {
+            content = content.with_label(label.clone()).map_err(AppError::from)?;
+        }
+        let node = CanvasNode::new(id, CanvasNodeData::Media(content), request.position);
+        let index = request.index.unwrap_or_default();
+        let edit = SemanticCanvasEdit::new(request.canvas)
+            .expected_revision(request.expected)
+            .with_patch(ViewPatch::AddNode { index, node });
+        self.apply_semantic_canvas_edit(edit, cancel).await
+    }
+
     pub async fn open_semantic_canvas(
         &self,
         path: &WorkspacePath,
@@ -223,7 +371,7 @@ impl AppHandle {
             let cancel = CancellationToken::new();
             let content = workspace.read(&path, &cancel).await?;
             let (bytes, revision) = content.into_parts();
-            let document = CanvasDocumentV2::parse(&bytes)?;
+            let document = parse_semantic_canvas(&bytes)?;
             Ok(SemanticCanvasView {
                 path,
                 document: Arc::new(document),
@@ -256,7 +404,7 @@ impl AppHandle {
             if revision != expected {
                 return Err(app_error("project_model.revision_conflict"));
             }
-            let document = CanvasDocumentV2::parse(&bytes)?;
+            let document = parse_semantic_canvas(&bytes)?;
             validate_canvas_patches(&snapshot, &edit.patches)?;
             let (bytes, node_ids) = encode_canvas_patches(&document, &edit.patches)?;
             let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
@@ -398,6 +546,9 @@ pub(crate) async fn resolve_canvas_path(
                 continue;
             };
             let (bytes, _) = content.into_parts();
+            if crate::project_checks::is_legacy_canvas_bytes(&bytes) {
+                continue;
+            }
             if let Ok(document) = CanvasDocumentV2::parse(&bytes) {
                 canvases.push((entry.path().clone(), document.id().to_owned()));
             }
@@ -413,6 +564,15 @@ pub(crate) async fn resolve_canvas_path(
         }
         let path = WorkspacePath::parse(requested)?;
         if path.as_str().starts_with("canvases/") {
+            if let Ok(content) = workspace
+                .read_limited(&path, MAX_CANVAS_BYTES, cancel)
+                .await
+            {
+                let (bytes, _) = content.into_parts();
+                if crate::project_checks::is_legacy_canvas_bytes(&bytes) {
+                    return Err(app_error("project_model.legacy_project"));
+                }
+            }
             return Ok(path);
         }
         return Err(app_error("app.not_found"));
@@ -428,6 +588,19 @@ pub(crate) async fn resolve_canvas_path(
         return Ok(path.clone());
     }
     Err(app_error("app.not_found"))
+}
+
+pub(crate) fn parse_semantic_canvas(bytes: &[u8]) -> Result<CanvasDocumentV2, AppError> {
+    match CanvasDocumentV2::parse(bytes) {
+        Ok(document) => Ok(document),
+        Err(error) => {
+            if crate::project_checks::is_legacy_canvas_bytes(bytes) {
+                Err(app_error("project_model.legacy_project"))
+            } else {
+                Err(error.into())
+            }
+        }
+    }
 }
 
 pub(crate) fn encode_canvas_patches(
@@ -506,6 +679,74 @@ pub(crate) fn mount_node(
         CanvasNodeData::Reference(view),
         position,
     ))
+}
+
+async fn unique_media_path(
+    workspace: &Workspace,
+    request: &SemanticMediaImport,
+    cancel: &CancellationToken,
+) -> Result<WorkspacePath, AppError> {
+    let source_leaf = request
+        .name()
+        .map(str::to_owned)
+        .or_else(|| {
+            request
+                .source()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| app_error("app.invalid_file_name"))?;
+    let sanitized = sanitize_media_leaf(&source_leaf);
+    for _ in 0..8 {
+        let candidate = format!(
+            "media/imports/{}-{}.{}",
+            sanitized.0,
+            uuid::Uuid::new_v4().simple(),
+            sanitized.1
+        );
+        let path = WorkspacePath::parse(&candidate)?;
+        if workspace.stat(&path).await?.is_none() {
+            return Ok(path);
+        }
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+    }
+    Err(app_error("app.conflict"))
+}
+
+fn sanitize_media_leaf(leaf: &str) -> (String, String) {
+    let (stem, extension) = match leaf.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => (stem, extension),
+        _ => (leaf, "bin"),
+    };
+    let mut sanitized = String::new();
+    for character in stem.chars() {
+        if character.is_ascii_alphanumeric() {
+            sanitized.push(character.to_ascii_lowercase());
+        } else if character == '-' || character == '_' {
+            sanitized.push(character);
+        }
+        if sanitized.len() >= 48 {
+            break;
+        }
+    }
+    if sanitized.is_empty() {
+        sanitized.push_str("media");
+    }
+    let extension: String = extension
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(16)
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    let extension = if extension.is_empty() {
+        "bin".to_owned()
+    } else {
+        extension
+    };
+    (sanitized, extension)
 }
 
 fn ensure_role_allowed(
