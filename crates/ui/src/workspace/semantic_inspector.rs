@@ -5431,6 +5431,17 @@ mod tests {
     }
 
     #[test]
+    fn generation_recipe_reads_a_greater_than_inside_an_attribute() {
+        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"p\" model=\"m\" note=\"a > b\" />\n  <prompt>old</prompt>\n</image-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        assert_eq!(recipe.params(), &[("note".to_owned(), "a > b".to_owned())]);
+        let updated =
+            render_generation_recipe(source, &recipe.with_prompt("new")).expect("rendered");
+        assert!(updated.contains("note=\"a &gt; b\""));
+        assert!(updated.contains("<prompt>new</prompt>"));
+    }
+
+    #[test]
     fn generation_recipe_expands_a_self_closing_prompt() {
         let source = "<text-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" model=\"m\" />\n  <prompt />\n</text-gen>\n";
         let recipe = parse_generation_recipe(source).expect("recipe");
