@@ -1,7 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agent::ModelSelection;
 use project_model::{
@@ -12,19 +12,106 @@ use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
     TaskCheckpointSink, TextRequest,
 };
+use tokio::time::Instant;
 use types::{CancellationToken, RunId, TaskId};
 use workspace::{FileRevision, Workspace, WorkspacePath, WorkspaceRoot};
 
 use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
-use crate::canvas_run::price_cached;
 use crate::tasks::TaskDescriptor;
 use crate::*;
 
 const SEMANTIC_MAX_CONCURRENCY: usize = 4;
 const SEMANTIC_QUOTE_TTL_MILLIS: u64 = 10 * 60 * 1000;
 const ADMITTED_QUOTE_LIMIT: usize = 512;
+const QUOTE_TIMEOUT: Duration = Duration::from_secs(8);
+const QUOTE_SUCCESS_TTL: Duration = Duration::from_secs(30);
+const QUOTE_FAILURE_TTL: Duration = Duration::from_secs(5);
+const QUOTE_CACHE_LIMIT: usize = 500;
+
+#[derive(Default)]
+pub(crate) struct QuoteCache {
+    entries: HashMap<String, CachedQuote>,
+}
+
+struct CachedQuote {
+    price: Option<ProviderPrice>,
+    success: bool,
+    at: Instant,
+}
+
+impl QuoteCache {
+    fn get(&self, key: &str) -> Option<Option<ProviderPrice>> {
+        let entry = self.entries.get(key)?;
+        let ttl = if entry.success {
+            QUOTE_SUCCESS_TTL
+        } else {
+            QUOTE_FAILURE_TTL
+        };
+        if entry.at.elapsed() > ttl {
+            return None;
+        }
+        Some(entry.price.clone())
+    }
+
+    fn insert(&mut self, key: String, price: Option<ProviderPrice>, success: bool) {
+        if self.entries.len() >= QUOTE_CACHE_LIMIT && !self.entries.contains_key(&key) {
+            self.entries.clear();
+        }
+        self.entries.insert(
+            key,
+            CachedQuote {
+                price,
+                success,
+                at: Instant::now(),
+            },
+        );
+    }
+}
+
+async fn price_cached(
+    app: &AppHandle,
+    client: &MediaClient,
+    price_request: PriceRequest,
+    cache_key: String,
+    fresh: bool,
+    cancel: CancellationToken,
+) -> Result<Option<ProviderPrice>, AppError> {
+    if !fresh
+        && let Some(price) = app
+            .0
+            .quote_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&cache_key)
+    {
+        return Ok(price);
+    }
+    let result = tokio::time::timeout(QUOTE_TIMEOUT, client.price(price_request, cancel))
+        .await
+        .map_err(|_| app_error("providers.network"))?
+        .map_err(AppError::from);
+    let (price, success) = match result {
+        Ok(price) => (price, true),
+        Err(error) => {
+            if error.code().as_str() != "app.cancelled" {
+                app.0
+                    .quote_cache
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(cache_key, None, false);
+            }
+            return Err(error);
+        }
+    };
+    app.0
+        .quote_cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(cache_key, price.clone(), success);
+    Ok(price)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
