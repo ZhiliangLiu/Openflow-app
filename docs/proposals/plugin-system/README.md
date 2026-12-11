@@ -13,15 +13,20 @@
 - [Sprint B 自定义媒体供应商](02-custom-media-provider.md) 定义模板、Wasm 适配器与语义生成恢复。
 - [Sprint C Google Flow Bridge](03-google-flow-bridge.md) 定义验证门禁、受管浏览器与交付流程。
 
-基础模块契约见 [插件](../../migration/modules/plugins.md)、[供应商](../../migration/modules/providers.md)、[连接器](../../migration/modules/connectors.md)、[应用](../../migration/modules/app.md)、[界面](../../migration/modules/ui.md) 和 [工作区](../../migration/modules/workspace.md)。[Google Flow 提案](../google-flow-bridge.md) 提供交互需求。涉及 ABI、发布权限及语义素材归属的决策以本目录的开放问题为准。
+基础模块契约见 [插件](../../migration/modules/plugins.md)、[供应商](../../migration/modules/providers.md)、[连接器](../../migration/modules/connectors.md)、[应用](../../migration/modules/app.md)、[界面](../../migration/modules/ui.md) 和 [工作区](../../migration/modules/workspace.md)。[Google Flow 提案](../google-flow-bridge.md) 提供交互需求。下列决策约束各 Sprint 的实施。
 
 ## 仓库负责人决策
 
+### 已决定
+
+1. **包信任。** 由用户手动选择本地 `.ofplugin`。授权绑定包字节的 SHA-256。同一 ID 的包摘要发生任何变化，都必须重新确认。包签名在引入远程分发后再设计。 [Sprint A · 包、权限与存储](01-plugin-kernel.md#包权限与存储)
+2. **首发范围。** 交付设置页、节点动作和节点状态，冻结媒体供应商 ABI。后续以新 world 开放 Agent 工具、自定义节点类型、文档扩展和后台服务。 [Sprint A · WIT](01-plugin-kernel.md#wit-100)
+3. **供应商模板。** 采用单一声明式格式。每个模型必须内联声明参数 schema，并由整个模板的 SHA-256 一并覆盖。预览、报价与生成统一使用显式 schema。 [Sprint B · 声明式模板格式](02-custom-media-provider.md#声明式模板格式)
+
+### 开放问题
+
 | 编号 | 决策及最迟时点 | 选项 | 推荐 |
 | --- | --- | --- | --- |
-| 1 | A 冻结公开包与信任模型前 | A. 本地手选 `.ofplugin`、摘要绑定授权、同 ID 换包重新确认。B. 首发强制发布者签名和信任根 | A。首发只有显式本地安装。摘要标识用户批准的字节，发布者身份仍由用户判断。引入远程分发前另行确定签名与密钥轮换 |
-| 2 | A 冻结第三方扩展范围前 | A. 本期交付设置页、节点动作、节点状态及供应商 ABI。B. 同期开放 Agent 工具、节点类型、文档扩展与后台服务 | A。保留未来增加 world 的路径。旧 JS 进入只读清单。Skills 与 Teams 按现有内容契约继续工作 |
-| 3 | B 冻结模板数据格式前 | A. 保留 JSON v1，并为语义生成定义显式模型 schema 字段的 v2。B. 另存独立 schema 文件。C. 推断通用 schema | A。模型描述与 schema 同包、同摘要，版本可独立验证。v1 继续适用已有直接调用契约 |
 | 4 | C 访问真实站点前 | A. 仅验证并交付普通浏览器手动工作流。B. 在适用条款和发布方确认允许后，评估独立维护、手动安装的受管桥接。C. 取消桥接 | B，以明确适用范围和具备可接受的账号风险为前提。前提欠缺时选 A。真实站点拒绝访问时停止受管流程 |
 | 5 | C 冻结外部素材归属前 | A. 将捕获结果作为语义节点外部采用的输出，保留明确来源，参与预览和后续引用。B. 仅导入项目素材，由用户另行绑定 | A。作品归属明确，支持下游引用。沿用语义事务与冲突检查，提交失败可由用户重新选择暂存素材 |
 | 6 | C 冻结浏览器控制面前 | A. 限定为宿主的定位、填充和文件挂载原语，复杂页面手动处理。B. 开放带独立授权的站点脚本，增加进程和网络隔离及发布来源要求 | A。脚本执行会扩大已登录会话的数据面与站点副作用。定位器可随插件独立维护 |

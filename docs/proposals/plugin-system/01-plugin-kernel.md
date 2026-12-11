@@ -1,13 +1,13 @@
 # Sprint A · 插件内核
 
-本阶段交付本地安装、运行、授权和原生 UI。业务适配器在 `app`，`plugins` 只依赖 `types`、`logging` 和基础库。当前 `crates/plugins/src/{plugins,contracts}.rs` 是空壳，`crates/app/Cargo.toml` 还未依赖 `plugins`。实现 A 时同步对齐 [模块插件 world 契约](../../migration/modules/plugins.md#plugin-worlds)。以 [决策 1、2](README.md#仓库负责人决策) 作为首发范围。画布自定义节点、文档扩展、第三方 Agent 工具和常驻服务另行立项。内置节点、工具和文件关联继续由原入口提供。
+本阶段交付本地安装、运行、授权、设置页、节点动作与节点状态，并冻结媒体供应商 ABI。业务适配器在 `app`，`plugins` 只依赖 `types`、`logging` 和基础库。当前 `crates/plugins/src/{plugins,contracts}.rs` 是空壳，`crates/app/Cargo.toml` 还未依赖 `plugins`。实现 A 时同步对齐 [模块插件 world 契约](../../migration/modules/plugins.md#plugin-worlds)。按 [已决定的范围](README.md#已决定)，后续通过新增 world 支持自定义节点类型、文档扩展、第三方 Agent 工具和后台服务。内置节点、工具和文件关联继续由原入口提供。
 
 ## 包、权限与存储
 
 - `.ofplugin` 是 ZIP，根节点只有一个 `plugin.toml` 和一个原始 Component Model `plugin.wasm`，可含 `i18n/<locale>.json` 和 `assets/`。压缩包、每条目和累计展开各限 20 MiB、2000 个条目，只接受 Stored/Deflate。校验目录与本地头一致、区间无重叠、长度与 CRC 一致。拒绝 ZIP64、多卷、加密、符号链接和特殊文件、绝对路径、盘符、反斜杠、空段、点段、保留设备名、大小写或规范化后碰撞、文件与目录前缀冲突。实际读取时再次逐条与累计限流。资源按规范路径从已验证的包中读取，整包始终作为原始字节保存。
 - `schema_version = 1`，`id` 为长度 3–96 的小写 ASCII 分段标识，至少两段，以点连接，每段以字母开头，允许字母、数字及段内短横线。`version` 为 SemVer，升级严格比较优先级，构建元数据单独变化不算升级。`world` 取 WIT 中的 world 名称，`wit_version` 为 SDK 编译时的接口版本，`name` 为包展示名。`[permissions]` 声明 `network_origins`、`node_read`、`node_status`、`node_output` 及 `browser_control_origins`、`browser_external_origins`、`browser_signin_origins`、`browser_attach`、`browser_capture`。权限默认空。HTTPS 源按规范化后的 scheme/IDNA host/port 精确匹配，V1 仅接受公开 DNS 名和默认端口。布尔权限默认 false。
 - `[contributions]` 声明 `settings_page`，`[[contributions.node_actions]]` 含唯一 `id`、`label_key`、`node_types`（image、video、audio），`[[contributions.media_providers]]` 含唯一 `id`。`[config.fields.<key>]` 以 `type`（string、boolean、integer）、可选 `default` 与 `required` 声明本地普通配置，字符串限 4 KiB、配置对象限 64 KiB。未知 key 与类型不符的写入拒绝。能力由 world 与贡献声明推导，环境缺失报告 `plugins.capability_unavailable`。设置可用性与当前项目/节点操作可用性分别计算。校验导入与导出实例类型、声明的 world 与接口版本，拒绝未知导入、未知权限和不匹配的贡献。所有 host call 按实时有效的声明、用户批准与调用目的取交集，拒绝 `plugins.permission_denied`。访问节点菜单、编译内容、导入输出及浏览器的授权明示数据会去向哪里。选择动作授予本次指定节点访问。
-- 安装确认绑定已验证字节的 SHA-256、ID、版本和规范权限清单。文件选择后只读一次。`AppHandle` 签发单次、限时的待安装确认票据，提交消费同一份快照。摘要用于完整性和同意绑定，发布者来源独立显示。安装、启用、撤权、升级和卸载按插件 ID 串行操作，使用 revision CAS 核对磁盘状态。成功持久化后发布新 generation。升级重新确认包与权限，先做候选 ABI 校验，停用旧 generation，候选激活成功才提交新活动指针。失败恢复旧版本的授权、配置指针和运行状态，旧世代的调用与租约失效。激活只允许读配置和描述贡献，期间不允许外部副作用。崩溃后以原子目录索引指向的版本为准。
+- 用户手动选择本地包，安装确认绑定已验证字节的 SHA-256、ID、版本和规范权限清单。文件选择后只读一次。`AppHandle` 签发单次、限时的待安装确认票据，提交消费同一份快照。对已安装的同一 ID，任何摘要变化都要重新确认，包括权限清单相同的更新。包签名在引入远程分发后再设计。安装、启用、撤权、升级和卸载按插件 ID 串行操作，使用 revision CAS 核对磁盘状态。成功持久化后发布新 generation。升级先做候选 ABI 校验，停用旧 generation，候选激活成功才提交新活动指针。失败恢复旧版本的授权、配置指针和运行状态，旧世代的调用与租约失效。激活只允许读配置和描述贡献，期间不允许外部副作用。崩溃后以原子目录索引指向的版本为准。
 
 | 数据 | 持久化所有者和位置 |
 | --- | --- |

@@ -6,11 +6,71 @@
 
 `crates/providers/src/contracts.rs::MediaProviderPlugin` 已含 `descriptor`、`parameter_schema`、`adapter_identity`、`generate/resume/cancel/price/balance` 和 `legacy_task_data`。复用 `ProviderRegistry::register_template`、`register_plugin`、`semantic_model_schema` 和 `crates/providers/src/template.rs::TemplateAdapter`。当前 `app::assemble_media_registry` 可预接已建好的 Rust trait 对象，但未将选中的凭证与配置绑定给该对象。语义运行还有 `AppPorts::semantic_media_provider` 的单注入路径。B 从一份不可变注册表快照查询模型和 adapter，覆盖预览、报价、运行、恢复、设置与 CLI。每个 `provider_id` 只激活一个明确选定的来源，选择冲突时保留上次成功配置。旧恢复读取原来源身份来判定恢复权限。测试注入口走同一注册表，避免出现可报价却无运行适配器的分歧。
 
-存储遵循现有 `settings.mediaProviderConfigs.<id>`，增加明确的来源与修订字段，来源分别为内置 ID、模板摘要、包 ID 加贡献 ID。设置和旧配置未知字段保留。`providerTemplates` 目录保存经校验的模板字节，采用内容摘要文件和 settings CAS 指针，兼容读取已有内联模板及 `providerTemplates/<id>.json`。模板导入先预览 ID、origin、认证方式、模型与操作，再由仓库宿主存储。禁用和切换来源后即时撤销新任务入口。与 A 的插件普通配置分离。
-
-按 [决策 3](README.md#仓库负责人决策) 增加模板 JSON v2 的必填 `modelSchemas` 映射，保留 v1 的现有验证和直接调用。模板 v1 没有声明 schema 的模型只保留直接调用用途，语义入口显示 `providers.schema_unavailable`。v2 使用下节相同的 schema 对象，键必须对齐模型 ID。模板继续使用 `baseUrl`、`assetOrigins`、固定认证方式、固定相对路径、JSON Pointer 映射与响应分类，不引入脚本、任意表达式或通用工作流。使用现有请求、产物及重定向验证，并将模板网络来源与下载来源纳入批准快照。
+存储遵循现有 `settings.mediaProviderConfigs.<id>`，增加明确的来源与修订字段，来源分别为内置 ID、模板摘要、包 ID 加贡献 ID。设置和旧配置未知字段保留。模板导入先预览 ID、origin、认证方式、模型与操作。用户确认后，`app` 写入 `providerTemplates/<sha256>.json` 并用 settings CAS 切换来源指针。SHA-256 计算覆盖完整模板原始字节，包括模型、各模型的内联 schema、网络来源和协议映射。授权、注册快照和任务适配器身份引用同一个模板摘要。一个摘要只对应一份不可变文档。禁用和切换来源后即时撤销新任务入口。模板配置与 A 的插件普通配置分离。
 
 对 `<data>/providers/*.ts` 保留现有 `adapters/legacy_providers.rs::scan_providers` 盘点，显示文件名、有效 ID、摘要、已有配置键。源文件保持原样，提供手动选新来源。模型和表单使用选定来源的声明。用户单独确认时才通过已有删除流程删除指定文件。
+
+## 声明式模板格式
+
+模板为单份 UTF-8 JSON，`format` 固定为 `openflow.media-provider-template`。文件解析时拒绝重复键，协议与 schema 对象使用封闭字段集。导入及激活前校验整份文档，解析、模型、schema 或协议映射中有一项无效即拒绝注册。
+
+| 字段 | 契约 |
+| --- | --- |
+| `format`、`id`、`models` | 均必填。 `id` 与注册供应商 ID 匹配。 `models` 为非空数组，每项必填 `id`、`type` 和内联 `schema`，可选 `label`。模型 ID 唯一，`type` 为 `image`、`video` 或 `audio`。顶层 `label`、`icon`、`readme`、`rules` 为可选展示元数据 |
+| `models[].schema` | 必填 `family`、`parameters`、`inputRoles`、`supportsNegativePrompt`、`requiresPrompt`。采用下节的参数与角色结构，`MediaType` 取模型自身显式声明的 `type`。空数组明确表示无相应能力。拒绝重复参数键或角色名、超限数量、无效默认值和不合法区间。每项直接转换为 `ModelParameterSchema`，`allow_unknown_parameters` 固定为 `false` |
+| `baseUrl`、`authentication`、`headers`、`assetOrigins` | 必填固定服务地址与认证方式。认证为 `none`、`bearer` 或固定名称的 `header`，由宿主注入凭证。可选固定请求头和额外产物 origin，校验名称冲突，凭证存储在模板之外。产物 origin 未声明时使用 `baseUrl` 的 origin。服务与产物 origin 都纳入导入授权 |
+| `operations`、`balance` | `operations` 必填，按媒体类型组织。每个声明的模型类型必须有 `generate`，可有 `price`，按供应商可选顶层 `balance`。提交使用固定 POST 相对路径。查询使用固定 GET 或 POST 相对路径。复用现有常量及 JSON Pointer 映射语法，预检映射字段与该操作的输入及关联模型 schema。同步响应映射为有序产物。异步响应须提供任务 ID、固定查询操作和互斥终态映射。使用已有请求及下载安全验证 |
+
+模板执行器的协议范围是固定操作和数据映射。模型列表、媒体类型、可用操作和 schema 一起验证，模板模型的 schema 修订沿用整份文档的摘要。预览、报价、语义生成、直接请求都走同一个显式 schema 查询与请求校验。内置和 Wasm 适配器也必须对每个可调用模型提供 schema。未知模型或缺失 schema 返回 `providers.schema_unavailable`。未知参数、角色以及违反边界的值在派发请求前拒绝。声明默认值须通过同一类型校验，模型类型、供应商元数据与输入内容均不得触发通用或推断的 schema。
+
+B 实施时须修订 [供应商模块的模板冻结契约](../../migration/modules/providers.md#declarative-media-templates) 和 [请求路径说明](../../migration/modules/providers.md#three-request-paths)。以本节的单一模板格式替换既有冻结格式，取消无 schema 模板和其直接调用兼容路径。去掉 `ProviderRegistry::model_schema` 的宽松回落，将它与 `semantic_model_schema` 收敛到同一严格实现，并对齐相应数据格式及验收条目。
+
+以下模板为一个接受文本提示和输出数量参数的图像模型。
+
+```json
+{
+  "format": "openflow.media-provider-template",
+  "id": "example",
+  "baseUrl": "https://example.invalid",
+  "authentication": { "type": "bearer" },
+  "models": [
+    {
+      "id": "image-1",
+      "type": "image",
+      "schema": {
+        "family": "example",
+        "parameters": [
+          { "key": "n", "type": "integer", "minimum": 1, "maximum": 4, "default": 1 }
+        ],
+        "inputRoles": [],
+        "supportsNegativePrompt": false,
+        "requiresPrompt": true
+      }
+    }
+  ],
+  "operations": {
+    "image": {
+      "generate": {
+        "request": {
+          "method": "POST",
+          "path": "images",
+          "json": {
+            "model": { "from": "/model" },
+            "prompt": { "from": "/prompt" },
+            "n": { "from": "/n" }
+          }
+        },
+        "response": {
+          "type": "sync",
+          "assets": "/output",
+          "assetUrl": "/url",
+          "assetMimeType": "/mime"
+        }
+      }
+    }
+  }
+}
+```
 
 ## Wasm 适配器
 
@@ -23,7 +83,7 @@
 | WIT 项 | 宿主映射及约束 |
 | --- | --- |
 | `guest-media-provider.catalog` | `descriptor-json` 对象包含 `id,label,version,models`，可有 `icon,readme,rules,supportsPrice,supportsBalance,timeouts`。models 使用 [供应商模型字段](../../migration/modules/providers.md#data-format)。timeouts 用 `submitMs,taskMs,downloadMs`，限制在宿主策略。继承 `ProviderRegistry::register_plugin` 的 ID、模型唯一性和大小校验 |
-| `model-schemas-json` | 按模型 ID 映射至 `{family,mediaType,parameters,inputRoles,supportsNegativePrompt,requiresPrompt}`，schema 修订由宿主以规范化摘要派生。直接转换为现有的一模型一份 `ModelParameterSchema`。参数 `{key,type,required?,default?,creative?,valueMap?,minimum?,maximum?,maximumCharacters?,values?}` 对应 `ParameterSpec` 和 `ParameterValueType`，type 取 `integer/number/boolean/text/enumeration`，仅允许对应类型的范围与默认值。角色 `{role,mediaType?,minimum,maximum}` 对应 `InputRoleSpec`，映射宿主已知角色。 `mode` 在申明的参数或角色约束内验证。未声明参数、角色、模型或无法转换的模式给出诊断。预览和提交使用同一 schema 和 `MediaClient::render_generation` |
+| `model-schemas-json` | 按模型 ID 映射至 `{family,mediaType,parameters,inputRoles,supportsNegativePrompt,requiresPrompt}`，必须逐项覆盖 catalog 声明的模型，`mediaType` 必须匹配该模型的类型。schema 修订由宿主以规范化摘要派生。直接转换为现有的一模型一份 `ModelParameterSchema`。参数 `{key,type,required?,default?,creative?,valueMap?,minimum?,maximum?,maximumCharacters?,values?}` 对应 `ParameterSpec` 和 `ParameterValueType`，type 取 `integer/number/boolean/text/enumeration`，仅允许对应类型的范围与默认值。角色 `{role,mediaType?,minimum,maximum}` 对应 `InputRoleSpec`，映射宿主已知角色。 `mode` 在声明的参数或角色约束内验证 |
 | `generate-request` | `MediaRequest` 的已验证 prompt、参数对象、mode、负向提示、引用媒体与顺序。 `reference-order` 为零基下标入 `references`，允许引用同一资产多次且位置稳定。上传由宿主使用媒体 handle 和 multipart 的流式能力执行，验证大小/MIME、引用角色和实际文件版本 |
 | `task-data` | `remote-id` 原样映射 `ProviderTaskData.remote_id: Option<String>`，`extra-json` 是有界对象，保存恢复所需最小信息（最多 16 KiB）。拒绝凭证、原始请求/响应、二进制和路径。缺少远端 ID 合法。只有 adapter 声明有可验证的替代恢复证据时才继续查询。没有证据时结果未知，绝不重提 |
 | `legacy-mapping` | 激活时缓存有限顶层字段映射。 `format-id` 对应宿主已知的旧 `providerData` 格式，按声明读取作业 ID、模型和媒体类型并验证类型和大小。同步 `legacy_task_data` 仅在已有格式判别、同 ID 与字段检查都成立时返回结构，否则返回 `None`。复杂兼容转换可以后续显式扩展，避免同步 trait 阻塞调用 Wasm |
@@ -31,7 +91,7 @@
 | `artifact` | 远程 HTTPS URL 带可选过期时间，由宿主对每跳验证批准的 asset origin、实际连接 IP、大小、内容及 MIME，使用 `MediaClient` 的下载/暂存链路。每次提交返回稳定顺序，宿主赋 index。inline 允许小结果，单项与总量均限 2 MiB，`InlineAssetDelivery` 负责落盘。大文件走流式下载 |
 | `price/balance` | `price` 可返回 null 或 `{price,tips,totalAmount?}`。`balance` 可返回 null 或 `{balance,unit,keyBalance,totalConsumption?,totalRecharge?}`，`keyBalance` 为 `{state,value?}`，状态为 `unavailable/unlimited/limited`。数值必须有限，额度与单价符合当前领域范围。无报价为未知，未支持余额映射为 `providers.unsupported` |
 
-两个 catalog JSON 对象以 UTF-8、各 256 KiB 上限和闭合字段集校验。`settings-json`、`parameters-json`、`reference-metadata-json` 分别限 64 KiB。`reference-metadata-json` 是按角色分组的数组映射，条目为 `mimeType,sizeBytes` 及可选的 `width,height,duration,frameRate`，来自 `PriceReference`。multipart 在 B 为 `connectors/src/web.rs::HttpRequest` 的现有字节请求接入有界流式 body，只消费经 `app` 验证的句柄。在此之前，运行时对 multipart 返回 `plugins.capability_unavailable`。扩展字段以新的协议版本承载。可将模板 v2 和 Wasm catalog 的 schema 解析放在 `providers` 的领域类型附近，由 `app` 调用。`plugins` 对领域数据保持透明。媒体配置在 registry 中仅保存受控配置及修订，`bind`、报价、取消和恢复均从实例绑定获取上下文。
+两个 catalog JSON 对象以 UTF-8、各 256 KiB 上限和闭合字段集校验。`settings-json`、`parameters-json`、`reference-metadata-json` 分别限 64 KiB。`reference-metadata-json` 是按角色分组的数组映射，条目为 `mimeType,sizeBytes` 及可选的 `width,height,duration,frameRate`，来自 `PriceReference`。multipart 在 B 为 `connectors/src/web.rs::HttpRequest` 的现有字节请求接入有界流式 body，只消费经 `app` 验证的句柄。在此之前，运行时对 multipart 返回 `plugins.capability_unavailable`。扩展字段以新的协议版本承载。模板与 Wasm catalog 复用 `providers` 的领域 schema 解析和校验，由各自的输入结构确定模型类型。`plugins` 对领域数据保持透明。媒体配置在 registry 中仅保存受控配置及修订，`bind`、报价、取消和恢复均从实例绑定获取上下文。
 
 ## 调用与恢复
 
@@ -43,7 +103,7 @@
 
 | 里程碑 | 文件与接线 | 验收 |
 | --- | --- | --- |
-| B1 · 模板与来源 | `crates/providers/src/{template,contracts}.rs` 校验 v2 schema。`crates/app/src/{provider_settings,adapters/media_provider_plugin}.rs` 导入、验证、选源和快照。`crates/ui/src/settings/{models,media_and_local_models}.rs` 展示类型、状态和模型规则 | `cargo test -p providers --test template_adapter --test semantic_requests`。素材夹具含同步成功、异步提交/轮询、价格和余额、URL 与认证字段冲突、v1 无 schema |
+| B1 · 模板与来源 | `crates/providers/src/{template,contracts}.rs` 解析内联 schema 并合并两条严格查询。`crates/app/src/{provider_settings,adapters/media_provider_plugin}.rs` 导入、验证、选源和快照。`crates/ui/src/settings/{models,media_and_local_models}.rs` 展示类型、状态和模型规则 | `cargo test -p providers --test template_adapter --test semantic_requests`。覆盖同步和异步、价格与余额、缺失或非法 schema、未知模型和参数、URL 与认证字段冲突、仅改变 schema 时模板摘要变化。验证直接调用与语义入口在无 schema 时均不发请求 |
 | B2 · Wasm 与实例绑定 | 复用 A WIT、`PluginHandle` 和 `HostServices`。`app/src/adapters/media_provider_plugin.rs` 转换 catalog 与请求，实现 `WasmMediaProvider`。 `credentials.rs`、`provider_settings.rs` 路由凭证及安全更新 | `cargo test -p providers --test plugin_port` 与 `cargo test -p app --test provider_settings`。离线组件夹具验证两个 provider ID 的配置、密钥、取消、重建与恢复隔离。仅使用可控 HTTP 响应 |
 | B3 · 语义生成与恢复 | 将 `crates/app/src/semantic_run.rs` 的预览/报价、`media_generation.rs::semantic_media_registry` 与恢复路由、`platform_entry.rs` 的生成编译和执行接入共享快照。保留 `AppPorts::with_semantic_media_provider` 注入用途，通过相同路径进行验收 | `cargo test -p app --test semantic_generation_compile --test semantic_generation --test semantic_generation_ledger`。`cargo test -p providers --test media_recovery --test media_download`。验证空 remote ID、显式 legacy 映射、准备后未收到回执、轮询中撤权、换来源、恢复已验证输出不重复提交 |
 
