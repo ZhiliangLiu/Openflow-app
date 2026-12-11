@@ -293,7 +293,9 @@ impl AppState {
     }
 
     pub fn active_canvas(&self) -> Option<WorkspacePath> {
-        local_state_canvas(&self.handle).or_else(|| self.active_canvas.clone())
+        self.active_canvas
+            .clone()
+            .or_else(|| local_state_canvas(&self.handle))
     }
 
     pub fn set_active_canvas(&mut self, canvas: Option<WorkspacePath>) {

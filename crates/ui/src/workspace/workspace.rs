@@ -470,6 +470,8 @@ impl WorkspaceShell {
             self.left_auto_collapsed = false;
             self.local_state = None;
             self.pending_local_state = None;
+            self.app_state
+                .update(cx, |state, _| state.set_active_canvas(None));
         }
         if self.local_state.is_none() {
             self.local_state = self.app_state.read(cx).local_project_state();
@@ -486,8 +488,14 @@ impl WorkspaceShell {
             self.document = None;
             self.tabs = TabStripModel::new();
             self.pending_local_state = None;
+            self.app_state
+                .update(cx, |state, _| state.set_active_canvas(None));
             self.sync_file_tree_tab(cx);
             return;
+        }
+        if let Some(path) = self.canvas_path.clone() {
+            self.app_state
+                .update(cx, |state, _| state.set_active_canvas(Some(path)));
         }
         if self.semantic_canvas.is_none()
             && self.loading_canvas.is_none()
@@ -623,6 +631,8 @@ impl WorkspaceShell {
         self.semantic_canvas = Some(panel);
         self.canvas_subscription = Some(subscription);
         self.canvas_path = Some(path.clone());
+        self.app_state
+            .update(cx, |state, _| state.set_active_canvas(Some(path.clone())));
         if persist_last_canvas {
             self.set_last_canvas(Some(path.as_str()), cx);
         } else {
