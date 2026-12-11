@@ -1507,9 +1507,7 @@ impl WorkspaceShell {
                 highlight,
             });
         }
-        if self.semantic_canvas.is_none() {
-            return None;
-        }
+        self.semantic_canvas.as_ref()?;
         let label = t!("workspace.status.saved").into_owned();
         Some(SaveBadge {
             state: WorkspaceSaveState::Saved,
