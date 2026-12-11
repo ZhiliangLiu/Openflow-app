@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use app::{
@@ -44,23 +44,45 @@ impl CredentialStore for MemoryCredentials {
 }
 
 pub async fn start_app(temp: &tempfile::TempDir) -> (App, AppHandle) {
-    start_app_with_credentials(temp, Arc::new(MemoryCredentials::default())).await
+    start_app_with_options(temp, Arc::new(MemoryCredentials::default()), None).await
 }
 
 pub async fn start_app_with_credentials(
     temp: &tempfile::TempDir,
     credentials: Arc<dyn CredentialStore>,
 ) -> (App, AppHandle) {
+    start_app_with_options(temp, credentials, None).await
+}
+
+pub async fn start_app_with_lock_directory(
+    temp: &tempfile::TempDir,
+    lock_directory: &Path,
+) -> (App, AppHandle) {
+    start_app_with_options(
+        temp,
+        Arc::new(MemoryCredentials::default()),
+        Some(lock_directory.to_path_buf()),
+    )
+    .await
+}
+
+async fn start_app_with_options(
+    temp: &tempfile::TempDir,
+    credentials: Arc<dyn CredentialStore>,
+    lock_directory: Option<PathBuf>,
+) -> (App, AppHandle) {
     let data = temp.path().join("data");
     let install = temp.path().join("install");
     std::fs::create_dir_all(&data).expect("data dir");
     std::fs::create_dir_all(&install).expect("install dir");
+    let lock_directory = lock_directory.unwrap_or_else(|| temp.path().join("locks"));
     let config = AppConfig::new(
         data,
         install,
         LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
     )
     .with_user_directory(temp.path().join("user"))
+    .with_lock_directory(lock_directory)
     .with_runtime(tokio::runtime::Handle::current())
     .with_credential_store(credentials);
     let app = App::start(config, PlatformPorts::default())

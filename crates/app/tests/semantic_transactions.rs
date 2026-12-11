@@ -148,10 +148,12 @@ async fn copy_rewrites_identity_while_the_original_keeps_its_registration() {
 #[tokio::test]
 async fn a_second_application_cannot_take_the_project_edit_lease() {
     let temp = tempfile::tempdir().expect("temp");
-    let (mut app, handle) = common::start_app(&temp).await;
+    let lock_directory = temp.path().join("shared-locks");
+    let (mut app, handle) = common::start_app_with_lock_directory(&temp, &lock_directory).await;
     let (_, directory) = create_semantic_project(&handle, &temp, "leased").await;
     let second_temp = tempfile::tempdir().expect("second temp");
-    let (mut second_app, second) = common::start_app(&second_temp).await;
+    let (mut second_app, second) =
+        common::start_app_with_lock_directory(&second_temp, &lock_directory).await;
     let error = second
         .open_semantic_project(app::ProjectLocation::new(directory))
         .await

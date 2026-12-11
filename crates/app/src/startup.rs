@@ -37,9 +37,12 @@ impl App {
             Ok(Err(error)) => (None, None, Some(logging_failure(&startup_directory, error))),
             Err(error) => (None, None, Some(logging_worker_failure(error))),
         };
-        let (lock_directory, lock_error) = match crate::directories::lock_directory(&environment) {
-            Ok(directory) => (directory, None),
-            Err(error) => (PathBuf::new(), Some(error)),
+        let (lock_directory, lock_error) = match config.lock_directory.clone() {
+            Some(directory) => (directory, None),
+            None => match crate::directories::lock_directory(&environment) {
+                Ok(directory) => (directory, None),
+                Err(error) => (PathBuf::new(), Some(error)),
+            },
         };
         let (settings, registry, settings_error) =
             match workspace::SettingsStore::open(&config.data_directory).await {

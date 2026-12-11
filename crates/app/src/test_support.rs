@@ -562,6 +562,7 @@ impl TestAppHarness {
             log_config,
         )
         .with_user_directory(data_directory.path().join("user"))
+        .with_lock_directory(data_directory.path().join("locks"))
         .with_credential_store(Arc::new(credentials.clone()))
         .with_update_config(UpdateConfig::development());
         let runtime = match tokio::runtime::Handle::try_current() {

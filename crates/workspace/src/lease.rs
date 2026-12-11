@@ -19,6 +19,14 @@ pub struct ProjectEditLease {
     _file: std::fs::File,
 }
 
+impl Drop for ProjectEditLease {
+    fn drop(&mut self) {
+        if let Err(error) = self._file.unlock() {
+            logging::warn!(?error, "project lock release failed");
+        }
+    }
+}
+
 impl WorkspaceRoot {
     pub async fn try_lock_editing(
         &self,
