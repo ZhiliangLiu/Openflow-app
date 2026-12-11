@@ -46,7 +46,7 @@ Priority between documents: numbers follow the [Design Spec](DESIGN_SPEC.md); ru
 | The page looks exactly like every other page | [Design Language · Preventing Sameness](DESIGN_LANGUAGE.md#preventing-sameness), [Screen Goals · Page Archetypes and Expressiveness](SCREENS.md#page-archetypes-and-expressiveness) | FeatureRow, HeroHeader |
 | Too many elements on the page, it feels noisy | [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers) (expressive element caps) | — |
 | Celebrate a finished generation or the first project | [Design Language · Celebration](DESIGN_LANGUAGE.md#celebration) | Celebration |
-| The project has no cover | [Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art) | CoverArt, GenerativeArt |
+| The project has no cover | [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#illustrations) | CoverArt, GenerativeArt |
 | Choose colors: accent, status, category | [Design Language · Color](DESIGN_LANGUAGE.md#color) | `AppTheme` |
 | Choose a font size | [Design Language · Typography](DESIGN_LANGUAGE.md#typography), [Design Spec · Typography](DESIGN_SPEC.md#typography) | `TypographyRole` |
 | Should a card have a border or shadow | [Design Language · Material and Elevation](DESIGN_LANGUAGE.md#material-and-elevation) | Surface |

@@ -510,7 +510,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 
 | Item | Content |
 | --- | --- |
-| Purpose | Project cover placeholder, page-level empty states, welcome page, generation queue placeholder, full-page errors |
+| Purpose | Project cover fallback, page-level empty states, welcome page, generation queue placeholder, full-page errors |
 | API | `GenerativeArt::new(seed: u64).tone(ArtTone::{Vivid, Soft, Muted})` + `Styled` (size only) |
 | Rendering | Inside `canvas()` (`gpui-pre-0.3.15/src/elements/canvas.rs:10`), uses `PathBuilder` (`path_builder.rs:185`, `:196`) to construct one of four brand motifs (`ArchStage`, `SilkFlow`, `ApertureArc`, `LightPlanes`) from 3–5 primitives, filling curated gradients with `paint_path` (`window.rs:5252`) and adding a 1.5 px hairline stroke; all colors come from `curated_cover_gradient(seed)`, `curated_cover_accent(seed)`, and `text.primary`; static geometry cached per seed and bounds |
 | Logic and tests | Seed → composition parameters as pure functions: the same seed is stable, different seeds distribute motifs and curated palettes, and all coordinates are within 0–1 |
@@ -534,8 +534,8 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | Project card cover: shows the image when a cover exists; otherwise shows one of four curated light/dark JPEG covers over a `GenerativeArt` loading fallback |
 | API | `CoverArt::new(project_id: &str, name: SharedString).image(Option<ImageSource>).status(Option<StatusBadge>)` |
-| Rendering | `CoverArt` keeps a `4:3` frame; the curated asset is selected by `cover_art_path(seed, mode)` and cropped with `ObjectFit::Cover`; `GenerativeArt::new(hash(project_id)).tone(Soft)` stays underneath as the decode fallback; a bottom `cover_scrim()` protects the first-character monogram (`text.primary`, 88%) and a top `cover_top_scrim()` protects the status badge. The same project has the same seed in the project card, home "Continue creating", and recent opened |
-| Logic and tests | Unit-test the seed-to-cover-slot mapping and curated art asset registration: the same ID is stable, light and dark variants exist for every slot, and the 18 curated assets stay within 1 MB |
+| Rendering | `CoverArt` keeps a `4:3` frame; the curated asset is selected by `cover_art_path(seed, mode)` and cropped with `ObjectFit::Cover`; `GenerativeArt::new(cover_fallback_seed(seed)).tone(Soft)` (aligned to the curated cover's color family to prevent load-time color flash) stays underneath as the decode fallback; a bottom `cover_scrim()` protects the first-character monogram (`text.primary`, 88%) and a top `cover_top_scrim()` protects the status badge. The same project has the same seed in the project card, home "Continue creating", and recent opened |
+| Logic and tests | Unit-test the seed-to-cover-slot mapping and curated art asset registration: the same ID is stable, light and dark variants exist for every slot, and the 18 curated assets stay within 1 MiB |
 | Replaces | The cover area in `home/projects.rs:800-820` (`:817` folder icon placeholder) |
 
 #### BrandBackdrop

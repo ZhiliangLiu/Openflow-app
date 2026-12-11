@@ -47,7 +47,7 @@ Items marked **[machine-checked]** are checked by `crates/ui/tests/style_hygiene
 ## Icons, Illustrations, and Media
 
 23. **[machine-checked]** Icons for asset types, node types, settings sections, and status come from `design::icons` and match the concept table. → [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons)
-24. Illustrations use only `GenerativeArt`, at most one per screen, and never in forbidden places. → [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#illustrations)
+24. Illustrations use only `GenerativeArt` or theme-paired curated studio art under `resources/art/` (≤ 1 MiB total budget, with `GenerativeArt` fallback), at most one per screen, and never in forbidden places. → [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#illustrations)
 25. Media: Cover for browsing, Contain for judging; decode at display size; selection frames sit outside the image; video and audio go only through the playback interface. → [Media Presentation · Thumbnails and Aspect Ratios](MEDIA.md#thumbnails-and-aspect-ratios), [Sizes](MEDIA.md#sizes), [Selection and Multi-Selection](MEDIA.md#selection-and-multi-selection), [Playback Backends](MEDIA.md#playback-backends)
 
 ## Copy and Accessibility
