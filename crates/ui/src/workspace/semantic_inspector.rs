@@ -14,6 +14,8 @@ use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
+use app::{escape_xml_attribute, escape_xml_text};
+
 use crate::canvas::nodes::generation::{
     GenerationCardState, GenerationOutput, semantic_card_state,
 };
@@ -2964,17 +2966,7 @@ impl SemanticInspector {
             self.reset_generation_form();
             return;
         }
-        let Some(source) = snapshot.text(row.file()) else {
-            self.reset_generation_form();
-            self.generation_node = Some(address.to_owned());
-            self.generation_error = Some(
-                t!("workspace.inspector.diagnostic_source_unavailable")
-                    .into_owned()
-                    .into(),
-            );
-            return;
-        };
-        let Some(recipe) = parse_generation_recipe(source) else {
+        let Some(recipe) = GenerationRecipe::from_row(row) else {
             self.reset_generation_form();
             self.generation_node = Some(address.to_owned());
             self.generation_error = Some(
@@ -3111,15 +3103,10 @@ impl SemanticInspector {
         let Some(schema) = self.generation_schema.clone() else {
             return;
         };
-        let recipe = self.generation_recipe.clone().unwrap_or(GenerationRecipe {
-            provider: schema.provider().to_owned(),
-            model: schema.model().to_owned(),
-            params: Vec::new(),
-            prompt: String::new(),
-            params_range: 0..0,
-            prompt_range: 0..0,
-            prompt_self_closing: false,
-        });
+        let recipe = self
+            .generation_recipe
+            .clone()
+            .unwrap_or_else(|| GenerationRecipe::new(schema.provider(), schema.model()));
         let mut inputs = BTreeMap::new();
         let mut incompatible = BTreeSet::new();
         for field in schema.parameters() {
@@ -3332,7 +3319,9 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
-        let handle = self.app_state.read(cx).handle().clone();
+        let Some(current) = self.generation_recipe.clone() else {
+            return;
+        };
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let Some(snapshot) = snapshot else {
             self.generation_error = Some(
@@ -3349,43 +3338,51 @@ impl SemanticInspector {
         let Some(source) = snapshot.text(row.file()) else {
             return;
         };
-        let Some(updated) = render_generation_recipe(source, &recipe) else {
-            self.generation_error = Some(
-                t!("workspace.inspector.generation.parse_failed")
-                    .into_owned()
-                    .into(),
-            );
-            cx.notify();
-            return;
-        };
-        if updated == source {
+        let mut edit = app::SemanticGenerationRecipeEdit::new();
+        let mut changed = false;
+        if recipe.provider() != current.provider() || recipe.model() != current.model() {
+            changed = true;
+            edit = if recipe.provider().is_empty() && recipe.model().is_empty() {
+                edit.with_model(app::SemanticGenerationModel::Inherit)
+            } else {
+                edit.with_model(app::SemanticGenerationModel::explicit(
+                    recipe.provider(),
+                    recipe.model(),
+                ))
+            };
+        }
+        for (name, value) in recipe.params() {
+            let unchanged = current
+                .params()
+                .iter()
+                .any(|(existing, existing_value)| existing == name && existing_value == value);
+            if !unchanged {
+                changed = true;
+                edit = edit.with_parameter(name.clone(), value.clone());
+            }
+        }
+        for (name, _) in current.params() {
+            if !recipe.params().iter().any(|(existing, _)| existing == name) {
+                changed = true;
+                edit = edit.without_parameter(name.clone());
+            }
+        }
+        if recipe.prompt() != current.prompt() {
+            changed = true;
+            edit = edit.with_prompt(recipe.prompt());
+        }
+        if !changed {
             return;
         }
-        let revision = app::FileRevision::from_bytes(source.as_bytes());
-        let Ok(path) = app::WorkspacePath::parse(row.file()) else {
-            return;
-        };
-        let Ok(epoch) = handle.project_epoch() else {
-            self.generation_error = Some(
-                t!("workspace.inspector.generation.project_unavailable")
-                    .into_owned()
-                    .into(),
-            );
-            cx.notify();
-            return;
-        };
-        let transaction = app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
-            path,
-            updated.into_bytes(),
-            Some(revision),
-        ));
+        let expected = app::FileRevision::from_bytes(source.as_bytes());
+        let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
         self.generation_error = None;
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle
-                .commit_project_edit(transaction, Default::default())
+                .update_semantic_generation_recipe(node, edit, expected)
                 .await;
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
                 inspector.generation_busy = false;
@@ -4798,17 +4795,6 @@ pub fn alias_replacement(source: &str, aliases: &[String]) -> Option<(Range<usiz
     Some((line_start..line_end, replacement))
 }
 
-fn escape_xml_text(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn escape_xml_attribute(value: &str) -> String {
-    escape_xml_text(value).replace('"', "&quot;")
-}
-
 fn schema_details(field: &app::SemanticModelParameter) -> String {
     let mut details = Vec::new();
     if field.required() {
@@ -4920,12 +4906,34 @@ pub struct GenerationRecipe {
     model: String,
     params: Vec<(String, String)>,
     prompt: String,
-    params_range: Range<usize>,
-    prompt_range: Range<usize>,
-    prompt_self_closing: bool,
 }
 
 impl GenerationRecipe {
+    fn from_row(row: &app::SymbolRow) -> Option<Self> {
+        let params = row.generation_params()?;
+        let prompt = row.generation_prompt()?;
+        Some(Self {
+            provider: params.provider().unwrap_or_default().to_owned(),
+            model: params.model().unwrap_or_default().to_owned(),
+            params: params
+                .attributes()
+                .iter()
+                .filter(|(name, _)| !matches!(name.as_str(), "provider" | "model"))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            prompt: prompt.to_owned(),
+        })
+    }
+
+    pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+            params: Vec::new(),
+            prompt: String::new(),
+        }
+    }
+
     pub fn provider(&self) -> &str {
         &self.provider
     }
@@ -5011,223 +5019,6 @@ pub fn parse_parameter_lines(text: &str) -> Vec<(String, String)> {
     params
 }
 
-fn parameter_attributes(text: &str) -> Vec<(String, String)> {
-    let mut attributes = Vec::new();
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            break;
-        }
-        let name_start = index;
-        while index < bytes.len() && !matches!(bytes[index], b'=' | b'/' | b'>') {
-            index += 1;
-        }
-        let name = text[name_start..index].trim();
-        if name.is_empty() {
-            break;
-        }
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        if index >= bytes.len() || bytes[index] != b'=' {
-            continue;
-        }
-        index += 1;
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            break;
-        }
-        let quote = bytes[index];
-        if quote != b'"' && quote != b'\'' {
-            continue;
-        }
-        index += 1;
-        let value_start = index;
-        while index < bytes.len() && bytes[index] != quote {
-            index += 1;
-        }
-        let value = text[value_start..index].to_owned();
-        index = (index + 1).min(bytes.len());
-        attributes.push((name.to_owned(), xml_unescape(&value)));
-    }
-    attributes
-}
-
-fn xml_unescape(value: &str) -> String {
-    let mut result = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(index) = rest.find('&') {
-        result.push_str(&rest[..index]);
-        let after = &rest[index + 1..];
-        let Some(end) = after.find(';') else {
-            result.push('&');
-            rest = after;
-            continue;
-        };
-        let entity = &after[..end];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                u32::from_str_radix(&entity[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-            }
-            _ if entity.starts_with('#') => {
-                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-            }
-            _ => None,
-        };
-        match decoded {
-            Some(character) => {
-                result.push(character);
-                rest = &after[end + 1..];
-            }
-            None => {
-                result.push('&');
-                rest = after;
-            }
-        }
-    }
-    result.push_str(rest);
-    result
-}
-
-fn tag_end(source: &str, start: usize) -> Option<usize> {
-    let bytes = source.as_bytes();
-    let mut index = start;
-    let mut quote = None;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        match quote {
-            Some(open) => {
-                if byte == open {
-                    quote = None;
-                }
-            }
-            None => match byte {
-                b'"' | b'\'' => quote = Some(byte),
-                b'>' => return Some(index + 1),
-                _ => {}
-            },
-        }
-        index += 1;
-    }
-    None
-}
-
-pub fn parse_generation_recipe(source: &str) -> Option<GenerationRecipe> {
-    let params_tag = source.find("<params")?;
-    let params_end = tag_end(source, params_tag)?;
-    let params_range = params_tag..params_end;
-    let attributes = parameter_attributes(&source[params_tag + "<params".len()..params_end - 1]);
-    let provider = attributes
-        .iter()
-        .find(|(name, _)| name == "provider")
-        .map(|(_, value)| value.clone())
-        .unwrap_or_default();
-    let model = attributes
-        .iter()
-        .find(|(name, _)| name == "model")
-        .map(|(_, value)| value.clone())
-        .unwrap_or_default();
-    let mut params = attributes
-        .into_iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "provider" | "model"))
-        .collect::<Vec<_>>();
-    params.sort_by(|left, right| left.0.cmp(&right.0));
-    let prompt_open = source.find("<prompt")?;
-    let open_end = source[prompt_open..].find('>')? + prompt_open + 1;
-    let self_closing = source[prompt_open..open_end]
-        .trim_end_matches('>')
-        .ends_with('/');
-    let prompt_range = if self_closing {
-        prompt_open..open_end
-    } else {
-        let close = source[open_end..].find("</prompt>")? + open_end;
-        open_end..close
-    };
-    let prompt = if self_closing {
-        String::new()
-    } else {
-        xml_unescape(&source[prompt_range.clone()])
-    };
-    Some(GenerationRecipe {
-        provider,
-        model,
-        params,
-        prompt,
-        params_range,
-        prompt_range,
-        prompt_self_closing: self_closing,
-    })
-}
-
-fn render_params_element(provider: &str, model: &str, params: &[(String, String)]) -> String {
-    let mut entries = Vec::new();
-    if !provider.is_empty() {
-        entries.push(("provider".to_owned(), provider.to_owned()));
-    }
-    if !model.is_empty() {
-        entries.push(("model".to_owned(), model.to_owned()));
-    }
-    entries.extend(params.iter().cloned());
-    entries.sort_by(|left, right| {
-        let rank = |name: &str| match name {
-            "provider" => 0,
-            "model" => 1,
-            _ => 2,
-        };
-        rank(&left.0)
-            .cmp(&rank(&right.0))
-            .then_with(|| left.0.cmp(&right.0))
-    });
-    let attributes = entries
-        .into_iter()
-        .map(|(name, value)| format!("{name}=\"{}\"", escape_xml_attribute(&value)))
-        .collect::<Vec<_>>()
-        .join(" ");
-    if attributes.is_empty() {
-        "<params />".to_owned()
-    } else {
-        format!("<params {attributes} />")
-    }
-}
-
-pub fn render_generation_recipe(source: &str, recipe: &GenerationRecipe) -> Option<String> {
-    let prompt = escape_xml_text(&recipe.prompt);
-    let prompt_replacement = if recipe.prompt_self_closing {
-        format!("<prompt>{prompt}</prompt>")
-    } else {
-        prompt
-    };
-    let mut edits = vec![
-        (
-            recipe.params_range.clone(),
-            render_params_element(&recipe.provider, &recipe.model, &recipe.params),
-        ),
-        (recipe.prompt_range.clone(), prompt_replacement),
-    ];
-    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0.start));
-    let mut updated = source.to_owned();
-    for (range, replacement) in edits {
-        if range.end > updated.len() || range.start > range.end {
-            return None;
-        }
-        updated.replace_range(range, &replacement);
-    }
-    Some(updated)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GenerationPreview {
     Pending(usize),
@@ -5255,9 +5046,8 @@ impl GenerationPreview {
 mod tests {
     use super::{
         DiffLine, PendingEdit, alias_replacement, description_replacement, entity_name_value_range,
-        escape_xml_attribute, line_diff, media_reorder_replacement, parse_generation_recipe,
-        parse_parameter_lines, pending_replacement, render_generation_recipe,
-        variant_element_range, variant_name_attribute, xml_unescape,
+        line_diff, media_reorder_replacement, parse_parameter_lines, pending_replacement,
+        variant_element_range, variant_name_attribute,
     };
 
     #[test]
@@ -5265,7 +5055,6 @@ mod tests {
         let source = "<entity id=\"a\" kind=\"character\" name=\"Lin &amp; Xiao\">\n</entity>";
         let range = entity_name_value_range(source).expect("name range");
         assert_eq!(&source[range], "Lin &amp; Xiao");
-        assert_eq!(escape_xml_attribute("A & B"), "A &amp; B");
     }
 
     #[test]
@@ -5367,95 +5156,6 @@ mod tests {
         assert!(matches!(lines.first(), Some(DiffLine::Context(line)) if line.as_str() == "one"));
         assert!(matches!(lines.get(1), Some(DiffLine::Removed(line)) if line.as_str() == "two"));
         assert!(matches!(lines.get(2), Some(DiffLine::Added(line)) if line.as_str() == "three"));
-    }
-
-    #[test]
-    fn generation_recipe_parses_params_prompt_and_renders_changes() {
-        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"image-preview\" size=\"1024x1024\" />\n  <prompt>paint @{hero} &amp; more</prompt>\n</image-gen>\n";
-        let recipe = parse_generation_recipe(source).expect("recipe");
-        assert_eq!(recipe.provider(), "studio");
-        assert_eq!(recipe.model(), "image-preview");
-        assert_eq!(
-            recipe.params(),
-            &[("size".to_owned(), "1024x1024".to_owned())]
-        );
-        assert_eq!(recipe.prompt(), "paint @{hero} & more");
-        let updated = render_generation_recipe(
-            source,
-            &recipe
-                .with_model("studio", "image-next")
-                .with_prompt("paint @{hero}")
-                .with_params_text("size=2048x2048\nquality=high"),
-        )
-        .expect("rendered");
-        assert!(updated.contains("model=\"image-next\""));
-        assert!(updated.contains("quality=\"high\""));
-        assert!(updated.contains("size=\"2048x2048\""));
-        assert!(updated.contains("<prompt>paint @{hero}</prompt>"));
-    }
-
-    #[test]
-    fn generation_recipe_escapes_attribute_and_prompt_values() {
-        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"m\" />\n  <prompt>old</prompt>\n</image-gen>\n";
-        let recipe = parse_generation_recipe(source).expect("recipe");
-        let updated = render_generation_recipe(
-            source,
-            &recipe
-                .with_params_text("note=say \"hi\" & <bye>")
-                .with_prompt("a < b & c"),
-        )
-        .expect("rendered");
-        assert!(updated.contains("note=\"say &quot;hi&quot; &amp; &lt;bye&gt;\""));
-        assert!(updated.contains("<prompt>a &lt; b &amp; c</prompt>"));
-        let reparsed = parse_generation_recipe(&updated).expect("reparsed");
-        assert_eq!(reparsed.prompt(), "a < b & c");
-        assert_eq!(
-            reparsed.params(),
-            &[("note".to_owned(), "say \"hi\" & <bye>".to_owned())]
-        );
-        assert_eq!(xml_unescape("&amp;lt; &#x4E2D; &apos;"), "&lt; 中 '");
-    }
-
-    #[test]
-    fn generation_recipe_keeps_an_inherited_model_pair_unwritten() {
-        let source =
-            "<text-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt>old</prompt>\n</text-gen>\n";
-        let recipe = parse_generation_recipe(source).expect("recipe");
-        assert_eq!(recipe.provider(), "");
-        assert_eq!(recipe.model(), "");
-        let updated =
-            render_generation_recipe(source, &recipe.with_prompt("new")).expect("rendered");
-        assert!(updated.contains("<params />"));
-        assert!(!updated.contains("provider="));
-        assert!(!updated.contains("model="));
-    }
-
-    #[test]
-    fn generation_recipe_reads_a_greater_than_inside_an_attribute() {
-        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"p\" model=\"m\" note=\"a > b\" />\n  <prompt>old</prompt>\n</image-gen>\n";
-        let recipe = parse_generation_recipe(source).expect("recipe");
-        assert_eq!(recipe.params(), &[("note".to_owned(), "a > b".to_owned())]);
-        let updated =
-            render_generation_recipe(source, &recipe.with_prompt("new")).expect("rendered");
-        assert!(updated.contains("note=\"a &gt; b\""));
-        assert!(updated.contains("<prompt>new</prompt>"));
-    }
-
-    #[test]
-    fn generation_recipe_expands_a_self_closing_prompt() {
-        let source = "<text-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" model=\"m\" />\n  <prompt />\n</text-gen>\n";
-        let recipe = parse_generation_recipe(source).expect("recipe");
-        assert_eq!(recipe.prompt(), "");
-        let updated =
-            render_generation_recipe(source, &recipe.with_prompt("hello")).expect("rendered");
-        assert!(updated.contains("<prompt>hello</prompt>"));
-        assert!(!updated.contains("<prompt />"));
-        assert_eq!(
-            parse_generation_recipe(&updated)
-                .expect("reparsed")
-                .prompt(),
-            "hello"
-        );
     }
 
     #[test]
