@@ -1534,16 +1534,13 @@ impl AppHandle {
         execution_id: u64,
         cancel: CancellationToken,
     ) -> Result<RunSummary, AppError> {
-        let (project_id, project_summary, epoch) = {
+        let (project_id, project_summary) = {
             let state = self.state();
             let project = state.project()?;
-            let epoch = project
-                .semantic
-                .as_ref()
-                .map(|semantic| semantic.epoch().clone());
-            (project.id, project.summary.clone(), epoch)
+            (project.id, project.summary.clone())
         };
-        let epoch = epoch.ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
+        let (_, semantic) = self.semantic_workspace()?;
+        let epoch = semantic.epoch().clone();
         if epoch.project() != quote.epoch().project() || epoch.session() != quote.epoch().session()
         {
             return Err(app_error("project_model.stale_plan"));

@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(feature = "test-support")]
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +63,10 @@ struct CoordinatorState {
 
 impl CoordinatorState {
     fn allows_writes(&self, project_id: u64) -> bool {
-        !self.shutdown_complete && !self.closed_projects.contains(&project_id)
+        !self.shutting_down
+            && !self.shutdown_complete
+            && !self.closing_projects.contains(&project_id)
+            && !self.closed_projects.contains(&project_id)
     }
 }
 
