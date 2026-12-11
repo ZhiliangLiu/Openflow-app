@@ -115,3 +115,31 @@ Overlays that need injected failures or user data are not captured: canvas save-
 - The media frame sheet covers the ready state, every placeholder state, all badges, Cover, filmstrip and viewer variants.
 - The celebration tiers are seeded at a fixed frame offset so the captures are deterministic.
 - Media fixtures and generated art are produced at runtime; the example commits no extra binary files.
+
+## Interactive Component Gallery
+
+`component_gallery` is a live inspector for the shared components in `crates/ui/src/design`. Unlike the static `design-gallery` snapshots, it lets you change props and theme settings and see the result immediately. Start it from the repository root:
+
+```sh
+./scripts/gallery.sh
+# equivalent
+cargo run -p ui --example component_gallery
+```
+
+The window has three areas:
+
+- The top bar switches Precision/Tactile, palette, System/Light/Dark appearance and Reduce Motion.
+- The sidebar filters the catalog by component name, category, module or origin. Stories are grouped by category; selecting one shows its preview and property panel.
+- The preview shows the component with the current props and an event line. The property panel drives every state the story exposes (variant, size, disabled, selected, loading and story-specific values).
+
+The catalog is `CATALOG` in `crates/ui/src/design/playground.rs`. Every entry declares its category, origin, module path, summary and concept icon. The property controls write to `PlaygroundProps` and call `cx.notify()`; the preview reads the same props on the next render. Render helpers return `impl IntoElement + use<>` so they do not capture the `Context` borrow.
+
+To add a story:
+
+1. Add a `StoryId` variant and a matching `CATALOG` entry.
+2. Add the preview arm to `render_active_preview`.
+3. Add the property rows to `render_active_controls` and any needed fields to `PlaygroundProps` and its `Default`.
+4. Keep visible copy and layout on shared components and theme tokens; callbacks update props and call `cx.notify()`.
+5. Run `cargo test -p ui design::playground`, `cargo test -p ui --test style_hygiene --test i18n` and `cargo clippy -p ui --example component_gallery --tests -- --deny warnings`.
+
+The smoke test renders every catalog story with default and stress props, all style/appearance/palette combinations, reduced motion and a sidebar filter. The gallery is a developer example, not an app route, so it is not part of `ui_snapshot`; its copy stays in English. Static regression coverage of every variant and state remains in the `design-gallery` snapshots above.
