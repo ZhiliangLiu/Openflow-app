@@ -63,9 +63,9 @@ const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
 const CANVAS_EMPTY_POINT: (f32, f32) = (340.0, 190.0);
 const CANVAS_NODE_POINT: (f32, f32) = (450.0, 250.0);
 const CANVAS_ADD_NODE_POINT: (f32, f32) = (340.0, 190.0);
-const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (720.0, 300.0);
-const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (175.0, 445.0);
-const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (720.0, 300.0);
+const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (840.0, 520.0);
+const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (340.0, 240.0);
+const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (840.0, 520.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
 const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
@@ -2648,11 +2648,19 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     runtime
         .block_on(prepare_semantic_sample(&handle, &project_directory))
         .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
-    if options
+    let semantic_canvas_fixture = options
         .routes
         .iter()
         .any(|route| route.fixture == FixtureState::SemanticCanvas)
-    {
+        || options.overlays.iter().any(|overlay| {
+            matches!(
+                overlay,
+                SnapshotOverlay::CanvasContextMenu
+                    | SnapshotOverlay::CanvasNodeContextMenu
+                    | SnapshotOverlay::CanvasAddNodeMenu
+            )
+        });
+    if semantic_canvas_fixture {
         runtime
             .block_on(prepare_semantic_canvas_sample(&handle))
             .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
