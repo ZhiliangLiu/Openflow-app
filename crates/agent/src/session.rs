@@ -124,6 +124,7 @@ struct ConfirmedParts {
     entries: Vec<SessionEntry>,
     version: u32,
     error: Option<ConfirmedError>,
+    foreign: bool,
 }
 
 impl ConfirmedParts {
@@ -159,8 +160,13 @@ impl ConfirmedSession {
 
     pub(crate) fn readonly(&self) -> bool {
         self.parts.error.is_some()
+            || self.parts.foreign
             || self.parts.header.is_none()
             || self.parts.version != SESSION_VERSION
+    }
+
+    pub(crate) fn is_foreign(&self) -> bool {
+        self.parts.foreign
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -1021,6 +1027,7 @@ enum Control {
 enum HeaderOutcome {
     Valid(Map<String, Value>, u32),
     Unsupported(Map<String, Value>, u32),
+    Foreign,
     Invalid,
 }
 
@@ -1209,6 +1216,7 @@ fn parse_confirmed_parts(bytes: &[u8]) -> ConfirmedParts {
         entries: Vec::new(),
         version: 0,
         error: None,
+        foreign: false,
     };
     let mut ids = HashSet::new();
     let mut offset = 0usize;
@@ -1233,6 +1241,10 @@ fn parse_confirmed_parts(bytes: &[u8]) -> ConfirmedParts {
                     parts.header = Some(header);
                     parts.header_line = String::from_utf8(segment.to_vec()).ok();
                     parts.version = version;
+                    break;
+                }
+                HeaderOutcome::Foreign => {
+                    parts.foreign = true;
                     break;
                 }
                 HeaderOutcome::Invalid => {
@@ -1280,7 +1292,11 @@ fn parse_header(line: &[u8]) -> HeaderOutcome {
         return HeaderOutcome::Invalid;
     };
     if header.get("format").and_then(Value::as_str) != Some(SESSION_FORMAT) {
-        return HeaderOutcome::Invalid;
+        return if is_foreign_header(&header) {
+            HeaderOutcome::Foreign
+        } else {
+            HeaderOutcome::Invalid
+        };
     }
     let Some(version) = header.get("version").and_then(Value::as_u64) else {
         return HeaderOutcome::Invalid;
@@ -1303,6 +1319,14 @@ fn parse_header(line: &[u8]) -> HeaderOutcome {
     } else {
         HeaderOutcome::Invalid
     }
+}
+
+pub(crate) fn is_foreign_header(header: &Map<String, Value>) -> bool {
+    header
+        .get("format")
+        .and_then(Value::as_str)
+        .is_some_and(|format| !format.is_empty())
+        || header.get("type").and_then(Value::as_str).is_some()
 }
 
 pub(crate) fn parse_timestamp_ms(text: &str) -> i64 {

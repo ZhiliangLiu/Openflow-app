@@ -4,6 +4,8 @@
 
 `app` holds the project lease and the sessions of open canvases. This work order implements headless open, edit, undo, save, reload and close, reusing the workspace write and canvas data interfaces. Public signatures, errors and behavior follow the [app module specification](../modules/app.md).
 
+This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../modules/project-model.md#implementation-plan) replaces the legacy open-in-place and per-canvas save paths with project transactions: the application refuses legacy projects and canvases before any write, and the built-in AI migration guide moves legacy content into a new project. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
+
 ## 2. Implementation conventions
 
 - Work in a separate worktree. Modify only the files listed for the corresponding task, and keep the module specification consistent with `src/contracts.rs`.

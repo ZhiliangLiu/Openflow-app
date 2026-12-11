@@ -326,7 +326,6 @@ impl AppHandle {
                     project.id,
                     project.root.path().to_path_buf(),
                     project.workspace.clone(),
-                    project.canvases.keys().copied().collect::<Vec<_>>(),
                 )
             })
         };
@@ -338,11 +337,11 @@ impl AppHandle {
         });
         let is_current = current
             .as_ref()
-            .is_some_and(|(_, path, _, _)| path == directory);
+            .is_some_and(|(_, path, _)| path == directory);
         if !registered && !is_current {
             return Err(app_error("app.not_found"));
         }
-        let project_id = current.as_ref().map(|(id, _, _, _)| *id);
+        let project_id = current.as_ref().map(|(id, _, _)| *id);
         let registration = self.register_task_with(
             TaskId::new(),
             project_id,
@@ -357,7 +356,7 @@ impl AppHandle {
         let cancel = registration.cancel.clone();
         let app = self.clone();
         let directory = directory.to_path_buf();
-        let current_workspace = current.map(|(_, _, workspace, canvases)| (workspace, canvases));
+        let current_workspace = current.map(|(_, _, workspace)| workspace);
         self.0.runtime.spawn(async move {
             let outcome = async {
                 if cancel.is_cancelled()
@@ -366,12 +365,7 @@ impl AppHandle {
                     return Err(app_error("app.cancelled"));
                 }
                 let workspace = match current_workspace {
-                    Some((workspace, canvases)) => {
-                        for canvas in canvases {
-                            app.save_canvas(&canvas, None).await?;
-                        }
-                        workspace
-                    }
+                    Some(workspace) => workspace,
                     None => {
                         let root = WorkspaceRoot::open(&directory).await?;
                         Workspace::new(root)
@@ -416,71 +410,6 @@ impl AppHandle {
             drop(result_tx.send(outcome));
         });
         Ok(handle)
-    }
-
-    pub async fn create_canvas(&self, path: &WorkspacePath) -> Result<CanvasView, AppError> {
-        let handle = self.clone();
-        let path = path.clone();
-        self.on_runtime(async move {
-            let workspace = {
-                let state = handle.state();
-                state.available()?;
-                state.project()?.workspace.clone()
-            };
-            let bytes = CanvasDocument::new().to_bytes()?;
-            workspace
-                .write(&path, &bytes, workspace::WriteMode::CreateNew)
-                .await?;
-            logging::info!("canvas created");
-            handle.open_canvas(&path).await
-        })
-        .await
-    }
-
-    pub async fn arrange_canvas(
-        &self,
-        canvas: &CanvasId,
-        scope: ArrangeScope,
-        measured: Vec<(NodeId, Size)>,
-        available: Option<Size>,
-    ) -> Result<CanvasChange, AppError> {
-        let handle = self.clone();
-        let canvas = *canvas;
-        self.on_runtime(async move {
-            handle
-                .arrange_canvas_in_runtime(&canvas, scope, measured, available)
-                .await
-        })
-        .await
-    }
-
-    async fn arrange_canvas_in_runtime(
-        &self,
-        canvas: &CanvasId,
-        scope: ArrangeScope,
-        measured: Vec<(NodeId, Size)>,
-        available: Option<Size>,
-    ) -> Result<CanvasChange, AppError> {
-        let slot = self.canvas_slot(canvas)?;
-        let view = slot.shared_view();
-        let edit_revision = view.edit_revision();
-        let input = view
-            .document()
-            .arrangement_input(scope, &measured, available)
-            .map_err(AppError::from)?;
-        let arrangement = tokio::task::spawn_blocking(move || input.compute())
-            .await
-            .map_err(join_error)?
-            .map_err(AppError::from)?;
-        logging::info!("canvas arrangement computed");
-        self.apply_canvas(
-            canvas,
-            CanvasCommand::Arrange {
-                expected_revision: edit_revision,
-                arrangement,
-            },
-        )
-        .await
     }
 }
 

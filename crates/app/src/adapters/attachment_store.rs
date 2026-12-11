@@ -5,47 +5,24 @@ use workspace::{
 };
 
 use crate::PortFuture;
-use crate::adapters::session_store::ProjectStoreMode;
 
 pub(crate) const MAX_MENTION_BYTES: u64 = 100 * 1024 * 1024;
-const LEGACY_ATTACHMENT_ROOT: &str = ".agent/attachments";
-const LEGACY_CHAT_ROOT: &str = "assets/chat";
-const SEMANTIC_ATTACHMENT_ROOT: &str = ".openflow/attachments";
+const ATTACHMENT_ROOT: &str = ".openflow/attachments";
 
-pub(crate) const fn attachment_root(mode: ProjectStoreMode) -> &'static str {
-    match mode {
-        ProjectStoreMode::Legacy => LEGACY_ATTACHMENT_ROOT,
-        ProjectStoreMode::Semantic => SEMANTIC_ATTACHMENT_ROOT,
-    }
-}
-
-fn snapshot_root(mode: ProjectStoreMode) -> &'static str {
-    match mode {
-        ProjectStoreMode::Legacy => LEGACY_CHAT_ROOT,
-        ProjectStoreMode::Semantic => SEMANTIC_ATTACHMENT_ROOT,
-    }
+pub(crate) const fn attachment_root() -> &'static str {
+    ATTACHMENT_ROOT
 }
 
 pub(crate) struct WorkspaceAttachmentStore {
     workspace: Workspace,
     workspace_id: WorkspaceId,
-    mode: ProjectStoreMode,
 }
 
 impl WorkspaceAttachmentStore {
     pub(crate) fn new(root: WorkspaceRoot, workspace_id: WorkspaceId) -> Self {
-        Self::with_mode(root, workspace_id, ProjectStoreMode::Legacy)
-    }
-
-    pub(crate) fn with_mode(
-        root: WorkspaceRoot,
-        workspace_id: WorkspaceId,
-        mode: ProjectStoreMode,
-    ) -> Self {
         Self {
             workspace: Workspace::new(root),
             workspace_id,
-            mode,
         }
     }
 
@@ -57,26 +34,8 @@ impl WorkspaceAttachmentStore {
             .map_err(|_| AgentError::AttachmentPublishFailed)
     }
 
-    async fn write_private(&self, path: &WorkspacePath, bytes: &[u8]) -> Result<(), AgentError> {
-        self.workspace
-            .write_with_options(
-                path,
-                bytes,
-                WriteMode::Overwrite { expected: None },
-                WriteOptions::default().owner_only(),
-            )
-            .await
-            .map(|_| ())
-            .map_err(|_| AgentError::AttachmentPublishFailed)
-    }
-
     async fn store(&self, path: &WorkspacePath, bytes: &[u8]) -> Result<(), AgentError> {
-        match self.mode {
-            ProjectStoreMode::Legacy => self.write_private(path, bytes).await,
-            ProjectStoreMode::Semantic => {
-                store_content_addressed(&self.workspace, path, bytes).await
-            }
-        }
+        store_content_addressed(&self.workspace, path, bytes).await
     }
 }
 
@@ -155,9 +114,9 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             };
             let extension = extension_for(&mime_type).ok_or(AgentError::MentionInvalid)?;
             let hash = sha256_hex(&bytes);
-            let target = format!("{}/{hash}.{extension}", snapshot_root(self.mode));
+            let target = format!("{ATTACHMENT_ROOT}/{hash}.{extension}");
             let target = WorkspacePath::parse(&target).map_err(|_| AgentError::MentionInvalid)?;
-            self.ensure_directory(snapshot_root(self.mode))
+            self.ensure_directory(ATTACHMENT_ROOT)
                 .await
                 .map_err(|_| AgentError::MentionInvalid)?;
             self.store(&target, &bytes)
@@ -182,8 +141,8 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             }
             let path =
                 WorkspacePath::parse(&reference.path).map_err(|_| AgentError::AttachmentInvalid)?;
-            let (hash, extension) = attachment_path_parts(self.mode, path.as_str())
-                .ok_or(AgentError::AttachmentInvalid)?;
+            let (hash, extension) =
+                attachment_path_parts(path.as_str()).ok_or(AgentError::AttachmentInvalid)?;
             let mime_type = reference.mime_type.to_ascii_lowercase();
             let expected_extension =
                 extension_for(&mime_type).ok_or(AgentError::AttachmentInvalid)?;
@@ -228,10 +187,10 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             }
             let extension = extension_for(&mime_type).ok_or(AgentError::AttachmentInvalid)?;
             let hash = sha256_hex(&image.bytes);
-            let relative = format!("{}/{hash}.{extension}", attachment_root(self.mode));
+            let relative = format!("{ATTACHMENT_ROOT}/{hash}.{extension}");
             let path =
                 WorkspacePath::parse(&relative).map_err(|_| AgentError::AttachmentPublishFailed)?;
-            self.ensure_directory(attachment_root(self.mode)).await?;
+            self.ensure_directory(ATTACHMENT_ROOT).await?;
             self.store(&path, &image.bytes).await?;
             Ok(ImageReference {
                 id: image.id,
@@ -245,10 +204,8 @@ impl AttachmentStore for WorkspaceAttachmentStore {
     }
 }
 
-fn attachment_path_parts(mode: ProjectStoreMode, path: &str) -> Option<(&str, &str)> {
-    let rest = path
-        .strip_prefix(attachment_root(mode))?
-        .strip_prefix('/')?;
+fn attachment_path_parts(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix(ATTACHMENT_ROOT)?.strip_prefix('/')?;
     if rest.contains('/') {
         return None;
     }

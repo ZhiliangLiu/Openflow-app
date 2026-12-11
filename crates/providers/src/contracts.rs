@@ -4221,31 +4221,7 @@ impl ProviderRegistry {
         provider_id: &str,
         model: &str,
     ) -> Result<ModelParameterSchema, SchemaDiagnostic> {
-        let Some(provider) = self.providers.get(provider_id) else {
-            return Err(SchemaDiagnostic::new(
-                SchemaDiagnosticCode::SchemaUnavailable,
-                model,
-                "model_defaults.provider",
-            ));
-        };
-        let descriptor = provider.adapter.descriptor();
-        let Some(entry) = descriptor.models.iter().find(|entry| entry.id == model) else {
-            return Err(SchemaDiagnostic::new(
-                SchemaDiagnosticCode::SchemaUnavailable,
-                model,
-                "model_defaults.model",
-            ));
-        };
-        if let Some(schema) = provider.adapter.parameter_schema(model) {
-            return Ok(schema);
-        }
-        generic_model_schema(&descriptor.id, model, entry.model_type).ok_or_else(|| {
-            SchemaDiagnostic::new(
-                SchemaDiagnosticCode::SchemaUnavailable,
-                model,
-                "model_defaults.model",
-            )
-        })
+        self.semantic_model_schema(provider_id, model)
     }
 
     pub fn semantic_model_schema(
@@ -4329,43 +4305,6 @@ pub fn text_model_schema(provider_id: &str, model: &ModelConfig) -> ModelParamet
         schema = schema.with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 32));
     }
     schema
-}
-
-pub(crate) fn generic_model_schema(
-    provider_id: &str,
-    model: &str,
-    model_type: ProviderModelType,
-) -> Option<ModelParameterSchema> {
-    let media_type = match model_type {
-        ProviderModelType::Text => return None,
-        ProviderModelType::Image => MediaType::Image,
-        ProviderModelType::Video => MediaType::Video,
-        ProviderModelType::Audio => MediaType::Audio,
-    };
-    let mut schema = ModelParameterSchema::new(provider_id, model, "declared", media_type)
-        .allow_unknown_parameters(true);
-    schema.supports_negative_prompt = media_type != MediaType::Audio;
-    schema = match media_type {
-        MediaType::Image => schema
-            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 64))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::StyleReference, 8))
-            .with_input_role(InputRoleSpec::single(ReferenceRole::InpaintMask))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 64)),
-        MediaType::Video => schema
-            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 64))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceVideo, 16))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 16))
-            .with_input_role(InputRoleSpec::single(ReferenceRole::FirstFrame))
-            .with_input_role(InputRoleSpec::single(ReferenceRole::LastFrame))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 16)),
-        MediaType::Audio => schema
-            .with_input_role(InputRoleSpec::new(ReferenceRole::VoiceReference, 4))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::AudioReference, 16))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::BackgroundAudio, 4))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::LipSyncAudio, 2))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::Attachment, 16)),
-    };
-    Some(schema)
 }
 
 impl fmt::Debug for ProviderRegistry {

@@ -15,7 +15,7 @@ Do not repeat content across these documents; link instead. The root `AGENTS.md`
 
 ## Compatibility and coverage
 
-Compatibility stops at "can open": the new version opens projects written by the old version and keeps working with the old version's files; the old version does not need to open the new one. Everything else is incompatible. All modules are redesigned against new contracts; old interfaces, UI, commands, events and module boundaries are not carried over in their old form. Old data is compatible only as far as opening and continuing work requires; the content that must be preserved is in [`../MIGRATION_PLAN.md`](../MIGRATION_PLAN.md) §4.
+The application opens semantic projects and version 2 canvases. Legacy projects and canvases are refused in place. The built-in AI migration guide reads the authorized legacy source and writes migratable content to a separate new project. Independent formats, including global settings, follow their owning modules' compatibility rules. Use `master` to verify retained behavior and use sanitized legacy samples for refusal and migration replay. See `MIGRATION_PLAN.md` §4 for acceptance.
 
 Each module's design covers, in one pass, all of the `master` code and desktop features related to it. Online operations such as account subscriptions and product announcements are excluded. Do not leave old features for a later phase. `master` is a coverage checklist, not an implementation template: redesign, merge, optimize and extend the old code instead of copying it line by line. Old behavior the document misses is an omission; intentionally changed behavior states the change and the reason; behavior deliberately not migrated states the reason and the replacement.
 
@@ -46,7 +46,7 @@ The contract is the public API as seen from outside. It is written before implem
 * **Provided**: public types, traits, functions and constants, expressed as Rust signatures. Show fields, builders, defaults, and which types are `#[non_exhaustive]`. Only plain data and traits are allowed; no GPUI types at the boundary, and no `anyhow::Error`.
 * **Required ports**: traits this module defines and others implement (the consumer owns the port; `app` provides the adapter). For each port, state who implements it and what the fake in tests looks like. Write "None" when there are none.
 * **Events and errors**: typed errors with stable variants, and when each is returned; events and their payloads; the progress, cancellation and result shapes of long-running work (shared through `types`). No UI text anywhere: state which variant or code `ui` maps to a localized message.
-* **Data formats**: every persisted or exchanged format (files, database tables, wire formats): fields, versions, defaults, unknown-field handling, migration direction. For formats inherited from `master`, state the compatibility rules and link the fixtures that prove them.
+* **Data formats**: every persisted or exchanged format (files, database tables, wire formats): fields, versions, defaults, unknown-field handling, migration direction. For every supported format inherited from `master`, state its compatibility rules and link its fixtures. Describe legacy project data only where it is used for refusal, comparison or migration.
 * **Concurrency and threading**: which calls block, which are async, from which thread they may be called, which types are `Send`/`Sync`, how cancellation is signalled. Nothing in the module may block the UI thread.
 * **Stability**: which parts are expected to change, and how (additive only).
 
@@ -64,7 +64,7 @@ The `master` branch is the previous TypeScript/Vue version and the source of tru
 * Use the heading **master reference** when the module migrates existing behavior; use **master state (not migrated, redesigned)** when the module only replaces loosely related content.
 * List the exact paths on `master` (`apps/server/src/...`, `packages/...`) and the symbols to read: functions, types, routes, store names. Directory names alone are not enough; build the list by reading the files.
 * For each path, add one line stating what it does, **what to keep** (behavior, field names, defaults, error cases, edge cases, ordering guarantees) and **what to discard** (HTTP shell, multi-tenancy, JS-only workarounds, Electrobun-specific code).
-* Point to the data: where the old format is written and read, a real sample that can be copied as a fixture, and the compatibility rules (preserve unknown fields, IDs unchanged, relative paths unchanged).
+* Point to the data: where the old format is written and read, and a real sample that can be copied as a fixture. State which historical formats are migration inputs and which independent formats still round-trip. Link sanitized refusal or replay fixtures for legacy project data.
 * Record behavior that is easy to miss: implicit defaults, normalization on load, ordering, timing, retries, limits, platform branches (for example code that runs only on one operating system).
 * Also state when `master` has nothing relevant, so the reader knows the search was done.
 * If the module document's description of old behavior contradicts `master`, `master` wins: fix the document or record the difference under open questions; for an intentional change to old behavior, state the change and the reason, and do not treat it as a contradiction.
@@ -87,7 +87,7 @@ State how the module handles each of the following, or write "Not applicable" an
 ## Acceptance and testing
 
 * List behaviors, not test names: each item is something a reviewer can check, grouped the way the existing documents group them.
-* Where the module reads or writes user data, include old-data round trips (fixtures copied from `master`, with secrets and personal data removed), behavior comparisons against `master`, and cancellation, failure and progress paths.
+* Where the module reads or writes user data, test round trips of supported formats, compare retained behavior against `master`, and cover cancellation, failure and progress. Test read-only legacy refusal and recorded AI migration at the project boundary with sanitized legacy project fixtures.
 * Write items already covered by the reference implementation into acceptance; record uncovered items per `../../issues/AGENTS.md`. Module documents do not record defects and do not contain gap sections or summaries; an issue's "Related" links back to this module document and work order.
 * State which tests need a platform or hardware CI does not have.
 * Follow the testing rules in the root `AGENTS.md`; state which tests are integration tests and which need `insta` snapshots.
@@ -121,7 +121,7 @@ State how the module handles each of the following, or write "Not applicable" an
 * Are the `master` paths and symbols listed after actually reading them, with what to keep and discard stated?
 * Does the boundaries section state who does the adjacent work?
 * Are logging, i18n, data safety, cancellation, failure, performance and platforms all addressed?
-* Does acceptance distinguish covered items; are uncovered items recorded in `issues/`, with old-data round trips included where relevant?
+* Does acceptance cover supported-format round trips and, at the project boundary, zero-write legacy refusal and the recorded AI migration?
 * Are open questions decided where possible, and are questions only the owner can answer marked?
-* Does the document cover all `master` features in its scope in one pass, replacing copying with redesign and extension, and is the compatibility promise limited to the new version opening old projects and continuing work?
+* Does the document cover all `master` features in its scope in one pass, replacing copying with redesign and extension, and is the compatibility promise limited to supported formats and the documented refusal and migration paths?
 * Is the document consistent with the code and the work order?

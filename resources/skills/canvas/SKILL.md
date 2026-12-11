@@ -1,8 +1,8 @@
 ---
 name: canvas
-description: 'Operate the active Openflow canvas with its live tools. Use this whenever the user asks to create, switch, or rename a canvas, inspect, add, move, rename, connect, or delete nodes, arrange or fit the view, or use a node function: "connect these nodes", "find shot G51", "tidy the canvas", "在画布上加节点", "把这两个节点连上", "整理一下画布". Also use it to put confirmed production work on the canvas.'
+description: 'Operate the active Openflow canvas and its semantic project files. Use this whenever the user asks to create, switch, or rename a canvas, inspect, add, move, rename or delete canvas nodes, arrange the view, or change entity, document and generation-node content: "connect these nodes", "find shot G51", "tidy the canvas", "在画布上加节点", "把这两个节点连上", "整理一下画布". Also use it to put confirmed production work on the canvas.'
 metadata:
-  version: "2.2.0"
+  version: "3.0.0"
   displayName: Canvas operations guide
   author: Openflow
   github: https://github.com/ZhiliangLiu/Openflow-app
@@ -10,23 +10,25 @@ metadata:
 
 # Canvas operations guide
 
-Use the enabled "Canvas Operations" tools to control the canvas that is currently running. The tools are available only when a canvas context exists. If the tools are missing, ask the user to open the target project's canvas and confirm the tools are enabled; do not bypass the tools by editing canvas JSON.
+The project is a Git-backed semantic project. Canvases store only view data; entities, documents and generation nodes are XML or Markdown files that references address. Use the canvas tools for layout and the file tools for content and structure.
+
+The tools are available only when a project session exists. If they are missing, ask the user to open the target project; do not edit canvas JSON by hand.
 
 ## Workflow
 
-1. When the node IDs are known, read the targets directly. Otherwise use `getCanvas({})` to confirm the active canvas overview and `findCanvasNodes` to search by name, type or selection state. Query types with `getCanvas({ include: ["nodeTypes"] })` only when you need to add nodes.
-2. Choose the operations below according to the user's request and wait for each return. Later calls use the IDs returned by the previous step; never guess IDs, node types, ports or node functions.
-3. Use `getCanvasNodes` to read the target fields you need and `getCanvasEdges` to query local connections. To adjust node content, use `getNodeTools` to read the description and complete `parameters` of that node's functions, then call them through `nodeTools`.
-4. After completing a structural change, call `fitCanvas` when needed to show the result, then use `getCanvasNodes` / `getCanvasEdges` to check only the affected nodes, names and connections. `arrangeCanvas` already fits the viewport, so do not call `fitCanvas` again. Report only what the tools actually completed.
+1. Find symbols and media with `semantic_query`: search by name, id, alias, category or explicit target. Read the file with `read` before changing it, and reuse the returned revision.
+2. Layout the current canvas with `getCanvas`. Add, update, move or delete nodes with `addCanvasNode`, `updateCanvasNode`, `moveCanvasNodes` and `deleteCanvasNodes`.
+3. Edit entity, document and generation-node content with `write` or `edit`; both require the observed revision. Use `semantic_rename` to change an id and repair every reference in one transaction.
+4. After a change, check `semantic_query` diagnostics for the file and `getCanvas` for the affected layout. Report only what the tools actually completed.
 
 ## Read by operation
 
 | When | Read |
 |---|---|
-| Locating nodes, edges, or long prompts | [Reading the canvas](references/operations.md#reading-the-canvas) for field selection, caps, pagination, and truncation |
-| Creating, switching, or renaming canvases | [Canvas management](references/operations.md#canvas-management) for names and returned IDs |
-| Creating, moving, selecting, deleting, wiring, arranging, or fitting | [Nodes and edges](references/operations.md#nodes-and-edges) for parameters, compatible ports, and allowed scope |
-| Writing node content, configuring models, or generating media | [Calling node functions](references/operations.md#calling-node-functions) for schemas and generation authorization |
+| Locating symbols, references, media or diagnostics | [Querying the project](references/operations.md#querying-the-project) for the query fields and caps |
+| Creating, renaming or listing canvases | [Canvas management](references/operations.md#canvas-management) for file paths and the document shape |
+| Adding, moving, updating or deleting nodes | [Nodes and layout](references/operations.md#nodes-and-layout) for node kinds, ids and positions |
+| Writing node content, entity text or generation recipes | [Editing project sources](references/operations.md#editing-project-sources) for revisions, references and repair |
 | Checking an example or recovering from a failed call | [Common tasks and failures](references/operations.md#common-tasks) |
 | Turning a script, storyboard, or asset plan into executable nodes | [Canvas conversion for video production](references/videoProduction.md) for stage approval, content placement, and real media references |
 

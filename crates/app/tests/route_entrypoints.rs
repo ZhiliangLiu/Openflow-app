@@ -3,10 +3,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use app::{
-    App, AppConfig, CloneProjectRequest, ConfirmationRequest, Dialogs, FileManager, PlatformPorts,
-    PortFuture, ProjectLocation, SaveTarget, UrlOpener, WorkspacePath,
+    App, AppConfig, CanvasDocumentV2, CloneProjectRequest, ConfirmationRequest, Dialogs,
+    FileManager, NewSemanticProject, PlatformPorts, PortFuture, SaveTarget, UrlOpener,
+    WorkspacePath,
 };
-use canvas::CanvasDocument;
 use logging::LogConfig;
 
 const CACHED_URL: &str = "https://example.com/cached.png";
@@ -91,21 +91,6 @@ async fn master_route_entrypoints() {
     for directory in [&data, &installation, &project] {
         fs::create_dir_all(directory).expect("directory");
     }
-    fs::write(
-        project.join("Canvas.json"),
-        CanvasDocument::new().to_bytes().expect("canvas"),
-    )
-    .expect("canvas file");
-    fs::write(project.join("notes.txt"), b"hello").expect("notes file");
-    fs::create_dir_all(project.join("assets/chatImages")).expect("chat image directory");
-    let mut png = vec![0u8; 33];
-    png[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-    png[12..16].copy_from_slice(b"IHDR");
-    fs::write(
-        project.join(format!("assets/chatImages/{CACHED_HASH}.png")),
-        &png,
-    )
-    .expect("cached chat image");
 
     let revealed = Arc::new(Mutex::new(Vec::new()));
     let opened = Arc::new(Mutex::new(Vec::new()));
@@ -136,9 +121,19 @@ async fn master_route_entrypoints() {
     .expect("start app");
     let handle = app.handle();
     let summary = handle
-        .open_project(ProjectLocation::new(project.clone()))
+        .create_semantic_project(NewSemanticProject::new(project.clone(), "project"))
         .await
-        .expect("open project");
+        .expect("create project");
+    fs::write(project.join("notes.txt"), b"hello").expect("notes file");
+    fs::create_dir_all(project.join("assets/chatImages")).expect("chat image directory");
+    let mut png = vec![0u8; 33];
+    png[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    png[12..16].copy_from_slice(b"IHDR");
+    fs::write(
+        project.join(format!("assets/chatImages/{CACHED_HASH}.png")),
+        &png,
+    )
+    .expect("cached chat image");
 
     let entries = handle
         .list_project_entries(&path(""))
@@ -152,7 +147,7 @@ async fn master_route_entrypoints() {
     assert!(
         entries
             .iter()
-            .any(|entry| entry.path().as_str() == "Canvas.json")
+            .any(|entry| entry.path().as_str() == "canvases")
     );
     assert_eq!(
         handle
@@ -369,33 +364,54 @@ async fn master_route_entrypoints() {
     assert!(!project.join("folder/renamed.txt").exists());
     assert_eq!(
         handle
-            .delete_project_entry(&path("Canvas.json"), false)
+            .delete_project_entry(&path("canvases/main.json"), false)
             .await
             .expect_err("cannot delete last valid canvas")
             .code()
             .as_str(),
         "app.last_canvas"
     );
-    assert!(project.join("Canvas.json").exists());
+    assert!(project.join("canvases/main.json").exists());
 
     fs::write(
-        project.join("folder/Canvas2.json"),
-        CanvasDocument::new().to_bytes().expect("second canvas"),
+        project.join("canvases/second.json"),
+        CanvasDocumentV2::new("second".to_owned(), "Second".to_owned())
+            .expect("second canvas")
+            .to_bytes()
+            .expect("second canvas bytes"),
     )
     .expect("second canvas file");
     handle
-        .delete_project_entry(&path("Canvas.json"), false)
+        .delete_project_entry(&path("canvases/main.json"), false)
         .await
         .expect("delete first canvas when second exists");
-    assert!(!project.join("Canvas.json").exists());
+    assert!(!project.join("canvases/main.json").exists());
+    fs::write(
+        project.join("canvases/folder.json"),
+        CanvasDocumentV2::new("folder".to_owned(), "Folder".to_owned())
+            .expect("folder canvas")
+            .to_bytes()
+            .expect("folder canvas bytes"),
+    )
+    .expect("folder canvas file");
+    fs::create_dir_all(project.join("canvases/nested")).expect("nested canvas directory");
+    fs::rename(
+        project.join("canvases/folder.json"),
+        project.join("canvases/nested/folder.json"),
+    )
+    .expect("move canvas");
+    handle
+        .delete_project_entry(&path("canvases/second.json"), false)
+        .await
+        .expect("delete the second canvas");
     assert_eq!(
         handle
-            .delete_project_entry(&path("folder"), true)
+            .delete_project_entry(&path("canvases/nested"), true)
             .await
-            .expect_err("cannot recursively delete directory containing last canvas")
+            .expect_err("cannot recursively delete the last canvas")
             .code()
             .as_str(),
         "app.last_canvas"
     );
-    assert!(project.join("folder/Canvas2.json").exists());
+    assert!(project.join("canvases/nested/folder.json").exists());
 }

@@ -9,6 +9,7 @@ use agent::{
     ProjectAgentContext, SessionHandle, SessionMessageRole, SkillCatalog, SkillEntry, UserMessage,
     WorkspaceId,
 };
+use canvas::{CanvasNode, CanvasNodeData};
 use project_model::{
     Consumer, Diagnostic, ModelSchema, SymbolId, Target, parse_target, reference_effect, resolve,
     scan_references,
@@ -18,7 +19,6 @@ use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath};
 
 use crate::adapters::run_admission::AgentManager;
-use crate::adapters::session_store::{ProjectStoreMode, session_root};
 use crate::*;
 
 impl AppHandle {
@@ -90,22 +90,13 @@ impl AppHandle {
         if sessions.len() <= 1 {
             return Err(app_error("app.last_session"));
         }
-        let (current_id, file_ops, session_root) = {
+        let (current_id, file_ops) = {
             let state = self.state();
             let project = state.project()?;
             if project.id != project_id {
                 return Err(app_error("app.no_project"));
             }
-            let mode = if project.semantic.is_some() {
-                ProjectStoreMode::Semantic
-            } else {
-                ProjectStoreMode::Legacy
-            };
-            (
-                project.id,
-                Arc::clone(&project.file_ops),
-                session_root(mode),
-            )
+            (project.id, Arc::clone(&project.file_ops))
         };
         let _file_ops = file_ops.lock().await;
         let (current_id_now, _) = {
@@ -117,7 +108,7 @@ impl AppHandle {
             return Err(app_error("app.no_project"));
         }
         manager.close_session_by_file(project_id, file).await?;
-        let path = WorkspacePath::parse(&format!("{session_root}/{}", file.as_str()))?;
+        let path = WorkspacePath::parse(&format!(".openflow/sessions/{}", file.as_str()))?;
         let target = workspace.prepare_deletion(&path, false).await?;
         workspace.remove(target.confirmed_by_user()).await?;
         logging::info!(session_file = %file, "agent session deleted");
@@ -165,10 +156,6 @@ impl AppHandle {
             .map(|value| value.trim().to_lowercase())
             .unwrap_or_default();
         match query.scope {
-            MentionScope::CurrentCanvas { canvas } => {
-                let view = self.canvas_view(&canvas)?;
-                self.mention_canvas_nodes(&view, &text, limit, query.cursor.as_ref())
-            }
             MentionScope::ProjectCanvases => {
                 self.mention_project_canvases(&text, limit, query.cursor.as_ref())
                     .await
@@ -221,92 +208,17 @@ impl AppHandle {
         }
     }
 
-    fn mention_canvas_nodes(
-        &self,
-        view: &CanvasView,
-        text: &str,
-        limit: usize,
-        cursor: Option<&MentionCursor>,
-    ) -> Result<MentionPage, AppError> {
-        let revision = view.edit_revision();
-        let offset = parse_cursor(cursor, &format!("canvas:{}", view.path()), text, revision)?;
-        let mut items = Vec::new();
-        let mut scanned = offset;
-        let end = (offset + 2000).min(view.document().nodes().len());
-        for node in &view.document().nodes()[offset.min(end)..end] {
-            scanned += 1;
-            let name = node_name(node);
-            if !text.is_empty()
-                && !format!("{} {}", node.id(), name)
-                    .to_lowercase()
-                    .contains(text)
-            {
-                continue;
-            }
-            let outputs = node_outputs(node);
-            if outputs.is_empty() {
-                items.push(MentionCandidate {
-                    reference: MentionCandidateRef::CanvasOutput {
-                        canvas: view.path().clone(),
-                        node: node.id().clone(),
-                        output_id: None,
-                    },
-                    label: name.clone(),
-                    detail: None,
-                    data_type: None,
-                    available: false,
-                    thumbnail: None,
-                });
-            } else {
-                for output in outputs {
-                    items.push(MentionCandidate {
-                        reference: MentionCandidateRef::CanvasOutput {
-                            canvas: view.path().clone(),
-                            node: node.id().clone(),
-                            output_id: Some(output.id.clone()),
-                        },
-                        label: name.clone(),
-                        detail: Some(output.name.clone()),
-                        data_type: Some(output.data_type.clone()),
-                        available: output.available,
-                        thumbnail: output.thumbnail.clone(),
-                    });
-                    if items.len() >= limit {
-                        break;
-                    }
-                }
-            }
-            if items.len() >= limit {
-                break;
-            }
-        }
-        let next = if scanned < view.document().nodes().len() {
-            Some(make_cursor(
-                &format!("canvas:{}", view.path()),
-                text,
-                revision,
-                scanned,
-            ))
-        } else {
-            None
-        };
-        Ok(MentionPage { items, next })
-    }
-
     async fn mention_project_canvases(
         &self,
         text: &str,
         limit: usize,
         cursor: Option<&MentionCursor>,
     ) -> Result<MentionPage, AppError> {
-        let (project_id, workspace) = {
-            let state = self.state();
-            let project = state.project()?;
-            (project.id, project.workspace.clone())
-        };
-        let offset = parse_cursor(cursor, "canvases", text, project_id)?;
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let revision = semantic.snapshot().version();
+        let offset = parse_cursor(cursor, "canvases", text, revision)?;
         let mut canvases = Vec::new();
-        let root = WorkspacePath::parse("")?;
+        let root = WorkspacePath::parse("canvases")?;
         let mut directories = vec![root];
         let mut inspected = 0usize;
         while let Some(directory) = directories.pop() {
@@ -320,16 +232,12 @@ impl AppHandle {
                     break;
                 }
                 inspected += 1;
-                let path = entry.path().clone();
-                let leaf = path.as_str().rsplit('/').next().unwrap_or_default();
-                if leaf.eq_ignore_ascii_case("assets") || leaf.eq_ignore_ascii_case(".agent") {
-                    continue;
-                }
                 if entry.entry_type() == EntryType::Directory {
-                    directories.push(path);
+                    directories.push(entry.path().clone());
                     continue;
                 }
-                if !leaf.to_ascii_lowercase().ends_with(".json") {
+                let path = entry.path().clone();
+                if !path.as_str().to_ascii_lowercase().ends_with(".json") {
                     continue;
                 }
                 if !text.is_empty() && !path.as_str().to_lowercase().contains(text) {
@@ -342,10 +250,7 @@ impl AppHandle {
                     continue;
                 };
                 let (bytes, _) = snapshot.into_parts();
-                if !matches!(
-                    canvas::is_canvas_header(&bytes, true),
-                    canvas::CanvasHeader::Candidate
-                ) {
+                if canvas::CanvasDocumentV2::parse(&bytes).is_err() {
                     continue;
                 }
                 canvases.push(path);
@@ -380,7 +285,7 @@ impl AppHandle {
             Some(make_cursor(
                 "canvases",
                 text,
-                project_id,
+                revision,
                 offset + items.len(),
             ))
         } else {
@@ -396,47 +301,57 @@ impl AppHandle {
         limit: usize,
         cursor: Option<&MentionCursor>,
     ) -> Result<MentionPage, AppError> {
-        self.state().project()?;
-        let slot = {
-            let state = self.state();
-            state
-                .project
-                .as_ref()
-                .and_then(|project| {
-                    project
-                        .canvases
-                        .values()
-                        .find(|canvas| &canvas.path == path)
-                })
-                .cloned()
-        };
-        let view = match slot {
-            Some(slot) => slot.view(),
-            None => {
-                let workspace = {
-                    let state = self.state();
-                    state.project()?.workspace.clone()
-                };
-                let snapshot = workspace
-                    .read(path, &CancellationToken::new())
-                    .await
-                    .map_err(|_| app_error("app.not_found"))?;
-                let (bytes, _) = snapshot.into_parts();
-                let document = canvas::CanvasDocument::parse(&bytes)
-                    .map_err(|_| app_error("agent.mention_invalid"))?;
-                let id = CanvasId(0);
-                crate::contracts::CanvasView {
-                    id,
-                    path: path.clone(),
-                    document: Arc::new(document),
-                    edit_revision: 0,
-                    content_revision: 0,
-                    can_undo: false,
-                    can_redo: false,
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let snapshot = semantic.snapshot();
+        let content = workspace
+            .read_limited(path, 2 * 1024 * 1024, &CancellationToken::new())
+            .await
+            .map_err(|_| app_error("app.not_found"))?;
+        let (bytes, _) = content.into_parts();
+        let document = canvas::CanvasDocumentV2::parse(&bytes)
+            .map_err(|_| app_error("agent.mention_invalid"))?;
+        let revision = snapshot.version();
+        let scope = format!("canvas:{}", path.as_str());
+        let offset = parse_cursor(cursor, &scope, text, revision)?;
+        let nodes = document.nodes();
+        let mut items = Vec::new();
+        let mut scanned = offset;
+        let end = (offset + 2000).min(nodes.len());
+        if let Some(window) = nodes.get(offset.min(end)..end) {
+            for node in window {
+                scanned += 1;
+                let label = semantic_node_label(&snapshot, node);
+                if !text.is_empty()
+                    && !format!("{} {}", node.id().as_str(), label)
+                        .to_lowercase()
+                        .contains(text)
+                {
+                    continue;
+                }
+                let (data_type, available, thumbnail) = semantic_node_candidate(&snapshot, node);
+                items.push(MentionCandidate {
+                    reference: MentionCandidateRef::CanvasOutput {
+                        canvas: path.clone(),
+                        node: node.id().clone(),
+                        output_id: None,
+                    },
+                    label,
+                    detail: Some(semantic_node_type_name(node).to_owned()),
+                    data_type: Some(data_type.to_owned()),
+                    available,
+                    thumbnail,
+                });
+                if items.len() >= limit {
+                    break;
                 }
             }
+        }
+        let next = if scanned < nodes.len() {
+            Some(make_cursor(&scope, text, revision, scanned))
+        } else {
+            None
         };
-        self.mention_canvas_nodes(&view, text, limit, cursor)
+        Ok(MentionPage { items, next })
     }
 
     async fn resolve_mention_in_runtime(
@@ -465,40 +380,24 @@ impl AppHandle {
         node_id: &NodeId,
         output_id: Option<&str>,
     ) -> Result<AgentMention, AppError> {
-        let document = {
-            let open = {
-                let state = self.state();
-                state.project.as_ref().and_then(|project| {
-                    project
-                        .canvases
-                        .values()
-                        .find(|canvas| &canvas.path == canvas_path)
-                        .map(|canvas| canvas.shared_view().shared_document())
-                })
-            };
-            match open {
-                Some(document) => document,
-                None => {
-                    let workspace = {
-                        let state = self.state();
-                        state.project()?.workspace.clone()
-                    };
-                    let snapshot = workspace
-                        .read(canvas_path, &CancellationToken::new())
-                        .await
-                        .map_err(|_| app_error("app.not_found"))?;
-                    let (bytes, _) = snapshot.into_parts();
-                    Arc::new(
-                        canvas::CanvasDocument::parse(&bytes)
-                            .map_err(|_| app_error("agent.mention_invalid"))?,
-                    )
-                }
-            }
-        };
+        if output_id.is_some() {
+            return Err(app_error("app.node_input_missing"));
+        }
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let snapshot = semantic.snapshot();
+        let content = workspace
+            .read(canvas_path, &CancellationToken::new())
+            .await
+            .map_err(|_| app_error("app.not_found"))?;
+        let (bytes, _) = content.into_parts();
+        let document = canvas::CanvasDocumentV2::parse(&bytes)
+            .map_err(|_| app_error("agent.mention_invalid"))?;
         let node = document
-            .node(node_id)
+            .nodes()
+            .iter()
+            .find(|node| node.id() == node_id)
             .ok_or_else(|| app_error("app.not_found"))?;
-        let name = node_name(node);
+        let name = semantic_node_label(&snapshot, node);
         let canvas_name = canvas_path
             .as_str()
             .rsplit('/')
@@ -513,69 +412,18 @@ impl AppHandle {
             canvas_name,
             node_id: node.id().as_str().to_owned(),
             node_name: name.clone(),
-            output_id: output_id.map(str::to_owned),
+            output_id: None,
             output_name: None,
         };
-        match output_id {
-            None => Ok(AgentMention {
-                id: uuid::Uuid::new_v4().to_string(),
-                label: name.chars().take(500).collect(),
-                source,
-                data_type: "NODE".to_owned(),
-                value: Value::Null,
-            }),
-            Some(output_id) => {
-                let output = node_outputs(node)
-                    .into_iter()
-                    .find(|output| output.id == output_id)
-                    .ok_or_else(|| app_error("app.node_input_missing"))?;
-                if !output.available {
-                    return Err(app_error("app.node_input_missing"));
-                }
-                let value = match output.value.clone() {
-                    Some(value) => value,
-                    None => {
-                        let text_path = output
-                            .text_path
-                            .clone()
-                            .ok_or_else(|| app_error("app.node_input_missing"))?;
-                        let workspace = {
-                            let state = self.state();
-                            state.project()?.workspace.clone()
-                        };
-                        let path = WorkspacePath::parse(&text_path)?;
-                        let snapshot = workspace
-                            .read_limited(&path, 400_000, &CancellationToken::new())
-                            .await?;
-                        let (bytes, _) = snapshot.into_parts();
-                        let text =
-                            String::from_utf8(bytes).map_err(|_| app_error("app.invalid_utf8"))?;
-                        if text.chars().count() > 100_000 {
-                            return Err(app_error("app.file_too_large"));
-                        }
-                        Value::String(text)
-                    }
-                };
-                let output_name = output.name.clone();
-                let mut source = source;
-                if let MentionSource::Canvas {
-                    output_name: slot, ..
-                } = &mut source
-                {
-                    *slot = Some(output_name.clone());
-                }
-                Ok(AgentMention {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    label: format!("{} · {}", name, output_name)
-                        .chars()
-                        .take(500)
-                        .collect(),
-                    source,
-                    data_type: output.data_type,
-                    value,
-                })
-            }
-        }
+        let (data_type, _, _) = semantic_node_candidate(&snapshot, node);
+        let value = semantic_node_value(&snapshot, node);
+        Ok(AgentMention {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: name.chars().take(500).collect(),
+            source,
+            data_type: data_type.to_owned(),
+            value,
+        })
     }
 
     async fn resolve_asset_mention(&self, path: &AssetPath) -> Result<AgentMention, AppError> {
@@ -599,16 +447,11 @@ impl AppHandle {
             .chars()
             .take(500)
             .collect::<String>();
+        let workspace_path = path.workspace_path()?;
         let value = if data_type == "STRING" {
-            let workspace_path = path.workspace_path()?;
-            let root = WorkspaceRoot::open(&self.0.data_directory).await?;
-            let workspace = Workspace::new(root);
+            let workspace = self.current_project()?.0;
             let snapshot = workspace
-                .read_limited(
-                    &WorkspacePath::parse(&format!("assets/{}", workspace_path.as_str()))?,
-                    400_000,
-                    &CancellationToken::new(),
-                )
+                .read_limited(&workspace_path, 400_000, &CancellationToken::new())
                 .await?;
             let (bytes, _) = snapshot.into_parts();
             let text = String::from_utf8(bytes).map_err(|_| app_error("app.invalid_utf8"))?;
@@ -618,7 +461,7 @@ impl AppHandle {
             Value::String(text)
         } else {
             serde_json::json!({
-                "url": format!("assets/{}", path.as_str()),
+                "url": workspace_path.as_str(),
                 "mimeType": source.mime_type(),
             })
         };
@@ -634,168 +477,146 @@ impl AppHandle {
     }
 }
 
-#[derive(Clone)]
-struct MentionOutputInfo {
-    id: String,
-    name: String,
-    data_type: String,
-    available: bool,
-    value: Option<Value>,
-    text_path: Option<String>,
-    thumbnail: Option<MentionThumbnail>,
-}
-
-fn node_name(node: &canvas::Node) -> String {
-    let label = node.label().unwrap_or_default().trim();
-    let name = if label.is_empty() {
-        node.id().as_str()
-    } else {
-        label
+fn semantic_node_label(snapshot: &SemanticSnapshot, node: &CanvasNode) -> String {
+    let text = match node.data() {
+        CanvasNodeData::Reference(reference) => parse_target(reference.target())
+            .ok()
+            .and_then(|target| resolve(snapshot.core(), &target).ok())
+            .map(|resolved| resolved.display_name().to_owned())
+            .unwrap_or_else(|| reference.target().to_owned()),
+        CanvasNodeData::Media(media) => media
+            .label()
+            .map(str::to_owned)
+            .unwrap_or_else(|| media.src().to_owned()),
+        CanvasNodeData::Note(note) => note
+            .text()
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("note")
+            .to_owned(),
+        CanvasNodeData::Group(group) => group
+            .name()
+            .map(str::to_owned)
+            .unwrap_or_else(|| "group".to_owned()),
+        CanvasNodeData::TrumanMap(scene) => scene
+            .name()
+            .map(str::to_owned)
+            .unwrap_or_else(|| scene.src().to_owned()),
+        _ => "node".to_owned(),
     };
-    name.chars().take(255).collect()
+    text.chars().take(255).collect()
 }
 
-fn node_outputs(node: &canvas::Node) -> Vec<MentionOutputInfo> {
-    let mut outputs: BTreeMap<String, (String, String)> = BTreeMap::new();
-    if let Some(data) = node.data().and_then(Value::as_object) {
-        if let Some(handles) = data.get("handles").and_then(Value::as_array) {
-            for handle in handles {
-                let Some(handle) = handle.as_object() else {
-                    continue;
-                };
-                if handle.get("type").and_then(Value::as_str) != Some("source") {
-                    continue;
-                }
-                let Some(id) = handle.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let name = handle
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .map(|label| label.chars().take(160).collect())
-                    .unwrap_or_else(|| id.to_owned());
-                let data_type = handle
-                    .get("dataType")
-                    .map(|value| {
-                        value
-                            .as_str()
-                            .map(str::to_owned)
-                            .or_else(|| {
-                                value
-                                    .as_array()
-                                    .and_then(|items| items.first())
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned)
-                            })
-                            .unwrap_or_default()
-                    })
-                    .unwrap_or_default();
-                outputs.insert(id.to_owned(), (name, data_type));
-            }
-        }
-        if let Some(values) = data.get("outputs").and_then(Value::as_object) {
-            for (id, output) in values {
-                if id == "toJSON" || outputs.contains_key(id) {
-                    continue;
-                }
-                let data_type = output
-                    .get("dataType")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                outputs.insert(id.clone(), (id.clone(), data_type));
-            }
-        }
-        if outputs.is_empty()
-            && node.node_type() == Some("remote-textNode")
-            && (data.get("textPath").is_some() || data.get("textSnapshot").is_some())
-        {
-            outputs.insert(
-                "text".to_owned(),
-                ("文本输出".to_owned(), "STRING".to_owned()),
-            );
-        }
+fn semantic_node_type_name(node: &CanvasNode) -> &'static str {
+    match node.data() {
+        CanvasNodeData::Reference(_) => "ref",
+        CanvasNodeData::Media(_) => "media",
+        CanvasNodeData::Note(_) => "note",
+        CanvasNodeData::Group(_) => "group",
+        CanvasNodeData::TrumanMap(_) => "trumanmap",
+        _ => "node",
     }
-    let mut result = Vec::new();
-    for (id, (name, data_type)) in outputs {
-        let value = mention_output_value(node, &id);
-        let text_path = value.as_ref().and_then(|(_, text_path)| text_path.clone());
-        let value = value.map(|(value, _)| value);
-        let available = value
-            .as_ref()
-            .map(|value| match value {
-                Value::String(text) => !text.trim().is_empty(),
-                Value::Null => false,
-                _ => true,
-            })
-            .unwrap_or(false)
-            || text_path.is_some();
-        let thumbnail = if matches!(data_type.as_str(), "IMAGE" | "MASK" | "VIDEO") {
-            value.as_ref().and_then(|value| {
-                let object = value.as_object()?;
-                let url = object.get("url").and_then(Value::as_str)?;
-                let mime = object.get("mimeType").and_then(Value::as_str)?;
-                if url.len() <= 4096 && mime.len() <= 128 {
-                    Some(MentionThumbnail {
-                        path: url.to_owned(),
-                        mime_type: mime.to_owned(),
-                    })
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
-        result.push(MentionOutputInfo {
-            id,
-            name,
-            data_type,
-            available,
-            value,
-            text_path,
-            thumbnail,
-        });
-    }
-    result
 }
 
-fn mention_output_value(node: &canvas::Node, output_id: &str) -> Option<(Value, Option<String>)> {
-    let data = node.data()?.as_object()?;
-    if let Some(output) = data
-        .get("outputs")
-        .and_then(Value::as_object)
-        .and_then(|outputs| outputs.get(output_id))
-        .and_then(Value::as_object)
-    {
-        let data_type = output.get("dataType").and_then(Value::as_str);
-        let value = output.get("value")?;
-        let valid = match data_type {
-            Some("STRING") => value.is_string(),
-            Some("BOOLEAN") => value.is_boolean(),
-            Some("INT") | Some("FLOAT") => value.is_number(),
-            Some("IMAGE") | Some("MASK") | Some("VIDEO") | Some("AUDIO") | Some("FILE") => {
-                value
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .is_some_and(|url| !url.trim().is_empty())
-                    && value.get("mimeType").and_then(Value::as_str).is_some()
+fn semantic_node_candidate(
+    snapshot: &SemanticSnapshot,
+    node: &CanvasNode,
+) -> (&'static str, bool, Option<MentionThumbnail>) {
+    match node.data() {
+        CanvasNodeData::Reference(reference) => {
+            (reference_category(snapshot, reference.target()), true, None)
+        }
+        CanvasNodeData::Media(media) => {
+            let (data_type, mime_type) = media_type(media.src());
+            (
+                data_type,
+                true,
+                Some(MentionThumbnail {
+                    path: media.src().to_owned(),
+                    mime_type: mime_type.to_owned(),
+                }),
+            )
+        }
+        CanvasNodeData::Note(note) => ("STRING", !note.text().trim().is_empty(), None),
+        CanvasNodeData::Group(_) => ("NODE", true, None),
+        CanvasNodeData::TrumanMap(scene) => (
+            "FILE",
+            true,
+            Some(MentionThumbnail {
+                path: scene.src().to_owned(),
+                mime_type: "application/json".to_owned(),
+            }),
+        ),
+        _ => ("FILE", true, None),
+    }
+}
+
+fn semantic_node_value(snapshot: &SemanticSnapshot, node: &CanvasNode) -> Value {
+    match node.data() {
+        CanvasNodeData::Reference(reference) => {
+            match parse_target(reference.target())
+                .ok()
+                .and_then(|target| resolve(snapshot.core(), &target).ok())
+            {
+                Some(resolved) => Value::String(resolved.address().to_owned()),
+                None => Value::String(reference.target().to_owned()),
             }
-            _ => false,
-        };
-        if valid {
-            return Some((value.clone(), None));
         }
+        CanvasNodeData::Media(media) => {
+            let (_, mime_type) = media_type(media.src());
+            json!({
+                "url": media.src(),
+                "mimeType": mime_type,
+            })
+        }
+        CanvasNodeData::Note(note) => Value::String(note.text().to_owned()),
+        CanvasNodeData::Group(_) => Value::Null,
+        CanvasNodeData::TrumanMap(scene) => json!({
+            "url": scene.src(),
+            "mimeType": "application/json",
+        }),
+        _ => Value::Null,
     }
-    if node.node_type() == Some("remote-textNode") && output_id == "text" {
-        if let Some(text) = data.get("textSnapshot").and_then(Value::as_str) {
-            return Some((Value::String(text.to_owned()), None));
-        }
-        if let Some(path) = data.get("textPath").and_then(Value::as_str) {
-            return Some((Value::Null, Some(path.to_owned())));
-        }
+}
+
+fn reference_category(snapshot: &SemanticSnapshot, target: &str) -> &'static str {
+    let Ok(target) = parse_target(target) else {
+        return "NODE";
+    };
+    match resolve(snapshot.core(), &target) {
+        Ok(resolved) => resolved.category().as_str(),
+        Err(_) => "NODE",
     }
-    None
+}
+
+fn media_type(path: &str) -> (&'static str, &'static str) {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" => ("IMAGE", "image/png"),
+        "jpg" | "jpeg" => ("IMAGE", "image/jpeg"),
+        "webp" => ("IMAGE", "image/webp"),
+        "gif" => ("IMAGE", "image/gif"),
+        "avif" => ("IMAGE", "image/avif"),
+        "bmp" => ("IMAGE", "image/bmp"),
+        "tiff" | "tif" => ("IMAGE", "image/tiff"),
+        "mp4" => ("VIDEO", "video/mp4"),
+        "webm" => ("VIDEO", "video/webm"),
+        "mov" => ("VIDEO", "video/quicktime"),
+        "ogv" => ("VIDEO", "video/ogg"),
+        "mp3" => ("AUDIO", "audio/mpeg"),
+        "wav" => ("AUDIO", "audio/wav"),
+        "ogg" => ("AUDIO", "audio/ogg"),
+        "flac" => ("AUDIO", "audio/flac"),
+        "aac" => ("AUDIO", "audio/aac"),
+        "m4a" => ("AUDIO", "audio/mp4"),
+        "opus" => ("AUDIO", "audio/opus"),
+        "pcm" => ("AUDIO", "audio/pcm"),
+        _ => ("FILE", "application/octet-stream"),
+    }
 }
 
 fn parse_cursor(

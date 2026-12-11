@@ -62,7 +62,7 @@ Follow the Rust API Guidelines and the default `rustc`/`clippy` lints:
 
 ## Data compatibility
 
-* Existing projects (canvas, settings) must open in place. Session files written by `master` are not migrated. Keep unknown fields on round trip, e.g. with `#[serde(flatten)] extra: Map<String, Value>`.
+* Projects must use the semantic project format and canvases must use version 2. Refuse legacy projects and canvases in place before any write. Offer the built-in AI migration guide for a legacy project. The Agent may read the authorized legacy source and write only to a separate new semantic project. Legacy sessions and media task records are outside the migration scope. Preserve unknown fields in supported formats where their owning module requires round trips, including global settings.
 * All disk writes go through the workspace module: atomic overwrite for full snapshots, exclusive create for new files, with workspace-root and symlink validation. Do not call `std::fs` write functions outside it.
 * Never delete user data, online storage objects or database records without explicit, operation-specific confirmation from the user.
 
@@ -77,7 +77,7 @@ Follow the Rust API Guidelines and the default `rustc`/`clippy` lints:
 * DO NOT repeat tests for every flag alias or unrelated option combination. Include a variant only when it exercises behavior specific to the change.
 * PREFER running specific tests over the entire suite.
 * Add tests when a change affects behavior, interaction, data flow or prevents a meaningful regression. Do not add tests only to assert presentation dimensions.
-* Required coverage: round trips of old project/settings files (fixtures are copies from `main`), agent behavior against scripted model streams, workspace write safety, canvas commands and undo.
+* Required coverage includes semantic project and version 2 canvas round trips, legacy project and canvas refusal with zero writes, recorded AI migration with zero source writes, supported global settings round trips, agent behavior against scripted model streams, workspace write safety, and project transactions and undo.
 * Tests use temporary directories and fixtures under `tests/fixtures/`. They never touch real user data, online storage, databases or live provider APIs, and fixtures never contain secrets.
 * In GPUI tests, prefer GPUI executor timers over `smol::Timer::after(...)`: use `cx.background_executor().timer(duration).await` so work is tracked by GPUI's scheduler and `run_until_parked()` works.
 * NEVER assume clippy warnings or test failures are pre-existing.

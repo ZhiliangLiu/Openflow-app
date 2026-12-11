@@ -5,24 +5,21 @@ use agent::{
     TeamCatalog, Tool, ToolContext, ToolDefinition, ToolError, ToolInvocation, ToolOutput,
     ToolProvider, ToolRequest, ToolScope, WorkspaceId,
 };
-use providers::{
-    CachedFile, CheckpointFile, FileCache, FileCacheKey, MediaCheckpoint, ProviderTaskData,
-};
+use providers::{CachedFile, FileCache, FileCacheKey};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use types::CancellationToken;
-use workspace::{Workspace, WorkspaceRoot};
+use workspace::WorkspaceRoot;
 
 pub use app::*;
 
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 #[path = "../src/adapters/attachment_store.rs"]
 mod attachment_store;
 #[path = "../src/adapters/file_cache.rs"]
 mod file_cache;
 #[path = "../src/adapters/legacy_providers.rs"]
 mod legacy_providers;
-#[path = "../src/adapters/media_checkpoint.rs"]
-mod media_checkpoint;
 #[path = "../src/adapters/model_resolver.rs"]
 mod model_resolver;
 #[expect(dead_code, reason = "AgentCoordinator is wired by the app assembly")]
@@ -39,13 +36,11 @@ mod tool_provider;
 
 mod adapters {
     pub(crate) use crate::attachment_store;
-    pub(crate) use crate::session_store;
 }
 
 use attachment_store::{WorkspaceAttachmentStore, sha256_hex};
 use file_cache::WorkspaceFileCache;
 use legacy_providers::{delete_provider, scan_providers};
-use media_checkpoint::{CheckpointStore, MAX_LEGACY_BLOB_BYTES, restore_legacy_blob};
 use model_resolver::SettingsModelResolver;
 use session_store::WorkspaceSessionStore;
 use team_catalog::WorkspaceTeamCatalog;
@@ -409,7 +404,7 @@ async fn attachment_store_publishes_and_reads_content_addressed_files() {
         .expect("publish");
     assert_eq!(
         reference.path,
-        format!(".agent/attachments/{}.png", sha256_hex(&bytes))
+        format!(".openflow/attachments/{}.png", sha256_hex(&bytes))
     );
     assert_eq!(reference.bytes, bytes.len() as u64);
 
@@ -474,7 +469,7 @@ async fn attachment_store_snapshots_mentions_without_duplicates() {
         .await
         .expect("snapshot again");
     assert_eq!(first.path, second.path);
-    assert!(first.path.starts_with("assets/chat/"));
+    assert!(first.path.starts_with(".openflow/attachments/"));
 
     let missing = store
         .snapshot_media(
@@ -703,108 +698,4 @@ async fn legacy_provider_manifest_lists_files_and_requires_confirmation_to_delet
         .expect("delete");
     assert!(!providers.join("custom.ts").exists());
     assert!(providers.join("Bad.ts").exists());
-}
-
-#[tokio::test]
-async fn media_checkpoint_merges_files_and_keeps_remote_identity() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let root = workspace_root(&directory).await;
-    let store = CheckpointStore::new(root.clone());
-    let task = TaskId::new();
-
-    let mut first = MediaCheckpoint::prepared("provider", "adapter", "revision");
-    first.files = vec![CheckpointFile::new(
-        0,
-        "assets/result.png",
-        4,
-        sha256_hex(b"data"),
-        "image/png",
-        None,
-    )];
-    first.extra.insert("app".to_owned(), json!(1));
-    store.save(&task, &first).await.expect("first");
-
-    let mut second = MediaCheckpoint::prepared("provider", "adapter", "revision");
-    second.provider_data = Some(ProviderTaskData::new("remote-1"));
-    second.extra.insert("provider".to_owned(), json!(2));
-    store.save(&task, &second).await.expect("second");
-
-    let reopened = CheckpointStore::new(root);
-    let loaded = reopened
-        .load(&task)
-        .await
-        .expect("load")
-        .expect("checkpoint");
-    assert_eq!(
-        loaded.provider_data.expect("provider data").remote_id,
-        Some("remote-1".to_owned())
-    );
-    assert_eq!(loaded.files.len(), 1);
-    assert_eq!(loaded.files[0].path, "assets/result.png");
-    assert_eq!(loaded.extra.get("app"), Some(&json!(1)));
-    assert_eq!(loaded.extra.get("provider"), Some(&json!(2)));
-}
-
-#[tokio::test]
-async fn media_checkpoint_retains_remote_identity_when_disk_write_fails() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let root = workspace_root(&directory).await;
-    std::fs::write(
-        directory.path().join("media-checkpoints"),
-        b"not a directory",
-    )
-    .expect("blocker");
-    let store = CheckpointStore::new(root);
-    let task = TaskId::new();
-    let mut checkpoint = MediaCheckpoint::prepared("provider", "adapter", "revision");
-    checkpoint.provider_data = Some(ProviderTaskData::new("remote-2"));
-    assert!(store.save(&task, &checkpoint).await.is_err());
-
-    let loaded = store.load(&task).await.expect("load").expect("checkpoint");
-    assert_eq!(
-        loaded.provider_data.expect("provider data").remote_id,
-        Some("remote-2".to_owned())
-    );
-}
-
-#[tokio::test]
-async fn legacy_blob_restore_verifies_hash_and_size_limit() {
-    let directory = tempfile::tempdir().expect("tempdir");
-    let root = workspace_root(&directory).await;
-    let workspace = Workspace::new(root);
-    let content = "data:image/png;base64,AA==";
-    let hash = sha256_hex(content.as_bytes());
-    let name = format!("media{hash}.bin");
-    std::fs::write(directory.path().join(&name), content.as_bytes()).expect("blob");
-    let path = WorkspacePath::parse(&name).expect("path");
-    let restored = restore_legacy_blob(&workspace, &path, &hash, content.len() as u64)
-        .await
-        .expect("restore");
-    assert_eq!(restored, content);
-
-    std::fs::write(directory.path().join(&name), b"data:image/png;base64,BB==").expect("corrupt");
-    let corrupt = restore_legacy_blob(
-        &workspace,
-        &path,
-        &hash,
-        b"data:image/png;base64,BB==".len() as u64,
-    )
-    .await
-    .expect_err("corrupt");
-    assert_eq!(corrupt.code(), "providers.invalid_config");
-
-    let oversized_name = format!("media{}.bin", sha256_hex(b"large"));
-    let oversized = directory.path().join(&oversized_name);
-    let file = std::fs::File::create(&oversized).expect("oversized");
-    file.set_len(MAX_LEGACY_BLOB_BYTES + 1).expect("length");
-    let path = WorkspacePath::parse(&oversized_name).expect("path");
-    let error = restore_legacy_blob(
-        &workspace,
-        &path,
-        &sha256_hex(b"large"),
-        MAX_LEGACY_BLOB_BYTES + 1,
-    )
-    .await
-    .expect_err("oversized");
-    assert_eq!(error.code(), "providers.invalid_config");
 }
