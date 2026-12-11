@@ -62,7 +62,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Remove the 12-per-page pagination (`home/projects.rs:27`), change to virtualized scrolling; restore scroll position on return | MediaGrid's grid implementation, ScrollRegion |
 | The search field has a magnifier and matches the height of the sort selector; status filters sit in the left group of the same tool row | SearchField, `size_metrics` |
 | Grid / list switching is an icon SegmentedControl with Tooltips | SegmentedControl |
-| Project card: generated cover, clear border in dark mode, stronger stroke and shadow on hover, "…" button appearing only on hover or focus and vertically centered with the title | CoverArt, Surface Interactive |
+| Project card: curated cover artwork, clear border in dark mode, stronger stroke and shadow on hover, "…" button appearing only on hover or focus and vertically centered with the title | CoverArt, Surface Interactive |
 | List view rows use SimpleTable, 44 high, status column StatusBadge | SimpleTable, StatusBadge |
 | The total count shows in the header count, no longer a footer | PageScaffold `.count()` |
 | Page empty state when there are no projects; Inline empty state + clear filters when filters yield nothing | EmptyState |

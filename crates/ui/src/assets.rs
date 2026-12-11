@@ -352,7 +352,7 @@ mod tests {
     fn curated_art_assets_stay_within_budget() {
         let total: usize = ART_ASSETS.iter().map(|(_, bytes)| bytes.len()).sum();
         assert_eq!(ART_ASSETS.len(), 18);
-        assert!(total <= 1_000_000, "curated art is {total} bytes");
+        assert!(total <= 1_048_576, "curated art is {total} bytes");
     }
 
     #[test]

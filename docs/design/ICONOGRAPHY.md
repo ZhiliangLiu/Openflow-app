@@ -183,16 +183,17 @@ No path morphing (one icon's strokes becoming another icon): GPUI's SVG is a pre
 
 ## Illustrations
 
-Openflow's illustrations are **generated graphics**: abstract compositions drawn in code from a seed and theme tokens ([Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art)). No bitmap illustrations, no figurative characters or mascots.
+Openflow's illustrations combine **generated graphics** (`GenerativeArt`, drawn in code from a seed and theme tokens; [Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art)) with a tightly bounded set of **theme-paired curated studio art** assets in `resources/art/` (paired light and dark architectural still-life JPEGs, total budget ≤ 1 MiB enforced by unit test, layered over `GenerativeArt` as the instant decode fallback for covers, page-level empty states, and the Welcome hero). No uncurated bitmaps, no figurative characters or mascots, and no multicolor SVGs.
 
-### Why Procedurally Generated
+### Illustration Approaches
 
 | Approach | Changes with theme | Light/dark | GPUI feasibility | Conclusion |
 | --- | --- | --- | --- | --- |
-| Bitmap (PNG) | No | Requires two file sets | `img()` | Not used |
+| Uncurated bitmap / mascot | No | Single-mode | `img()` | Not used |
 | Multicolor SVG file | No, color is fixed in the file | Requires two file sets | `img()` displays it as a color bitmap (`window.rs:5466`) | Not used |
 | Layered monochrome SVG | Yes, each layer takes one token color | Yes | Multiple `svg()` stacked, each with its own `text_color` | Only for small compositions such as the 32 icon container |
-| Generated in code | Yes | Yes | `canvas()` + `PathBuilder` + `paint_path` accepting gradients (`path_builder.rs:185`, `:196`; `window.rs:5252`) | Adopted |
+| Generated in code (`GenerativeArt`) | Yes | Yes | `canvas()` + `PathBuilder` + `paint_path` accepting gradients (`path_builder.rs:185`, `:196`; `window.rs:5252`) | Adopted (dynamic seeds, generation frames, instant fallback) |
+| Curated studio art (`resources/art/`) | Paired Light/Dark | Two pre-sized JPEG sets | `img()` cached by stable asset path; `GenerativeArt` fallback on covers, page-level empty states, and the Welcome hero | Adopted for E1/E3 hero, cover, empty states, and AI sidebar banner (≤ 1 MiB total) |
 
 ### Style
 
@@ -214,8 +215,8 @@ Openflow's illustrations are **generated graphics**: abstract compositions drawn
 | --- | --- | --- | --- |
 | Welcome page, first step of first run | Vivid | Right half of the screen or full-page background | `welcome` |
 | Empty project canvas | Vivid | 240 × 180 | Empty canvas after creating a project |
-| Page-level empty state (E1 and above) | Soft | 160 × 120 | Empty asset library, empty project list, empty plugin list |
-| Project cover placeholder | Soft | Card cover area | Project card CoverArt |
+| Page-level empty state (E1 and above) | Curated studio art over Soft fallback | 240 × 180 (`4:3` frame) | Empty asset library, empty project list, empty canvas |
+| Project cover | Curated studio art over Soft fallback | 4:3 card cover | Project card CoverArt |
 | Generation queue placeholder | Soft, then down to 50% opacity | Generation frame | [Media Presentation · AI Generation States](MEDIA.md#ai-generation-states) |
 | Full-page error | Muted | 120 × 90 | Project cannot open, plugin unavailable in this build |
 | About brand card | — | — | BrandBackdrop + brand mark, no generated graphics on top |
