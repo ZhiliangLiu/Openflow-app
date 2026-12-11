@@ -292,15 +292,8 @@ pub fn localize_palette_error(error: &theme::PaletteError) -> String;
 | `task.stage.providers.polling` | Generating… | 正在生成… | — |
 | `task.stage.providers.downloading` | Downloading result… | 正在下载结果… | — |
 | `task.stage.providers.checkpoint_unsaved` | Saving recovery checkpoint… | 正在保存恢复检查点… | — |
-| `task.stage.local_models.downloading` | Downloading local model… | 正在下载本地模型… | 正在下载 |
 | `task.stage.app.text_search` | Searching workspace… | 正在搜索磁盘文件… | 正在搜索磁盘文件… |
 | `task.stage.app.text_replace` | Replacing text… | 正在替换文件… | — |
-| `task.stage.app.canvas_run` | Running canvas… | 正在运行画布… | — |
-| `task.stage.app.asset_import` | Importing assets… | 正在导入素材… | — |
-| `task.stage.app.project_export` | Exporting project… | 正在导出项目包… | — |
-| `task.stage.app.model_discovery` | Fetching model list… | 正在获取模型列表… | — |
-| `task.stage.app.media_balance` | Refreshing balance… | 正在查询余额… | — |
-| `task.stage.app.media_quote` | Estimating cost… | 正在估价… | 正在估价… |
 
 - **Tests**　`crates/ui/tests/i18n.rs`: assert that the `en` and `zh-CN` key sets are exactly equal, the `%{...}` placeholder sets of each key are equal, no `...` remains and `en` translations contain no CJK characters; parse the stable error codes in `docs/migration/modules/{workspace,canvas,app,providers,agent,connectors}.md` and assert they all exist in `errors.yml`; test `localize_error` parameter substitution, `external_quote` passthrough, unknown code fallback and deduplication.
 - **Completion conditions**　`cargo test -p ui --test i18n --locked` is fully green.
@@ -904,22 +897,12 @@ pub struct WorkspaceShell { }
 | `workspace.mode.split` | Split | 分栏 | — |
 | `workspace.tab.projects` | Projects | 项目 | 项目 |
 | `workspace.tab.root_dir` | Workspace | 工作区 | 工作区 |
-| `workspace.tab.keep_open` | Keep open | 保留打开 | 保留打开 |
 | `workspace.tab.close` | Close | 关闭 | 关闭 |
 | `workspace.tab.close_others` | Close others | 关闭其他标签 | 关闭其他标签 |
-| `workspace.tab.close_right` | Close to the right | 关闭右侧标签 | 关闭右侧标签 |
 | `workspace.tab.close_all` | Close all | 关闭全部标签 | 关闭全部标签 |
 | `workspace.tab.reopen` | Reopen closed tab | 重新打开已关闭标签 | 重新打开已关闭标签 |
-| `workspace.tab.new_canvas` | New canvas… | 新建画布… | — |
-| `workspace.tab.new_doc` | New document… | 新建文档… | 新建文件 |
-| `workspace.leave.saving` | Canvas save is still in progress. Try leaving again shortly. | 画布操作尚未完成，请稍后退出。 | 画布操作尚未完成，请稍后退出 |
-| `workspace.leave.unsaved_title` | Unsaved project changes | 项目未保存 | 项目未保存 |
-| `workspace.leave.discard` | Leave anyway | 仍然退出 | 仍然退出 |
-| `workspace.leave.stay` | Stay in project | 留在项目 | 留在项目 |
-| `workspace.exit.confirm_title` | Leave current project? | 退出当前项目并返回首页？ | 是否退出当前项目并返回首页？ |
 | `workspace.status.saved` | Saved | 已保存 | — |
 | `workspace.status.unsaved` | Unsaved | 有未保存修改 | 尚未保存 |
-| `workspace.status.saving` | Saving… | 保存中… | — |
 | `workspace.status.nodes_edges` | %{nodes} nodes · %{edges} edges | 节点 %{nodes} · 连线 %{edges} | — |
 
 - **Tests**　`crates/ui/tests/workspace_shell.rs`: test preview tab replacement and double-click pinning, duplicate-name tabs showing parent paths, reopening from the 20-entry close stack with ⌘⇧T, split switching and column width/collapse restoration across restarts, leaving a project with a failed save triggering the "Unsaved project changes" confirmation, and exporting the project archive and cancelling.
@@ -976,17 +959,8 @@ impl LeftSidebarPanel {
 | `file_tree.action.new_file` | New file… | 新建文件… | 新建文件… |
 | `file_tree.action.new_folder` | New folder… | 新建文件夹… | 新建文件夹… |
 | `file_tree.action.refresh` | Refresh | 刷新文件树 | 刷新文件树 |
-| `file_tree.action.locate` | Locate active tab | 定位当前标签 | 定位当前标签 |
-| `file_tree.action.focus_node` | Focus on canvas | 在画布上聚焦 | 在画布上聚焦 |
-| `file_tree.action.open_with` | Open with… | 打开方式… | 打开方式… |
-| `file_tree.action.copy_rel_path` | Copy relative path | 复制路径（相对） | 复制路径（相对） |
-| `file_tree.action.copy_abs_path` | Copy absolute path | 复制绝对路径 | 复制绝对路径 |
 | `file_tree.filter.placeholder` | Filter files and nodes | 筛选文件与节点 | 搜索文件与节点 |
-| `file_tree.batch.selected` | %{count} selected | 已选 %{count} 项 | 已选 {0} 项 |
-| `file_tree.batch.progress` | Completed %{done} / %{total} | 已完成 %{done} / %{total} 项 | 已完成 {0} / {1} 项 |
 | `file_tree.default_file_name` | Document.md | 文档.md | 文档.md |
-| `file_tree.copy_suffix` | %{name} copy | %{name} 副本 | — |
-| `file_tree.err.paste_into_self` | Cannot move a folder into itself or its subfolder. | 不能将文件夹粘贴到自身或其子目录。 | 不能将文件夹粘贴到自身或其子目录 |
 | `file_tree.delete.title` | Delete "%{name}"? | 删除“%{name}”？ | 删除{0}？{1}此操作不可恢复。 |
 | `file_tree.delete.confirm` | Delete | 删除 | 删除 |
 
@@ -1206,28 +1180,6 @@ impl ThumbnailCache {
   - `ThumbnailCache` may decode only from validated paths returned by `app` (`ProjectFileSource::absolute_path` / `AssetFileSource::absolute_path`) and must never join paths itself.
   - Update the node card layout measurement cache when node size or `window.rem_size()` changes.
 - **Logging**　Log thumbnail decode failures with `logging::warn!(bucket_px, "thumbnail decode failed")` (without the path); log cache eviction at `trace`.
-- **i18n**　Fill in `crates/ui/locales/canvas_nodes.yml` (node card skeleton and basic built-in node entries; wave 4a's `UI-17` appends generation node specific entries serially, with no concurrent conflict):
-
-| Key | en | zh-CN | Reused legacy key |
-|---|---|---|---|
-| `node.port.input` | Input | 输入 | — |
-| `node.port.output` | Output | 输出 | — |
-| `node.action.refresh` | Refresh node | 刷新节点 | 刷新节点 |
-| `node.action.remove` | Remove node | 移除节点 | 移除节点 |
-| `node.action.more` | More actions | 更多操作 | 更多操作 |
-| `node.action.save_asset` | Save to assets… | 保存到素材库… | 保存到素材库 |
-| `node.empty.upload` | Upload | 上传 | 上传 |
-| `node.empty.pick_asset` | Choose from assets… | 从素材库选择… | 全局素材库 |
-| `node.text.edit` | Edit text | 编辑文本 | 编辑文本 |
-| `node.text.reload_disk` | Reload from disk | 重新读取磁盘 | 重新读取磁盘 |
-| `node.text.copy_body` | Copy text | 复制正文 | 复制正文 |
-| `node.image.compare` | Compare original | 对比原图 | — |
-| `node.image.inpaint` | Inpaint | 涂抹重画 | — |
-| `node.image.relight` | Adjust lighting | 调整光线 | — |
-| `node.image.angle` | Change angle | 更换视角 | — |
-| `node.image.split_grid` | Split grid | 分格切图 | — |
-| `node.image.annotate` | Annotate | 标记 | — |
-| `node.unavailable` | This node requires %{module}. | 此节点需要 %{module}。 | — |
 
 - **Tests**　`crates/ui/tests/canvas_nodes_basic.rs`: test the rendering differences of the three `ZoomTier` tiers, `ThumbnailCache` LRU eviction and offscreen cancellation with a small custom cap (such as 1 MiB), text node activation opening `RichTextEditor` and falling back to source without losing characters for unsupported structures, title double-click rename committing `RenameNodes` and Escape cancelling, and that breathing animation triggers no timer repaints when not running or when `reduced_motion == true`.
 - **Completion conditions**　`cargo test -p ui --test canvas_nodes_basic --locked` is fully green; check the node card light and dark visuals against B1 `34:14284`/`39:20219`.
@@ -1294,36 +1246,6 @@ impl CanvasPanel {
 |---|---|---|---|
 | `canvas.empty.no_canvas` | Open or create a canvas to start creating. | 从左侧打开或新建画布开始创作。 | 从左上角打开一个画布，就可以开始创作啦 |
 | `canvas.empty.no_nodes` | Double-click the canvas to add a node | 双击画布添加节点 | 双击画布 自由生成节点 |
-| `canvas.empty.out_of_view` | No nodes in the current view | 当前视窗没有节点 | 当前视窗没有节点 |
-| `canvas.empty.return_to_nodes` | Return to nodes | 返回节点 | 返回节点 |
-| `canvas.toolbar.add_node` | Add node | 添加节点 | 添加节点 |
-| `canvas.toolbar.select` | Select | 移动 | 移动 |
-| `canvas.toolbar.pan` | Hand tool | 抓手工具 | 抓手工具 |
-| `canvas.toolbar.marquee` | Marquee select | 框选与多选 | 框选与多选 |
-| `canvas.toolbar.arrange` | Auto arrange | 自动排列 | 整理画布 |
-| `canvas.toolbar.undo_arrange` | Undo arrange | 撤销整理 | 撤销整理 |
-| `canvas.toolbar.snap` | Snap to grid | 网格吸附 | 开启网格吸附 |
-| `canvas.toolbar.edges` | Toggle connections | 显示 / 隐藏连线 | 显示连线 |
-| `canvas.toolbar.minimap` | Toggle minimap | 显示 / 隐藏地图 | 显示地图 |
-| `canvas.zoom.fit` | Fit | 适配 | 适应视图 |
-| `canvas.add_node.placeholder` | Search nodes… | 搜索节点… | 搜索节点名称或类型 |
-| `canvas.add_node.no_compatible` | No compatible nodes | 没有可连接的节点 | 没有可连接的节点 |
-| `canvas.add_node.created_unconnected` | Node created, but no compatible port could connect. | 节点已创建，但没有兼容的端口可连接。 | 节点已创建，但没有兼容的端口可连接。 |
-| `canvas.selection.count` | %{count} selected | 选中 %{count} 个节点 | 已选 {0} 项 |
-| `canvas.selection.run_node` | This node only | 仅此节点 | — |
-| `canvas.selection.run_downstream` | Run from here | 从此运行 | — |
-| `canvas.selection.group` | Group | 打组 | 打组 |
-| `canvas.selection.merge_groups` | Merge groups | 合并分组 | 合并分组 |
-| `canvas.selection.ungroup` | Ungroup | 解组 | 解组 |
-| `canvas.selection.duplicate` | Duplicate | 创建副本 | 创建副本 |
-| `canvas.selection.align_h` | Align horizontally | 水平排列 | 水平排列 |
-| `canvas.selection.align_v` | Align vertically | 垂直排列 | 垂直排列 |
-| `canvas.selection.align_grid` | Arrange in grid | 宫格排列 | 宫格排列 |
-| `canvas.edge.disconnect` | Disconnect | 断开连接 | 断开连接 |
-| `canvas.clipboard.image_copied` | Image copied | 已复制图片 | 已复制图片 |
-| `canvas.drop.create_image` | Release to create image node | 松开以创建图像节点 | — |
-| `canvas.drop.added` | Added to canvas | 已添加到画布 | — |
-| `canvas.drop.unsupported` | This file type cannot be added to the canvas. | 该文件类型暂不支持导入画布。 | 该文件类型暂不支持导入画布 |
 
 - **Tests**　`crates/ui/tests/canvas_panel.rs`: use `TestWindowExt` + `TestAppHarness` to verify zero `apply_canvas` during dragging and one `MoveNodes` commit on release, Alt-drag copy with same-batch undo, double-clicking the canvas opening B2, hovering a node updating `EdgePresentation` in O(degree) with the flow animation paused during viewport panning, dropping a dragged port on empty space listing only compatible nodes and connecting automatically, selection connect handle multi-source matching, expired clipboard tokens (`app.clipboard_expired`) and rejection across projects (`app.clipboard_project_mismatch`), system file drop and Escape cancel, arrange canvas and undo, and `WorkloadCounters::projection_runs == 0` during viewport zoom and pan.
 - **Completion conditions**　`cargo test -p ui --test canvas_panel --locked` is fully green; check visuals against the B1/B2/C7/C9 light and dark prototype frames; run `cargo run -p ui --release --example canvas_bench -- --nodes 1000 --edges 3000 --bench --check-budget` in a real window and confirm pan/zoom/drag and fit p95 ≤ 16.7 ms, p99 ≤ 33 ms, first frame on open ≤ 500 ms, per-command projection ≤ 2 ms and select-all ≤ 50 ms.
@@ -1645,28 +1567,6 @@ pub fn open_media_history_dialog(
   - Multiple cost confirmations for the same provider must pop up strictly in order; after the previous confirmation modifies `CostReminder`, submit `apply_media_provider_settings` before answering `answer_approval`.
   - The results-needing-check state must never re-issue a generation request automatically; it must go through `resume_generation` only when the user explicitly clicks "Check task status".
 - **Logging**　Log `logging::info!(action = "canvas.run", scope = ?scope)` and `logging::debug!(action = "canvas.cost_approval", decision = "approve" | "deny")`, without prompts or model keys.
-- **i18n**　Append to `crates/ui/locales/canvas_nodes.yml`:
-
-| Key | en | zh-CN | Reused legacy key |
-|---|---|---|---|
-| `node.run.waiting` | Waiting | 等待 | — |
-| `node.run.running` | Running | 运行中 | — |
-| `node.run.generating_progress` | Generating %{done}/%{total} | 生成中 %{done}/%{total} | — |
-| `node.run.result_unknown` | Needs check | 结果待核对 | — |
-| `node.run.result_unknown_body` | It is not confirmed whether the provider received the request. | 供应商是否收到请求尚未确认。 | 上次生成结果未知，可能已接单或扣费；重新生成前请先核对供应商任务。 |
-| `node.run.check_status` | Check task status | 核对任务状态 | 复查任务 |
-| `node.run.stop` | Stop | 停止生成 | 停止生成 |
-| `node.quote.loading` | Estimating… | 正在估价… | 正在估价… |
-| `node.quote.unavailable` | Price unavailable | 无法计算价格 | 无法计算价格 |
-| `node.cost.title` | %{provider} cost reminder | %{provider} 费用提醒 | {0} 费用提醒 |
-| `node.cost.estimated` | Estimated cost for this generation | 本次生成预计费用 | 本次图片生成预计费用 |
-| `node.cost.threshold` | Remind when estimate exceeds %{amount} | 单次报价超过 %{amount} 时提醒 | 单次报价超过 {0} 时提醒 |
-| `node.cost.disable_provider` | Don't remind for this provider | 不再提醒此供应商 | 不再提醒此供应商 |
-| `node.cost.continue` | Continue | 继续生成 | 继续生成 |
-| `node.history.title` | Generation history | 历史记录 | 历史记录 |
-| `node.history.current` | Current | 当前结果 | 当前结果 |
-| `node.history.set_current` | Set as current | 设为当前结果 | 设为当前结果 |
-| `node.error.ai_explain` | Explain with AI | AI 解释 | AI 解释 |
 
 - **Tests**　`crates/ui/tests/canvas_generation.rs`: use `ScriptedMediaProvider` + `ScriptedTextProvider` to verify the three scope runs and cancellation, cycle errors `app.canvas_cycle`, quote loading disabling and price display, cost confirmation triggered above the threshold (changing the threshold / don't remind again / denying cancels the node and blocks downstream / approving submits), B3 results needing check display and clicking "Check task status" calling `resume_generation`, and history switching the current result.
 - **Completion conditions**　`cargo test -p ui --test canvas_generation --locked` is fully green; check visuals against the B1/B3 light and dark prototype frames.

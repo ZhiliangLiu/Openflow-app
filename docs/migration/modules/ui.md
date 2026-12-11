@@ -595,7 +595,6 @@ The handoff entries for [workspace](workspace.md) and [canvas](canvas.md) follow
 | `error.canvas.not_canvas` | This file is not an Openflow canvas. | 此文件不是 Openflow 画布。 |
 | `error.canvas.invalid_document` | The canvas file has an invalid structure. | 画布文件结构无效。 |
 | `error.canvas.invalid_node_id` | A node has an invalid or duplicate ID. | 画布包含无效或重复的节点标识。 |
-| `error.canvas.dangling_edge` | A connection points to a missing node. | 有连线指向不存在的节点。 |
 | `error.canvas.node_not_found` | This node no longer exists. | 该节点已不存在。 |
 | `error.canvas.not_movable` | One or more selected nodes cannot be moved. | 所选节点中有节点无法移动。 |
 | `error.canvas.missing_dimensions` | Wait for the nodes to finish rendering, then try again. | 请等待节点显示完成后重试。 |
