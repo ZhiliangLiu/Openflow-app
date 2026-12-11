@@ -924,7 +924,12 @@ async fn run_child(
         let result_name = run.result_name.clone();
         let completion = run_handle.completion();
         let forward_stop = forward_stop.clone();
+        let finalizing = FinalizingSubagentGuard::register(
+            run.inner.clone(),
+            SessionKey::from_parts(run.handle.workspace(), &file),
+        );
         tokio::spawn(async move {
+            let _finalizing = finalizing;
             let outcome = completion.await;
             forward_stop.notify_one();
             let outcome = finalize_child(run, outcome).await;
@@ -957,7 +962,12 @@ async fn run_child(
             let file = run.handle.file().clone();
             let result_name = run.result_name.clone();
             let forward_stop = forward_stop.clone();
+            let finalizing = FinalizingSubagentGuard::register(
+                run.inner.clone(),
+                SessionKey::from_parts(run.handle.workspace(), &file),
+            );
             tokio::spawn(async move {
+                let _finalizing = finalizing;
                 let outcome = completion.await;
                 forward_stop.notify_one();
                 let outcome = finalize_child(run, outcome).await;
@@ -1801,11 +1811,34 @@ fn peer_state(
     lock(&inner.sessions).get(&key).cloned()
 }
 
+struct FinalizingSubagentGuard {
+    inner: Arc<RuntimeInner>,
+    key: SessionKey,
+}
+
+impl FinalizingSubagentGuard {
+    fn register(inner: Arc<RuntimeInner>, key: SessionKey) -> Self {
+        lock(&inner.finalizing_subagents).insert(key.clone());
+        Self { inner, key }
+    }
+}
+
+impl Drop for FinalizingSubagentGuard {
+    fn drop(&mut self) {
+        lock(&self.inner.finalizing_subagents).remove(&self.key);
+    }
+}
+
 fn peer_running(inner: &Arc<RuntimeInner>, workspace: &WorkspaceId, file: &SessionFile) -> bool {
     let key = SessionKey::from_parts(workspace, file);
-    lock(&inner.sessions)
-        .get(&key)
-        .is_some_and(|state| state.is_running())
+    let finalizing = {
+        let guard = lock(&inner.finalizing_subagents);
+        guard.contains(&key)
+    };
+    finalizing
+        || lock(&inner.sessions)
+            .get(&key)
+            .is_some_and(|state| state.is_running())
 }
 
 fn peer_status(

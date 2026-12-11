@@ -34,6 +34,7 @@ pub(crate) enum FilePatch {
 #[derive(Clone, Debug)]
 pub(crate) struct Hunk {
     pub lines: Vec<HunkLine>,
+    pub at_end_of_file: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -228,6 +229,18 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
             break;
         }
         if line == "*** End of File" {
+            let Some(current) = current.as_mut() else {
+                return Err(invalid());
+            };
+            match current {
+                FilePatch::Update { hunks, .. } | FilePatch::Move { hunks, .. } => {
+                    let Some(hunk) = hunks.last_mut() else {
+                        return Err(invalid());
+                    };
+                    hunk.at_end_of_file = true;
+                }
+                FilePatch::Add { .. } | FilePatch::Delete { .. } => return Err(invalid()),
+            }
             continue;
         }
         if let Some(rest) = line.strip_prefix("*** Add File: ") {
@@ -270,7 +283,10 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
             };
             match current {
                 FilePatch::Update { hunks, .. } | FilePatch::Move { hunks, .. } => {
-                    hunks.push(Hunk { lines: Vec::new() });
+                    hunks.push(Hunk {
+                        lines: Vec::new(),
+                        at_end_of_file: false,
+                    });
                 }
                 FilePatch::Add { .. } | FilePatch::Delete { .. } => return Err(invalid()),
             }
@@ -394,7 +410,7 @@ fn apply_hunks_preserving(text: &str, hunks: &[Hunk]) -> Result<String, AgentErr
                 HunkLine::Add(_) => None,
             })
             .collect::<Vec<_>>();
-        let position = find_unique(&lines, &old, cursor)?;
+        let position = find_unique(&lines, &old, cursor, hunk.at_end_of_file)?;
         let replacement = replacement_lines(&lines, position, old.len(), hunk);
         lines.splice(position..position + old.len(), replacement);
         cursor = position
@@ -463,11 +479,41 @@ fn find_unique_with_mode(
     Ok(found)
 }
 
-fn find_unique(lines: &[TextLine], expected: &[&str], from: usize) -> Result<usize, AgentError> {
+fn find_unique(
+    lines: &[TextLine],
+    expected: &[&str],
+    from: usize,
+    at_end_of_file: bool,
+) -> Result<usize, AgentError> {
     if expected.is_empty() {
-        return Ok(from.min(lines.len()));
+        return Ok(if at_end_of_file {
+            lines.len()
+        } else {
+            from.min(lines.len())
+        });
     }
     if lines.len() < expected.len() {
+        return Err(invalid());
+    }
+    if at_end_of_file {
+        let eof_position = lines.len() - expected.len();
+        if eof_position < from {
+            return Err(invalid());
+        }
+        for mode in [
+            LineMatchMode::Exact,
+            LineMatchMode::TrimEnd,
+            LineMatchMode::TrimBoth,
+        ] {
+            let matches = expected.iter().enumerate().all(|(offset, value)| {
+                lines
+                    .get(eof_position + offset)
+                    .is_some_and(|line| lines_match(&line.content, value, mode))
+            });
+            if matches {
+                return Ok(eof_position);
+            }
+        }
         return Err(invalid());
     }
     for mode in [
@@ -557,7 +603,7 @@ fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
                 HunkLine::Add(_) => None,
             })
             .collect();
-        let position = find_unique_strings(&lines, &old, cursor)?;
+        let position = find_unique_strings(&lines, &old, cursor, hunk.at_end_of_file)?;
         let mut replacement = Vec::new();
         let mut original = position;
         for line in &hunk.lines {
@@ -595,11 +641,37 @@ fn find_unique_strings(
     lines: &[String],
     expected: &[&str],
     from: usize,
+    at_end_of_file: bool,
 ) -> Result<usize, AgentError> {
     if expected.is_empty() {
-        return Ok(from.min(lines.len()));
+        return Ok(if at_end_of_file {
+            lines.len()
+        } else {
+            from.min(lines.len())
+        });
     }
     if lines.len() < expected.len() {
+        return Err(invalid());
+    }
+    if at_end_of_file {
+        let eof_position = lines.len() - expected.len();
+        if eof_position < from {
+            return Err(invalid());
+        }
+        for mode in [
+            LineMatchMode::Exact,
+            LineMatchMode::TrimEnd,
+            LineMatchMode::TrimBoth,
+        ] {
+            let matches = expected.iter().enumerate().all(|(offset, value)| {
+                lines
+                    .get(eof_position + offset)
+                    .is_some_and(|line| lines_match(line, value, mode))
+            });
+            if matches {
+                return Ok(eof_position);
+            }
+        }
         return Err(invalid());
     }
     for mode in [
@@ -756,7 +828,7 @@ mod tests {
     #[test]
     fn fuzzy_context_requires_a_unique_match() {
         let lines = split_text_lines("  hello  \n hello \n");
-        let error = find_unique(&lines, &["hello"], 0).expect_err("ambiguous");
+        let error = find_unique(&lines, &["hello"], 0, false).expect_err("ambiguous");
         assert_eq!(error, invalid());
     }
 
@@ -1059,5 +1131,34 @@ mod tests {
             .expect("managed");
         assert_eq!(prepared.edits.len(), 1);
         assert_eq!(prepared.views.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn end_of_file_marker_anchors_duplicate_hunk_to_eof() {
+        let host = managed_host("a.txt", b"x\ny\nmid\nx\ny\n");
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n x\n-y\n+z\n*** End of File\n*** End Patch",
+        )
+        .expect("parse");
+        assert_eq!(
+            prepared_bytes(&host, &patch).await,
+            b"x\ny\nmid\nx\nz\n".to_vec()
+        );
+        let non_eof = managed_host("a.txt", b"x\ny\ntail\n");
+        assert!(
+            patch
+                .prepare(
+                    &non_eof,
+                    ExecutionRequest::new(
+                        crate::contracts::WorkspaceId::new(),
+                        types::RunId::new(),
+                        crate::contracts::ToolScope::Main,
+                    ),
+                    types::CancellationToken::new(),
+                )
+                .await
+                .is_err()
+        );
+        assert!(parse("*** Begin Patch\n*** End of File\n*** End Patch").is_err());
     }
 }

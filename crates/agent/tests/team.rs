@@ -833,7 +833,7 @@ async fn spawn_agent_background_returns_running_and_wait_agent_converges() {
         .iter()
         .find(|target| target["file"] == child_file)
         .expect("waited child");
-    assert_ne!(target["status"], "running");
+    assert_eq!(target["status"], "completed");
 }
 
 #[tokio::test]
