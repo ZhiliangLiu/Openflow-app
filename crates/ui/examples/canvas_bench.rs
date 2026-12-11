@@ -35,6 +35,7 @@ impl Render for BenchView {
 
 struct BenchState {
     frames: usize,
+    requested_edges: usize,
     recorded: usize,
     warmup: usize,
     started: Instant,
@@ -79,18 +80,44 @@ fn schedule_frame(
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
             let success = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
+            let gpu_specs = window.gpu_specs();
+            let software = gpu_specs
+                .as_ref()
+                .is_some_and(|specs| specs.is_software_emulated);
+            let renderer = match &gpu_specs {
+                Some(specs) => format!("{:?} device={:?}", renderer_kind(specs.is_software_emulated), specs.device_name),
+                None => "unknown".to_owned(),
+            };
+            let verdict = match (software, success) {
+                (true, true) => "pass-software",
+                (true, false) => "over-software",
+                (false, true) => "pass",
+                (false, false) => "fail",
+            };
             let projection = canvas.read(cx).projection();
+            let requested_edges = state.borrow().requested_edges;
             println!(
-                "canvas-real-window frames={recorded} nodes={} edges={} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={}",
+                "canvas-real-window frames={recorded} nodes={} edges={} requested_edges={requested_edges} renderer={renderer} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={verdict} first_budget={FIRST_FRAME_BUDGET_MS:.1}ms p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms",
                 projection.cards().len(),
                 projection.lines().len(),
                 percentiles.p50_ms,
                 percentiles.p95_ms,
                 percentiles.p99_ms,
                 percentiles.max_ms,
-                if success { "pass" } else { "fail" }
             );
-            std::process::exit(if check && !success { 1 } else { 0 });
+            if projection.lines().len() != requested_edges {
+                println!(
+                    "canvas-bench note=\"projected edges do not match requested edges\" requested_edges={requested_edges} projected_edges={}",
+                    projection.lines().len()
+                );
+            }
+            if software {
+                println!(
+                    "canvas-bench renderer=software note=\"frame budget checks are not enforced on a software renderer; run --check-budget on hardware\""
+                );
+            }
+            let enforce = check && !software;
+            std::process::exit(if enforce && !success { 1 } else { 0 });
         }
         canvas.update(cx, |_, cx| cx.notify());
         schedule_frame(window, cx, state, canvas);
@@ -104,6 +131,10 @@ fn fit_zoom(width: f64, height: f64) -> f64 {
     (f64::from(WINDOW_WIDTH) / width)
         .min(f64::from(WINDOW_HEIGHT) / height)
         .clamp(0.2, 1.0)
+}
+
+fn renderer_kind(software: bool) -> &'static str {
+    if software { "software" } else { "hardware" }
 }
 
 fn write_fixture_file(directory: &Path, path: &str, bytes: &[u8]) -> Result<(), AppError> {
@@ -260,6 +291,7 @@ fn main() {
             let canvas = window_view.read(cx).canvas.clone();
             let state = Rc::new(RefCell::new(BenchState {
                 frames,
+                requested_edges: edges,
                 recorded: 0,
                 warmup: 5,
                 started,

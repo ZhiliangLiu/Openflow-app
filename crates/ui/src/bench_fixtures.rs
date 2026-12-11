@@ -119,26 +119,37 @@ pub fn build_dense_semantic_fixture(
     edge_count: usize,
 ) -> Result<DenseSemanticFixture, app::AppError> {
     let node_count = node_count.max(1);
-    let generation_nodes = (node_count / 20).max(usize::from(edge_count > 0));
+    let generation_nodes = (node_count / 20)
+        .max(usize::from(edge_count > 0))
+        .min(node_count);
     let entity_count = node_count.saturating_sub(generation_nodes);
-    let references_per_node = if generation_nodes == 0 || entity_count == 0 {
-        0
-    } else {
-        edge_count.div_ceil(generation_nodes).min(entity_count)
-    };
-    let mut files = Vec::new();
+    let entity_identifiers = (0..entity_count)
+        .map(|offset| format!("e{}", generation_nodes + offset))
+        .collect::<Vec<_>>();
+    let mut files = Vec::with_capacity(node_count);
+    for (offset, identifier) in entity_identifiers.iter().enumerate() {
+        let index = generation_nodes + offset;
+        let xml = format!(
+            "<entity id=\"{identifier}\" kind=\"character\" name=\"Entity {index}\">\n  <summary>benchmark entity {index}</summary>\n  <variant id=\"default\" name=\"Default\">\n    <desc>benchmark</desc>\n  </variant>\n</entity>\n"
+        );
+        files.push((format!("entities/{identifier}.xml"), xml));
+    }
+    let references_base = edge_count.checked_div(generation_nodes).unwrap_or_default();
+    let references_extra = edge_count.checked_rem(generation_nodes).unwrap_or_default();
     let mut nodes = Vec::with_capacity(node_count);
+    let mut lines = 0usize;
     for index in 0..node_count {
-        let entity_index = generation_nodes.saturating_add(index);
         let target = if index < generation_nodes {
-            let targets = (0..references_per_node)
+            let references =
+                (references_base + usize::from(index < references_extra)).min(entity_count);
+            let targets = (0..references)
                 .map(|offset| {
-                    let entity = generation_nodes
-                        + (index
-                            .saturating_mul(references_per_node)
-                            .saturating_add(offset))
-                            % entity_count.max(1);
-                    format!("e{entity}")
+                    let position = index.saturating_mul(references_base).saturating_add(offset)
+                        % entity_count.max(1);
+                    entity_identifiers
+                        .get(position)
+                        .cloned()
+                        .unwrap_or_default()
                 })
                 .collect::<Vec<_>>();
             let references = targets
@@ -149,13 +160,13 @@ pub fn build_dense_semantic_fixture(
                 "<image-gen id=\"g{index}\" name=\"Shot {index}\">\n  <params model=\"poster-preview\" provider=\"studio\" />\n  <inputs>\n{references}  </inputs>\n  <prompt>benchmark shot {index}</prompt>\n</image-gen>\n"
             );
             files.push((format!("nodes/g{index}.xml"), xml));
+            lines = lines.saturating_add(targets.len());
             format!("g{index}")
         } else {
-            let xml = format!(
-                "<entity id=\"e{entity_index}\" kind=\"character\" name=\"Entity {entity_index}\">\n  <summary>benchmark entity {entity_index}</summary>\n  <variant id=\"default\" name=\"Default\">\n    <desc>benchmark</desc>\n  </variant>\n</entity>\n"
-            );
-            files.push((format!("entities/e{entity_index}.xml"), xml));
-            format!("e{entity_index}")
+            entity_identifiers
+                .get(index.saturating_sub(generation_nodes))
+                .cloned()
+                .unwrap_or_default()
         };
         let column = index % DENSE_GRID_COLUMNS;
         let row = index / DENSE_GRID_COLUMNS;
@@ -180,7 +191,7 @@ pub fn build_dense_semantic_fixture(
         canvas,
         files,
         generation_nodes,
-        lines: generation_nodes.saturating_mul(references_per_node),
+        lines,
     })
 }
 
