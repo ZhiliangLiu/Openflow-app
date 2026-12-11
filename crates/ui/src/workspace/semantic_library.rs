@@ -21,7 +21,10 @@ use crate::design::{
 };
 use crate::state::{AppState, AppStateEvent};
 
-actions!(openflow_semantic_library, [BeginEntityCreation]);
+actions!(
+    openflow_semantic_library,
+    [BeginEntityCreation, AddSelectionToCanvas]
+);
 
 const SEARCH_RESULT_LIMIT: usize = 50;
 const GRID_COLUMNS: usize = 2;
@@ -487,14 +490,18 @@ impl BatchImage {
 
 #[derive(Clone, Debug)]
 pub struct SemanticLibraryDrag {
-    address: String,
+    addresses: Vec<String>,
     name: String,
     group: LibraryEntryGroup,
 }
 
 impl SemanticLibraryDrag {
+    pub fn addresses(&self) -> &[String] {
+        &self.addresses
+    }
+
     pub fn address(&self) -> &str {
-        &self.address
+        self.addresses.first().map_or("", String::as_str)
     }
 
     pub fn name(&self) -> &str {
@@ -511,6 +518,7 @@ pub enum SemanticLibraryEvent {
     Open { address: String },
     Created { address: String },
     DragStarted { address: String },
+    AddToCanvas { addresses: Vec<String> },
 }
 
 pub struct SemanticLibrary {
@@ -521,6 +529,7 @@ pub struct SemanticLibrary {
     filter: LibraryFilter,
     entries: Vec<LibraryEntry>,
     selected: Option<String>,
+    selection: Vec<String>,
     pending_selection: Option<String>,
     snapshot_version: Option<u64>,
     creating: bool,
@@ -569,6 +578,22 @@ impl SemanticLibrary {
         );
         let focus_handle = cx.focus_handle().tab_stop(true);
         let create_focus = cx.focus_handle().tab_stop(true);
+        let library_context = Rc::new(KeyBindingContextPredicate::Identifier(
+            "SemanticLibrary".into(),
+        ));
+        match KeyBinding::load(
+            "secondary-shift-a",
+            Box::new(AddSelectionToCanvas),
+            Some(library_context),
+            false,
+            None,
+            cx,
+        ) {
+            Ok(binding) => cx.bind_keys([binding]),
+            Err(error) => {
+                logging::warn!(reason = ?error, "semantic library key binding rejected");
+            }
+        }
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_BUDGET));
         let app_subscription = cx.observe(&app_state, |this, _, cx| {
@@ -593,6 +618,7 @@ impl SemanticLibrary {
             filter: LibraryFilter::All,
             entries: Vec::new(),
             selected: None,
+            selection: Vec::new(),
             pending_selection: None,
             snapshot_version: None,
             creating: false,
@@ -672,6 +698,69 @@ impl SemanticLibrary {
         self.selected.as_deref()
     }
 
+    pub fn selected_addresses(&self) -> &[String] {
+        &self.selection
+    }
+
+    pub fn drag_addresses(&self, fallback: &str) -> Vec<String> {
+        if self.selection.iter().any(|address| address == fallback) {
+            self.entries
+                .iter()
+                .filter(|entry| {
+                    self.selection
+                        .iter()
+                        .any(|address| address == &entry.address)
+                })
+                .map(|entry| entry.address.clone())
+                .collect()
+        } else {
+            vec![fallback.to_owned()]
+        }
+    }
+
+    pub fn select_with_modifiers(
+        &mut self,
+        address: &str,
+        extend: bool,
+        toggle: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if toggle && extend {
+            if let Some(position) = self.selection.iter().position(|item| item == address) {
+                self.selection.remove(position);
+            } else {
+                self.selection.push(address.to_owned());
+            }
+            self.selected = self.selection.last().cloned();
+        } else if extend {
+            if !self.selection.iter().any(|item| item == address) {
+                self.selection.push(address.to_owned());
+            }
+            self.selected = Some(address.to_owned());
+        } else {
+            self.selection = vec![address.to_owned()];
+            self.selected = Some(address.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn add_selection_to_canvas(&mut self, cx: &mut Context<Self>) {
+        let addresses = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                self.selection
+                    .iter()
+                    .any(|address| address == &entry.address)
+            })
+            .map(|entry| entry.address.clone())
+            .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return;
+        }
+        cx.emit(SemanticLibraryEvent::AddToCanvas { addresses });
+    }
+
     pub fn visible_entries(&self, cx: &App) -> Vec<LibraryEntry> {
         let query = self.search.read(cx).value().to_owned();
         let entries = self
@@ -688,6 +777,7 @@ impl SemanticLibrary {
 
     pub fn select(&mut self, address: &str, cx: &mut Context<Self>) {
         if self.selected.as_deref() != Some(address) {
+            self.selection = vec![address.to_owned()];
             self.selected = Some(address.to_owned());
             cx.notify();
         }
@@ -1052,7 +1142,7 @@ fn library_card(
     let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let payload = SemanticLibraryDrag {
-        address: entry.address.clone(),
+        addresses: panel.read(cx).drag_addresses(&entry.address),
         name: entry.name.clone(),
         group: entry.group,
     };
@@ -1159,8 +1249,10 @@ fn library_card(
         .on_click(move |event, _, cx| {
             let address = click_entry.address.clone();
             let open = event.click_count() >= 2;
+            let extend = event.modifiers().secondary(cx) || event.modifiers().shift;
+            let toggle = event.modifiers().secondary(cx);
             click_panel.update(cx, |library, cx| {
-                library.select(&address, cx);
+                library.select_with_modifiers(&address, extend, toggle, cx);
                 if open {
                     library.open_entry(&address, cx);
                 }
@@ -1209,7 +1301,7 @@ impl Render for SemanticLibrary {
         let row_count = entries.len().div_ceil(GRID_COLUMNS);
         let scroll = self.scroll.clone();
         let panel = cx.entity();
-        let selected = self.selected.clone();
+        let selected = self.selection.clone();
         let filter = self.filter;
         let has_entries = !self.entries.is_empty();
         let thumbnails = self.thumbnails.clone();
@@ -1625,6 +1717,10 @@ impl Render for SemanticLibrary {
                         });
                     })
                     .id("semantic-library-grid")
+                    .key_context("SemanticLibrary")
+                    .on_action(cx.listener(|this, _: &AddSelectionToCanvas, _, cx| {
+                        this.add_selection_to_canvas(cx);
+                    }))
                     .on_drop(grid_drop)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         match event.keystroke.key.as_str() {
@@ -1658,8 +1754,10 @@ impl Render for SemanticLibrary {
                                                 .filter_map(|column| {
                                                     let index = start + column;
                                                     entries.get(index).map(|entry| {
-                                                        let is_selected = selected.as_deref()
-                                                            == Some(entry.address.as_str());
+                                                        let is_selected =
+                                                            selected.iter().any(|address| {
+                                                                address == &entry.address
+                                                            });
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
@@ -1692,11 +1790,34 @@ impl Render for SemanticLibrary {
                         )
                     }),
             )
-            .when_some(selected, |library, address| {
+            .when(!selected.is_empty(), |library| {
+                let count = selected.len();
+                let primary = selected.first().cloned().unwrap_or_default();
                 library.child(
-                    typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(address),
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(if count == 1 {
+                                    primary
+                                } else {
+                                    t!("canvas.semantic.selection.count", count = count)
+                                        .into_owned()
+                                }),
+                        )
+                        .child(
+                            action_button("semantic-library-add-to-canvas", true, cx)
+                                .small()
+                                .label(t!("canvas.semantic.add_to_canvas"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.add_selection_to_canvas(cx);
+                                })),
+                        ),
                 )
             })
     }

@@ -1490,6 +1490,38 @@ impl AppHandle {
         request: SemanticEntityRequest,
         cancel: CancellationToken,
     ) -> Result<SemanticEntityReceipt, AppError> {
+        self.create_semantic_entity_inner(request, None, cancel)
+            .await
+            .map(|(receipt, _)| receipt)
+    }
+
+    pub async fn create_semantic_entity_on_canvas(
+        &self,
+        request: SemanticEntityRequest,
+        mount: crate::semantic_canvas::SemanticCanvasMount,
+        cancel: CancellationToken,
+    ) -> Result<crate::semantic_canvas::SemanticEntityMountReceipt, AppError> {
+        let (receipt, canvas) = self
+            .create_semantic_entity_inner(request, Some(mount), cancel)
+            .await?;
+        let canvas = canvas.ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+        Ok(crate::semantic_canvas::SemanticEntityMountReceipt::new(
+            receipt, canvas,
+        ))
+    }
+
+    async fn create_semantic_entity_inner(
+        &self,
+        request: SemanticEntityRequest,
+        mount: Option<crate::semantic_canvas::SemanticCanvasMount>,
+        cancel: CancellationToken,
+    ) -> Result<
+        (
+            SemanticEntityReceipt,
+            Option<crate::semantic_canvas::SemanticCanvasReceipt>,
+        ),
+        AppError,
+    > {
         let handle = self.clone();
         self.on_runtime(async move {
             let name = request.name.trim().to_owned();
@@ -1515,7 +1547,7 @@ impl AppHandle {
                 None => None,
             };
             let epoch = handle.project_epoch()?;
-            let (_project_id, _workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
@@ -1523,6 +1555,7 @@ impl AppHandle {
                 project_model::generate_id(&name, &request.category, &occupied_root_ids(&snapshot));
             let path = WorkspacePath::parse(&format!("entities/{}.xml", id.as_str()))?;
             let mut patches = Vec::new();
+            let mut canvas_mount = None;
             let media_source = match image {
                 Some((extension, bytes)) => {
                     let media_text = format!("media/imports/{}-primary.{extension}", id.as_str());
@@ -1538,11 +1571,33 @@ impl AppHandle {
                 source.as_bytes().to_vec(),
                 None,
             ));
+            if let Some(mount) = mount {
+                let content = workspace.read(mount.path(), &cancel).await?;
+                let (bytes, revision) = content.into_parts();
+                let document = CanvasDocumentV2::parse(&bytes)?;
+                let index = mount.index().unwrap_or(document.nodes().len());
+                let node_id = NodeId::new();
+                let node =
+                    crate::semantic_canvas::mount_node(node_id.clone(), &id, mount.position())?;
+                patches.push(ProjectPatch::canvas(
+                    mount.path().clone(),
+                    revision,
+                    vec![canvas::ViewPatch::AddNode { index, node }],
+                ));
+                canvas_mount = Some((mount.path().clone(), node_id));
+            }
             let revision = FileRevision::from_bytes(source.as_bytes());
             let transaction = ProjectTransaction::new(epoch).with_patches(patches);
-            handle.commit_locked(transaction, cancel).await?;
+            let receipt = handle.commit_locked(transaction, cancel).await?;
             drop(lane);
-            Ok(SemanticEntityReceipt { id, path, revision })
+            let canvas = canvas_mount.map(|(path, node_id)| {
+                crate::semantic_canvas::SemanticCanvasReceipt::new(
+                    path,
+                    receipt.snapshot_version(),
+                    vec![node_id],
+                )
+            });
+            Ok((SemanticEntityReceipt { id, path, revision }, canvas))
         })
         .await
     }

@@ -2,6 +2,7 @@ pub mod basic;
 pub mod generation;
 pub mod media_nodes;
 pub mod scene_nodes;
+pub mod semantic;
 pub mod truman_map;
 
 use theme::Category;

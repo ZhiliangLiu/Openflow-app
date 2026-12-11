@@ -17,6 +17,7 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention};
+use crate::canvas::nodes::semantic::SemanticCanvasPanel;
 use crate::canvas::panel::CanvasPanel;
 use crate::canvas::save_status::{
     CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
@@ -197,6 +198,7 @@ pub struct WorkspaceShell {
     columns_state: Entity<ResizableState>,
     viewport_width: Pixels,
     canvas: Option<Entity<CanvasPanel>>,
+    semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
     canvas_path: Option<app::WorkspacePath>,
     pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
     document: Option<Entity<DocumentPanel>>,
@@ -268,6 +270,7 @@ impl WorkspaceShell {
             columns_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
             canvas: None,
+            semantic_canvas: None,
             canvas_path: None,
             pending_canvas_focus: None,
             document: None,
@@ -303,6 +306,12 @@ impl WorkspaceShell {
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
+            if matches!(event, AppStateEvent::ProjectChanged) {
+                this.canvas = None;
+                this.semantic_canvas = None;
+                this.canvas_path = None;
+                this.pending_canvas_focus = None;
+            }
             if matches!(
                 event,
                 AppStateEvent::ProjectChanged
@@ -356,6 +365,13 @@ impl WorkspaceShell {
                         .update(cx, |inspector, cx| inspector.focus_name(window, cx));
                 }
                 SemanticLibraryEvent::DragStarted { .. } => this.begin_library_drag(cx),
+                SemanticLibraryEvent::AddToCanvas { addresses } => {
+                    if let Some(canvas) = &this.semantic_canvas {
+                        canvas.update(cx, |panel, cx| {
+                            panel.mount_at_center(addresses.clone(), cx);
+                        });
+                    }
+                }
             },
         );
         shell._subscriptions.push(library_subscription);
@@ -442,6 +458,7 @@ impl WorkspaceShell {
         self.load_layout(cx);
         if self.app_state.read(cx).project().is_none() {
             self.canvas = None;
+            self.semantic_canvas = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
             self.document = None;
@@ -783,6 +800,10 @@ impl WorkspaceShell {
 
     pub fn tabs(&self) -> &TabStripModel {
         &self.tabs
+    }
+
+    pub fn has_semantic_canvas(&self) -> bool {
+        self.semantic_canvas.is_some()
     }
 
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
@@ -1204,7 +1225,9 @@ impl WorkspaceShell {
     ) {
         let current = self.canvas_path.as_ref() == Some(&path) && self.mode == CenterMode::Canvas;
         if current {
-            if let Some(canvas) = &self.canvas {
+            if let Some(canvas) = &self.semantic_canvas {
+                canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+            } else if let Some(canvas) = &self.canvas {
                 canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
             }
             return;
@@ -1274,25 +1297,67 @@ impl WorkspaceShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(canvas) = &self.canvas {
-            let id = canvas.read(cx).canvas_id();
-            if let Ok(view) = self.app_state.read(cx).handle().canvas_view(&id)
-                && view.path() == &path
-            {
+        if self.canvas_path.as_ref() == Some(&path) {
+            if let Some(canvas) = &self.semantic_canvas {
                 if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
                     if pending_path == path {
-                        canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+                        canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
                     } else {
                         self.pending_canvas_focus = Some((pending_path, node));
                     }
                 }
                 return;
             }
+            if let Some(canvas) = &self.canvas {
+                let id = canvas.read(cx).canvas_id();
+                if let Ok(view) = self.app_state.read(cx).handle().canvas_view(&id)
+                    && view.path() == &path
+                {
+                    if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
+                        if pending_path == path {
+                            canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
+                        } else {
+                            self.pending_canvas_focus = Some((pending_path, node));
+                        }
+                    }
+                    return;
+                }
+            }
         }
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
+        let semantic_project = self.app_state.read(cx).semantic_snapshot().is_some();
         cx.spawn_in(window, async move |this, cx| {
+            let semantic_view = if semantic_project {
+                handle.open_semantic_canvas(&path).await.ok()
+            } else {
+                None
+            };
+            if let Some(view) = semantic_view {
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                if let Err(error) = this.update_in(cx, |workspace, _window, cx| {
+                    workspace.semantic_canvas =
+                        Some(cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx)));
+                    workspace.canvas = None;
+                    workspace.canvas_path = Some(path.clone());
+                    if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
+                        if pending_path == path {
+                            if let Some(canvas) = &workspace.semantic_canvas {
+                                canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                            }
+                        } else {
+                            workspace.pending_canvas_focus = Some((pending_path, node));
+                        }
+                    }
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?error, "workspace semantic canvas update failed");
+                }
+                return;
+            }
             let Ok(view) = handle.open_canvas(&path).await else {
                 return;
             };
@@ -1304,6 +1369,7 @@ impl WorkspaceShell {
             if let Err(error) = this.update_in(cx, |workspace, window, cx| {
                 workspace.canvas =
                     Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
+                workspace.semantic_canvas = None;
                 workspace.canvas_path = Some(path.clone());
                 if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
                     if pending_path == path {
@@ -1917,9 +1983,14 @@ impl WorkspaceShell {
         }
         match self.mode {
             CenterMode::Canvas => self
-                .canvas
+                .semantic_canvas
                 .as_ref()
                 .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
+                .or_else(|| {
+                    self.canvas
+                        .as_ref()
+                        .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
+                })
                 .unwrap_or_else(|| {
                     v_flex()
                         .size_full()
@@ -1945,9 +2016,14 @@ impl WorkspaceShell {
                 .items_stretch()
                 .child(
                     v_flex().flex_1().min_w_0().min_h_0().child(
-                        self.canvas
+                        self.semantic_canvas
                             .as_ref()
                             .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
+                            .or_else(|| {
+                                self.canvas.as_ref().map(|canvas| {
+                                    canvas.clone().cached(full_size()).into_any_element()
+                                })
+                            })
                             .unwrap_or_else(|| div().into_any_element()),
                     ),
                 )

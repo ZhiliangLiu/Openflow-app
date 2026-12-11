@@ -179,3 +179,177 @@ canvas.save.overwrite_title:
 canvas.save.overwrite_body:
   en: 'The version on disk will be replaced with this canvas.'
   zh-CN: '磁盘上的版本将被当前画布替换。'
+canvas.semantic.title:
+  en: 'Canvas'
+  zh-CN: '画布'
+canvas.semantic.loading:
+  en: 'Loading canvas…'
+  zh-CN: '正在加载画布…'
+canvas.semantic.add_node:
+  en: 'Add node'
+  zh-CN: '添加节点'
+canvas.semantic.header.line:
+  en: '%{count} link'
+  zh-CN: '%{count} 条连线'
+canvas.semantic.header.lines:
+  en: '%{count} links'
+  zh-CN: '%{count} 条连线'
+canvas.semantic.empty.title:
+  en: 'Nothing mounted yet'
+  zh-CN: '画布还是空的'
+canvas.semantic.empty.description:
+  en: 'Drag a Library card here or add an entity from the canvas menu.'
+  zh-CN: '把库中的卡片拖到这里，或从画布菜单新建实体。'
+canvas.semantic.new_entity:
+  en: 'New entity'
+  zh-CN: '新建实体'
+canvas.semantic.new_entity.placeholder:
+  en: 'Untitled entity'
+  zh-CN: '未命名实体'
+canvas.semantic.entity.character:
+  en: 'Character'
+  zh-CN: '人物'
+canvas.semantic.entity.location:
+  en: 'Location'
+  zh-CN: '地点'
+canvas.semantic.entity.prop:
+  en: 'Prop'
+  zh-CN: '道具'
+canvas.semantic.entity.style:
+  en: 'Style'
+  zh-CN: '风格'
+canvas.semantic.entity.voice:
+  en: 'Voice'
+  zh-CN: '声音'
+canvas.semantic.entity.other:
+  en: 'Other'
+  zh-CN: '其他'
+canvas.semantic.card.reference:
+  en: 'Reference'
+  zh-CN: '引用'
+canvas.semantic.card.media:
+  en: 'Media'
+  zh-CN: '媒体'
+canvas.semantic.card.note:
+  en: 'Note'
+  zh-CN: '便签'
+canvas.semantic.card.group:
+  en: 'Group'
+  zh-CN: '分组'
+canvas.semantic.card.truman_map:
+  en: 'Scene'
+  zh-CN: '场景'
+canvas.semantic.generation.text:
+  en: 'Text generation'
+  zh-CN: '文本生成'
+canvas.semantic.generation.image:
+  en: 'Image generation'
+  zh-CN: '图像生成'
+canvas.semantic.generation.video:
+  en: 'Video generation'
+  zh-CN: '视频生成'
+canvas.semantic.generation.audio:
+  en: 'Audio generation'
+  zh-CN: '音频生成'
+canvas.semantic.status.neutral:
+  en: 'Reference'
+  zh-CN: '引用'
+canvas.semantic.status.fresh:
+  en: 'Up to date'
+  zh-CN: '最新'
+canvas.semantic.status.stale:
+  en: 'Stale'
+  zh-CN: '过时'
+canvas.semantic.status.unverified:
+  en: 'Unverified result'
+  zh-CN: '结果未验证'
+canvas.semantic.status.missing:
+  en: 'No result yet'
+  zh-CN: '尚无结果'
+canvas.semantic.status.pending:
+  en: 'Waiting for media facts'
+  zh-CN: '等待媒体信息'
+canvas.semantic.status.invalid:
+  en: 'Needs a fix'
+  zh-CN: '需要修复'
+canvas.semantic.status.locked:
+  en: 'Locked'
+  zh-CN: '已锁定'
+canvas.semantic.projection.input:
+  en: 'Input'
+  zh-CN: '输入'
+canvas.semantic.projection.prompt:
+  en: 'Prompt'
+  zh-CN: '提示词'
+canvas.semantic.projection.prompt_read_only:
+  en: 'Prompt links are changed in the prompt editor.'
+  zh-CN: '提示词中的连线请到提示词编辑器中修改。'
+canvas.semantic.drop.cross_project:
+  en: 'A reference card can only resolve within its source project.'
+  zh-CN: '引用卡只能在来源项目内解析。'
+canvas.semantic.drop.invalid:
+  en: 'This item cannot be mounted on the canvas.'
+  zh-CN: '该内容无法添加到画布。'
+canvas.semantic.role.first_frame:
+  en: 'First frame'
+  zh-CN: '首帧'
+canvas.semantic.role.last_frame:
+  en: 'Last frame'
+  zh-CN: '尾帧'
+canvas.semantic.role.reference_image:
+  en: 'Reference image'
+  zh-CN: '参考图'
+canvas.semantic.role.style_reference:
+  en: 'Style reference'
+  zh-CN: '风格参考'
+canvas.semantic.role.inpaint_mask:
+  en: 'Inpaint mask'
+  zh-CN: '局部重绘蒙版'
+canvas.semantic.role.control_depth:
+  en: 'Depth control'
+  zh-CN: '深度控制'
+canvas.semantic.role.control_pose:
+  en: 'Pose control'
+  zh-CN: '姿态控制'
+canvas.semantic.role.reference_video:
+  en: 'Reference video'
+  zh-CN: '参考视频'
+canvas.semantic.role.voice_reference:
+  en: 'Voice reference'
+  zh-CN: '声音参考'
+canvas.semantic.role.audio_reference:
+  en: 'Audio reference'
+  zh-CN: '音频参考'
+canvas.semantic.role.background_audio:
+  en: 'Background audio'
+  zh-CN: '背景音频'
+canvas.semantic.role.lip_sync_audio:
+  en: 'Lip-sync audio'
+  zh-CN: '口型音频'
+canvas.semantic.role.system_context:
+  en: 'System context'
+  zh-CN: '系统上下文'
+canvas.semantic.role.attachment:
+  en: 'Attachment'
+  zh-CN: '附件'
+canvas.semantic.role.replace:
+  en: 'replace'
+  zh-CN: '替换'
+canvas.semantic.input.no_roles:
+  en: 'No input role accepts this item.'
+  zh-CN: '没有可接收此内容的输入角色。'
+canvas.semantic.prompt_drop.title:
+  en: 'Append this reference to the prompt'
+  zh-CN: '把这条引用加到提示词末尾'
+canvas.semantic.prompt_drop.confirm:
+  en: 'Append'
+  zh-CN: '添加'
+canvas.semantic.prompt_drop.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+canvas.semantic.add_to_canvas:
+  en: 'Add to canvas'
+  zh-CN: '添加到画布'
+canvas.semantic.selection.count:
+  en: '%{count} selected'
+  zh-CN: '已选 %{count} 项'
