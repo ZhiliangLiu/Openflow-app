@@ -23,7 +23,7 @@ use theme::{AppTheme, Elevation, TypographyRole};
 use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::format;
-use crate::i18n::localize_stage;
+use crate::i18n::{localize_error, localize_stage};
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 use super::count_badge::CountBadge;
@@ -34,6 +34,12 @@ use super::{action_button, typography};
 const SOURCE_SEPARATOR: &str = " · ";
 
 const FINISHED_TASK_RETENTION: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Copy)]
+struct TaskRowPlacement {
+    queue_position: Option<u32>,
+    last: bool,
+}
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
@@ -373,10 +379,30 @@ fn render_panel(
             typography(div(), TypographyRole::PanelTitle, size, cx)
                 .child(t!("tasks.title").into_owned()),
         );
-    let rows = tasks.iter().enumerate().map(|(index, task)| {
-        let last = index + 1 == tasks.len();
-        render_row(task, &cancelling, &retried, &handle, &weak, last, cx)
-    });
+    let queue_positions = {
+        let mut queued = 0_u32;
+        tasks
+            .iter()
+            .map(|task| {
+                matches!(task.state(), TaskState::Queued).then(|| {
+                    queued += 1;
+                    queued
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let rows =
+        tasks
+            .iter()
+            .zip(queue_positions)
+            .enumerate()
+            .map(|(index, (task, queue_position))| {
+                let placement = TaskRowPlacement {
+                    queue_position,
+                    last: index + 1 == tasks.len(),
+                };
+                render_row(task, placement, &cancelling, &retried, &handle, &weak, cx)
+            });
     v_flex()
         .id("task-center-panel")
         .w(style.layout.dialog_sm)
@@ -403,11 +429,11 @@ fn render_panel(
 
 fn render_row(
     task: &TaskSnapshot,
+    placement: TaskRowPlacement,
     cancelling: &HashSet<TaskId>,
     retried: &HashSet<TaskId>,
     handle: &app::AppHandle,
     weak: &WeakEntity<TaskCenterPopover>,
-    last: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -416,17 +442,12 @@ fn render_row(
     let size = style.default_size;
     let metrics = style.size_metrics(size);
     let id = task.id().clone();
-    let (tone, state_label) = task_status(task.state(), cx);
+    let (tone, state_label) = task_status(task.state(), placement.queue_position, cx);
     let icon = task_type_icon(task.task_type());
     let type_label = task_type_label(task.task_type());
     let title = task_title(task, &type_label);
-    let source = task_source_label(task.source());
-    let detail = match source {
-        Some(source) if !source.is_empty() => {
-            format!("{state_label}{SOURCE_SEPARATOR}{source}")
-        }
-        Some(_) | None => state_label.clone(),
-    };
+    let source = task_source_label(task.source()).filter(|source| !source.is_empty());
+    let failure_reason = task_failure_reason(task.state());
     let elapsed = format::elapsed(task.elapsed(cx.background_executor().now()));
     let active = is_active(task.state());
     let requesting_cancel = cancelling.contains(&id) || task.cancellation_requested();
@@ -487,14 +508,14 @@ fn render_row(
             open_task_result(&open_handle, &open_id, window, cx);
         })
     });
-    let percent = task.progress().and_then(progress_percent);
+    let percent = task_progress_percent(task.state(), task.progress());
     let progress_label = title.clone();
     v_flex()
         .id(SharedString::from(format!("task-center-row-{id}")))
         .w_full()
         .gap(style.space.control_gap)
         .py(style.space.control_gap)
-        .when(!last, |row| {
+        .when(!placement.last, |row| {
             row.border_b(style.border.divider_width)
                 .border_color(colors.border.subtle)
         })
@@ -525,10 +546,35 @@ fn render_row(
                                 ),
                         )
                         .child(
-                            typography(div(), TypographyRole::Caption, size, cx)
-                                .text_color(colors.text.secondary)
-                                .child(detail),
+                            h_flex()
+                                .items_center()
+                                .min_w_0()
+                                .child(
+                                    typography(div(), TypographyRole::Caption, size, cx)
+                                        .text_color(tone)
+                                        .child(state_label),
+                                )
+                                .when_some(source, |row, source| {
+                                    row.child(
+                                        typography(
+                                            div().truncate(),
+                                            TypographyRole::Caption,
+                                            size,
+                                            cx,
+                                        )
+                                        .min_w_0()
+                                        .text_color(colors.text.secondary)
+                                        .child(format!("{SOURCE_SEPARATOR}{source}")),
+                                    )
+                                }),
                         )
+                        .when_some(failure_reason, |body, reason| {
+                            body.child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(colors.status.danger)
+                                    .child(reason),
+                            )
+                        })
                         .when_some(percent, |body, percent| {
                             body.child(
                                 h_flex()
@@ -564,32 +610,51 @@ fn render_row(
         .into_any_element()
 }
 
-fn task_status(state: &TaskState, cx: &App) -> (Hsla, String) {
+fn task_status(state: &TaskState, queue_position: Option<u32>, cx: &App) -> (Hsla, String) {
     let colors = &cx.global::<AppTheme>().colors;
+    let tone = match state {
+        TaskState::Queued | TaskState::Cancelled => colors.text.muted,
+        TaskState::Running => colors.text.secondary,
+        TaskState::Succeeded => colors.status.success,
+        TaskState::Failed(_) => colors.status.danger,
+        TaskState::Interrupted | TaskState::ResultUnknown(_) => colors.status.warning,
+        _ => colors.text.secondary,
+    };
+    (tone, task_state_label(state, queue_position))
+}
+
+fn task_state_label(state: &TaskState, queue_position: Option<u32>) -> String {
     match state {
-        TaskState::Queued => (colors.text.muted, t!("tasks.state.queued").into_owned()),
-        TaskState::Running => (
-            colors.text.secondary,
-            t!("tasks.state.running").into_owned(),
-        ),
-        TaskState::Succeeded => (
-            colors.status.success,
-            t!("tasks.state.succeeded").into_owned(),
-        ),
-        TaskState::Failed(_) => (colors.status.danger, t!("tasks.state.failed").into_owned()),
-        TaskState::Cancelled => (colors.text.muted, t!("tasks.state.cancelled").into_owned()),
-        TaskState::Interrupted => (
-            colors.status.warning,
-            t!("tasks.state.interrupted").into_owned(),
-        ),
-        TaskState::ResultUnknown(_) => (
-            colors.status.warning,
-            t!("tasks.state.result_unknown").into_owned(),
-        ),
-        _ => (
-            colors.text.secondary,
-            t!("tasks.state.unknown").into_owned(),
-        ),
+        TaskState::Queued => match queue_position {
+            Some(position) => t!("tasks.state.queued_position", position = position).into_owned(),
+            None => t!("tasks.state.queued").into_owned(),
+        },
+        TaskState::Running => t!("tasks.state.running").into_owned(),
+        TaskState::Succeeded => t!("tasks.state.succeeded").into_owned(),
+        TaskState::Failed(_) => t!("tasks.state.failed").into_owned(),
+        TaskState::Cancelled => t!("tasks.state.cancelled").into_owned(),
+        TaskState::Interrupted => t!("tasks.state.interrupted").into_owned(),
+        TaskState::ResultUnknown(_) => t!("tasks.state.result_unknown").into_owned(),
+        _ => t!("tasks.state.unknown").into_owned(),
+    }
+}
+
+fn task_failure_reason(state: &TaskState) -> Option<String> {
+    match state {
+        TaskState::Failed(error) => {
+            let localized = localize_error(error);
+            Some(match localized.external_quote {
+                Some(quote) => format!("{} · “{quote}”", localized.message),
+                None => localized.message,
+            })
+        }
+        TaskState::Queued
+        | TaskState::Running
+        | TaskState::Succeeded
+        | TaskState::Cancelled
+        | TaskState::Interrupted
+        | TaskState::ResultUnknown(_) => None,
+        _ => None,
     }
 }
 
@@ -748,6 +813,13 @@ fn progress_percent(progress: &TaskProgress) -> Option<f32> {
         .map(|fraction| (fraction * 100.0) as f32)
 }
 
+fn task_progress_percent(state: &TaskState, progress: Option<&TaskProgress>) -> Option<f32> {
+    if !is_active(state) {
+        return None;
+    }
+    progress.and_then(progress_percent)
+}
+
 fn is_active(state: &TaskState) -> bool {
     matches!(state, TaskState::Queued | TaskState::Running)
 }
@@ -778,11 +850,12 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 mod tests {
     use super::{
         FINISHED_TASK_RETENTION, finished_within_retention, is_active, needs_attention,
-        result_is_openable, task_source_label, task_type_icon, task_type_label,
+        result_is_openable, task_failure_reason, task_progress_percent, task_source_label,
+        task_state_label, task_type_icon, task_type_label,
     };
     use app::{
-        AssetPath, AssetType, TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType,
-        WorkspacePath,
+        AppError, AssetPath, AssetType, ErrorCode, TaskId, TaskProgress, TaskResult,
+        TaskResultMedia, TaskSource, TaskState, TaskType, WorkspacePath,
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext};
@@ -899,6 +972,49 @@ mod tests {
         assert_eq!(states.iter().filter(|state| is_active(state)).count(), 2);
         assert!(!needs_attention(&TaskState::Succeeded));
         assert!(needs_attention(&TaskState::Interrupted));
+    }
+
+    #[test]
+    fn queued_tasks_show_their_queue_position() {
+        assert_eq!(
+            task_state_label(&TaskState::Queued, None),
+            rust_i18n::t!("tasks.state.queued").into_owned()
+        );
+        assert_eq!(
+            task_state_label(&TaskState::Queued, Some(2)),
+            rust_i18n::t!("tasks.state.queued_position", position = 2).into_owned()
+        );
+    }
+
+    #[test]
+    fn failed_tasks_expose_their_localized_reason() {
+        let error = AppError::new(ErrorCode::from_static("providers.task_failed"));
+        assert_eq!(
+            task_failure_reason(&TaskState::Failed(error.clone())),
+            Some(crate::i18n::localize_error(&error).message)
+        );
+        assert_eq!(task_failure_reason(&TaskState::Running), None);
+    }
+
+    #[test]
+    fn progress_bars_belong_to_active_tasks_only() {
+        let progress = TaskProgress::new(TaskId::new()).with_fraction(0.5);
+        let failed = TaskState::Failed(AppError::new(ErrorCode::from_static(
+            "providers.task_failed",
+        )));
+        assert_eq!(
+            task_progress_percent(&TaskState::Succeeded, Some(&progress)),
+            None
+        );
+        assert_eq!(task_progress_percent(&failed, Some(&progress)), None);
+        assert_eq!(
+            task_progress_percent(&TaskState::Queued, Some(&progress)),
+            Some(50.0)
+        );
+        assert_eq!(
+            task_progress_percent(&TaskState::Running, Some(&progress)),
+            Some(50.0)
+        );
     }
 
     #[test]

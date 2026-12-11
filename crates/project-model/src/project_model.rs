@@ -24,14 +24,15 @@ pub use language::{
 pub use manifest::{check_manifest_agent_write, parse_manifest, update_manifest};
 pub use schema::{
     AliasViolation, DuplicateSearchName, ENTITY_FILE_EXTENSION, Entity, EntityKind,
-    GENERATION_NODE_FILE_EXTENSION, GenerationKind, GenerationNode, GenerationParams, IdLocation,
-    InputBinding, MarkerTime, MediaBinding, MediaOutput, MediaSourceViolation, NameEntry,
-    OUTPUT_MEDIA_FILE_EXTENSION, OUTPUT_RECORD_VERSION, OUTPUT_TEXT_FILE_EXTENSION,
-    OutputRecordRef, TextOutput, TimeMarker, Variant, ascii_short_name, check_duplicate_ids,
-    duplicate_search_names, generate_id, is_object_file_name, normalize_search_text,
-    output_ownership_conflicts, parse_entity, parse_generation_node, parse_media_output,
-    parse_text_output, transliterate, validate_alias_list, validate_alias_value,
-    validate_media_output_source, validate_media_source,
+    GENERATION_NODE_FILE_EXTENSION, GenerationKind, GenerationNode, GenerationParams,
+    GenerationRecipeAttribute, GenerationRecipeSource, IdLocation, InputBinding, MarkerTime,
+    MediaBinding, MediaOutput, MediaSourceViolation, NameEntry, OUTPUT_MEDIA_FILE_EXTENSION,
+    OUTPUT_RECORD_VERSION, OUTPUT_TEXT_FILE_EXTENSION, OutputRecordRef, TextOutput, TimeMarker,
+    Variant, ascii_short_name, check_duplicate_ids, duplicate_search_names, escape_xml_attribute,
+    escape_xml_text, generate_id, is_generation_parameter_name, is_object_file_name,
+    normalize_search_text, output_ownership_conflicts, parse_entity, parse_generation_node,
+    parse_generation_recipe_source, parse_media_output, parse_text_output, transliterate,
+    validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,
 };
 pub use syntax::{
     Address, ExpectedToken, FrameIndex, Identifier, IdentifierRole, MAX_IDENTIFIER_BYTES,

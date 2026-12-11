@@ -339,13 +339,16 @@ pub struct MediaFrame {
     fit: MediaFit,
     aspect: Option<f32>,
     focal: Option<Point<f32>>,
-    badge: Option<MediaBadge>,
+    badges: Vec<MediaBadge>,
     state: Option<MediaState>,
     presentation: Option<ThumbnailPresentation>,
     backdrop: Option<MediaBackdrop>,
     filmstrip: bool,
     viewer: bool,
     paint_size: Option<GeometrySize<Pixels>>,
+    corner_radius: Option<Pixels>,
+    fill_container: bool,
+    show_state_icon: bool,
 }
 
 impl MediaFrame {
@@ -357,13 +360,16 @@ impl MediaFrame {
             fit: MediaFit::default(),
             aspect: None,
             focal: None,
-            badge: None,
+            badges: Vec::new(),
             state: None,
             presentation: None,
             backdrop: None,
             filmstrip: false,
             viewer: false,
             paint_size: None,
+            corner_radius: None,
+            fill_container: false,
+            show_state_icon: true,
         }
     }
 
@@ -388,7 +394,7 @@ impl MediaFrame {
     }
 
     pub fn badge(mut self, badge: MediaBadge) -> Self {
-        self.badge = Some(badge);
+        self.badges.push(badge);
         self
     }
 
@@ -421,12 +427,29 @@ impl MediaFrame {
         self.paint_size = size;
         self
     }
+
+    pub fn corner_radius(mut self, radius: Pixels) -> Self {
+        self.corner_radius = Some(radius);
+        self
+    }
+
+    pub fn fill_container(mut self) -> Self {
+        self.fill_container = true;
+        self
+    }
+
+    pub fn show_state_icon(mut self, show: bool) -> Self {
+        self.show_state_icon = show;
+        self
+    }
 }
 
 impl RenderOnce for MediaFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let radius = frame_radius(&theme, self.filmstrip, self.viewer);
+        let radius = self
+            .corner_radius
+            .unwrap_or_else(|| frame_radius(&theme, self.filmstrip, self.viewer));
         let presentation = self.presentation.clone();
         let source_state = self.source.placeholder_state();
         let state = presentation
@@ -459,21 +482,31 @@ impl RenderOnce for MediaFrame {
         } else {
             CHECKER_CELL
         };
-        let explicit_badge = self.badge.clone();
+        let mut badges = self.badges.clone();
         let source_aspect = metadata.as_ref().map(|metadata| {
             let (width, height) = metadata.dimensions();
             width as f32 / height.max(1) as f32
         });
-        let extreme = match &explicit_badge {
-            Some(MediaBadge::Duration(_) | MediaBadge::CroppedWide | MediaBadge::CroppedTall) => {
-                None
-            }
-            _ if self.fit == MediaFit::Cover => extreme_badge(source_aspect.unwrap_or(aspect)),
-            _ => None,
-        };
+        let suppress_extreme = badges.iter().any(|badge| {
+            matches!(
+                badge,
+                MediaBadge::Duration(_) | MediaBadge::CroppedWide | MediaBadge::CroppedTall
+            )
+        });
+        if !suppress_extreme
+            && self.fit == MediaFit::Cover
+            && let Some(badge) = extreme_badge(source_aspect.unwrap_or(aspect))
+        {
+            badges.push(badge);
+        }
         let state_copy = state_copy(&state);
-        let icon = state_icon(&theme, self.asset_type, &state);
+        let icon = if self.show_state_icon && image.is_none() {
+            state_icon(&theme, self.asset_type, &state)
+        } else {
+            None
+        };
         let missing = state == MediaState::Missing;
+        let placeholder = image.is_none();
         let target_opacity = if image.is_some() { 1. } else { 0. };
         let fade = reveal_fade(presentation.as_ref(), image.is_some(), window);
         let opacity = motion::transition(
@@ -496,15 +529,23 @@ impl RenderOnce for MediaFrame {
             .overflow_hidden()
             .rounded(radius)
             .bg(base)
-            .when(missing, |frame| frame.border_dashed())
+            .when(missing, |frame| {
+                frame.border_dashed().border(theme.style.border.width)
+            })
+            .when(placeholder && !missing, |frame| {
+                frame.border(theme.style.border.width)
+            })
             .border_color(theme.colors.border.default)
             .when(alpha && image.is_some(), |frame| {
                 frame.bg(theme.media_checker(checker_cell))
-            })
-            .when_some(paint_size, |frame, size| frame.w(size.width).h(size.height))
-            .when(paint_size.is_none(), |frame| {
-                frame.w_full().aspect_ratio(aspect)
             });
+        frame = if self.fill_container {
+            frame.w_full().h_full()
+        } else if let Some(size) = paint_size {
+            frame.w(size.width).h(size.height)
+        } else {
+            frame.w_full().aspect_ratio(aspect)
+        };
         let mut plane = div()
             .absolute()
             .inset_0()
@@ -513,7 +554,9 @@ impl RenderOnce for MediaFrame {
             .justify_center()
             .opacity(opacity);
         if let Some(image) = image {
-            if let Some((viewport, image_size)) = focal_plane {
+            if let Some((viewport, image_size)) = focal_plane
+                && self.fit == MediaFit::Cover
+            {
                 let (size, offset) = focal_cover_plane(viewport, image_size, self.focal);
                 plane = plane.child(
                     div()
@@ -530,10 +573,19 @@ impl RenderOnce for MediaFrame {
                     MediaFit::Contain => ObjectFit::Contain,
                 }));
             }
-        } else if let Some(icon) = icon {
-            plane = plane.child(icon);
         }
         frame = frame.child(plane);
+        if let Some(icon) = icon {
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon),
+            );
+        }
         if small && let Some(copy) = state_copy.clone() {
             frame = frame.tooltip(move |window, cx| {
                 gpui::component::tooltip::Tooltip::new(copy.clone()).build(window, cx)
@@ -560,11 +612,8 @@ impl RenderOnce for MediaFrame {
                     ),
             );
         }
-        if let Some(badge) = explicit_badge {
-            frame = frame.child(badge_element(&theme, &self.id, badge, cx));
-        }
-        if let Some(badge) = extreme {
-            frame = frame.child(badge_element(&theme, &self.id, badge, cx));
+        for (index, badge) in badges.into_iter().enumerate() {
+            frame = frame.child(badge_element(&theme, &self.id, badge, index, cx));
         }
         frame
     }
@@ -589,7 +638,14 @@ fn reveal_fade(
     ready_at.saturating_duration_since(visible_since) >= EXPOSURE
 }
 
-fn badge_element(theme: &AppTheme, frame: &ElementId, badge: MediaBadge, cx: &App) -> AnyElement {
+fn badge_element(
+    theme: &AppTheme,
+    frame: &ElementId,
+    badge: MediaBadge,
+    index: usize,
+    cx: &App,
+) -> AnyElement {
+    let is_type = matches!(&badge, MediaBadge::Type(_));
     let (content, label, raised) = match badge {
         MediaBadge::Duration(duration) => {
             let text = crate::format::media_duration(duration);
@@ -605,8 +661,8 @@ fn badge_element(theme: &AppTheme, frame: &ElementId, badge: MediaBadge, cx: &Ap
             t!("media.frame.crop_tall").into_owned(),
             false,
         ),
-        MediaBadge::Type(asset_type) => {
-            let label = type_label(asset_type).to_string();
+        MediaBadge::Type(kind) => {
+            let label = type_label(kind).to_string();
             (label.clone(), label, false)
         }
     };
@@ -618,31 +674,60 @@ fn badge_element(theme: &AppTheme, frame: &ElementId, badge: MediaBadge, cx: &Ap
             theme.colors.text.secondary,
         )
     };
-    let left = matches!(badge, MediaBadge::Type(_));
-    div()
-        .id(ElementId::NamedChild(
-            Arc::new(frame.clone()),
-            "badge".into(),
-        ))
-        .absolute()
-        .bottom(px(2.))
-        .when(left, |element| element.left(px(2.)))
-        .when(!left, |element| element.right(px(2.)))
-        .px(px(4.))
-        .py(px(1.))
-        .rounded(theme.style.radius.xs)
-        .bg(background)
-        .text_color(foreground)
-        .aria_label(label)
-        .child(
+    let child = match badge {
+        MediaBadge::Type(kind) => {
+            let (icon, category) = asset_type(kind);
+            let icon_color = category.map_or(theme.colors.text.secondary, |category| {
+                theme.category(category)
+            });
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    gpui::component::Icon::new(icon)
+                        .size(px(12.))
+                        .text_color(icon_color),
+                )
+                .child(
+                    crate::design::typography(
+                        div(),
+                        TypographyRole::Metadata,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(SharedString::from(label.clone())),
+                )
+                .into_any_element()
+        }
+        MediaBadge::Duration(_) | MediaBadge::CroppedWide | MediaBadge::CroppedTall => {
             crate::design::typography(
                 div(),
                 TypographyRole::Metadata,
                 theme.style.default_size,
                 cx,
             )
-            .child(SharedString::from(content)),
-        )
+            .child(SharedString::from(content))
+            .into_any_element()
+        }
+    };
+    div()
+        .id(ElementId::NamedChild(
+            Arc::new(frame.clone()),
+            format!("badge-{index}").into(),
+        ))
+        .absolute()
+        .bottom(px(2.))
+        .when(is_type, |element| element.left(px(2.)))
+        .when(!is_type, |element| element.right(px(2.)))
+        .px(px(4.))
+        .py(px(1.))
+        .rounded(theme.style.radius.xs)
+        .bg(background)
+        .text_color(foreground)
+        .aria_label(label)
+        .child(child)
         .into_any_element()
 }
 

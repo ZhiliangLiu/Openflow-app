@@ -119,7 +119,7 @@ type OpenHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type ChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
 type HoverHandler = dyn Fn(Option<f32>, &mut Window, &mut App);
 
-fn nearest_frame(
+pub(crate) fn nearest_frame(
     frames: &[(Duration, Arc<RenderImage>)],
     duration: Option<Duration>,
     fraction: f32,
@@ -136,7 +136,7 @@ fn nearest_frame(
         .map(|(_, image)| image.clone())
 }
 
-fn frame_presentation(image: &Arc<RenderImage>) -> ThumbnailPresentation {
+pub(crate) fn frame_presentation(image: &Arc<RenderImage>) -> ThumbnailPresentation {
     let size = image.size(0);
     ThumbnailPresentation::extracted(image.clone(), u32::from(size.width), u32::from(size.height))
 }
@@ -363,15 +363,15 @@ impl RenderOnce for MediaCard {
         .asset_type(self.entry.asset_type())
         .fit(MediaFit::Cover)
         .aspect(Some(self.raster_aspect.unwrap_or_else(|| density.aspect())))
-        .focal(self.entry.focal_point());
+        .focal(self.entry.focal_point())
+        .show_state_icon(self.entry.asset_type() != app::AssetType::Audio);
         if self.entry.asset_type() != app::AssetType::Image {
-            let badge = match (self.entry.asset_type(), duration) {
-                (app::AssetType::Video | app::AssetType::Audio, Some(duration)) => {
-                    super::frame::MediaBadge::Duration(duration)
-                }
-                _ => super::frame::MediaBadge::Type(self.entry.asset_type()),
-            };
-            raster = raster.badge(badge);
+            raster = raster.badge(super::frame::MediaBadge::Type(self.entry.asset_type()));
+            if let (app::AssetType::Video | app::AssetType::Audio, Some(duration)) =
+                (self.entry.asset_type(), duration)
+            {
+                raster = raster.badge(super::frame::MediaBadge::Duration(duration));
+            }
         }
         if let Some(image) = active_image.as_ref() {
             raster = raster.presentation(frame_presentation(image));
@@ -388,26 +388,61 @@ impl RenderOnce for MediaCard {
             .relative()
             .w_full()
             .child(raster);
-        if self.entry.asset_type() == app::AssetType::Audio
-            && let Some(peaks) = self.peaks.clone()
-        {
+        if self.entry.asset_type() == app::AssetType::Audio {
+            let peaks = self
+                .peaks
+                .clone()
+                .unwrap_or_else(|| Arc::from(Vec::<f32>::new()));
+            let play_open = self.on_open.clone();
+            let play_label: SharedString = rust_i18n::t!("media.player.play").into_owned().into();
+            let play = div()
+                .id(ElementId::NamedChild(
+                    Arc::new(self.id.clone()),
+                    "play".into(),
+                ))
+                .size(px(28.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.style.radius.full)
+                .bg(theme.colors.surface.raised)
+                .text_color(theme.colors.text.primary)
+                .shadow(theme.shadow(Elevation::Control))
+                .when(!disabled, |button| {
+                    button
+                        .hover(move |style| style.bg(hover_color))
+                        .active(move |style| style.bg(pressed_color))
+                })
+                .on_click(move |_, window, cx| {
+                    if disabled {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if let Some(handler) = &play_open {
+                        handler(&ClickEvent::default(), window, cx);
+                    }
+                })
+                .aria_label(play_label)
+                .child(Icon::new(concept(Concept::Run)).size(px(14.)));
             raster_wrapper = raster_wrapper.child(
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(48.))
+                    .inset_0()
                     .flex()
                     .items_center()
+                    .gap(theme.style.space.control_gap)
                     .px(theme.style.space.control_gap)
+                    .child(play)
                     .child(
-                        Waveform::new(
-                            ElementId::NamedChild(Arc::new(self.id.clone()), "waveform".into()),
-                            peaks,
-                        )
-                        .height(px(32.))
-                        .progress(self.audio_progress.unwrap_or_default()),
+                        div().flex_1().min_w_0().child(
+                            Waveform::new(
+                                ElementId::NamedChild(Arc::new(self.id.clone()), "waveform".into()),
+                                peaks,
+                            )
+                            .height(px(32.))
+                            .progress(self.audio_progress.unwrap_or_default()),
+                        ),
                     ),
             );
         }

@@ -24,8 +24,8 @@ agent.node_tools:
   en: 'Node tool permissions…'
   zh-CN: '节点工具控制…'
 agent.subagent.back:
-  en: 'Back to parent Agent'
-  zh-CN: '返回父 Agent'
+  en: 'Back to parent Assistant'
+  zh-CN: '返回上级 AI 助手'
 agent.thinking.active:
   en: 'Thinking · %{seconds} s'
   zh-CN: '正在思考 · %{seconds} 秒'
@@ -135,8 +135,8 @@ agent.plan:
   en: 'Plan'
   zh-CN: '计划'
 agent.question.title:
-  en: 'The Agent needs your input'
-  zh-CN: 'Agent 需要你的确认'
+  en: 'The Assistant needs your input'
+  zh-CN: 'AI 助手需要你的确认'
 agent.welcome:
   en: 'How can I help?'
   zh-CN: '我能帮你做什么？'

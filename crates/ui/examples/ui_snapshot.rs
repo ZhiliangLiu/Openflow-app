@@ -53,6 +53,7 @@ const MINIMUM_WINDOW_SIZE: WindowSize = WindowSize {
 const FRAME_STEP_DELAY: Duration = Duration::from_millis(16);
 const INITIAL_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const ROUTE_SETTLE_DELAY: Duration = Duration::from_millis(120);
+const GALLERY_BOTTOM_MARGIN: f32 = 32.;
 const INITIAL_FRAMES: usize = 3;
 const PRE_SETTLE_FRAMES: usize = 2;
 const POST_SETTLE_FRAMES: usize = 3;
@@ -66,7 +67,7 @@ const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (720.0, 300.0);
 const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (175.0, 445.0);
 const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (720.0, 300.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
-const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 190.0);
+const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
 const SIDEBAR_WIDTH: f32 = 232.0;
 const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
@@ -417,6 +418,7 @@ struct RouteSpec {
     slug: &'static str,
     aliases: &'static [&'static str],
     fixture: FixtureState,
+    window_height: Option<u32>,
 }
 
 const ROUTE_SPECS: &[RouteSpec] = &[
@@ -425,120 +427,147 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "welcome",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Home,
         slug: "home",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Projects,
         slug: "projects",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Assets,
         slug: "assets",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Plugins,
         slug: "plugins",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::TrumanMap,
         slug: "truman-map",
         aliases: &["trumanmap"],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Workspace,
         slug: "workspace",
         aliases: &[],
         fixture: FixtureState::SemanticCanvas,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Workspace,
         slug: "document",
         aliases: &["workspace-document"],
         fixture: FixtureState::ReferenceDocument,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::General),
         slug: "settings-general",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::TextModels),
         slug: "settings-text-models",
         aliases: &["settings-textmodels"],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::MediaModels),
         slug: "settings-media-models",
         aliases: &["settings-mediamodels"],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Appearance),
         slug: "settings-appearance",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Appearance),
+        slug: "settings-appearance-full",
+        aliases: &["settings-appearance-card"],
+        fixture: FixtureState::Plain,
+        window_height: Some(1400),
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Personalization),
         slug: "settings-personalization",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Connectors),
         slug: "settings-connectors",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Plugins),
         slug: "settings-plugins",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Developer),
         slug: "settings-developer",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Logs),
         slug: "settings-logs",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::About),
         slug: "settings-about",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Developer),
         slug: "settings-developer-unlocked",
         aliases: &[],
         fixture: FixtureState::DeveloperUnlocked,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Logs),
         slug: "settings-logs-seeded",
         aliases: &["settings-logsfixture"],
         fixture: FixtureState::LogsSeeded,
+        window_height: None,
     },
 ];
 
@@ -548,24 +577,28 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-library",
         aliases: &[],
         fixture: FixtureState::SemanticLibrary,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Workspace,
         slug: "semantic-inspector",
         aliases: &[],
         fixture: FixtureState::SemanticInspector,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Workspace,
         slug: "semantic-canvas",
         aliases: &[],
         fixture: FixtureState::SemanticCanvas,
+        window_height: None,
     },
     RouteSpec {
         route: Route::Workspace,
         slug: "semantic-generation",
         aliases: &[],
         fixture: FixtureState::SemanticGeneration,
+        window_height: None,
     },
 ];
 
@@ -1371,6 +1404,19 @@ fn hovered_cursor_style(
     })
 }
 
+fn resize_snapshot_window(
+    window_handle: AnyWindowHandle,
+    width: u32,
+    height: u32,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    cx.update_window(window_handle, |_, window, cx| {
+        window.resize(size(px(width as f32), px(height as f32)));
+        window.bounds_changed(cx);
+    })
+    .map_err(|error| format!("failed to resize snapshot window: {error}"))
+}
+
 struct SnapshotProjects<'a> {
     handle: &'a AppHandle,
     runtime: &'a tokio::runtime::Runtime,
@@ -1685,6 +1731,14 @@ fn capture_route_inner(
         });
         settle(cx, FRAME_STEP_DELAY);
     }
+    let tall_height = spec
+        .window_height
+        .filter(|height| *height > options.window_size.height);
+    if let Some(height) = tall_height {
+        resize_snapshot_window(window_handle, options.window_size.width, height, cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     cx.update(|cx| cx.refresh_windows());
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     if spec.route == Route::Assets {
@@ -1698,6 +1752,15 @@ fn capture_route_inner(
         open_reference_completion(window_handle, cx)?;
     }
     let result = save_capture(window_handle, &output_path, slug, cx);
+    if tall_height.is_some() {
+        resize_snapshot_window(
+            window_handle,
+            options.window_size.width,
+            options.window_size.height,
+            cx,
+        )?;
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     if reference {
         clear_reference_completion(window_handle, cx);
     }
@@ -1762,18 +1825,6 @@ fn capture_overlay(
         }
         return Ok(());
     }
-    let compact_panel = overlay == SnapshotOverlay::WorkspaceFileTreeContextMenu
-        && options.window_size.width < COMPACT_PANEL_MAX_WIDTH as u32;
-    if compact_panel {
-        cx.update(|cx| {
-            if let Some(workspace) = shell.read(cx).workspace().cloned() {
-                workspace.update(cx, |workspace, cx| workspace.toggle_left_panel(cx));
-            }
-            cx.refresh_windows();
-        });
-        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-        settle(cx, ROUTE_SETTLE_DELAY);
-    }
     let result = open_overlay(window_handle, shell, overlay, options.window_size, cx);
     if let Err(error) = result {
         eprintln!("skipped overlay {slug}: {error}");
@@ -1788,30 +1839,10 @@ fn capture_overlay(
         }
         if let Err(error) = save_capture(window_handle, &output_path, slug, cx) {
             remove_stale_capture(&output_path, slug);
-            close_compact_panel(window_handle, shell, compact_panel, cx)?;
             return Err(error);
         }
     }
-    close_compact_panel(window_handle, shell, compact_panel, cx)
-}
-
-fn close_compact_panel(
-    window_handle: AnyWindowHandle,
-    shell: &Entity<AppShell>,
-    enabled: bool,
-    cx: &mut HeadlessAppContext,
-) -> Result<(), String> {
-    if !enabled {
-        return Ok(());
-    }
-    reset_overlays(window_handle, cx)?;
-    cx.update(|cx| {
-        if let Some(workspace) = shell.read(cx).workspace().cloned() {
-            workspace.update(cx, |workspace, cx| workspace.toggle_left_panel(cx));
-        }
-        cx.refresh_windows();
-    });
-    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
+    Ok(())
 }
 
 fn save_capture(
@@ -1860,21 +1891,21 @@ fn capture_all_snapshots(
     };
     for mode in &options.modes {
         if current_mode != Some(*mode) {
-            let appearance = appearance_for_mode(*mode);
-            cx.update(|cx| {
-                preferences.update(cx, |preferences, cx| {
-                    let mut theme = preferences.theme_preference().clone();
-                    theme.appearance = appearance;
-                    preferences.set_theme_preference(theme, cx);
-                });
-                cx.refresh_windows();
-            });
+            apply_snapshot_mode(&preferences, *mode, cx);
             current_mode = Some(*mode);
         }
-        for spec in &options.routes {
+        for spec in options
+            .routes
+            .iter()
+            .filter(|spec| !is_deferred_route(**spec))
+        {
             capture_route(window_handle, &environment, *mode, *spec, cx)?;
         }
-        for overlay in &options.overlays {
+        for overlay in options
+            .overlays
+            .iter()
+            .filter(|overlay| !captures_in_panel_window(**overlay))
+        {
             capture_overlay(
                 window_handle,
                 &shell,
@@ -1922,7 +1953,63 @@ fn capture_all_snapshots(
             });
         }
     }
+    for mode in &options.modes {
+        apply_snapshot_mode(&preferences, *mode, cx);
+        for overlay in options
+            .overlays
+            .iter()
+            .filter(|overlay| captures_in_panel_window(**overlay))
+        {
+            capture_overlay(
+                window_handle,
+                &shell,
+                harness,
+                projects.runtime,
+                &options,
+                *mode,
+                *overlay,
+                cx,
+            )?;
+        }
+    }
+    for mode in &options.modes {
+        apply_snapshot_mode(&preferences, *mode, cx);
+        for spec in options
+            .routes
+            .iter()
+            .filter(|spec| is_deferred_route(**spec))
+        {
+            capture_route(window_handle, &environment, *mode, *spec, cx)?;
+        }
+    }
     Ok(())
+}
+
+fn apply_snapshot_mode(
+    preferences: &Entity<UiPreferences>,
+    mode: ResolvedMode,
+    cx: &mut HeadlessAppContext,
+) {
+    let appearance = appearance_for_mode(mode);
+    cx.update(|cx| {
+        preferences.update(cx, |preferences, cx| {
+            let mut theme = preferences.theme_preference().clone();
+            theme.appearance = appearance;
+            preferences.set_theme_preference(theme, cx);
+        });
+        cx.refresh_windows();
+    });
+}
+
+fn captures_in_panel_window(overlay: SnapshotOverlay) -> bool {
+    matches!(
+        overlay,
+        SnapshotOverlay::WorkspaceVersionHistory | SnapshotOverlay::WorkspaceTrash
+    )
+}
+
+fn is_deferred_route(spec: RouteSpec) -> bool {
+    spec.fixture == FixtureState::ReferenceDocument
 }
 
 fn open_snapshot_window(
@@ -2079,6 +2166,20 @@ fn capture_gallery(
     });
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    let content_bottom = cx
+        .update(|cx| view.read(cx).content_bottom())
+        .ok_or_else(|| format!("gallery content did not lay out for {}", spec.slug))?;
+    let height = content_bottom + px(GALLERY_BOTTOM_MARGIN);
+    let scale_factor = cx
+        .update_window(window_handle, |_, window, _| window.scale_factor())
+        .map_err(|error| format!("window unavailable for {}: {error}", spec.slug))?;
+    cx.update_window(window_handle, |_, window, cx| {
+        window.resize(size(px(options.window_size.width as f32), height));
+        cx.refresh_windows();
+    })
+    .map_err(|error| format!("failed to resize {}: {error}", spec.slug))?;
+    cx.simulate_window_scale_factor_change(window_handle, scale_factor);
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     save_capture(window_handle, &output_path, spec.slug, cx)
 }
@@ -2428,7 +2529,8 @@ fn capture_media_overlay(
     let handle = harness.handle();
     let media_directory = harness.data_directory().join("assets");
     let items = snapshot_playback_items(&media_directory);
-    let pair = if overlay == SnapshotOverlay::MediaViewerCompare {
+    let comparing = overlay == SnapshotOverlay::MediaViewerCompare;
+    let pair = if comparing {
         Some(compare_media_items()?)
     } else {
         None
@@ -2463,7 +2565,12 @@ fn capture_media_overlay(
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         settle(cx, ROUTE_SETTLE_DELAY);
         cx.update_window(window_handle, |_, window, cx| {
-            if window.try_find("media-viewer-info").is_some() {
+            if comparing && window.try_find("media-viewer-mode-slider").is_some() {
+                window.click("media-viewer-mode-slider", cx);
+            }
+            if window.try_find("media-viewer-info-pane").is_none()
+                && window.try_find("media-viewer-info").is_some()
+            {
                 window.click("media-viewer-info", cx);
             }
         })
@@ -2859,7 +2966,7 @@ mod tests {
         }
         let mut slugs = Vec::with_capacity(ROUTE_SPECS.len());
         for spec in ROUTE_SPECS {
-            if spec.fixture == FixtureState::Plain {
+            if spec.fixture == FixtureState::Plain && spec.window_height.is_none() {
                 assert_eq!(spec.slug, route_slug(spec.route));
             }
             assert!(

@@ -313,9 +313,9 @@ fn inspector_at_960_keeps_the_main_area_and_a_320_inspector(cx: &mut TestAppCont
 #[test]
 fn workspace_keyboard_bindings_cover_the_panels() {
     let bindings = workspace_key_bindings();
-    assert!(bindings.iter().any(|(keys, _)| *keys == "secondary-b"));
-    assert!(bindings.iter().any(|(keys, _)| *keys == "secondary-j"));
-    assert!(bindings.iter().any(|(keys, _)| *keys == "f2"));
+    assert!(bindings.iter().any(|(keys, _, _)| *keys == "secondary-b"));
+    assert!(bindings.iter().any(|(keys, _, _)| *keys == "secondary-j"));
+    assert!(bindings.iter().any(|(keys, _, _)| *keys == "f2"));
 }
 
 #[gpui_kit::test]

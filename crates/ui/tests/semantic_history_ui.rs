@@ -151,12 +151,12 @@ fn workspace_key_bindings_include_history_and_trash() {
     assert!(
         bindings
             .iter()
-            .any(|(keys, _)| *keys == "secondary-shift-h")
+            .any(|(keys, _, _)| *keys == "secondary-shift-h")
     );
     assert!(
         bindings
             .iter()
-            .any(|(keys, _)| *keys == "secondary-shift-r")
+            .any(|(keys, _, _)| *keys == "secondary-shift-r")
     );
 }
 

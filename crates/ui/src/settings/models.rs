@@ -34,7 +34,7 @@ const TEXT_PROVIDER_COLUMN: Pixels = px(160.);
 const TEXT_CONTEXT_COLUMN: Pixels = px(96.);
 const TEXT_MAX_OUTPUT_COLUMN: Pixels = px(96.);
 const TEXT_REASONING_COLUMN: Pixels = px(170.);
-const MEDIA_PROVIDER_COLUMN: Pixels = px(120.);
+const MEDIA_PROVIDER_COLUMN: Pixels = px(160.);
 const MEDIA_TYPE_COLUMN: Pixels = px(100.);
 const MEDIA_STATUS_COLUMN: Pixels = px(110.);
 const MISSING_VALUE: &str = "\u{2014}";
@@ -658,14 +658,32 @@ impl Render for ProviderEditor {
                     this.discover(cx);
                 }
             }));
-        let models = Field::new(t!("models.text.models_field"))
-            .description(t!("models.text.models_field_hint"))
+        let models = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
             .child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
                     .items_center()
-                    .gap(theme.style.space.control_gap)
-                    .child(fetch),
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::FieldLabel,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(t!("models.text.models_field")),
+                    )
+                    .child(div().flex_shrink_0().child(fetch)),
+            )
+            .child(
+                caption(t!("models.text.models_field_hint"), cx)
+                    .text_color(theme.colors.text.secondary),
             )
             .child(self.discovered.clone());
         v_flex()
@@ -990,15 +1008,10 @@ impl Render for ModelEditor {
             ));
         }
         let tokens = |input: &Entity<InputState>, label: String, window: &Window| {
-            h_flex()
-                .items_center()
-                .gap(theme.style.space.control_gap)
-                .child(
-                    input_field(input, true, false, window, cx)
-                        .flex_1()
-                        .aria_label(label),
-                )
-                .child(caption(t!("models.text.tokens_unit"), cx))
+            input_field(input, true, false, window, cx)
+                .flex_1()
+                .aria_label(label)
+                .suffix(caption(t!("models.text.tokens_unit"), cx))
         };
         v_flex()
             .w_full()
@@ -1546,6 +1559,7 @@ impl TextModelsPage {
             .child(page_header(
                 t!("settings.section.text_models"),
                 Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
+                None,
                 cx,
             ))
             .child(
@@ -2494,6 +2508,7 @@ impl MediaModelsPage {
             .child(page_header(
                 t!("settings.section.media_models"),
                 Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
+                None,
                 cx,
             ))
             .child(

@@ -48,7 +48,7 @@ pub use drop_zone::DropZone;
 pub use empty_state::{EmptyState, EmptyStateVariant};
 pub use feature_row::{FeatureRow, HorizontalScroller};
 pub use filter_bar::{FilterBar, SelectionBar};
-pub use form::{Field, FieldRow, FormActions, FormSection, SettingRow};
+pub use form::{Field, FieldRow, FormActions, FormActionsBand, FormSection, SettingRow};
 pub use generative_art::{ArtTone, GenerativeArt};
 pub use hero::{HeroHeader, HeroHeaderVariant};
 pub use hold_confirm::HoldToConfirmButton;
@@ -126,10 +126,8 @@ pub fn button_state(button: Button, enabled: bool, loading: bool, cx: &App) -> B
                 style
             }
         })
-        .opacity(if enabled {
-            1.
-        } else {
-            theme.style.disabled_opacity()
+        .when(!enabled, |button| {
+            button.text_color(theme.colors.text.muted)
         });
     clickable(button, enabled && !loading)
 }

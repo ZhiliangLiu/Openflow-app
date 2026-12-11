@@ -131,42 +131,99 @@ impl AssetTypeCounts {
     }
 }
 
-async fn mount_media_paths(
-    handle: &app::AppHandle,
-    paths: &[AssetPath],
-) -> Result<usize, AppError> {
-    let directory = WorkspacePath::parse("canvases")?;
-    let entries = handle.list_project_entries(&directory).await?;
-    let mut canvas = None;
-    for entry in entries {
-        if !entry.is_directory()
-            && entry
-                .path()
-                .as_str()
-                .to_ascii_lowercase()
-                .ends_with(".json")
-        {
-            canvas = Some(entry.path().clone());
-            break;
+struct MountOutcome {
+    mounted: usize,
+    error: Option<AppError>,
+}
+
+async fn mount_media_paths(handle: &app::AppHandle, paths: &[AssetPath]) -> MountOutcome {
+    let directory = match WorkspacePath::parse("canvases") {
+        Ok(directory) => directory,
+        Err(error) => {
+            return MountOutcome {
+                mounted: 0,
+                error: Some(error.into()),
+            };
         }
-    }
-    let canvas = canvas
-        .ok_or_else(|| AppError::builder(app::ErrorCode::from_static("app.not_found")).build())?;
+    };
+    let entries = match handle.list_project_entries(&directory).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            return MountOutcome {
+                mounted: 0,
+                error: Some(error),
+            };
+        }
+    };
+    let mut canvases = entries
+        .into_iter()
+        .filter(|entry| {
+            !entry.is_directory()
+                && entry
+                    .path()
+                    .as_str()
+                    .to_ascii_lowercase()
+                    .ends_with(".json")
+        })
+        .map(|entry| entry.path().clone())
+        .collect::<Vec<_>>();
+    canvases.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    let Some(canvas) = canvases.first().cloned() else {
+        return MountOutcome {
+            mounted: 0,
+            error: Some(AppError::builder(app::ErrorCode::from_static("app.not_found")).build()),
+        };
+    };
     let mut mounted = 0usize;
     for (index, path) in paths.iter().enumerate() {
-        let view = handle.open_semantic_canvas(&canvas).await?;
+        let view = match handle.open_semantic_canvas(&canvas).await {
+            Ok(view) => view,
+            Err(error) => {
+                return MountOutcome {
+                    mounted,
+                    error: Some(error),
+                };
+            }
+        };
         let offset = index as f64 * 32.0;
-        let position = app::Point::new(offset, offset)?;
-        let media = WorkspacePath::parse(path.as_str())?;
+        let position = match app::Point::new(offset, offset) {
+            Ok(position) => position,
+            Err(error) => {
+                return MountOutcome {
+                    mounted,
+                    error: Some(error.into()),
+                };
+            }
+        };
+        let media = match WorkspacePath::parse(path.as_str()) {
+            Ok(media) => media,
+            Err(error) => {
+                return MountOutcome {
+                    mounted,
+                    error: Some(error.into()),
+                };
+            }
+        };
         let request =
             SemanticMediaMount::new(canvas.clone(), view.revision().clone(), media, position)
                 .with_index(index);
-        handle
+        match handle
             .mount_semantic_media(request, Default::default())
-            .await?;
-        mounted += 1;
+            .await
+        {
+            Ok(_) => mounted += 1,
+            Err(error) => {
+                return MountOutcome {
+                    mounted,
+                    error: Some(error),
+                };
+            }
+        }
     }
-    Ok(mounted)
+    MountOutcome {
+        mounted,
+        error: None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1437,9 +1494,10 @@ impl AssetLibraryView {
         }
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |_this, cx| {
-            let result = mount_media_paths(&handle, &paths).await;
-            let applied = cx.update(|window, cx| match result {
-                Ok(mounted) => {
+            let outcome = mount_media_paths(&handle, &paths).await;
+            let applied = cx.update(|window, cx| {
+                let mounted = outcome.mounted;
+                if mounted > 0 {
                     let message = t!("assets.notice.added");
                     let undo_handle = handle.clone();
                     let toast =
@@ -1460,9 +1518,10 @@ impl AssetLibraryView {
                         });
                     toast.push(window, cx);
                 }
-                Err(error) => {
+                if let Some(error) = outcome.error {
                     logging::warn!(
                         error.code = %error.code(),
+                        mounted,
                         "adding an asset to the canvas failed"
                     );
                     ErrorCenter::report("assets.add_to_canvas", error, cx);
@@ -2111,7 +2170,8 @@ impl AssetLibraryView {
             .child(type_trigger)
             .child(sort_trigger);
         let select = action_button("assets-select", true, cx)
-            .ghost()
+            .outline()
+            .icon(Icon::new(IconName::MousePointer2))
             .label(t!("assets.action.select"))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.selection_mode = true;

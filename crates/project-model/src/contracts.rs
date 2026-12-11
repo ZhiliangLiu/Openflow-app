@@ -1754,6 +1754,10 @@ impl SymbolRow {
         self.details.params.as_ref()
     }
 
+    pub fn generation_prompt(&self) -> Option<&str> {
+        self.details.prompt.as_deref()
+    }
+
     pub fn location(&self) -> SourceLocation {
         SourceLocation::new(
             self.file.clone(),
