@@ -542,6 +542,62 @@ fn replacing_the_reference_at_the_caret_is_one_undo_step(cx: &mut TestAppContext
         edited_source(test_cx, &host),
         Some("甲 @{linxiao/elder} 乙\n".to_string())
     );
+    assert_eq!(
+        host.read_with(test_cx, |host, cx| host
+            .editor
+            .read(cx)
+            .selected_source_text()),
+        "@{linxiao/elder}"
+    );
+    test_cx.simulate_keystrokes(&command("z"));
+    assert_eq!(edited_source(test_cx, &host), None);
+}
+
+#[gpui_kit::test]
+fn replacing_the_reference_at_the_caret_keeps_the_next_edit_on_the_same_chip(
+    cx: &mut TestAppContext,
+) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙 @{linxiao/elder} 丙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = chip_bounds(test_cx, "实体 林霄");
+    test_cx.simulate_click(bounds.center(), Modifiers::default());
+    host.update_in(test_cx, |host, window, cx| {
+        host.editor
+            .update(cx, |editor, cx| {
+                editor.replace_reference_at_caret("@{linxiao/elder}", window, cx)
+            })
+            .expect("first replacement applies");
+    });
+    let selected_after_first = host.read_with(test_cx, |host, cx| {
+        (
+            host.editor.read(cx).selected_source_text(),
+            host.editor.read(cx).reference_at_caret(),
+        )
+    });
+    assert_eq!(
+        selected_after_first,
+        (
+            "@{linxiao/elder}".to_string(),
+            Some("@{linxiao/elder}".to_string())
+        )
+    );
+    host.update_in(test_cx, |host, window, cx| {
+        host.editor
+            .update(cx, |editor, cx| {
+                editor.replace_reference_at_caret("@{linxiao/elder#desc}", window, cx)
+            })
+            .expect("second replacement applies");
+    });
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("甲 @{linxiao/elder#desc} 乙 @{linxiao/elder} 丙\n".to_string())
+    );
+    test_cx.simulate_keystrokes(&command("z"));
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("甲 @{linxiao/elder} 乙 @{linxiao/elder} 丙\n".to_string())
+    );
     test_cx.simulate_keystrokes(&command("z"));
     assert_eq!(edited_source(test_cx, &host), None);
 }
@@ -853,6 +909,41 @@ fn focusing_a_reference_restores_the_cursor_and_the_chip_selection(cx: &mut Test
             .read(cx)
             .selected_source_text()),
         "@{linxiao}"
+    );
+}
+
+#[gpui_kit::test]
+fn focusing_a_reference_keeps_the_selected_occurrence_when_the_source_repeats(
+    cx: &mut TestAppContext,
+) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙 @{linxiao} 丙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = test_cx.update(|window, _| {
+        snapshots(window)
+            .into_iter()
+            .filter(|snapshot| snapshot.label() == Some("实体 林霄"))
+            .map(|snapshot| snapshot.bounds())
+            .fold(
+                None,
+                |rightmost: Option<Bounds<Pixels>>, bounds| match rightmost {
+                    Some(current) if current.left() >= bounds.left() => Some(current),
+                    Some(_) | None => Some(bounds),
+                },
+            )
+            .expect("second chip")
+    });
+    test_cx.simulate_click(bounds.center(), Modifiers::default());
+    let restored = host.update_in(test_cx, |host, window, cx| {
+        host.editor.update(cx, |editor, cx| {
+            editor.focus_reference("@{linxiao}", window, cx)
+        })
+    });
+    assert!(restored);
+    test_cx.simulate_input("x");
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("甲 @{linxiao} 乙 x 丙\n".to_string())
     );
 }
 

@@ -86,11 +86,20 @@ pub struct RichTextEditor {
     rendered: Rc<Vec<RenderedBlock>>,
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
+    active_reference: Option<ActiveReference>,
     search: Option<(SearchQuery, Vec<SearchMatch>, usize)>,
     images: HashMap<String, Arc<Image>>,
     requested_images: HashSet<String>,
     drop_position: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone)]
+struct ActiveReference {
+    block: BlockId,
+    leaf: u32,
+    range: Range<usize>,
+    source: String,
 }
 
 #[derive(Clone)]
@@ -154,6 +163,7 @@ impl RichTextEditor {
                 rendered: Rc::new(rendered),
                 geometry: HashMap::new(),
                 dragging: false,
+                active_reference: None,
                 search: None,
                 images: HashMap::new(),
                 requested_images: HashSet::new(),
@@ -273,6 +283,7 @@ impl RichTextEditor {
         }
         let session = EditSession::new(document)?;
         self.session = session;
+        self.active_reference = None;
         self.search = None;
         self.refresh_rendered(cx);
         self.list_state.reset(self.rendered.len());
@@ -373,12 +384,59 @@ impl RichTextEditor {
         Some(point(position.x, position.y + geometry.line_height()))
     }
 
+    pub fn reference_anchor_at_selection(&self) -> Option<Point<Pixels>> {
+        let (start, end) = self.session.document().ordered(&self.session.selection())?;
+        if start.block != end.block || start.leaf != end.leaf {
+            return None;
+        }
+        let geometry = self.geometry.get(&leaf_key(start.block, start.leaf))?;
+        let projection = self.session.projection(start.block, start.leaf)?;
+        let reference = projection.references.iter().find(|reference| {
+            !reference.anchor
+                && reference.source.start == start.offset
+                && reference.source.end == end.offset
+        })?;
+        let position = geometry.position_for_index(reference.coordinate.start);
+        Some(point(position.x, position.y + geometry.line_height()))
+    }
+
     pub fn focus_reference(
         &mut self,
         source: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.session.selected_reference_source().as_deref() == Some(source) {
+            self.focus_handle.focus(window, cx);
+            window.notify_text_selection_changed(&self.focus_handle);
+            self.scroll_to_caret();
+            cx.notify();
+            return true;
+        }
+        if let Some(active) = self.active_reference.as_ref()
+            && active.source == source
+        {
+            let selection = Selection {
+                anchor: Position {
+                    block: active.block,
+                    leaf: active.leaf,
+                    offset: active.range.start,
+                },
+                head: Position {
+                    block: active.block,
+                    leaf: active.leaf,
+                    offset: active.range.end,
+                },
+            };
+            self.focus_handle.focus(window, cx);
+            let change = self.session.set_selection(selection);
+            if change != SessionChange::Unchanged {
+                window.notify_text_selection_changed(&self.focus_handle);
+            }
+            self.scroll_to_caret();
+            cx.notify();
+            return true;
+        }
         let Some((anchor, head, _, _)) = self.reference_placement(source) else {
             return false;
         };
@@ -790,6 +848,9 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(&change, SessionChange::Content(_)) {
+            self.active_reference = None;
+        }
         let handled = self.rebuild_change(&change, cx);
         if !handled {
             return;
@@ -1551,6 +1612,12 @@ impl RichTextEditor {
             && let Some(range) = geometry.atom_at(event.position)
             && let Some(reference) = projection.reference_at_coordinate(range.start)
         {
+            self.active_reference = Some(ActiveReference {
+                block: position.block,
+                leaf: position.leaf,
+                range: reference.source.clone(),
+                source: reference.raw.clone(),
+            });
             let event = if event.modifiers.secondary(cx) {
                 EditorEvent::ReferenceJumpRequested(reference.raw.clone())
             } else {
