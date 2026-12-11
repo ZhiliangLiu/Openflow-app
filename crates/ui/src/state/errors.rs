@@ -122,6 +122,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("canvas.stale_arrangement", ErrorClass::ExternalModification),
     ("agent.attachment_invalid", ErrorClass::Program),
     ("agent.attachment_read_failed", ErrorClass::Program),
+    ("agent.session_store_io", ErrorClass::Program),
     ("app.asset_move_into_self", ErrorClass::Program),
     ("app.asset_unsupported_type", ErrorClass::Program),
     ("app.cancelled", ErrorClass::Program),
