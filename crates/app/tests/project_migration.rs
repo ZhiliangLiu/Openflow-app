@@ -11,7 +11,7 @@ use std::time::SystemTime;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
-use app::{AppHandle, HistoryQuery, ProjectLocation, RunOutcome, SettingsPatch};
+use app::{AppHandle, HistoryQuery, ProjectLocation, RunOutcome, SettingsPatch, WorkspacePath};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -440,7 +440,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     configure_provider(&handle, &server.base_url).await;
 
     let refusal = handle
-        .open_semantic_project(ProjectLocation::new(source.clone()))
+        .open_project(ProjectLocation::new(source.clone()))
         .await
         .expect_err("legacy project must be refused");
     assert_eq!(refusal.code().as_str(), "project_model.legacy_project");
@@ -463,7 +463,10 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             .expect("project directory"),
         target.canonicalize().expect("target directory")
     );
-    let outcome = task.result().await.expect("migration outcome");
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), task.result()).await;
+    let outcome = outcome
+        .expect("migration outcome timeout")
+        .expect("migration outcome");
     assert_eq!(outcome.run(), &RunOutcome::Completed, "agent run completed");
     let validation = outcome.validation();
     assert!(
@@ -636,4 +639,124 @@ async fn migration_rejects_a_target_inside_the_source() {
         Err(error) => assert_eq!(error.code().as_str(), "app.invalid_project_location"),
     }
     assert_eq!(before, snapshot_tree(&source));
+}
+
+#[tokio::test]
+async fn strict_open_refuses_legacy_markers_without_writing() {
+    let temp = TempDir::new().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (active, _) = common::create_semantic_project(&handle, &temp, "active").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let snapshot_version = handle.semantic_snapshot().expect("snapshot").version();
+    let registered = handle
+        .list_projects()
+        .await
+        .expect("registered projects")
+        .into_iter()
+        .map(|project| project.directory().to_path_buf())
+        .collect::<Vec<_>>();
+    for (name, canvas) in [
+        (
+            "toonflow",
+            br#"{"toonflowCanvas":true,"nodes":[],"edges":[]}"#,
+        ),
+        (
+            "openflow",
+            br#"{"openflowCanvas":true,"nodes":[],"edges":[],"viewport":{"x":0,"y":0,"zoom":1}}"#,
+        ),
+    ] as [(&str, &[u8]); 2]
+    {
+        let source = temp.path().join(name);
+        std::fs::create_dir_all(source.join("canvases")).expect("canvases");
+        std::fs::write(source.join("canvases/Canvas.json"), canvas).expect("canvas");
+        let before = snapshot_tree(&source);
+        let error = handle
+            .open_project(ProjectLocation::new(source.clone()))
+            .await
+            .expect_err("legacy project is refused");
+        assert_eq!(error.code().as_str(), "project_model.legacy_project");
+        assert_eq!(before, snapshot_tree(&source));
+        let error = handle
+            .open_project(ProjectLocation::new(source.clone()))
+            .await
+            .expect_err("refused root keeps no lease");
+        assert_eq!(error.code().as_str(), "project_model.legacy_project");
+        assert_eq!(
+            handle
+                .list_projects()
+                .await
+                .expect("projects")
+                .into_iter()
+                .map(|project| project.directory().to_path_buf())
+                .collect::<Vec<_>>(),
+            registered
+        );
+        assert_eq!(
+            handle
+                .subscribe()
+                .0
+                .project()
+                .expect("active project")
+                .directory(),
+            active.directory()
+        );
+        assert_eq!(
+            handle.project_epoch().expect("epoch").project(),
+            epoch.project()
+        );
+        assert_eq!(
+            handle.semantic_snapshot().expect("snapshot").version(),
+            snapshot_version
+        );
+    }
+    let plain = temp.path().join("plain");
+    std::fs::create_dir_all(&plain).expect("plain");
+    std::fs::write(plain.join("data.json"), br#"{"value":true}"#).expect("data");
+    let before = snapshot_tree(&plain);
+    let error = handle
+        .open_project(ProjectLocation::new(plain.clone()))
+        .await
+        .expect_err("arbitrary directory is not a project");
+    assert_eq!(error.code().as_str(), "project_model.unsupported_project");
+    assert_eq!(before, snapshot_tree(&plain));
+    assert_eq!(
+        handle
+            .list_projects()
+            .await
+            .expect("projects")
+            .into_iter()
+            .map(|project| project.directory().to_path_buf())
+            .collect::<Vec<_>>(),
+        registered
+    );
+    assert_eq!(
+        handle
+            .subscribe()
+            .0
+            .project()
+            .expect("active project")
+            .directory(),
+        active.directory()
+    );
+    assert_eq!(
+        handle.project_epoch().expect("epoch").project(),
+        epoch.project()
+    );
+
+    std::fs::write(
+        active.directory().join("canvases/old.json"),
+        br#"{"openflowCanvas":true,"nodes":[],"edges":[]}"#,
+    )
+    .expect("legacy canvas");
+    let legacy_canvas = WorkspacePath::parse("canvases/old.json").expect("path");
+    let error = handle
+        .open_semantic_canvas(&legacy_canvas)
+        .await
+        .expect_err("legacy canvas file is refused");
+    assert_eq!(error.code().as_str(), "project_model.legacy_project");
+    handle
+        .open_semantic_canvas(&WorkspacePath::parse("canvases/main.json").expect("path"))
+        .await
+        .expect("valid canvas still opens");
+    app.shutdown().await.expect("shutdown");
 }

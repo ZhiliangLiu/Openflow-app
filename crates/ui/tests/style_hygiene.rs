@@ -141,11 +141,6 @@ const ALLOW: &[Exception] = &[
     },
     Exception {
         check: CHECK_DURATION_CONST,
-        path: "src/canvas/panel.rs",
-        reason: "The canvas viewport commit debounce after a pan is a named data-write constant.",
-    },
-    Exception {
-        check: CHECK_DURATION_CONST,
         path: "src/document/panel.rs",
         reason: "The document autosave debounce is a named data-write constant.",
     },

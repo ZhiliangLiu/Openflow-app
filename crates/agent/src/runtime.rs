@@ -1434,12 +1434,21 @@ impl RuntimeInner {
                 let document = match SessionDocument::parse(&stored.bytes) {
                     Ok(document) => document,
                     Err(error) => {
+                        let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
+                        if confirmed.is_foreign() {
+                            logging::warn!(
+                                file = %file,
+                                error.code = AgentError::SessionInvalid.code(),
+                                "foreign agent session refused"
+                            );
+                            return Err(AgentError::SessionInvalid);
+                        }
                         logging::warn!(
                             file = %file,
                             error.code = error.code(),
                             "agent session opened read only"
                         );
-                        SessionDocument::parse_confirmed_prefix(&stored.bytes).document()
+                        confirmed.document()
                     }
                 };
                 (file, document, stored.revision)

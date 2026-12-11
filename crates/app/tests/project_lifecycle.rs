@@ -5,16 +5,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use app::{
-    App, AppConfig, AppHandle, CanvasCommand, CanvasDocument, NewProject, PendingAgentMessage,
-    PlatformPorts, ProjectLocation, Viewport,
+    App, AppConfig, AppHandle, NewSemanticProject, PendingAgentMessage, PlatformPorts,
+    ProjectLocation,
 };
-use canvas::CanvasSession;
 use logging::LogConfig;
 use workspace::WorkspacePath;
 
 const CHILD_MODE: &str = "OPENFLOW_APP_PROJECT_LIFECYCLE_TEST";
 const CHILD_ROOT: &str = "OPENFLOW_APP_PROJECT_LIFECYCLE_ROOT";
-const CANVAS: &str = "画布1.json";
+const CANVAS: &str = "canvases/main.json";
 
 #[test]
 fn create_empty_non_empty_and_with_message() {
@@ -40,11 +39,6 @@ fn leave_waits_and_cancels_in_flight_operations() {
         "leave",
         "leave_waits_and_cancels_in_flight_operations_child",
     );
-}
-
-#[test]
-fn discard_then_close() {
-    run_child("discard", "discard_then_close_child");
 }
 
 fn run_child(mode: &str, test: &str) {
@@ -107,27 +101,23 @@ async fn start_app(root: &Path) -> App {
     .expect("start app")
 }
 
-fn empty_canvas() -> Vec<u8> {
-    CanvasDocument::new().to_bytes().expect("empty canvas")
-}
-
-fn viewport(x: f64) -> CanvasCommand {
-    CanvasCommand::SetViewport {
-        viewport: Viewport::new(x, 0.0, 1.0).expect("viewport"),
-    }
-}
-
-fn external_canvas(x: f64) -> Vec<u8> {
-    let mut session = CanvasSession::open(CanvasDocument::new());
-    session.apply(viewport(x)).expect("external edit");
-    session.document().to_bytes().expect("external canvas")
-}
-
 fn project_directory(root: &Path, name: &str) -> PathBuf {
     let directory = root.join(name);
     fs::create_dir(&directory).expect("project directory");
-    fs::write(directory.join(CANVAS), empty_canvas()).expect("initial canvas");
     directory
+}
+
+async fn create_semantic_project(handle: &AppHandle, root: &Path, name: &str) -> PathBuf {
+    let directory = project_directory(root, name);
+    handle
+        .create_semantic_project(NewSemanticProject::new(directory.clone(), name))
+        .await
+        .expect("create semantic project");
+    directory
+}
+
+fn initial_canvas(directory: &Path) -> Vec<u8> {
+    fs::read(directory.join(CANVAS)).expect("initial canvas")
 }
 
 async fn listed(handle: &AppHandle, directory: &Path) -> bool {
@@ -147,18 +137,19 @@ async fn create_empty_non_empty_and_with_message_child() {
     let mut app = start_app(&root).await;
     let handle = app.handle();
 
-    let empty = root.join("empty");
-    fs::create_dir(&empty).expect("empty project directory");
+    let empty = project_directory(&root, "empty");
     let summary = handle
-        .create_project(NewProject::new(empty.clone()))
+        .create_semantic_project(NewSemanticProject::new(empty.clone(), "Empty"))
         .await
         .expect("create empty project");
     let canonical = empty.canonicalize().expect("canonical empty project");
     assert_eq!(summary.directory(), canonical.as_path());
-    assert_eq!(
-        fs::read(empty.join(CANVAS)).expect("created canvas"),
-        empty_canvas()
-    );
+    assert_eq!(summary.name(), "Empty");
+    assert!(summary.project_id().is_some());
+    assert!(empty.join("openflow.toml").exists());
+    let canvas = initial_canvas(&empty);
+    let document = app::CanvasDocumentV2::parse(&canvas).expect("initial semantic canvas");
+    assert_eq!(document.id(), "main");
     assert_eq!(
         handle
             .subscribe()
@@ -172,42 +163,29 @@ async fn create_empty_non_empty_and_with_message_child() {
     assert!(handle.take_pending_agent_message().is_none());
     handle.close_project().await.expect("close created project");
 
-    let full = root.join("full");
-    fs::create_dir(&full).expect("existing project directory");
+    let full = project_directory(&root, "full");
     fs::write(full.join("notes.txt"), b"existing").expect("existing file");
-    let summary = handle
-        .create_project(NewProject::new(full.clone()))
-        .await
-        .expect("open existing project");
-    assert_eq!(summary.name(), "full");
-    assert!(!full.join(CANVAS).exists());
-    handle
-        .close_project()
-        .await
-        .expect("close existing project");
-
     let error = handle
-        .create_project(
-            NewProject::new(full.clone()).with_message(PendingAgentMessage::new("hello")),
-        )
+        .create_semantic_project(NewSemanticProject::new(full.clone(), "Full"))
         .await
-        .expect_err("message requires an empty folder");
+        .expect_err("a non-empty directory cannot become a project");
     assert_eq!(error.code().as_str(), "app.project_not_empty");
-    assert!(!full.join(CANVAS).exists());
+    let error = handle
+        .open_project(ProjectLocation::new(full.clone()))
+        .await
+        .expect_err("a non-project directory is refused");
+    assert_eq!(error.code().as_str(), "project_model.unsupported_project");
+    assert!(!full.join("openflow.toml").exists());
 
-    let message_directory = root.join("message");
-    fs::create_dir(&message_directory).expect("message project directory");
+    let message_directory = project_directory(&root, "message");
     handle
-        .create_project(
-            NewProject::new(message_directory.clone())
+        .create_semantic_project(
+            NewSemanticProject::new(message_directory.clone(), "Message")
                 .with_message(PendingAgentMessage::new("hello")),
         )
         .await
         .expect("create project with message");
-    assert_eq!(
-        fs::read(message_directory.join(CANVAS)).expect("created canvas"),
-        empty_canvas()
-    );
+    assert!(message_directory.join("openflow.toml").exists());
     let message = handle
         .take_pending_agent_message()
         .expect("pending agent message");
@@ -224,28 +202,22 @@ async fn relocate_replaces_recent_entry_child() {
     };
     let mut app = start_app(&root).await;
     let handle = app.handle();
-    let first = project_directory(&root, "first");
-    let second = project_directory(&root, "second");
-
-    handle
-        .open_project(ProjectLocation::new(first.clone()))
-        .await
-        .expect("open first project");
-    handle
-        .open_project(ProjectLocation::new(second.clone()))
-        .await
-        .expect("open second project");
+    let first = create_semantic_project(&handle, &root, "first").await;
+    let first_canvas = initial_canvas(&first);
+    let second = create_semantic_project(&handle, &root, "second").await;
+    let canonical_second = second.canonicalize().expect("canonical second project");
     handle.close_project().await.expect("close second project");
 
     let canonical_first = first.canonicalize().expect("canonical first project");
     let moved = root.join("moved");
     fs::rename(&first, &moved).expect("move project directory");
     let summary = handle
-        .relocate_project(&first, ProjectLocation::new(moved.clone()))
+        .relocate_semantic_project(&first, ProjectLocation::new(moved.clone()))
         .await
         .expect("relocate project");
     let canonical_moved = moved.canonicalize().expect("canonical moved project");
     assert_eq!(summary.directory(), canonical_moved.as_path());
+    assert!(summary.project_id().is_some());
 
     let projects = handle.list_projects().await.expect("project list");
     assert_eq!(projects.len(), 2);
@@ -255,10 +227,16 @@ async fn relocate_replaces_recent_entry_child() {
             .iter()
             .any(|project| project.directory() == canonical_first.as_path())
     );
+    assert!(
+        projects
+            .iter()
+            .any(|project| project.directory() == canonical_second)
+    );
     handle
-        .open_canvas(&WorkspacePath::parse(CANVAS).expect("canvas path"))
+        .open_semantic_canvas(&WorkspacePath::parse(CANVAS).expect("canvas path"))
         .await
         .expect("relocated project opens its canvas");
+    assert_eq!(initial_canvas(&moved), first_canvas);
 
     app.shutdown().await.expect("shutdown");
 }
@@ -270,19 +248,16 @@ async fn forget_keeps_files_and_rejects_open_project_child() {
     };
     let mut app = start_app(&root).await;
     let handle = app.handle();
-    let project = project_directory(&root, "project");
+    let project = create_semantic_project(&handle, &root, "project").await;
+    let canvas_before = initial_canvas(&project);
     let canonical = project.canonicalize().expect("canonical project");
 
-    handle
-        .open_project(ProjectLocation::new(project.clone()))
-        .await
-        .expect("open project");
     let error = handle
         .forget_project(&project)
         .await
         .expect_err("open project cannot be forgotten");
     assert_eq!(error.code().as_str(), "app.project_is_open");
-    assert!(project.join(CANVAS).exists());
+    assert!(project.join("openflow.toml").exists());
     handle.close_project().await.expect("close project");
 
     handle
@@ -291,9 +266,11 @@ async fn forget_keeps_files_and_rejects_open_project_child() {
         .expect("forget closed project");
     assert!(!listed(&handle, &canonical).await);
     assert_eq!(
-        fs::read(project.join(CANVAS)).expect("forgotten canvas remains"),
-        empty_canvas()
+        initial_canvas(&project),
+        canvas_before,
+        "forgotten canvas remains"
     );
+    assert!(project.join("openflow.toml").exists());
 
     handle
         .open_project(ProjectLocation::new(project))
@@ -309,11 +286,7 @@ async fn leave_waits_and_cancels_in_flight_operations_child() {
     };
     let mut app = start_app(&root).await;
     let handle = app.handle();
-    let project = project_directory(&root, "project");
-    handle
-        .open_project(ProjectLocation::new(project))
-        .await
-        .expect("open project");
+    create_semantic_project(&handle, &root, "project").await;
 
     tokio::time::pause();
     let cancellable = handle
@@ -361,76 +334,6 @@ async fn leave_waits_and_cancels_in_flight_operations_child() {
         .expect("join discarding close")
         .expect("discarding close");
     assert!(handle.subscribe().0.project().is_none());
-
-    app.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
-async fn discard_then_close_child() {
-    let Some(root) = child_root("discard") else {
-        return;
-    };
-    let mut app = start_app(&root).await;
-    let handle = app.handle();
-    let project = project_directory(&root, "project");
-    let canvas_path = project.join(CANVAS);
-    handle
-        .open_project(ProjectLocation::new(project.clone()))
-        .await
-        .expect("open project");
-    let canvas = handle
-        .open_canvas(&WorkspacePath::parse(CANVAS).expect("canvas path"))
-        .await
-        .expect("open canvas");
-
-    tokio::time::pause();
-    handle
-        .apply_canvas(canvas.id(), viewport(50.0))
-        .await
-        .expect("local edit");
-    let external = external_canvas(200.0);
-    fs::write(&canvas_path, &external).expect("external edit");
-    let error = handle
-        .close_project()
-        .await
-        .expect_err("conflicting save keeps the project open");
-    assert_eq!(error.code().as_str(), "app.conflict");
-    assert!(handle.subscribe().0.project().is_some());
-    assert_eq!(
-        handle
-            .canvas_view(canvas.id())
-            .expect("retained edit")
-            .document()
-            .viewport()
-            .x(),
-        50.0
-    );
-    assert_eq!(fs::read(&canvas_path).expect("external canvas"), external);
-
-    handle
-        .close_project_discarding_unsaved()
-        .await
-        .expect("discard unsaved edits and close");
-    assert!(handle.subscribe().0.project().is_none());
-    assert_eq!(fs::read(&canvas_path).expect("external canvas"), external);
-    assert_eq!(
-        handle
-            .canvas_view(canvas.id())
-            .expect_err("closed project has no canvas")
-            .code()
-            .as_str(),
-        "app.no_project"
-    );
-
-    handle
-        .open_project(ProjectLocation::new(project))
-        .await
-        .expect("reopen project");
-    let reopened = handle
-        .open_canvas(&WorkspacePath::parse(CANVAS).expect("canvas path"))
-        .await
-        .expect("reopen canvas");
-    assert_eq!(reopened.document().viewport().x(), 200.0);
 
     app.shutdown().await.expect("shutdown");
 }

@@ -108,6 +108,7 @@ impl App {
                 events: Some(events),
                 unavailable: Vec::new(),
                 tasks: crate::tasks::TaskRegistry::default(),
+                refused_legacy_project: None,
             }),
         }));
         if let Some(error) = logging_error {
@@ -125,11 +126,19 @@ impl App {
         if let Some(registry) = &handle.0.registry {
             match registry.current() {
                 Ok(Some(project)) => {
-                    if let Err(error) = handle
-                        .open_project(ProjectLocation::new(project.directory().to_path_buf()))
-                        .await
-                    {
-                        handle.state().capability_unavailable(error);
+                    let location = ProjectLocation::new(project.directory().to_path_buf());
+                    match handle.open_semantic_project(location).await {
+                        Ok(_) => {}
+                        Err(error) if error.code().as_str() == "project_model.legacy_project" => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "remembered project is a legacy project"
+                            );
+                            handle.state().refused_legacy_project =
+                                Some(project.directory().to_path_buf());
+                            handle.state().capability_unavailable(error);
+                        }
+                        Err(error) => handle.state().capability_unavailable(error),
                     }
                 }
                 Ok(None) => {}

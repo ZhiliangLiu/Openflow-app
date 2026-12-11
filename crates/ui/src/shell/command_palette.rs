@@ -434,10 +434,7 @@ impl CommandPalette {
                         this.reset_file_scan(cx);
                     }
                 }
-                AppStateEvent::CanvasChanged { .. }
-                | AppStateEvent::CanvasSaveStateChanged { .. }
-                | AppStateEvent::DocumentChanged
-                | AppStateEvent::NodeRunBatchUpdated { .. }
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
@@ -721,15 +718,16 @@ where
             }
         };
         for entry in entries {
+            if is_internal_entry(entry.path().as_str()) {
+                continue;
+            }
             visited += 1;
             if visited > limit {
                 truncated = true;
                 break 'scan;
             }
             if entry.is_directory() {
-                if !is_agent_directory(entry.path().as_str()) {
-                    pending.push(entry.path().clone());
-                }
+                pending.push(entry.path().clone());
             } else {
                 files.push(entry.path().clone());
             }
@@ -745,10 +743,12 @@ where
     })
 }
 
-fn is_agent_directory(path: &str) -> bool {
-    path.rsplit('/')
-        .next()
-        .is_some_and(|name| name.eq_ignore_ascii_case(".agent"))
+fn is_internal_entry(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|name| {
+        name.eq_ignore_ascii_case(".agent")
+            || name.eq_ignore_ascii_case(".git")
+            || name.eq_ignore_ascii_case(".openflow")
+    })
 }
 
 fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
@@ -1257,7 +1257,7 @@ mod tests {
     use std::time::Instant;
 
     use app::test_support::TestAppHarness;
-    use app::{ProjectLocation, WorkspacePath};
+    use app::{NewSemanticProject, ProjectLocation, WorkspacePath};
     use gpui_kit::assets::IconName;
 
     use super::{
@@ -1384,9 +1384,12 @@ mod tests {
             let handle = harness.handle();
             let project = tempfile::tempdir().expect("test project");
             handle
-                .open_project(ProjectLocation::new(project.path().to_path_buf()))
+                .create_semantic_project(NewSemanticProject::new(
+                    project.path().to_path_buf(),
+                    "Palette Scan",
+                ))
                 .await
-                .expect("open project");
+                .expect("create project");
             for path in ["alpha.txt", "beta.txt"] {
                 let path = WorkspacePath::parse(path).expect("valid workspace path");
                 handle
@@ -1396,13 +1399,19 @@ mod tests {
             }
 
             let project = Arc::from(project.path());
-            let complete = list_project_files(&project, 2, |directory| {
+            let complete = list_project_files(&project, 10_000, |directory| {
                 let handle = &handle;
                 async move { handle.list_project_entries(&directory).await }
             })
             .await
             .expect("full scan");
-            assert_eq!(complete.entries.len(), 2);
+            let labels = complete
+                .entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"alpha.txt"));
+            assert!(labels.contains(&"beta.txt"));
             assert!(!complete.truncated);
 
             let partial = list_project_files(&project, 1, |directory| {
@@ -1412,7 +1421,131 @@ mod tests {
             .await
             .expect("limited scan");
             assert_eq!(partial.entries.len(), 1);
-            assert_eq!(partial.entries[0].label.as_str(), "alpha.txt");
+            assert!(partial.truncated);
+            harness.shutdown().await.expect("shut down test app");
+        });
+    }
+
+    #[test]
+    fn file_scan_skips_machine_entries() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let harness = TestAppHarness::start().await.expect("test app");
+            let handle = harness.handle();
+            let project = tempfile::tempdir().expect("test project");
+            handle
+                .create_semantic_project(NewSemanticProject::new(
+                    project.path().to_path_buf(),
+                    "Palette Machine Directories",
+                ))
+                .await
+                .expect("create project");
+            let sentinels = [
+                ".git/objects/quick-open-git",
+                ".openflow/tasks/quick-open-task",
+                ".agent/sessions/quick-open-session",
+            ];
+            for sentinel in sentinels {
+                let path = project.path().join(sentinel);
+                std::fs::create_dir_all(path.parent().expect("sentinel parent"))
+                    .expect("sentinel directory");
+                std::fs::write(&path, b"{}").expect("sentinel file");
+            }
+            let notes = WorkspacePath::parse("notes.md").expect("valid workspace path");
+            handle
+                .write_project_file(&notes, "notes", None)
+                .await
+                .expect("write notes");
+
+            let files = list_project_files(&Arc::from(project.path()), 10_000, |directory| {
+                let handle = &handle;
+                async move { handle.list_project_entries(&directory).await }
+            })
+            .await
+            .expect("full scan");
+            let labels = files
+                .entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"notes.md"));
+            for sentinel in ["quick-open-git", "quick-open-task", "quick-open-session"] {
+                assert!(
+                    !labels.contains(&sentinel),
+                    "quick open must skip machine entries: {sentinel}"
+                );
+            }
+            assert!(!files.truncated);
+            harness.shutdown().await.expect("shut down test app");
+        });
+    }
+
+    #[test]
+    fn file_scan_truncates_only_after_visible_entries_exceed_the_limit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let harness = TestAppHarness::start().await.expect("test app");
+            let handle = harness.handle();
+            let project = tempfile::tempdir().expect("test project");
+            handle
+                .create_semantic_project(NewSemanticProject::new(
+                    project.path().to_path_buf(),
+                    "Palette Scan Limit",
+                ))
+                .await
+                .expect("create project");
+            let docs = WorkspacePath::parse("docs").expect("valid workspace path");
+            for path in ["docs/alpha.md", "docs/beta.md"] {
+                handle
+                    .write_project_file(
+                        &WorkspacePath::parse(path).expect("valid path"),
+                        path,
+                        None,
+                    )
+                    .await
+                    .expect("write document");
+            }
+            let project_root = Arc::from(project.path());
+            let complete_docs = docs.clone();
+            let complete = list_project_files(&project_root, 2, |directory| {
+                let handle = &handle;
+                let docs = complete_docs.clone();
+                async move {
+                    let directory = if directory.as_str().is_empty() {
+                        docs
+                    } else {
+                        directory
+                    };
+                    handle.list_project_entries(&directory).await
+                }
+            })
+            .await
+            .expect("complete scan");
+            assert_eq!(complete.entries.len(), 2);
+            assert!(!complete.truncated);
+
+            let partial_docs = docs.clone();
+            let partial = list_project_files(&project_root, 1, |directory| {
+                let handle = &handle;
+                let docs = partial_docs.clone();
+                async move {
+                    let directory = if directory.as_str().is_empty() {
+                        docs
+                    } else {
+                        directory
+                    };
+                    handle.list_project_entries(&directory).await
+                }
+            })
+            .await
+            .expect("partial scan");
+            assert_eq!(partial.entries.len(), 1);
             assert!(partial.truncated);
             harness.shutdown().await.expect("shut down test app");
         });
@@ -1432,17 +1565,23 @@ mod tests {
             let notes = WorkspacePath::parse("notes.md").expect("valid workspace path");
             let scenes = WorkspacePath::parse("scenes").expect("valid workspace path");
             handle
-                .open_project(ProjectLocation::new(second.path().to_path_buf()))
+                .create_semantic_project(NewSemanticProject::new(
+                    second.path().to_path_buf(),
+                    "Second Project",
+                ))
                 .await
-                .expect("open second project");
+                .expect("create second project");
             handle
                 .write_project_file(&notes, "second", None)
                 .await
                 .expect("write second notes");
             let first_project = handle
-                .open_project(ProjectLocation::new(first.path().to_path_buf()))
+                .create_semantic_project(NewSemanticProject::new(
+                    first.path().to_path_buf(),
+                    "First Project",
+                ))
                 .await
-                .expect("open first project");
+                .expect("create first project");
             handle
                 .write_project_file(&notes, "first", None)
                 .await
@@ -1459,7 +1598,7 @@ mod tests {
             assert!(action.applies_to_project(Some(&first_project)));
             assert!(!action.applies_to_project(None));
 
-            let scan = list_project_files(&first_directory, 10, |directory| {
+            let scan = list_project_files(&first_directory, 10_000, |directory| {
                 let handle = &handle;
                 let second = second.path();
                 async move {
@@ -1471,10 +1610,11 @@ mod tests {
                     handle.list_project_entries(&directory).await
                 }
             });
+            let scan_result = scan_current_project(&handle, &first_directory, scan).await;
             assert!(
-                scan_current_project(&handle, &first_directory, scan)
-                    .await
-                    .is_none()
+                scan_result.is_none(),
+                "a project switch must discard the scan: {:?}",
+                scan_result.map(|result| result.map(|files| files.entries.len()))
             );
             let (snapshot, _) = handle.subscribe();
             let second_project = snapshot.project().expect("second project remains open");
@@ -1488,7 +1628,7 @@ mod tests {
             assert!(!action.applies_to_project(Some(second_project)));
 
             let second_directory = Arc::from(second_project.directory());
-            let scan = list_project_files(&second_directory, 10, |directory| {
+            let scan = list_project_files(&second_directory, 10_000, |directory| {
                 let handle = &handle;
                 async move { handle.list_project_entries(&directory).await }
             });
@@ -1496,8 +1636,21 @@ mod tests {
                 .await
                 .expect("current project's scan")
                 .expect("read second project");
+            let notes_entry = files
+                .entries
+                .iter()
+                .find(|entry| {
+                    matches!(
+                        &entry.command,
+                        PaletteCommand::Emit(PaletteAction::OpenFile {
+                            target: WorkspaceTabTarget::Document(path),
+                            ..
+                        }) if path == &notes
+                    )
+                })
+                .expect("notes entry in the second project's scan");
             assert_eq!(
-                files.entries[0].command,
+                notes_entry.command,
                 PaletteCommand::Emit(PaletteAction::OpenFile {
                     project: second_directory,
                     target: WorkspaceTabTarget::Document(notes),
@@ -1518,9 +1671,12 @@ mod tests {
             let handle = harness.handle();
             let project = tempfile::tempdir().expect("test project");
             handle
-                .open_project(ProjectLocation::new(project.path().to_path_buf()))
+                .create_semantic_project(NewSemanticProject::new(
+                    project.path().to_path_buf(),
+                    "Deleted Child",
+                ))
                 .await
-                .expect("open project");
+                .expect("create project");
             let deleted = WorkspacePath::parse("deleted").expect("valid workspace path");
             let sibling = WorkspacePath::parse("sibling").expect("valid workspace path");
             for directory in [&deleted, &sibling] {
@@ -1536,7 +1692,7 @@ mod tests {
                     .expect("write project file");
             }
 
-            let files = list_project_files(&Arc::from(project.path()), 10, |directory| {
+            let files = list_project_files(&Arc::from(project.path()), 10_000, |directory| {
                 let handle = &handle;
                 let deleted = &deleted;
                 async move {
@@ -1552,14 +1708,13 @@ mod tests {
             .await
             .expect("partial scan");
 
-            assert_eq!(
-                files
-                    .entries
-                    .iter()
-                    .map(|entry| entry.label.as_str())
-                    .collect::<Vec<_>>(),
-                ["notes.md", "scene.md"]
-            );
+            let labels = files
+                .entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"notes.md"));
+            assert!(labels.contains(&"scene.md"));
             assert!(!files.truncated);
             harness.shutdown().await.expect("shut down test app");
         });
@@ -1567,7 +1722,7 @@ mod tests {
 
     #[test]
     fn file_entries_open_like_the_file_tree() {
-        let canvas = app::WorkspacePath::parse("story/main.json").expect("valid workspace path");
+        let canvas = app::WorkspacePath::parse("canvases/main.json").expect("valid workspace path");
         let document = app::WorkspacePath::parse("notes.md").expect("valid workspace path");
         let image = app::WorkspacePath::parse("assets/cover.png").expect("valid workspace path");
 
@@ -1583,7 +1738,7 @@ mod tests {
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                ("main.json".to_owned(), Some("story".to_owned())),
+                ("main.json".to_owned(), Some("canvases".to_owned())),
                 ("notes.md".to_owned(), Some(String::new())),
                 ("cover.png".to_owned(), Some("assets".to_owned())),
             ]

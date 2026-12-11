@@ -34,8 +34,7 @@ A change passes the scope check when it satisfies all of the following:
 * The delivered application has no JavaScript runtime (Bun, Node, WebView). No local HTTP listener. No Express-style routing: every former HTTP route becomes an in-process Rust call.
 * Inbound MCP / A2A servers are not migrated. Outbound clients are.
 * Plugin UI is a **declarative description** rendered by the host with GPUI. Plugins do not draw UI themselves.
-* Existing user data must open in place and round-trip in the new version: preserve unknown fields, node IDs, ports, group coordinates, asset relative paths and settings. Session files written by `master` are not migrated; see the [agent specification](modules/agent.md#session-files). Details and acceptance are in `MIGRATION_PLAN.md` §4.
-* Fields in old data that belong to out-of-scope features are opaque: preserve them only where the owning module's round-trip rules require it, and never act on them, extend them or present them as a product feature.
+* Open only semantic projects and version 2 canvases. Refuse legacy projects and canvases before any write. Offer the built-in AI migration guide for a legacy project, with read-only authorization for the legacy source and write authorization for a separate new project. Legacy project settings, sessions, and task records remain outside normal project loading. Global settings and supported independent data formats follow their owning modules' compatibility rules. See the compatibility and acceptance criteria in `MIGRATION_PLAN.md` §4.
 * Every disk write of user data goes through the `workspace` module (atomic overwrite, exclusive create, root and symlink checks). Other crates only receive and return bytes or values. There are two exceptions: `logging` writes its own append-only log files and diagnostic bundle in the given log directory; sandbox child processes started by `agent` write the project directory per the [agent specification](modules/agent.md#command-execution-and-sandbox), while `agent` itself still does not write to disk, and patch-style writes go through the file port implemented by `app`.
 * Never delete user data, online storage objects or database records without explicit, operation-specific confirmation.
 * Dependency choices follow `MIGRATION_PLAN.md` §3. To use a different crate, first check stars, recent activity, license and platform support, then update §3 in the same change.
@@ -95,7 +94,7 @@ A module is delivered when all of the following hold, without needing code from 
 
 1. The contract in the module document matches the code.
 2. `cargo fmt --check`, `cargo clippy -p <name> --all-targets -- --deny warnings` and `cargo test -p <name>` pass.
-3. The acceptance items listed in the module document pass, including old-data round trips where the module reads or writes user data (fixtures are copies of real projects under `tests/fixtures/`, without secrets or personal data) and behavior comparisons against `master`.
+3. The module passes its acceptance cases, including supported-format round trips and behavior comparisons against `master`. Modules at the project boundary verify zero-write legacy refusal and the recorded AI migration using sanitized fixtures.
 4. Dependency edges follow the rules above.
 5. Cancellation, failure and progress paths are covered, not only the success path.
 6. The module document honestly lists the remaining open questions; known gaps are recorded only in `issues/`, not duplicated in module documents and work orders; skipped tests are explained.

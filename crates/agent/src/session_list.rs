@@ -125,6 +125,14 @@ async fn load_summary(
         }
     };
     let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
+    if confirmed.is_foreign() {
+        logging::warn!(
+            file = %file,
+            error.code = AgentError::SessionInvalid.code(),
+            "foreign agent session file ignored"
+        );
+        return None;
+    }
     let document = confirmed.document();
     let session_id = types::SessionId::parse(&document.header_id()).unwrap_or(fallback_id);
     if let Some(error) = confirmed.error() {

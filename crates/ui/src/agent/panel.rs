@@ -118,10 +118,7 @@ impl AgentPanel {
                     }
                     AppStateEvent::SettingsChanged => this.load_models(cx),
                     AppStateEvent::ProjectsListChanged
-                    | AppStateEvent::CanvasChanged { .. }
-                    | AppStateEvent::CanvasSaveStateChanged { .. }
                     | AppStateEvent::DocumentChanged
-                    | AppStateEvent::NodeRunBatchUpdated { .. }
                     | AppStateEvent::TasksUpdated
                     | AppStateEvent::ExternalChange { .. }
                     | AppStateEvent::CapabilitiesChanged

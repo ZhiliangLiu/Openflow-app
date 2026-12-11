@@ -1,6 +1,8 @@
+mod common;
+
 use app::{
-    App, AppConfig, ApprovalDecision, ApprovalId, LogConfig, PlatformPorts, ProjectLocation,
-    QuestionAnswer, QuestionId, TaskId,
+    App, AppConfig, ApprovalDecision, ApprovalId, LogConfig, PlatformPorts, QuestionAnswer,
+    QuestionId, TaskId,
 };
 
 async fn start_app(temp: &tempfile::TempDir) -> (App, app::AppHandle) {
@@ -58,22 +60,22 @@ async fn unknown_task_and_expired_interactions_return_stable_errors() {
 }
 
 #[tokio::test]
-async fn project_switch_keeps_snapshot_consistent_with_empty_pending_interactions() {
+async fn semantic_project_switch_keeps_snapshot_consistent_with_empty_pending_interactions() {
     let temp = tempfile::tempdir().expect("temp");
-    let (mut app, handle) = start_app(&temp).await;
-    let project_a = temp.path().join("project-a");
-    let project_b = temp.path().join("project-b");
-    std::fs::create_dir_all(&project_a).expect("a");
-    std::fs::create_dir_all(&project_b).expect("b");
+    let (mut app, handle) = common::start_app(&temp).await;
 
-    handle
-        .open_project(ProjectLocation::new(project_a))
-        .await
-        .expect("open a");
-    handle
-        .open_project(ProjectLocation::new(project_b))
-        .await
-        .expect("open b");
+    let (first, _) = common::create_semantic_project(&handle, &temp, "project-a").await;
+    let (second, _) = common::create_semantic_project(&handle, &temp, "project-b").await;
+    assert_ne!(first.name(), second.name());
+    assert_eq!(
+        Some(
+            handle
+                .semantic_snapshot()
+                .expect("semantic snapshot")
+                .project_id()
+        ),
+        second.project_id()
+    );
 
     let (snapshot, _events) = handle.subscribe();
     assert!(snapshot.project().is_some());

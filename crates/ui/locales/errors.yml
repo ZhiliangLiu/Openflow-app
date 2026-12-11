@@ -113,6 +113,9 @@ error.agent.attachment_invalid:
 error.agent.attachment_read_failed:
   en: 'The attachment could not be read.'
   zh-CN: '无法读取附件。'
+error.agent.session_store_io:
+  en: 'The assistant session store could not be read or written.'
+  zh-CN: '无法读取或写入助手会话存储。'
 error.workspace.not_found:
   en: 'The file or directory no longer exists.'
   zh-CN: '文件或目录已不存在。'
@@ -146,9 +149,6 @@ error.canvas.invalid_document:
 error.canvas.node_not_found:
   en: 'This node no longer exists.'
   zh-CN: '该节点已不存在。'
-error.canvas.dangling_edge:
-  en: 'A connection points to a missing node.'
-  zh-CN: '有连线指向不存在的节点。'
 error.canvas.stale_arrangement:
   en: 'The canvas changed during layout. Run layout again.'
   zh-CN: '排版期间画布已变化，请重新排版。'
@@ -254,33 +254,12 @@ task.stage.providers.downloading:
 task.stage.providers.checkpoint_unsaved:
   en: 'Saving recovery checkpoint…'
   zh-CN: '正在保存恢复检查点…'
-task.stage.local_models.downloading:
-  en: 'Downloading local model…'
-  zh-CN: '正在下载本地模型…'
 task.stage.app.text_search:
   en: 'Searching workspace…'
   zh-CN: '正在搜索磁盘文件…'
 task.stage.app.text_replace:
   en: 'Replacing text…'
   zh-CN: '正在替换文件…'
-task.stage.app.canvas_run:
-  en: 'Running canvas…'
-  zh-CN: '正在运行画布…'
-task.stage.app.asset_import:
-  en: 'Importing assets…'
-  zh-CN: '正在导入素材…'
-task.stage.app.project_export:
-  en: 'Exporting project…'
-  zh-CN: '正在导出项目包…'
-task.stage.app.model_discovery:
-  en: 'Fetching model list…'
-  zh-CN: '正在获取模型列表…'
-task.stage.app.media_balance:
-  en: 'Refreshing balance…'
-  zh-CN: '正在查询余额…'
-task.stage.app.media_quote:
-  en: 'Estimating cost…'
-  zh-CN: '正在估价…'
 error.app.credential_store_unavailable:
   en: 'The system credential store is unavailable.'
   zh-CN: '系统凭据库不可用。'

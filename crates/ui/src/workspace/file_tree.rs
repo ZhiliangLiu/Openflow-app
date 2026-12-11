@@ -31,6 +31,7 @@ pub enum FileTreeEvent {
     OpenDocument(app::WorkspacePath),
     InsertSkill(String),
     TabChanged(String),
+    PathsRekeyed { from: String, to: String },
 }
 
 actions!(openflow_workspace_file_tree, [RenameEntry, DeleteEntry]);
@@ -180,10 +181,7 @@ impl LeftSidebarPanel {
                 }
                 AppStateEvent::ExternalChange { path, .. } => this.invalidate_external(path, cx),
                 AppStateEvent::ProjectsListChanged
-                | AppStateEvent::CanvasChanged { .. }
-                | AppStateEvent::CanvasSaveStateChanged { .. }
                 | AppStateEvent::DocumentChanged
-                | AppStateEvent::NodeRunBatchUpdated { .. }
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
@@ -608,6 +606,8 @@ impl LeftSidebarPanel {
         };
         let handle = self.app_state.read(cx).handle().clone();
         let source = source.to_owned();
+        let event_source = source.clone();
+        let event_target = target.clone();
         cx.spawn(async move |this, cx| {
             let result = handle.rename_project_entry(&from, &to).await;
             if let Some(this) = this.upgrade() {
@@ -616,6 +616,10 @@ impl LeftSidebarPanel {
                         Ok(()) => {
                             panel.rekey_paths(&source, &target);
                             panel.refresh(false, cx);
+                            cx.emit(FileTreeEvent::PathsRekeyed {
+                                from: event_source,
+                                to: event_target,
+                            });
                         }
                         Err(error) => ErrorCenter::report("workspace.file_tree", error, cx),
                     }
@@ -1275,7 +1279,8 @@ fn extension_of(path: &str) -> String {
 }
 
 pub(crate) fn is_canvas_path(path: &str) -> bool {
-    path.to_lowercase().ends_with(".json")
+    let lowercase = path.to_ascii_lowercase();
+    lowercase.starts_with("canvases/") && lowercase.ends_with(".json")
 }
 
 pub(crate) fn is_document_path(path: &str) -> bool {
@@ -1334,7 +1339,10 @@ mod tests {
     };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{TreeEntry, flatten_visible_rows, replace_path_prefix, sort_entries, unique_name};
+    use super::{
+        TreeEntry, flatten_visible_rows, is_canvas_path, replace_path_prefix, sort_entries,
+        unique_name,
+    };
     use crate::design::dialog::AppDialogWindowExt;
     use crate::design::{AppDialog, DialogActions, DialogVariant};
 
@@ -1353,6 +1361,23 @@ mod tests {
             .collect::<Vec<_>>();
         sort_entries(&mut folder);
         HashMap::from([(String::new(), root), ("folder".to_owned(), folder)])
+    }
+
+    #[test]
+    fn only_indexed_canvases_open_as_canvas_documents() {
+        assert!(is_canvas_path("canvases/main.json"));
+        assert!(is_canvas_path("canvases/story/act-one.json"));
+        assert!(!is_canvas_path("data/notes.json"));
+        assert!(!is_canvas_path("canvases/main.md"));
+        assert!(!is_canvas_path("main.json"));
+        let entries = [
+            TreeEntry::new("canvases/main.json", false),
+            TreeEntry::new("data/notes.json", false),
+            TreeEntry::new("canvases", true),
+        ];
+        assert!(entries[0].is_canvas);
+        assert!(!entries[1].is_canvas);
+        assert!(!entries[2].is_canvas);
     }
 
     #[test]
@@ -1416,7 +1441,7 @@ mod tests {
 
         let rows = flatten_visible_rows(&cache, &HashSet::new(), "scene");
         assert_eq!(rows.len(), 1);
-        assert!(rows.first().is_some_and(|row| row.is_canvas));
+        assert!(rows.first().is_some_and(|row| !row.is_canvas));
     }
 
     #[test]

@@ -470,7 +470,7 @@ mod workspace_tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::ProjectLocation;
+    use crate::NewSemanticProject;
     use crate::test_support::TestAppHarness;
 
     #[tokio::test]
@@ -535,10 +535,12 @@ mod workspace_tests {
         assert!(!global_path.exists());
 
         let project_directory = tempfile::tempdir().expect("project directory");
+        let project_path = project_directory.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project directory");
         handle
-            .open_project(ProjectLocation::new(project_directory.path().to_path_buf()))
+            .create_semantic_project(NewSemanticProject::new(project_path.clone(), "Memory"))
             .await
-            .expect("open project");
+            .expect("create project");
         let project_id = handle
             .state()
             .project
@@ -561,7 +563,7 @@ mod workspace_tests {
             )
             .await
             .expect("save project");
-        let project_path = project_directory.path().join(".openflow/memories/hero.md");
+        let project_path = project_path.join(".openflow/memories/hero.md");
         let encoded = std::fs::read_to_string(&project_path).expect("project file");
         assert!(encoded.contains("Hero Rules"));
         let listed = store

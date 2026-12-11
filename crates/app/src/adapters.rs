@@ -17,7 +17,6 @@ pub(crate) mod legacy_import;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod legacy_providers;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
-pub(crate) mod media_checkpoint;
 pub(crate) mod media_provider_plugin;
 pub(crate) mod memory_store;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
@@ -34,7 +33,6 @@ pub(crate) mod semantic_tools;
 pub(crate) mod session_store;
 pub(crate) mod skill_catalog;
 pub(crate) mod skill_tools;
-pub(crate) mod task_checkpoint_sink;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod team_catalog;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]

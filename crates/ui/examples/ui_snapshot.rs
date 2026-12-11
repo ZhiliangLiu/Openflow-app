@@ -10,11 +10,10 @@ use app::playback::{
 };
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
-    AppError, AppHandle, AssetType, CanvasCommand, CanvasDocumentV2, CreativeDefaults,
-    FileRevision, MediaTrashCandidate, MediaTrashRequest, ModelConfig, NewConnection, NewProject,
-    NewSemanticProject, NodeId, Point, ProjectLocation, Protocol, ProviderConfig,
+    AppError, AppHandle, AssetType, CreativeDefaults, FileRevision, MediaTrashCandidate,
+    MediaTrashRequest, ModelConfig, NewSemanticProject, ProjectLocation, Protocol, ProviderConfig,
     ProviderDescriptor, ProviderModel, ProviderModelType, Settings, SettingsPatch,
-    TextProviderChange, TrashReason, Viewport, WorkspacePath,
+    TextProviderChange, TrashReason, WorkspacePath,
 };
 use gpui_kit::base::h_flex;
 use gpui_kit::component::Root;
@@ -30,7 +29,6 @@ use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
-use ui::canvas::nodes::semantic::{SemanticCanvasPanel, project_semantic_canvas};
 use ui::design::gallery::{GalleryPage, GalleryView, TaskCenterPreview};
 use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
 use ui::design::media::playback::PlaybackState;
@@ -62,12 +60,12 @@ const POST_SETTLE_FRAMES: usize = 3;
 
 const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
-const CANVAS_EMPTY_POINT: (f32, f32) = (300.0, 560.0);
-const CANVAS_NODE_POINT: (f32, f32) = (350.0, 400.0);
-const CANVAS_ADD_NODE_POINT: (f32, f32) = (450.0, 600.0);
-const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (650.0, 300.0);
-const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (318.0, 200.0);
-const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (640.0, 600.0);
+const CANVAS_EMPTY_POINT: (f32, f32) = (340.0, 190.0);
+const CANVAS_NODE_POINT: (f32, f32) = (450.0, 250.0);
+const CANVAS_ADD_NODE_POINT: (f32, f32) = (340.0, 190.0);
+const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (840.0, 520.0);
+const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (340.0, 240.0);
+const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (840.0, 520.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
 const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
@@ -75,8 +73,7 @@ const SIDEBAR_WIDTH: f32 = 232.0;
 const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
-const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
-const SEMANTIC_SAMPLE_DIRECTORY: &str = "openflow-semantic-sample";
+const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-semantic-sample";
 const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <alias>Lin Xiao</alias>
   <summary>主角，左眉尾有一道浅疤</summary>
@@ -174,25 +171,12 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
   ]
 }
 "#;
-const SAMPLE_PROJECT_NAME: &str = "Night Courier";
-const SAMPLE_CANVAS_FILE: &str = "画布1.json";
-const SAMPLE_DOCUMENT_FILE: &str = "script.md";
-const SAMPLE_DOCUMENT_CONTENT: &str = "# Night Courier Storyboard\n\n## Scene 1: Rooftop Exchange\n\nRain reflects neon signage across the concrete roof. Two couriers meet beside the ventilation shaft and trade a glowing amber canister.\n\n## Shot List\n\n1. Wide establishing view of the rain-slicked skyline.\n2. Slow dolly push toward the exchange at eye level.\n3. Close-up on the canister pulsing against the wet pavement.\n";
-
 const REFERENCE_PROJECT_DIRECTORY: &str = "openflow-reference";
 const REFERENCE_PROJECT_NAME: &str = "Reference Editor";
 const REFERENCE_DOCUMENT_FILE: &str = "docs/script.md";
 const REFERENCE_DOCUMENT_CONTENT: &str = "# 客栈初遇\n\n@{linxiao} 推开木门，@{inn} 的灯还亮着。\n\n## 转身\n\n@{linxiao/elder} 回头看向门外的雨。\n";
 const REFERENCE_ENTITY_LINXIAO: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>主角，左眉尾有一道浅疤</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n  </variant>\n  <variant id=\"elder\" name=\"老年\">\n    <desc>须发花白。</desc>\n  </variant>\n</entity>\n";
 const REFERENCE_ENTITY_INN: &str = "<entity id=\"inn\" kind=\"location\" name=\"客栈\">\n  <summary>雨夜客栈</summary>\n  <variant id=\"default\" name=\"夜景\">\n    <desc>雨夜里透出暖黄灯光的木质客栈。</desc>\n  </variant>\n</entity>\n";
-
-const NODE_STORY_ID: &str = "node-story";
-const NODE_SCRIPT_ID: &str = "node-script";
-const NODE_CONCEPT_ID: &str = "node-concept";
-const NODE_VIDEO_ID: &str = "node-video";
-const NODE_AUDIO_ID: &str = "node-audio";
-const NODE_MEDIA_VIDEO_ID: &str = "node-media-video";
-const NODE_MEDIA_AUDIO_ID: &str = "node-media-audio";
 
 struct SnapshotPlaybackBackend {
     fake: Arc<FakePlaybackBackend>,
@@ -418,6 +402,16 @@ enum FixtureState {
     SemanticGeneration,
 }
 
+fn is_semantic_fixture(fixture: FixtureState) -> bool {
+    matches!(
+        fixture,
+        FixtureState::SemanticLibrary
+            | FixtureState::SemanticInspector
+            | FixtureState::SemanticCanvas
+            | FixtureState::SemanticGeneration
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RouteSpec {
     route: Route,
@@ -474,7 +468,7 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         route: Route::Workspace,
         slug: "workspace",
         aliases: &[],
-        fixture: FixtureState::Plain,
+        fixture: FixtureState::SemanticCanvas,
         window_height: None,
     },
     RouteSpec {
@@ -1000,179 +994,6 @@ where
     })
 }
 
-fn build_sample_nodes() -> Result<Vec<CanvasCommand>, AppError> {
-    Ok(vec![
-        CanvasCommand::AddNode {
-            id: Some(NodeId::parse(NODE_STORY_ID)?),
-            node_type: "remote-textNode".to_owned(),
-            position: Point::new(60.0, 120.0)?,
-            data: json!({
-                "label": "故事大纲",
-                "textSnapshot": "午夜雨后的霓虹天台，两名信使在通风井旁交接发光的琥珀色容器。"
-            }),
-            parent: None,
-        },
-        CanvasCommand::AddNode {
-            id: Some(NodeId::parse(NODE_SCRIPT_ID)?),
-            node_type: "remote-llmNode".to_owned(),
-            position: Point::new(430.0, 120.0)?,
-            data: json!({
-                "label": "分镜拆解",
-                "textSnapshot": "镜头 1：俯拍雨夜天际线全景。镜头 2：平视推进至天台交接现场。镜头 3：发光容器特写。"
-            }),
-            parent: None,
-        },
-        CanvasCommand::AddNode {
-            id: Some(NodeId::parse(NODE_CONCEPT_ID)?),
-            node_type: "remote-imageGenerationNode".to_owned(),
-            position: Point::new(800.0, 80.0)?,
-            data: json!({
-                "label": "概念帧生成",
-                "prompt": "雨夜赛博朋克天台，湿润地面霓虹倒影，暖琥珀色逆光，35mm 电影质感"
-            }),
-            parent: None,
-        },
-        CanvasCommand::AddNode {
-            id: Some(NodeId::parse(NODE_VIDEO_ID)?),
-            node_type: "remote-videoGenerationNode".to_owned(),
-            position: Point::new(800.0, 440.0)?,
-            data: json!({
-                "label": "开场镜头生成",
-                "prompt": "缓慢前推镜头，雨夜天台上两个剪影完成交接，5 秒 24fps",
-                "width": 1280,
-                "height": 720,
-                "outputs": {
-                    "video": {
-                        "dataType": "VIDEO",
-                        "value": {
-                            "url": "coastline.webm",
-                            "mimeType": "video/webm"
-                        }
-                    }
-                }
-            }),
-            parent: None,
-        },
-        CanvasCommand::AddNode {
-            id: Some(NodeId::parse(NODE_MEDIA_VIDEO_ID)?),
-            node_type: "remote-videoNode".to_owned(),
-            position: Point::new(800.0, 700.0)?,
-            data: json!({
-                "label": "开场镜头",
-                "width": 1280,
-                "height": 720,
-                "outputs": {
-                    "video": {
-                        "dataType": "VIDEO",
-                        "value": {
-                            "url": "coastline.webm",
-                            "mimeType": "video/webm"
-                        }
-                    }
-                }
-            }),
-            parent: None,
-        },
-        CanvasCommand::AddNode {
-            id: Some(NodeId::parse(NODE_MEDIA_AUDIO_ID)?),
-            node_type: "remote-audioNode".to_owned(),
-            position: Point::new(60.0, 440.0)?,
-            data: json!({
-                "label": "环境配乐",
-                "outputs": {
-                    "audio": {
-                        "dataType": "AUDIO",
-                        "value": {
-                            "url": "theme.wav",
-                            "mimeType": "audio/wav"
-                        }
-                    }
-                }
-            }),
-            parent: None,
-        },
-        CanvasCommand::AddNode {
-            id: Some(NodeId::parse(NODE_AUDIO_ID)?),
-            node_type: "remote-audioGenerationNode".to_owned(),
-            position: Point::new(430.0, 440.0)?,
-            data: json!({
-                "label": "环境配乐",
-                "prompt": "远处细雨声、低频城市环境音与克制的模拟合成器铺底",
-                "outputs": {
-                    "audio": {
-                        "dataType": "AUDIO",
-                        "value": {
-                            "url": "theme.wav",
-                            "mimeType": "audio/wav"
-                        }
-                    }
-                }
-            }),
-            parent: None,
-        },
-    ])
-}
-
-fn build_sample_connections() -> Result<CanvasCommand, AppError> {
-    let story_id = NodeId::parse(NODE_STORY_ID)?;
-    let script_id = NodeId::parse(NODE_SCRIPT_ID)?;
-    let concept_id = NodeId::parse(NODE_CONCEPT_ID)?;
-    let video_id = NodeId::parse(NODE_VIDEO_ID)?;
-    let audio_id = NodeId::parse(NODE_AUDIO_ID)?;
-    Ok(CanvasCommand::Connect {
-        connections: vec![
-            NewConnection::new(
-                story_id,
-                "output".to_owned(),
-                script_id.clone(),
-                "input".to_owned(),
-            )?,
-            NewConnection::new(
-                script_id.clone(),
-                "output".to_owned(),
-                concept_id.clone(),
-                "input".to_owned(),
-            )?,
-            NewConnection::new(
-                concept_id,
-                "output".to_owned(),
-                video_id,
-                "input".to_owned(),
-            )?,
-            NewConnection::new(script_id, "output".to_owned(), audio_id, "input".to_owned())?,
-        ],
-    })
-}
-
-fn build_sample_canvas_commands() -> Result<Vec<CanvasCommand>, AppError> {
-    let mut commands = build_sample_nodes()?;
-    commands.push(build_sample_connections()?);
-    commands.push(CanvasCommand::SetViewport {
-        viewport: Viewport::new(20.0, 60.0, 0.56)?,
-    });
-    Ok(commands)
-}
-
-async fn write_sample_document(handle: &AppHandle) -> Result<(), AppError> {
-    let document_path = WorkspacePath::parse(SAMPLE_DOCUMENT_FILE)?;
-    handle
-        .write_project_file(&document_path, SAMPLE_DOCUMENT_CONTENT, None)
-        .await?;
-    Ok(())
-}
-
-async fn populate_sample_canvas(handle: &AppHandle) -> Result<(), AppError> {
-    let canvas_path = WorkspacePath::parse(SAMPLE_CANVAS_FILE)?;
-    let canvas_view = handle.open_canvas(&canvas_path).await?;
-    let canvas_id = *canvas_view.id();
-    let commands = build_sample_canvas_commands()?;
-    handle
-        .apply_canvas(&canvas_id, CanvasCommand::Batch { commands })
-        .await?;
-    handle.save_canvas(&canvas_id, None).await?;
-    Ok(())
-}
-
 async fn prepare_reference_project(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
     handle
         .create_semantic_project(
@@ -1202,33 +1023,6 @@ async fn prepare_reference_project(handle: &AppHandle, directory: &Path) -> Resu
         )
         .await?;
     handle.refresh_semantic_snapshot().await?;
-    Ok(())
-}
-
-async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
-    handle
-        .create_project(NewProject::new(directory.to_path_buf()))
-        .await?;
-    handle
-        .rename_project(directory, SAMPLE_PROJECT_NAME)
-        .await?;
-    populate_sample_canvas(handle).await?;
-    write_sample_document(handle).await?;
-    std::fs::write(directory.join("coastline.webm"), snapshot_video_bytes()).map_err(|error| {
-        AppError::builder(app::ErrorCode::from_static("app.io"))
-            .source(error)
-            .build()
-    })?;
-    std::fs::write(directory.join("theme.wav"), snapshot_wav(4)).map_err(|error| {
-        AppError::builder(app::ErrorCode::from_static("app.io"))
-            .source(error)
-            .build()
-    })?;
-    std::fs::create_dir_all(directory.join(".agent")).map_err(|error| {
-        AppError::builder(app::ErrorCode::from_static("app.io"))
-            .source(error)
-            .build()
-    })?;
     Ok(())
 }
 
@@ -1562,13 +1356,17 @@ fn open_overlay(
         shell.update(cx, |shell, cx| shell.navigate(overlay.route(), cx));
         cx.refresh_windows();
     });
+    if overlay.route() == Route::Workspace {
+        reset_snapshot_panels(shell, cx);
+        open_snapshot_canvas(window_handle, shell, cx);
+    }
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(pointer), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     match gesture {
         PointerGesture::None => {
             let opened = cx.update_window(window_handle, |_, window, cx| {
                 shell.update(cx, |shell, cx| {
-                    shell.snapshot_open_overlay(overlay, Some(SAMPLE_CANVAS_FILE), window, cx)
+                    shell.snapshot_open_overlay(overlay, Some("canvases/main.json"), window, cx)
                 })
             });
             opened
@@ -1644,7 +1442,7 @@ fn switch_snapshot_project(
         .block_on(
             projects
                 .handle
-                .open_project(ProjectLocation::new(directory.to_path_buf())),
+                .open_semantic_project(ProjectLocation::new(directory.to_path_buf())),
         )
         .map_err(|error| format!("failed to switch snapshot project: {error:?}"))?;
     cx.update(|cx| cx.refresh_windows());
@@ -1742,62 +1540,58 @@ fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), Strin
         .map_err(|error| format!("failed to prepare reference project: {error:?}"))
 }
 
-fn capture_semantic_canvas(
-    main_window: AnyWindowHandle,
-    environment: &CaptureEnvironment<'_>,
-    mode: ResolvedMode,
-    spec: RouteSpec,
+fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
+    cx.update(|cx| {
+        let Some(workspace) = shell.read(cx).workspace().cloned() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.close_inspector(cx);
+            if let Some(panel) = workspace.semantic_canvas_panel().cloned() {
+                panel.update(cx, |panel, cx| panel.clear_selection(cx));
+            }
+            if let Some(mut state) = workspace.local_project_state(cx) {
+                state.set_panel_tab("left", "files");
+                state.set_panel_tab("right", "assistant");
+                workspace.apply_local_project_state(state, cx);
+            }
+        });
+        cx.refresh_windows();
+    });
+}
+
+fn show_snapshot_inspector(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
+    cx.update(|cx| {
+        let Some(workspace) = shell.read(cx).workspace().cloned() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_inspector(cx);
+        });
+        cx.refresh_windows();
+    });
+}
+
+fn open_snapshot_canvas(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
     cx: &mut HeadlessAppContext,
-) -> Result<(), String> {
-    let options = environment.options;
-    let handle = environment.projects.handle;
-    let runtime = environment.projects.runtime;
-    let output_path =
-        snapshot_output_path(&options.output_directory, options.locale, mode, spec.slug);
-    let path = WorkspacePath::parse("canvases/main.json")
-        .map_err(|error| format!("semantic canvas path rejected: {error:?}"))?;
-    let bytes = runtime
-        .block_on(handle.read_project_file(&path))
-        .map_err(|error| format!("semantic canvas unavailable: {error:?}"))?;
-    let document = CanvasDocumentV2::parse(&bytes)
-        .map_err(|error| format!("semantic canvas invalid: {error:?}"))?;
-    let snapshot = handle
-        .semantic_snapshot()
-        .map_err(|error| format!("semantic snapshot unavailable: {error:?}"))?;
-    let projection = project_semantic_canvas(&document, &snapshot);
-    let (window_handle, _view) = cx.update(|cx| {
-        let window_options = snapshot_window_options("Openflow canvas", options.window_size);
-        let handle = handle.clone();
-        let path = path.clone();
-        gpui_kit::open_window(window_options, cx, move |_window, cx| {
-            let state = cx.new(|cx| AppState::new(handle.clone(), cx));
-            cx.new(|cx| {
-                SemanticCanvasPanel::from_projection(
-                    state,
-                    path.clone(),
-                    document.clone(),
-                    projection.clone(),
-                    cx,
-                )
-            })
-        })
-        .map_err(|error| format!("failed to open semantic canvas window: {error}"))
-    })?;
-    window_handle
-        .update(cx, |_, window, _| window.activate_window())
-        .map_err(|error| format!("failed to activate semantic canvas window: {error}"))?;
-    let result = (|| {
-        pump_frames(window_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
-        settle(cx, ROUTE_SETTLE_DELAY);
-        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-        save_capture(window_handle, &output_path, spec.slug, cx)
-    })();
-    cx.update_window(window_handle, |_, window, _| window.remove_window())
-        .map_err(|error| format!("failed to close semantic canvas window: {error}"))?;
-    cx.update_window(main_window, |_, window, _| window.activate_window())
-        .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
-    settle(cx, ROUTE_SETTLE_DELAY);
-    result
+) {
+    let Ok(path) = WorkspacePath::parse("canvases/main.json") else {
+        return;
+    };
+    let path = ui::workspace::WorkspaceTabTarget::Canvas(path);
+    if let Err(error) = cx.update_window(window_handle, |_, window, cx| {
+        shell.update(cx, |shell, cx| {
+            if let Some(workspace) = shell.workspace().cloned() {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_target(path.clone(), true, window, cx);
+                });
+            }
+        });
+    }) {
+        eprintln!("failed to open the snapshot canvas: {error}");
+    }
 }
 
 fn capture_route(
@@ -1875,13 +1669,7 @@ fn capture_route_inner(
     let preferences = environment.preferences;
     let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, slug);
     reset_overlays(window_handle, cx)?;
-    let semantic = matches!(
-        spec.fixture,
-        FixtureState::SemanticLibrary
-            | FixtureState::SemanticInspector
-            | FixtureState::SemanticCanvas
-            | FixtureState::SemanticGeneration
-    );
+    let semantic = is_semantic_fixture(spec.fixture);
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
             preferences.update(cx, |preferences, cx| {
@@ -1901,6 +1689,7 @@ fn capture_route_inner(
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     if semantic {
+        reset_snapshot_panels(shell, cx);
         cx.update_window(window_handle, |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 let Some(workspace) = shell.workspace().cloned() else {
@@ -1923,11 +1712,22 @@ fn capture_route_inner(
                             workspace.open_inspector("shot01", window, cx);
                         });
                     }
+                    FixtureState::SemanticCanvas => {
+                        if let Ok(path) = WorkspacePath::parse("canvases/main.json") {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.open_target(
+                                    WorkspaceTabTarget::Canvas(path),
+                                    true,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    }
                     FixtureState::Plain
                     | FixtureState::DeveloperUnlocked
                     | FixtureState::LogsSeeded
-                    | FixtureState::ReferenceDocument
-                    | FixtureState::SemanticCanvas => {}
+                    | FixtureState::ReferenceDocument => {}
                 }
             });
         })
@@ -1960,6 +1760,9 @@ fn capture_route_inner(
     if reference {
         open_reference_document(window_handle, shell, cx)?;
         settle(cx, ROUTE_SETTLE_DELAY * 2);
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        show_snapshot_inspector(shell, cx);
+        settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         open_reference_completion(window_handle, cx)?;
     }
@@ -2111,10 +1914,6 @@ fn capture_all_snapshots(
             .iter()
             .filter(|spec| !is_deferred_route(**spec))
         {
-            if spec.fixture == FixtureState::SemanticCanvas {
-                capture_semantic_canvas(window_handle, &environment, *mode, *spec, cx)?;
-                continue;
-            }
             capture_route(window_handle, &environment, *mode, *spec, cx)?;
         }
         for overlay in options
@@ -2712,7 +2511,7 @@ fn capture_workspace_panel(
         logging::warn!(error.code = %error.code(), "history sample close failed");
     }
     runtime
-        .block_on(handle.open_project(ProjectLocation::new(sample_directory)))
+        .block_on(handle.open_semantic_project(ProjectLocation::new(sample_directory)))
         .map_err(|error| format!("failed to reopen sample project: {error:?}"))?;
     if let Err(error) = cx.update_window(main_window, |_, window, _| window.activate_window()) {
         logging::warn!(reason = %error, "snapshot window activation failed");
@@ -2861,54 +2660,25 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             project_directory.display()
         )
     })?;
-    let semantic_routes = options.routes.iter().any(|route| {
-        matches!(
-            route.fixture,
-            FixtureState::SemanticLibrary
-                | FixtureState::SemanticInspector
-                | FixtureState::SemanticCanvas
-                | FixtureState::SemanticGeneration
-        )
-    });
-    let legacy_routes = options.routes.iter().any(|route| {
-        !matches!(
-            route.fixture,
-            FixtureState::SemanticLibrary
-                | FixtureState::SemanticInspector
-                | FixtureState::SemanticCanvas
-                | FixtureState::SemanticGeneration
-        )
-    });
-    if semantic_routes && legacy_routes {
-        return Err(
-            "semantic routes cannot be captured with legacy routes in one run; run each set separately (see --help)"
-                .to_owned(),
-        );
-    }
-    if semantic_routes {
-        let semantic_directory = harness.data_directory().join(SEMANTIC_SAMPLE_DIRECTORY);
-        std::fs::create_dir_all(&semantic_directory).map_err(|error| {
-            format!(
-                "failed to create semantic sample directory {}: {error}",
-                semantic_directory.display()
+    runtime
+        .block_on(prepare_semantic_sample(&handle, &project_directory))
+        .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
+    let semantic_canvas_fixture = options
+        .routes
+        .iter()
+        .any(|route| route.fixture == FixtureState::SemanticCanvas)
+        || options.overlays.iter().any(|overlay| {
+            matches!(
+                overlay,
+                SnapshotOverlay::CanvasContextMenu
+                    | SnapshotOverlay::CanvasNodeContextMenu
+                    | SnapshotOverlay::CanvasAddNodeMenu
             )
-        })?;
+        });
+    if semantic_canvas_fixture {
         runtime
-            .block_on(prepare_semantic_sample(&handle, &semantic_directory))
-            .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
-        if options
-            .routes
-            .iter()
-            .any(|route| route.fixture == FixtureState::SemanticCanvas)
-        {
-            runtime
-                .block_on(prepare_semantic_canvas_sample(&handle))
-                .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
-        }
-    } else {
-        runtime
-            .block_on(prepare_sample_project(&handle, &project_directory))
-            .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+            .block_on(prepare_semantic_canvas_sample(&handle))
+            .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
     }
     let reference_directory = harness.data_directory().join(REFERENCE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&reference_directory).map_err(|error| {
@@ -2983,8 +2753,7 @@ fn usage() -> &'static str {
     "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
      \n\
      The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
-     Semantic routes and legacy routes cannot be captured in one run; run the example once per set.\n\
-     The semantic capture generates a separate sample project and does not include overlays."
+     Workspace routes and overlays use the semantic sample project; the document route uses a separate reference project."
 }
 
 fn main() -> ExitCode {
@@ -3218,12 +2987,9 @@ mod tests {
             );
         }
         let mut slugs = Vec::with_capacity(ROUTE_SPECS.len());
-        let mut special = 0;
         for spec in ROUTE_SPECS {
             if spec.fixture == FixtureState::Plain && spec.window_height.is_none() {
                 assert_eq!(spec.slug, route_slug(spec.route));
-            } else {
-                special += 1;
             }
             assert!(
                 spec.slug
@@ -3235,8 +3001,8 @@ mod tests {
         let count = slugs.len();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(count, 7 + SettingsSection::ALL.len() + special);
         assert_eq!(slugs.len(), count);
+        assert_eq!(count, ROUTE_SPECS.len());
     }
 
     #[test]

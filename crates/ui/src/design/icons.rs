@@ -2,7 +2,6 @@ use app::AssetType;
 use gpui_kit::assets::IconName;
 use theme::Category;
 
-use crate::canvas::nodes::NodeKind;
 use crate::design::status::StatusTone;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,19 +120,6 @@ pub fn asset_type(asset_type: AssetType) -> (IconName, Option<Category>) {
     }
 }
 
-pub fn node_kind(node_kind: NodeKind) -> (IconName, Category) {
-    match node_kind {
-        NodeKind::Text => (concept(Concept::Document), Category::Text),
-        NodeKind::Llm => (concept(Concept::Model), Category::Language),
-        NodeKind::Image => (concept(Concept::Image), Category::Image),
-        NodeKind::Video => (concept(Concept::Video), Category::Video),
-        NodeKind::Audio => (concept(Concept::Audio), Category::Audio),
-        NodeKind::Scene => (concept(Concept::Scene), Category::Tool),
-        NodeKind::Group => (concept(Concept::Group), Category::Tool),
-        NodeKind::Other => (IconName::File, Category::Tool),
-    }
-}
-
 pub fn status(tone: StatusTone) -> IconName {
     match tone {
         StatusTone::Neutral => IconName::Circle,
@@ -173,36 +159,6 @@ mod tests {
         );
         assert_eq!(asset_type(AssetType::Model3d), (IconName::Box, None));
         assert_eq!(asset_type(AssetType::Other), (IconName::File, None));
-    }
-
-    #[test]
-    fn node_kinds_map_to_type_icons_and_category_colors() {
-        assert_eq!(
-            node_kind(NodeKind::Text),
-            (IconName::FileText, Category::Text)
-        );
-        assert_eq!(
-            node_kind(NodeKind::Llm),
-            (IconName::Cpu, Category::Language)
-        );
-        assert_eq!(
-            node_kind(NodeKind::Image),
-            (IconName::Image, Category::Image)
-        );
-        assert_eq!(
-            node_kind(NodeKind::Video),
-            (IconName::Film, Category::Video)
-        );
-        assert_eq!(
-            node_kind(NodeKind::Audio),
-            (IconName::AudioLines, Category::Audio)
-        );
-        assert_eq!(node_kind(NodeKind::Scene), (IconName::Box, Category::Tool));
-        assert_eq!(
-            node_kind(NodeKind::Group),
-            (IconName::Frame, Category::Tool)
-        );
-        assert_eq!(node_kind(NodeKind::Other), (IconName::File, Category::Tool));
     }
 
     #[test]
