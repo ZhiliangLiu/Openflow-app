@@ -297,6 +297,26 @@ impl PoseRenderer {
         use_composite_sheet_prompt: bool,
         cancel: CancellationToken,
     ) -> Result<PoseExportBundle, SceneError> {
+        self.export_bundle_with_slots(
+            scene,
+            camera,
+            size,
+            use_composite_sheet_prompt,
+            false,
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn export_bundle_with_slots(
+        &self,
+        scene: &PoseScene,
+        camera: OrbitCamera,
+        size: PreviewSize,
+        use_composite_sheet_prompt: bool,
+        include_depth_map: bool,
+        cancel: CancellationToken,
+    ) -> Result<PoseExportBundle, SceneError> {
         let (mannequin_frame, projection) = self
             .render(
                 scene,
@@ -331,7 +351,12 @@ impl PoseRenderer {
         let mannequin_png = encode_frame_png(&mannequin_frame)?;
         let depth_png = encode_frame_png(&depth_frame)?;
         let openpose_png = encode_frame_png(&openpose_frame)?;
-        let compiled_prompt = build_pose_prompt(scene, camera, use_composite_sheet_prompt)?;
+        let compiled_prompt = build_pose_prompt_with_slots(
+            scene,
+            camera,
+            use_composite_sheet_prompt,
+            include_depth_map,
+        )?;
 
         Ok(PoseExportBundle {
             mannequin_png,
@@ -372,6 +397,15 @@ pub fn build_pose_prompt(
     camera: OrbitCamera,
     use_composite_sheet: bool,
 ) -> Result<CompiledPosePrompt, SceneError> {
+    build_pose_prompt_with_slots(scene, camera, use_composite_sheet, false)
+}
+
+pub fn build_pose_prompt_with_slots(
+    scene: &PoseScene,
+    camera: OrbitCamera,
+    use_composite_sheet: bool,
+    include_depth_map: bool,
+) -> Result<CompiledPosePrompt, SceneError> {
     scene.validate()?;
     let projection = CameraProjection::new(camera, 1000, 1000);
     let mut entries = Vec::with_capacity(scene.subjects.len());
@@ -387,6 +421,9 @@ pub fn build_pose_prompt(
     sorted_by_depth.sort_by(|left, right| left.3.total_cmp(&right.3));
 
     let count = scene.subjects.len();
+    let effective_sheet = use_composite_sheet && count > 1;
+    let effective_depth = include_depth_map && !effective_sheet;
+    let reference_start_slot = if effective_depth { 3 } else { 2 };
     let mut mappings = Vec::with_capacity(count);
     for (index, subject, screen_x, depth) in entries {
         let x_rank = sorted_by_x
@@ -435,22 +472,37 @@ pub fn build_pose_prompt(
             depth: depth_placement,
             screen_center_x: screen_x,
             camera_depth: depth,
-            reference_image_slot: if use_composite_sheet { 2 } else { index + 2 },
+            reference_image_slot: if effective_sheet {
+                reference_start_slot
+            } else {
+                index + reference_start_slot
+            },
         });
     }
 
     let mut prompt_lines = Vec::new();
     if count == 1 {
         let mapping = &mappings[0];
+        let character_slot = mapping.reference_image_slot;
         let character_clause = match &mapping.entity_reference {
-            Some(reference) => format!("the character from Image 2 ({reference})"),
-            None => format!("the character from Image 2 ({})", mapping.label),
+            Some(reference) => format!("the character from Image {character_slot} ({reference})"),
+            None => format!(
+                "the character from Image {character_slot} ({})",
+                mapping.label
+            ),
         };
-        prompt_lines.push(format!(
-            "Replace the {} mannequin in Image 1 with {character_clause}. Keep the exact pose, limb placement, and camera angle from Image 1, while strictly preserving the character's original face, hairstyle, and clothing from Image 2.",
-            mapping.color_name
-        ));
-    } else if use_composite_sheet {
+        if effective_depth {
+            prompt_lines.push(format!(
+                "Replace the {} mannequin in Image 1 (guided by the 3D depth map in Image 2) with {character_clause}. Keep the exact pose, limb placement, depth layering, and camera angle from Image 1 and Image 2, while strictly preserving the character's original face, hairstyle, and clothing from Image {character_slot}.",
+                mapping.color_name
+            ));
+        } else {
+            prompt_lines.push(format!(
+                "Replace the {} mannequin in Image 1 with {character_clause}. Keep the exact pose, limb placement, and camera angle from Image 1, while strictly preserving the character's original face, hairstyle, and clothing from Image {character_slot}.",
+                mapping.color_name
+            ));
+        }
+    } else if effective_sheet {
         prompt_lines.push(String::from(
             "Multi-character pose transfer using Image 1 (3D color-coded and numbered mannequins) and Image 2 (color-framed character reference sheet):",
         ));
@@ -474,9 +526,15 @@ pub fn build_pose_prompt(
             "Preserve exact poses, relative heights, physical contact, and framing from Image 1 without swapping identities or outfits.",
         ));
     } else {
-        prompt_lines.push(String::from(
-            "Multi-character pose transfer using Image 1 as the 3D color-coded and numbered pose reference:",
-        ));
+        if effective_depth {
+            prompt_lines.push(String::from(
+                "Multi-character pose transfer using Image 1 (3D color-coded and numbered mannequins) and Image 2 (3D depth map) as pose and depth references:",
+            ));
+        } else {
+            prompt_lines.push(String::from(
+                "Multi-character pose transfer using Image 1 as the 3D color-coded and numbered pose reference:",
+            ));
+        }
         for mapping in &mappings {
             let identity = mapping
                 .entity_reference
@@ -500,7 +558,11 @@ pub fn build_pose_prompt(
         "Remove all mannequin surfaces, joint spheres, color coding, and number badges from the final image.",
     ));
 
-    let required_reference_images = if use_composite_sheet { 2 } else { count + 1 };
+    let required_reference_images = if effective_sheet {
+        2
+    } else {
+        count + usize::from(effective_depth) + 1
+    };
     Ok(CompiledPosePrompt {
         prompt: prompt_lines.join("\n"),
         mappings,
@@ -1104,7 +1166,7 @@ fn draw_openpose_skeletons(
     scene: &PoseScene,
     projection: &CameraProjection,
 ) {
-    let limbs: [(SkeletonJoint, SkeletonJoint, [u8; 3]); 15] = [
+    let limbs: [(SkeletonJoint, SkeletonJoint, [u8; 3]); 16] = [
         (SkeletonJoint::Neck, SkeletonJoint::Head, [255, 0, 85]),
         (
             SkeletonJoint::Neck,
@@ -1171,6 +1233,11 @@ fn draw_openpose_skeletons(
             SkeletonJoint::ThighLeft,
             SkeletonJoint::ShinLeft,
             [170, 0, 255],
+        ),
+        (
+            SkeletonJoint::ShinLeft,
+            SkeletonJoint::FootLeft,
+            [255, 0, 255],
         ),
     ];
     let thickness = ((height as f32) * 0.008).clamp(2.0, 6.0) as i32;

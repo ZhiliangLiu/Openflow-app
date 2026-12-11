@@ -455,6 +455,23 @@ impl PoseScene {
                 "pose scene supports at most 4 mannequin subjects",
             ));
         }
+        for (index, subject) in self.subjects.iter().enumerate() {
+            if subject.subject_id.trim().is_empty() {
+                return Err(SceneError::new(
+                    SceneErrorCode::InvalidPose,
+                    "pose subject id cannot be empty",
+                ));
+            }
+            if self.subjects[..index]
+                .iter()
+                .any(|previous| previous.subject_id == subject.subject_id)
+            {
+                return Err(SceneError::new(
+                    SceneErrorCode::InvalidPose,
+                    "pose scene cannot contain duplicate subject ids",
+                ));
+            }
+        }
         Ok(())
     }
 

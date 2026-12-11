@@ -12,6 +12,6 @@ pub use crate::physics::{
 pub use crate::pose_renderer::{
     CompiledPosePrompt, DepthPlacement, HorizontalPlacement, PoseExportBundle,
     PoseInteractionProjection, PoseRenderChannel, PoseRenderer, PoseSubjectMapping,
-    ProjectedGizmoAxes, ProjectedJoint, build_pose_prompt, compose_color_coded_reference_sheet,
-    encode_frame_png,
+    ProjectedGizmoAxes, ProjectedJoint, build_pose_prompt, build_pose_prompt_with_slots,
+    compose_color_coded_reference_sheet, encode_frame_png,
 };

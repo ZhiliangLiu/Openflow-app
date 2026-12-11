@@ -213,9 +213,15 @@ impl AppHandle {
                 .render(&scene, camera, size, quality, channel, cancel)
                 .await
                 .map_err(AppError::from)?;
-            let compiled_prompt =
-                scene::build_pose_prompt(&scene, camera, use_composite_sheet_prompt)
-                    .map_err(AppError::from)?;
+            let effective_sheet = use_composite_sheet_prompt && scene.subjects.len() > 1;
+            let include_depth_map = !effective_sheet;
+            let compiled_prompt = scene::build_pose_prompt_with_slots(
+                &scene,
+                camera,
+                effective_sheet,
+                include_depth_map,
+            )
+            .map_err(AppError::from)?;
             let superseded = !coordinator.is_latest(sequence);
             Ok(PosePreviewOutput {
                 frame,
@@ -282,25 +288,26 @@ impl AppHandle {
         self.on_runtime(async move {
             handle.state().available()?;
             request.scene().validate().map_err(AppError::from)?;
-            let all_bound = request.scene().subjects.iter().all(|subject| {
-                subject
-                    .entity_reference
-                    .as_deref()
-                    .and_then(character_reference_target)
-                    .is_some()
-            });
-            if !all_bound {
-                return Err(app_error("scene.invalid_pose"));
-            }
+            let use_composite_sheet =
+                request.compose_two_slot_reference_sheet() && request.scene().subjects.len() > 1;
+            let effective_bind_depth = request.bind_depth_control() && !use_composite_sheet;
+            let preflight_snapshot = handle.semantic_snapshot()?;
+            validate_adoption_targets(
+                request.scene(),
+                request.target_image_node(),
+                &preflight_snapshot,
+            )?;
+
             let exported = handle
                 .0
                 .pose_studio
                 .renderer
-                .export_bundle(
+                .export_bundle_with_slots(
                     request.scene(),
                     request.camera(),
                     request.export_size(),
-                    request.compose_two_slot_reference_sheet(),
+                    use_composite_sheet,
+                    effective_bind_depth,
                     cancel.clone(),
                 )
                 .await
@@ -311,9 +318,8 @@ impl AppHandle {
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
+            validate_adoption_targets(request.scene(), request.target_image_node(), &snapshot)?;
 
-            let use_composite_sheet =
-                request.compose_two_slot_reference_sheet() && request.scene().subjects.len() > 1;
             let reference_sheet_bytes = if use_composite_sheet {
                 let sheet = build_character_sheet_from_snapshot(
                     request.scene(),
@@ -439,7 +445,7 @@ impl AppHandle {
                     "control-pose",
                     format!("{}/render", request.pose_id().as_str()),
                 )];
-                if request.bind_depth_control() {
+                if effective_bind_depth {
                     bindings.push(SemanticInputBindingRequest::new(
                         target_node.clone(),
                         "control-depth",
@@ -453,8 +459,18 @@ impl AppHandle {
                         reference,
                     ));
                 }
+                let replaced_roles = [
+                    project_model::InputRole::ControlPose,
+                    project_model::InputRole::ControlDepth,
+                    project_model::InputRole::ReferenceImage,
+                ];
                 let receipt = handle
-                    .bind_semantic_generation_inputs(bindings, cancel)
+                    .replace_semantic_generation_inputs_for_roles(
+                        target_node,
+                        &replaced_roles,
+                        bindings,
+                        cancel,
+                    )
                     .await?;
                 node_binding_transaction = Some(receipt);
             }
@@ -473,6 +489,46 @@ impl AppHandle {
         })
         .await
     }
+}
+
+fn validate_adoption_targets(
+    scene: &PoseScene,
+    target_image_node: Option<&SymbolId>,
+    snapshot: &crate::SemanticSnapshot,
+) -> Result<(), AppError> {
+    if let Some(target_node) = target_image_node {
+        let row = snapshot
+            .row(target_node.as_str())
+            .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+        if row.category() != project_model::SymbolCategory::GenerationNode
+            || row.root() != target_node
+            || !row.members().is_empty()
+            || row.generation_kind() != Some(project_model::GenerationKind::Image)
+        {
+            return Err(app_error("project_model.ref.selector_forbidden"));
+        }
+    }
+    for subject in &scene.subjects {
+        let Some(cleaned) = subject
+            .entity_reference
+            .as_deref()
+            .and_then(character_reference_target)
+        else {
+            return Err(app_error("scene.invalid_pose"));
+        };
+        let target = project_model::Target::parse(&cleaned)
+            .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
+        let resolved = project_model::resolve(snapshot.core(), &target).map_err(|diagnostic| {
+            AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str())).build()
+        })?;
+        let has_image = resolved
+            .media()
+            .is_some_and(|media| media.media_type() == project_model::MediaType::Image);
+        if !has_image {
+            return Err(app_error("project_model.ref.selector_forbidden"));
+        }
+    }
+    Ok(())
 }
 
 fn character_reference_target(reference: &str) -> Option<String> {
@@ -543,7 +599,7 @@ async fn build_character_sheet_from_snapshot(
             Err(error) => return Err(error.into()),
         }
     }
-    if loaded.len() < 2 {
+    if loaded.len() != scene.subjects.len() || loaded.len() < 2 {
         return Ok(None);
     }
     let sheet = tokio::task::spawn_blocking(move || {
