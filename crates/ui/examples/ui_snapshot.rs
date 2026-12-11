@@ -2753,8 +2753,7 @@ fn usage() -> &'static str {
     "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
      \n\
      The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
-     Semantic routes and legacy routes cannot be captured in one run; run the example once per set.\n\
-     The semantic capture generates a separate sample project and does not include overlays."
+     Workspace routes and overlays use the semantic sample project; the document route uses a separate reference project."
 }
 
 fn main() -> ExitCode {
