@@ -49,6 +49,10 @@ pub use project_trash::{
 };
 pub use runtime::AppHandle;
 pub use semantic::{ProjectLocalState, SemanticSnapshot};
+pub use semantic_run::{
+    PreparedSemanticGeneration, PreparedSemanticRequest, SemanticProviderIdentity,
+    SemanticProviderRequest, SemanticRunScope,
+};
 pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;

@@ -60,7 +60,8 @@ impl SemanticReadToken {
 }
 
 #[derive(Clone)]
-pub(crate) struct SemanticRunScope {
+#[non_exhaustive]
+pub struct SemanticRunScope {
     epoch: ProjectEpoch,
     runtime_id: u64,
     workspace: Workspace,
@@ -283,14 +284,15 @@ impl RenderInputs {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SemanticProviderIdentity {
+#[non_exhaustive]
+pub struct SemanticProviderIdentity {
     provider_id: String,
     adapter_identity: String,
     connection_revision: String,
 }
 
 impl SemanticProviderIdentity {
-    pub(crate) fn new(
+    pub fn new(
         provider_id: impl Into<String>,
         adapter_identity: impl Into<String>,
         connection_revision: impl Into<String>,
@@ -302,21 +304,22 @@ impl SemanticProviderIdentity {
         }
     }
 
-    pub(crate) fn provider_id(&self) -> &str {
+    pub fn provider_id(&self) -> &str {
         &self.provider_id
     }
 
-    pub(crate) fn adapter_identity(&self) -> &str {
+    pub fn adapter_identity(&self) -> &str {
         &self.adapter_identity
     }
 
-    pub(crate) fn connection_revision(&self) -> &str {
+    pub fn connection_revision(&self) -> &str {
         &self.connection_revision
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PreparedSemanticRequest {
+#[non_exhaustive]
+pub struct PreparedSemanticRequest {
     plan: CompilePlan,
     render_inputs: RenderInputs,
     fingerprint: String,
@@ -357,7 +360,7 @@ impl PreparedSemanticRequest {
         &self.provider
     }
 
-    pub(crate) fn price_request(&self) -> Option<PriceRequest> {
+    pub fn price_request(&self) -> Option<PriceRequest> {
         self.price_request.clone()
     }
 }
@@ -367,7 +370,8 @@ impl PreparedSemanticRequest {
     clippy::large_enum_variant,
     reason = "the prepared request carries the compiled plan it was produced from"
 )]
-pub(crate) enum PreparedSemanticGeneration {
+#[non_exhaustive]
+pub enum PreparedSemanticGeneration {
     Invalid(Vec<Diagnostic>),
     Ready(PreparedSemanticRequest),
 }
@@ -377,7 +381,8 @@ pub(crate) enum PreparedSemanticGeneration {
     clippy::large_enum_variant,
     reason = "provider requests carry the protocol request that will be submitted"
 )]
-pub(crate) enum SemanticProviderRequest {
+#[non_exhaustive]
+pub enum SemanticProviderRequest {
     Media {
         request: MediaRequest,
         identity: SemanticProviderIdentity,
@@ -588,36 +593,6 @@ impl SemanticAttempt {
 
     pub(crate) fn output_baselines(&self) -> &[SemanticFileBaseline] {
         &self.output_baselines
-    }
-}
-
-impl AppHandle {
-    pub(crate) async fn prepare_semantic_generation(
-        &self,
-        _scope: &SemanticRunScope,
-        _node: &SymbolId,
-        _cancel: &CancellationToken,
-    ) -> Result<PreparedSemanticGeneration, AppError> {
-        Err(generation_not_ready())
-    }
-
-    pub(crate) async fn materialize_semantic_request(
-        &self,
-        _scope: &SemanticRunScope,
-        _ready: &PreparedSemanticRequest,
-        _cancel: &CancellationToken,
-    ) -> Result<SemanticProviderRequest, AppError> {
-        Err(generation_not_ready())
-    }
-
-    pub(crate) async fn execute_semantic_generation(
-        &self,
-        _scope: &SemanticRunScope,
-        _attempt: SemanticAttempt,
-        _request: SemanticProviderRequest,
-        _cancel: CancellationToken,
-    ) -> Result<Vec<CandidateTake>, AppError> {
-        Err(generation_not_ready())
     }
 }
 
