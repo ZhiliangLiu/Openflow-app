@@ -42,6 +42,8 @@ pub enum AppStateEvent {
     LocalModelsChanged,
     SettingsChanged,
     UpdateChanged,
+    RepositoryChanged,
+    TrashChanged,
 }
 
 pub struct AppState {
@@ -285,6 +287,14 @@ impl AppState {
             }
             AppEvent::SettingsChanged { .. } => {
                 cx.emit(AppStateEvent::SettingsChanged);
+                false
+            }
+            AppEvent::RepositoryChanged { .. } => {
+                cx.emit(AppStateEvent::RepositoryChanged);
+                false
+            }
+            AppEvent::ProjectTrashChanged { .. } => {
+                cx.emit(AppStateEvent::TrashChanged);
                 false
             }
             _ => false,

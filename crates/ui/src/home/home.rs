@@ -190,6 +190,8 @@ impl HomeView {
                 | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
+                | AppStateEvent::RepositoryChanged
+                | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged => {}
             },
         )];
