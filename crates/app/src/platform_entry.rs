@@ -55,7 +55,7 @@ fn port_unavailable() -> AppError {
 }
 
 impl AppHandle {
-    fn current_project(&self) -> Result<(Workspace, WorkspaceRoot), AppError> {
+    pub(crate) fn current_project(&self) -> Result<(Workspace, WorkspaceRoot), AppError> {
         let state = self.state();
         let project = state.project()?;
         Ok((project.workspace.clone(), project.root.clone()))

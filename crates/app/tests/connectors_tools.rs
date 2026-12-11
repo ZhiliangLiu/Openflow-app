@@ -398,6 +398,10 @@ async fn closes_project_scoped_browser_on_switch() {
         .err()
         .expect("unknown browser session");
     assert_eq!(error_code(&error), "connectors.browser_session_unavailable");
+    let switch_deadline = Instant::now() + Duration::from_secs(5);
+    while first_profiles[0].exists() && Instant::now() < switch_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(!first_profiles[0].exists());
     let second_profiles = browser_profiles(&data);
     assert_eq!(second_profiles.len(), 1);

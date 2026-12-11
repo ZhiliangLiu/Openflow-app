@@ -1,24 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use media::probe::FfmpegQualityProber;
+use media::probe::{ConcatSegment, FfmpegQualityProber, encode_silence_wav};
 use project_model::{
     AdoptedDigestRecord, BudgetStatus, CanvasSelectionPrompt, CascadeImpactSummary,
     ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds, Diagnostic, DialogueLine,
-    EntityContactSheet, InstantiatedSubgraph, MatrixShootPlan, MatrixShootSpec,
+    EntityContactSheet, GenerationKind, InstantiatedSubgraph, MatrixShootPlan, MatrixShootSpec,
     ProjectBudgetLedger, RoughCutTimeline, RunLayers, ScriptCanvasLinkIndex, SemanticSnapshot,
-    ShotDurationEstimate, ShotMediaOverlay, SpendEntry, StalenessExplanation, SubgraphRecipe,
-    SymbolCategory, SymbolId, TakeAnnotation, TimedCaption, build_entity_contact_sheet,
-    build_patch_prompt_hint, content_digest_hex, estimate_line_speech_ms, estimate_shot_durations,
+    ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind, SpendCategory, SpendEntry,
+    StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation, TimedCaption,
+    VoiceBinding, build_entity_contact_sheet, build_patch_prompt_hint, content_digest_hex,
+    escape_xml_attribute, escape_xml_text, estimate_line_speech_ms, estimate_shot_durations,
     evaluate_continuity, explain_staleness, export_capcut_draft_json, export_fcpxml,
-    export_otio_json, extract_dialogue_lines, format_srt, summarize_cascade_impact,
+    export_otio_json, extract_dialogue_lines, format_srt, is_generation_parameter_name,
+    parse_entity, summarize_cascade_impact,
 };
 use serde::{Deserialize, Serialize};
 use types::CancellationToken;
-use workspace::WorkspacePath;
+use workspace::{WorkspacePath, WriteMode, WriteOptions};
 
 use crate::project_transaction::{ProjectPatch, ProjectTransaction, TransactionReceipt};
-use crate::{AdoptSemanticTake, AppError, AppHandle, SaveTarget, app_error};
+use crate::{AdoptSemanticTake, AppError, AppHandle, CascadeMode, SaveTarget, app_error};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -49,6 +51,29 @@ pub struct AudioFirstPlan {
     pub dialogue_lines: Vec<DialogueLine>,
     pub shot_estimates: Vec<ShotDurationEstimate>,
     pub srt_preview: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CascadeRerunDispatch {
+    pub launched_nodes: Vec<String>,
+    pub skipped_locked_nodes: Vec<String>,
+    pub estimated_cost_cents: u64,
+    pub budget_status: BudgetStatus,
+}
+
+#[derive(Clone, Debug)]
+pub struct MatrixShootDispatchResult {
+    pub created_nodes: Vec<String>,
+    pub total_estimated_cost_cents: u64,
+    pub receipt: TransactionReceipt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScratchAudioTrack {
+    pub line_index: usize,
+    pub speaker_id: String,
+    pub relative_path: String,
+    pub duration_ms: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -355,24 +380,69 @@ impl AppHandle {
         reference_entity: Option<String>,
         thresholds: ContinuityThresholds,
     ) -> Result<ContinuityReport, AppError> {
+        self.probe_and_check_continuity_with_reference(
+            node_id,
+            take_id,
+            media_path,
+            None,
+            expected_aspect_ratio,
+            reference_entity,
+            thresholds,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "continuity needs the media, an optional reference, aspect ratio, entity, and thresholds"
+    )]
+    pub async fn probe_and_check_continuity_with_reference(
+        &self,
+        node_id: impl Into<String>,
+        take_id: impl Into<String>,
+        media_path: &Path,
+        reference_media_path: Option<&Path>,
+        expected_aspect_ratio: Option<(u32, u32)>,
+        reference_entity: Option<String>,
+        thresholds: ContinuityThresholds,
+    ) -> Result<ContinuityReport, AppError> {
         let node_id = node_id.into();
         let take_id = take_id.into();
-        let media_path = media_path.to_path_buf();
+        let (_, root) = self.current_project()?;
+        let media_path = if media_path.is_absolute() {
+            media_path.to_path_buf()
+        } else {
+            root.path().join(media_path)
+        };
+        let reference_media_path = reference_media_path.map(|path| {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.path().join(path)
+            }
+        });
         self.on_runtime(async move {
-            let probe = tokio::task::spawn_blocking(move || {
+            let (probe, visual) = tokio::task::spawn_blocking(move || {
                 let prober = FfmpegQualityProber::from_system_path()
                     .map_err(|_| app_error("media.capability_unavailable"))?;
-                prober
+                let probe = prober
                     .probe_media_quality(&media_path)
-                    .map_err(|_| app_error("media.probe_failed"))
+                    .map_err(|_| app_error("media.probe_failed"))?;
+                let visual = match reference_media_path.as_deref() {
+                    Some(reference) if reference.is_file() => prober
+                        .compare_visual_similarity(reference, &media_path)
+                        .ok(),
+                    _ => None,
+                };
+                Ok::<_, AppError>((probe, visual))
             })
             .await
             .map_err(|_| app_error("media.probe_failed"))??;
             let metrics = ContinuityProbeMetrics {
                 reference_entity,
-                face_similarity: None,
-                wardrobe_similarity: None,
-                lighting_delta: None,
+                face_similarity: visual.map(|v| v.face_similarity),
+                wardrobe_similarity: visual.map(|v| v.wardrobe_similarity),
+                lighting_delta: visual.map(|v| v.lighting_delta),
                 expected_aspect_ratio,
                 actual_dimensions: probe.width.zip(probe.height),
                 black_frame_ratio: probe.black_frame_ratio,
@@ -401,6 +471,343 @@ impl AppHandle {
         )
         .await?;
         Ok(len)
+    }
+
+    pub async fn render_rough_cut_preview(
+        &self,
+        timeline: &RoughCutTimeline,
+    ) -> Result<PathBuf, AppError> {
+        let (workspace, root) = self.current_project()?;
+        let root_path = root.path().to_path_buf();
+        let mut segments = Vec::new();
+        for shot in &timeline.shots {
+            let Some(visual_raw) = shot.visual_path.as_deref() else {
+                continue;
+            };
+            let visual_path = resolve_project_media_path(&root_path, visual_raw);
+            if !visual_path.is_file() {
+                continue;
+            }
+            let audio_path = shot
+                .scratch_audio_path
+                .as_deref()
+                .map(|raw| resolve_project_media_path(&root_path, raw))
+                .filter(|path| path.is_file());
+            segments.push(ConcatSegment {
+                visual_path,
+                is_still_image: shot.source_kind == ShotSourceKind::AnimaticKeyframe,
+                duration_ms: shot.duration_ms.max(100),
+                audio_path,
+            });
+        }
+        if segments.is_empty() {
+            return Err(app_error("creative.rough_cut.no_renderable_media"));
+        }
+
+        let keep_path = WorkspacePath::parse(".openflow/previews/.keep")?;
+        workspace
+            .create_directory(&WorkspacePath::parse(".openflow/previews")?)
+            .await?;
+        workspace
+            .write_with_options(
+                &keep_path,
+                b"",
+                WriteMode::Overwrite { expected: None },
+                WriteOptions::default().with_cancel(CancellationToken::new()),
+            )
+            .await?;
+
+        let output_path = root_path.join(".openflow/previews/rough-cut-preview.mp4");
+        let width = timeline.width;
+        let height = timeline.height;
+        let fps = timeline.fps;
+        self.on_runtime(async move {
+            tokio::task::spawn_blocking(move || {
+                let prober = FfmpegQualityProber::from_system_path()
+                    .map_err(|_| app_error("media.capability_unavailable"))?;
+                prober
+                    .render_rough_cut(&segments, width, height, fps, &output_path)
+                    .map_err(|_| app_error("media.render_failed"))
+            })
+            .await
+            .map_err(|_| app_error("media.render_failed"))?
+        })
+        .await
+    }
+
+    pub async fn rerun_stale_unlocked_nodes(
+        &self,
+        targets: Vec<SymbolId>,
+        default_cost_cents: u64,
+        enforce_budget_cap: bool,
+    ) -> Result<CascadeRerunDispatch, AppError> {
+        let snapshot = self.semantic_snapshot()?;
+        let ledger = self.load_budget_ledger()?;
+        let digests = self.load_adopted_digests()?;
+        let mut per_node_cost = BTreeMap::new();
+        for row in snapshot.core().symbols() {
+            if row.category() == SymbolCategory::GenerationNode {
+                per_node_cost.insert(row.root().as_str().to_owned(), default_cost_cents);
+            }
+        }
+        let (_layers, summary, budget_status) = CreativeWorkflowService::plan_cascade_with_budget(
+            snapshot.core(),
+            &targets,
+            &per_node_cost,
+            &digests,
+            &ledger,
+        )
+        .map_err(|_| app_error("project_model.invalid_schema"))?;
+
+        if enforce_budget_cap && is_budget_exceeded(&budget_status) {
+            return Err(app_error("creative.budget_exceeded"));
+        }
+
+        if !summary.will_run.is_empty() {
+            let mut run_ids = Vec::with_capacity(summary.will_run.len());
+            for id in &summary.will_run {
+                run_ids.push(
+                    SymbolId::parse(id).map_err(|_| app_error("project_model.invalid_schema"))?,
+                );
+            }
+            let quote = self.plan_semantic_run(run_ids)?.result().await?;
+            let _summary = self
+                .run_semantic_plan(quote, CascadeMode::Automatic)?
+                .result()
+                .await?;
+            for node_id in &summary.will_run {
+                let category = SymbolId::parse(node_id)
+                    .ok()
+                    .and_then(|symbol| snapshot.core().row(symbol.as_str()))
+                    .and_then(|row| row.generation_kind())
+                    .map(spend_category)
+                    .unwrap_or(SpendCategory::Image);
+                self.record_budget_spend(SpendEntry {
+                    node_id: node_id.clone(),
+                    take_id: "cascade-rerun".into(),
+                    category,
+                    cost_cents: default_cost_cents,
+                    adopted: false,
+                })
+                .await?;
+            }
+        }
+
+        Ok(CascadeRerunDispatch {
+            launched_nodes: summary.will_run,
+            skipped_locked_nodes: summary.protected_locked,
+            estimated_cost_cents: summary.estimated_run_cost_cents,
+            budget_status,
+        })
+    }
+
+    pub async fn dispatch_matrix_shoot(
+        &self,
+        spec: &MatrixShootSpec,
+        enforce_budget_cap: bool,
+    ) -> Result<MatrixShootDispatchResult, AppError> {
+        let ledger = self.load_budget_ledger()?;
+        let budgeted = CreativeWorkflowService::plan_matrix_shoot(spec, &ledger)
+            .map_err(|_| app_error("project_model.matrix.invalid"))?;
+        if enforce_budget_cap && is_budget_exceeded(&budgeted.budget_status) {
+            return Err(app_error("creative.budget_exceeded"));
+        }
+
+        let epoch = self.project_epoch()?;
+        let mut transaction = ProjectTransaction::new(epoch);
+        let mut created_nodes = Vec::with_capacity(budgeted.plan.cells.len());
+        let mut paths = BTreeSet::new();
+
+        for cell in &budgeted.plan.cells {
+            let node_id = format!("{}_m{}", budgeted.plan.target_node, cell.index + 1);
+            SymbolId::parse(&node_id).map_err(|_| app_error("project_model.matrix.invalid"))?;
+            let rel_path = format!("nodes/{node_id}.xml");
+            let ws_path = WorkspacePath::parse(&rel_path)?;
+            if !paths.insert(ws_path.as_str().to_owned()) {
+                return Err(app_error("project_model.matrix.duplicate_cell"));
+            }
+
+            let mut xml = String::new();
+            xml.push_str(&format!(
+                "<image-gen id=\"{}\" name=\"{}\">\n",
+                escape_xml_attribute(&node_id),
+                escape_xml_attribute(&cell.label)
+            ));
+            xml.push_str("  <params");
+            if let Some(provider) = cell.provider.as_deref() {
+                xml.push_str(&format!(" provider=\"{}\"", escape_xml_attribute(provider)));
+            }
+            if let Some(model) = cell.model.as_deref() {
+                xml.push_str(&format!(" model=\"{}\"", escape_xml_attribute(model)));
+            }
+            if let Some(seed) = cell.seed {
+                xml.push_str(&format!(" seed=\"{seed}\""));
+            }
+            for (key, value) in &cell.parameters {
+                if key == "seed" {
+                    continue;
+                }
+                if is_generation_parameter_name(key) {
+                    xml.push_str(&format!(" {}=\"{}\"", key, escape_xml_attribute(value)));
+                }
+            }
+            xml.push_str(" />\n");
+            xml.push_str(&format!(
+                "  <prompt>{}</prompt>\n",
+                escape_xml_text(&cell.prompt)
+            ));
+            xml.push_str("</image-gen>\n");
+
+            transaction =
+                transaction.with_patch(ProjectPatch::write(ws_path, xml.into_bytes(), None));
+            created_nodes.push(node_id);
+        }
+
+        let receipt = self
+            .commit_project_edit(transaction, CancellationToken::new())
+            .await?;
+
+        for (cell, node_id) in budgeted.plan.cells.iter().zip(created_nodes.iter()) {
+            self.record_budget_spend(SpendEntry {
+                node_id: node_id.clone(),
+                take_id: format!("matrix-cell-{}", cell.index + 1),
+                category: SpendCategory::Image,
+                cost_cents: cell.estimated_cost_cents,
+                adopted: false,
+            })
+            .await?;
+        }
+
+        Ok(MatrixShootDispatchResult {
+            created_nodes,
+            total_estimated_cost_cents: budgeted.plan.total_estimated_cost_cents,
+            receipt,
+        })
+    }
+
+    pub async fn export_dialogue_srt_to_path(
+        &self,
+        lines: &[DialogueLine],
+        output_path: &Path,
+    ) -> Result<usize, AppError> {
+        let mut cursor_ms = 0u64;
+        let mut captions = Vec::with_capacity(lines.len());
+        for line in lines {
+            let duration_ms = estimate_line_speech_ms(&line.text);
+            captions.push(TimedCaption {
+                start_ms: cursor_ms,
+                end_ms: cursor_ms + duration_ms,
+                speaker_id: Some(line.speaker_id.clone()),
+                text: line.text.clone(),
+            });
+            cursor_ms += duration_ms;
+        }
+        let srt = format_srt(&captions);
+        let len = srt.len();
+        let target = SaveTarget::new(output_path.to_path_buf());
+        crate::adapters::project_export::save_bytes_as(
+            srt.as_bytes(),
+            &target,
+            CancellationToken::new(),
+        )
+        .await?;
+        Ok(len)
+    }
+
+    pub async fn bind_entity_voice(
+        &self,
+        entity_id: &SymbolId,
+        voice: VoiceBinding,
+    ) -> Result<TransactionReceipt, AppError> {
+        let snapshot = self.semantic_snapshot()?;
+        let row = snapshot
+            .core()
+            .row(entity_id.as_str())
+            .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+        let rel_path = WorkspacePath::parse(row.file())?;
+        let (workspace, _root) = self.current_project()?;
+        let content = workspace
+            .read_limited(&rel_path, 4 * 1024 * 1024, &CancellationToken::new())
+            .await?;
+        let (bytes, revision) = content.into_parts();
+        let source =
+            String::from_utf8(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
+        let parsed = parse_entity(&source, row.revision());
+        let entity = parsed
+            .into_parts()
+            .0
+            .ok_or_else(|| app_error("project_model.invalid_schema"))?
+            .with_voice(voice);
+        let updated_xml = entity.to_xml();
+        let epoch = self.project_epoch()?;
+        let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+            rel_path,
+            updated_xml.into_bytes(),
+            Some(revision),
+        ));
+        self.commit_project_edit(transaction, CancellationToken::new())
+            .await
+    }
+
+    pub async fn synthesize_scratch_audio_tracks(
+        &self,
+        lines: &[DialogueLine],
+        measured_audio_ms: &BTreeMap<usize, u64>,
+    ) -> Result<Vec<ScratchAudioTrack>, AppError> {
+        let (workspace, _root) = self.current_project()?;
+        let audio_directory = WorkspacePath::parse(".openflow/audio-scratch")?;
+        workspace.create_directory(&audio_directory).await?;
+        let mut tracks = Vec::with_capacity(lines.len());
+        for (index, line) in lines.iter().enumerate() {
+            let duration_ms = measured_audio_ms
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| estimate_line_speech_ms(&line.text));
+            let wav_bytes = encode_silence_wav(duration_ms, 16_000);
+            let rel_str = format!(".openflow/audio-scratch/line_{:03}.wav", index + 1);
+            let ws_path = WorkspacePath::parse(&rel_str)?;
+            workspace
+                .write_with_options(
+                    &ws_path,
+                    &wav_bytes,
+                    WriteMode::Overwrite { expected: None },
+                    WriteOptions::default().with_cancel(CancellationToken::new()),
+                )
+                .await?;
+            tracks.push(ScratchAudioTrack {
+                line_index: index,
+                speaker_id: line.speaker_id.clone(),
+                relative_path: rel_str,
+                duration_ms,
+            });
+        }
+        Ok(tracks)
+    }
+}
+
+fn is_budget_exceeded(status: &BudgetStatus) -> bool {
+    matches!(
+        status,
+        BudgetStatus::ExceedsPerRunCap { .. } | BudgetStatus::ExceedsProjectCap { .. }
+    )
+}
+
+fn spend_category(kind: GenerationKind) -> SpendCategory {
+    match kind {
+        GenerationKind::Text => SpendCategory::Text,
+        GenerationKind::Image => SpendCategory::Image,
+        GenerationKind::Video => SpendCategory::Video,
+        GenerationKind::Audio => SpendCategory::Audio,
+        _ => SpendCategory::Image,
+    }
+}
+
+fn resolve_project_media_path(root: &Path, raw: &str) -> PathBuf {
+    let candidate = PathBuf::from(raw);
+    if candidate.is_absolute() {
+        candidate
+    } else {
+        root.join(candidate)
     }
 }
 

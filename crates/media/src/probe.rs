@@ -41,6 +41,21 @@ pub struct ConcatSegment {
     pub audio_path: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisualSimilarityScores {
+    pub face_similarity: f32,
+    pub wardrobe_similarity: f32,
+    pub lighting_delta: f32,
+}
+
+pub trait VisualSimilarityScorer: Send + Sync {
+    fn compare(
+        &self,
+        reference_path: &Path,
+        candidate_path: &Path,
+    ) -> Result<VisualSimilarityScores, MediaProbeError>;
+}
+
 #[derive(Clone, Debug)]
 pub struct FfmpegQualityProber {
     ffmpeg: PathBuf,
@@ -124,6 +139,191 @@ impl FfmpegQualityProber {
 
         Ok(metrics)
     }
+
+    pub fn render_rough_cut(
+        &self,
+        segments: &[ConcatSegment],
+        width: u32,
+        height: u32,
+        fps: u32,
+        output_path: &Path,
+    ) -> Result<PathBuf, MediaProbeError> {
+        if segments.is_empty() {
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: "rough cut has no renderable segments".into(),
+            });
+        }
+        let args = build_rough_cut_ffmpeg_args(segments, width, height, fps, output_path);
+        let out = Command::new(&self.ffmpeg)
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| MediaProbeError::IoFailure(e.to_string()))?;
+        if !out.status.success() {
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
+        Ok(output_path.to_path_buf())
+    }
+
+    pub fn extract_rgb_frame_48x48(&self, path: &Path) -> Result<Vec<u8>, MediaProbeError> {
+        let out = Command::new(&self.ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(path)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=48:48:flags=area",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| MediaProbeError::IoFailure(e.to_string()))?;
+        if !out.status.success() {
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
+        if out.stdout.len() < 48 * 48 * 3 {
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: "decoded frame buffer shorter than 48x48 rgb24".into(),
+            });
+        }
+        Ok(out.stdout[..48 * 48 * 3].to_vec())
+    }
+
+    pub fn compare_visual_similarity(
+        &self,
+        reference_path: &Path,
+        candidate_path: &Path,
+    ) -> Result<VisualSimilarityScores, MediaProbeError> {
+        let ref_frame = self.extract_rgb_frame_48x48(reference_path)?;
+        let cand_frame = self.extract_rgb_frame_48x48(candidate_path)?;
+        score_rgb_frames_48x48(&ref_frame, &cand_frame).ok_or_else(|| {
+            MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: "invalid rgb24 frame dimensions for similarity scoring".into(),
+            }
+        })
+    }
+}
+
+impl VisualSimilarityScorer for FfmpegQualityProber {
+    fn compare(
+        &self,
+        reference_path: &Path,
+        candidate_path: &Path,
+    ) -> Result<VisualSimilarityScores, MediaProbeError> {
+        self.compare_visual_similarity(reference_path, candidate_path)
+    }
+}
+
+pub fn score_rgb_frames_48x48(
+    reference_rgb: &[u8],
+    candidate_rgb: &[u8],
+) -> Option<VisualSimilarityScores> {
+    const DIM: usize = 48;
+    const EXPECTED: usize = DIM * DIM * 3;
+    if reference_rgb.len() != EXPECTED || candidate_rgb.len() != EXPECTED {
+        return None;
+    }
+
+    let face_similarity = region_histogram_cosine(reference_rgb, candidate_rgb, DIM, 12..36, 4..24);
+    let wardrobe_similarity =
+        region_histogram_cosine(reference_rgb, candidate_rgb, DIM, 10..38, 24..44);
+    let ref_luma = mean_luma(reference_rgb);
+    let cand_luma = mean_luma(candidate_rgb);
+    let lighting_delta = (ref_luma - cand_luma).abs().clamp(0.0, 1.0);
+
+    Some(VisualSimilarityScores {
+        face_similarity,
+        wardrobe_similarity,
+        lighting_delta,
+    })
+}
+
+fn region_histogram_cosine(
+    a: &[u8],
+    b: &[u8],
+    width: usize,
+    xs: std::ops::Range<usize>,
+    ys: std::ops::Range<usize>,
+) -> f32 {
+    let mut hist_a = [0.0f64; 64];
+    let mut hist_b = [0.0f64; 64];
+    for y in ys {
+        for x in xs.clone() {
+            let idx = (y * width + x) * 3;
+            let bin_a = (((a[idx] as usize) >> 6) << 4)
+                | (((a[idx + 1] as usize) >> 6) << 2)
+                | ((a[idx + 2] as usize) >> 6);
+            let bin_b = (((b[idx] as usize) >> 6) << 4)
+                | (((b[idx + 1] as usize) >> 6) << 2)
+                | ((b[idx + 2] as usize) >> 6);
+            hist_a[bin_a] += 1.0;
+            hist_b[bin_b] += 1.0;
+        }
+    }
+    let mut dot = 0.0f64;
+    let mut norm_a = 0.0f64;
+    let mut norm_b = 0.0f64;
+    for i in 0..64 {
+        dot += hist_a[i] * hist_b[i];
+        norm_a += hist_a[i] * hist_a[i];
+        norm_b += hist_b[i] * hist_b[i];
+    }
+    if norm_a <= f64::EPSILON || norm_b <= f64::EPSILON {
+        return 0.0;
+    }
+    (dot / (norm_a.sqrt() * norm_b.sqrt())).clamp(0.0, 1.0) as f32
+}
+
+fn mean_luma(rgb: &[u8]) -> f32 {
+    let mut sum = 0.0f64;
+    let count = (rgb.len() / 3).max(1) as f64;
+    for chunk in rgb.as_chunks::<3>().0 {
+        let r = f64::from(chunk[0]) / 255.0;
+        let g = f64::from(chunk[1]) / 255.0;
+        let b = f64::from(chunk[2]) / 255.0;
+        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    (sum / count) as f32
+}
+
+pub fn encode_silence_wav(duration_ms: u64, sample_rate: u32) -> Vec<u8> {
+    let rate = sample_rate.clamp(8_000, 96_000);
+    let clamped_ms = duration_ms.clamp(100, 600_000);
+    let num_samples = ((u64::from(rate) * clamped_ms) / 1000).max(1) as u32;
+    let data_bytes = num_samples.saturating_mul(2);
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = rate.saturating_mul(2);
+
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    out.resize(44 + data_bytes as usize, 0u8);
+    out
 }
 
 pub fn parse_ffprobe_flat(output: &str) -> MediaQualityProbe {
@@ -239,9 +439,16 @@ pub fn build_rough_cut_ffmpeg_args(
         let mut filter_parts = Vec::with_capacity(segments.len() + 1);
         let mut concat_inputs = String::new();
         for (index, input) in video_inputs.iter().enumerate() {
-            filter_parts.push(format!(
-                "[{input}:v]scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease,pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,fps={safe_fps},setsar=1[v{index}]"
-            ));
+            let dur_s = ((segments[index].duration_ms.max(100)) as f64) / 1000.0;
+            if segments[index].is_still_image {
+                filter_parts.push(format!(
+                    "[{input}:v]scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease,pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,fps={safe_fps},setsar=1[v{index}]"
+                ));
+            } else {
+                filter_parts.push(format!(
+                    "[{input}:v]scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease,pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,fps={safe_fps},tpad=stop_mode=clone:stop_duration={dur_s:.3},trim=duration={dur_s:.3},setpts=PTS-STARTPTS,setsar=1[v{index}]"
+                ));
+            }
             concat_inputs.push_str(&format!("[v{index}]"));
         }
         filter_parts.push(format!(
@@ -404,5 +611,29 @@ format_duration=\"4.500000\"
             Path::new("out.mp4"),
         );
         assert!(args.iter().any(|a| a.contains("scale=1082:722")));
+        assert!(args.iter().any(|a| a.contains("tpad=stop_mode=clone")));
+    }
+
+    #[test]
+    fn scores_rgb_frames_for_continuity_and_lighting_drift() {
+        let identical = vec![120u8; 48 * 48 * 3];
+        let same = score_rgb_frames_48x48(&identical, &identical).expect("scores");
+        assert!((same.face_similarity - 1.0).abs() < 1e-4);
+        assert!((same.wardrobe_similarity - 1.0).abs() < 1e-4);
+        assert!(same.lighting_delta < 1e-4);
+
+        let bright = vec![240u8; 48 * 48 * 3];
+        let shifted = score_rgb_frames_48x48(&identical, &bright).expect("scores");
+        assert!(shifted.lighting_delta > 0.4);
+        assert!(shifted.face_similarity < 0.1);
+    }
+
+    #[test]
+    fn encodes_valid_silence_wav_header_and_length() {
+        let wav = encode_silence_wav(500, 16_000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(wav.len(), 44 + 8_000 * 2);
     }
 }

@@ -149,3 +149,93 @@ studio.audio_first.summary:
 studio.audio_first.srt_preview:
   en: 'SRT Preview'
   zh-CN: 'SRT 预览'
+studio.rough_cut.render_preview:
+  en: 'Render MP4 Preview'
+  zh-CN: '渲染 MP4 预览'
+studio.rough_cut.preview_ready:
+  en: 'Preview ready: %{path}'
+  zh-CN: '预览已生成：%{path}'
+studio.lightbox.pin_to_fix.title:
+  en: 'Pin-to-Fix Regional Markup'
+  zh-CN: 'Pin-to-Fix 区域标注修复'
+studio.lightbox.pin_to_fix.placeholder:
+  en: 'Describe what to fix in the selected region…'
+  zh-CN: '描述选中画面区域需要修复的问题…'
+studio.lightbox.pin_to_fix.add:
+  en: 'Pin Issue'
+  zh-CN: '添加标注'
+studio.lightbox.pin_to_fix.send_fix:
+  en: 'Send Fix to Agent'
+  zh-CN: '发送局部修复给 Agent'
+studio.lightbox.pin_to_fix.zone:
+  en: 'Grid Zone (%{col}, %{row})'
+  zh-CN: '画面分区 (%{col}, %{row})'
+studio.lightbox.continuity.run:
+  en: 'Check Continuity'
+  zh-CN: '运行连续性检查'
+studio.lightbox.continuity.passed:
+  en: 'Continuity passed'
+  zh-CN: '连续性检查通过'
+studio.lightbox.continuity.issues:
+  en: '%{count} continuity warnings'
+  zh-CN: '%{count} 项连续性告警'
+studio.matrix.dispatch:
+  en: 'Dispatch Matrix Shoot'
+  zh-CN: '派发矩阵拍摄'
+studio.matrix.budget_blocked:
+  en: 'Blocked: exceeds budget cap'
+  zh-CN: '已拦截：超出预算上限'
+studio.contact_sheet.check_continuity:
+  en: 'Check'
+  zh-CN: '质检'
+studio.contact_sheet.bind_voice:
+  en: 'Bind Default Voice'
+  zh-CN: '绑定角色声线'
+studio.audio_first.synthesize_scratch:
+  en: 'Generate Scratch WAVs'
+  zh-CN: '生成占位音轨'
+studio.audio_first.export_srt:
+  en: 'Export SRT'
+  zh-CN: '导出 SRT 字幕'
+studio.audio_first.tracks_ready:
+  en: '%{count} scratch WAV tracks ready'
+  zh-CN: '已生成 %{count} 条占位音轨'
+studio.staleness.title:
+  en: 'Staleness & Cascade'
+  zh-CN: '过时检查与级联重跑'
+studio.staleness.empty:
+  en: 'All generation nodes are up to date'
+  zh-CN: '所有生成节点均为最新状态'
+studio.staleness.rerun_unlocked:
+  en: 'Rerun Unlocked Stale Nodes'
+  zh-CN: '一键重跑未锁定过时节点'
+studio.staleness.summary:
+  en: '%{count} stale nodes detected'
+  zh-CN: '检测到 %{count} 个过时节点'
+studio.staleness.reasons_count:
+  en: '%{count} change reasons'
+  zh-CN: '%{count} 项变更原因'
+studio.recipes.title:
+  en: 'Subgraph Recipes'
+  zh-CN: '子图配方库'
+studio.recipes.empty:
+  en: 'No saved subgraph recipes yet'
+  zh-CN: '暂无已保存的子图配方'
+studio.recipes.instantiate:
+  en: 'Instantiate to Canvas'
+  zh-CN: '原子实例化到画布'
+studio.recipes.node_count:
+  en: '%{nodes} nodes · %{edges} edges'
+  zh-CN: '%{nodes} 个节点 · %{edges} 条连线'
+studio.script_sync.title:
+  en: 'Script-Canvas Sync'
+  zh-CN: '剧本-画布双向联动'
+studio.script_sync.empty:
+  en: 'No script-to-canvas links indexed yet'
+  zh-CN: '尚未建立剧本与画布节点的联动索引'
+studio.script_sync.summary:
+  en: '%{count} linked segments'
+  zh-CN: '共 %{count} 处剧本-镜头联动'
+studio.script_sync.focus_node:
+  en: 'Focus Shot'
+  zh-CN: '定位镜头'
