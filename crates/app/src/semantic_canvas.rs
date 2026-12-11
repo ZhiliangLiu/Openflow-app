@@ -479,12 +479,13 @@ impl AppHandle {
             let (_project_id, workspace, semantic) = handle.transaction_target(None)?;
             let _lane = semantic.lane.lock().await;
             let target = unique_media_path(&workspace, &request, &cancel).await?;
-            let info = workspace
-                .import_external(request.source(), &target, &cancel)
+            let imported = workspace
+                .import_external_with_revision(request.source(), &target, &cancel)
                 .await?;
+            semantic.remember_file_revision(&target, imported.info(), imported.revision().clone());
             Ok(SemanticMediaImportReceipt {
                 path: target,
-                bytes: info.size(),
+                bytes: imported.info().size(),
             })
         })
         .await

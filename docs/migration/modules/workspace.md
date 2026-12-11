@@ -200,6 +200,7 @@ impl Workspace {
     pub async fn read_range(&self, path: &WorkspacePath, range: Range<u64>, cancel: &CancellationToken) -> Result<Vec<u8>, WorkspaceError>;
     pub async fn read_limited(&self, path: &WorkspacePath, max_bytes: u64, cancel: &CancellationToken) -> Result<FileContent, WorkspaceError>;
     pub async fn digest_file(&self, path: &WorkspacePath, cancel: &CancellationToken) -> Result<FileDigest, WorkspaceError>;
+    pub async fn digest_file_checked(&self, path: &WorkspacePath, expected: Option<&FileRevision>, cancel: &CancellationToken) -> Result<FileDigest, WorkspaceError>;
     pub async fn stage_checked_input(&self, path: &WorkspacePath, directory: &PrivateTemporaryDirectory, max_bytes: u64, cancel: &CancellationToken) -> Result<StagedInput, WorkspaceError>;
     pub async fn list(&self, path: &WorkspacePath) -> Result<Vec<DirectoryEntry>, WorkspaceError>;
     pub async fn list_page(&self, path: &WorkspacePath, request: &DirectoryPageRequest, cancel: &CancellationToken) -> Result<DirectoryPage, WorkspaceError>;
@@ -218,6 +219,7 @@ impl Workspace {
     pub async fn remove_stale_temporaries(&self, older_than: Duration, cancel: &CancellationToken) -> Result<u64, WorkspaceError>;
     pub async fn remove(&self, approval: DeletionApproval) -> Result<(), WorkspaceError>;
     pub async fn import_external(&self, source: &Path, target: &WorkspacePath, cancel: &CancellationToken) -> Result<FileInfo, WorkspaceError>;
+    pub async fn import_external_with_revision(&self, source: &Path, target: &WorkspacePath, cancel: &CancellationToken) -> Result<ImportedFile, WorkspaceError>;
     pub async fn stage_project_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, cancel: &CancellationToken) -> Result<StagedProject, WorkspaceError>;
     pub async fn stage_executable_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel: &CancellationToken) -> Result<StagedProject, WorkspaceError>;
     pub async fn inspect_executable_archive(&self, target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel: &CancellationToken) -> Result<ArchiveTreeInspection, WorkspaceError>;
@@ -355,6 +357,7 @@ pub struct FileDigest { }
 impl FileDigest {
     pub fn path(&self) -> &WorkspacePath;
     pub fn blake3(&self) -> &str;
+    pub fn revision(&self) -> Option<&FileRevision>;
     pub fn metadata_before(&self) -> &FileMetadata;
     pub fn metadata_after(&self) -> &FileMetadata;
     pub fn size(&self) -> u64;
@@ -377,6 +380,9 @@ impl FileInfo {
     pub fn entry_type(&self) -> EntryType;
     pub fn size(&self) -> u64;
     pub fn modified(&self) -> SystemTime;
+    pub fn identity(&self) -> &FileIdentity;
+    pub fn matches(&self, other: &FileInfo) -> bool;
+    pub fn matches_metadata(&self, metadata: &FileMetadata) -> bool;
 }
 
 pub struct DirectoryEntry { }
@@ -468,7 +474,7 @@ impl ProjectEntry {
 
 `WriteOptions` is `#[non_exhaustive]` and implements `Default`: `owner_only` is described in [Atomic writes](#atomic-writes), `with_cancel` checks cancellation before queueing, writing and publishing, and `with_expected_entry` is equivalent to the directory entry key comparison of `write_checked`. `write` and `write_checked` are equivalent to the corresponding default options. `read_limited` behaves like `read` but returns `FileTooLarge` when metadata or read bytes exceed `max_bytes`. The semantics of `list_page` and `DirectoryCursor` are in [Data directory, asset library and private temporary root](#data-directory-asset-library-and-private-temporary-root); `DirectoryPageRequest::new` clamps `limit` to 1 through 50. `open_or_create` and `create_private_directory` return `AlreadyExists` for an existing non-directory and `Symlink` for a link. The `WorkspaceRoot` returned by `open_directory_root` shares the coordinator with the parent root, and `path()` is the parent root display path plus the subpath.
 
-`digest_file` opens the file through the checked relative read path, holds a read permit for the whole read, streams its bytes through BLAKE3, and records `FileMetadata` before and after the read. `blake3` is lowercase hexadecimal over the exact bytes read. `FileIdentity::as_str` is the lowercase hexadecimal device and inode of the opened file separated by `:`, the same shape as `DirectoryManifestEntry::identity`, so the source hash cache can persist it. `stage_checked_input` performs the same checked read while writing an exclusive staged copy into the caller's `PrivateTemporaryDirectory`; the staged name is one generated segment that keeps the source extension, the file and its directory are synced before returning, and any failure removes the partial copy. `StagedInput::digest` is the digest of the source bytes that were copied. A source that is replaced, truncated, extended or has its modification time changed during the read returns `FileChanged`; no digest or staged path is returned in that case. The caller passes the staged path to media decoding and drops the `PrivateTemporaryDirectory` when the task ends.
+`digest_file` opens the file through the checked relative read path, holds a read permit for the whole read, streams its bytes through BLAKE3, and records `FileMetadata` before and after the read. `blake3` is lowercase hexadecimal over the exact bytes read. `FileIdentity::as_str` is the lowercase hexadecimal device and inode of the opened file separated by `:`, the same shape as `DirectoryManifestEntry::identity`, so the source hash cache can persist it. `digest_file_checked` streams the same read once through both BLAKE3 and SHA-256 and returns the content revision in `FileDigest::revision`; when `expected` is given, a revision that differs from the streaming digest returns `Conflict`, so a caller can verify and record a large media move without buffering the file. `stage_checked_input` performs the same checked read while writing an exclusive staged copy into the caller's `PrivateTemporaryDirectory`; the staged name is one generated segment that keeps the source extension, the file and its directory are synced before returning, and any failure removes the partial copy. `StagedInput::digest` is the digest of the source bytes that were copied. A source that is replaced, truncated, extended or has its modification time changed during the read returns `FileChanged`; no digest or staged path is returned in that case. The caller passes the staged path to media decoding and drops the `PrivateTemporaryDirectory` when the task ends.
 
 `remove_stale_temporaries` returns the number of deleted entries; the rules are in [Workspaces and paths](#workspaces-and-paths); `prepare_deletion_expecting` returns `Conflict` when the identity does not match. The rules of `stage_executable_archive`, `inspect_executable_archive`, `export_project_archive` and `project_directory_name` are in the sections of the same names; `ExportOptions` limits can only be tightened, `ArchiveProgress` is called back for each entry and after at least every 1 MiB read, and callbacks must not block. `DirectoryIdentity::parse` validates only the text shape; whether the identity corresponds to an existing directory is compared in `prepare_deletion_expecting` and `inspect_executable_archive`.
 

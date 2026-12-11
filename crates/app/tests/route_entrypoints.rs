@@ -205,6 +205,14 @@ async fn master_route_entrypoints() {
     assert!(source.absolute_path().starts_with(summary.directory()));
     assert_eq!(
         handle
+            .project_file_revision(&path("notes.txt"))
+            .await
+            .expect("file revision")
+            .expect("file revision present"),
+        app::FileRevision::from_bytes(b"hello")
+    );
+    assert_eq!(
+        handle
             .project_file_source(&path("folder"))
             .await
             .expect_err("directory source")

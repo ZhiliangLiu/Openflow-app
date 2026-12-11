@@ -38,6 +38,7 @@ pub use crate::journal::RecoveryReport;
 pub use crate::lease::ProjectEditLease;
 pub use crate::operations::DeletionApproval;
 pub use crate::operations::DeletionTarget;
+pub use crate::operations::ImportedFile;
 pub use crate::path::WorkspacePath;
 pub use crate::platform::WorkspaceEntryKey;
 pub use crate::platform::WorkspaceRoot;
