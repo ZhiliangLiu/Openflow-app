@@ -1,10 +1,11 @@
 mod common;
 
 use app::{
-    AppHandle, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject, Point,
-    ProjectPatch, ProjectTransaction, ReferenceView, SemanticCanvasEdit, SemanticCanvasMount,
-    SemanticEntityRequest, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
-    SemanticMediaMount, SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
+    AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject,
+    Point, ProjectPatch, ProjectTransaction, ReferenceView, SemanticCanvasEdit,
+    SemanticCanvasMount, SemanticEntityRequest, SemanticImageDrop, SemanticImagePlacement,
+    SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport, SemanticMediaMount,
+    SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
 };
 use types::CancellationToken;
 
@@ -364,6 +365,196 @@ async fn viewport_updates_do_not_enter_undo() {
     let state = handle.local_project_state().expect("local state");
     assert_eq!(state.viewport(canvas.as_str()), Some(viewport));
     assert!(handle.undo_project().await.expect("undo").is_none());
+}
+
+#[tokio::test]
+async fn image_drop_as_media_nodes_is_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let first = temp.path().join("first.png");
+    let second = temp.path().join("second.png");
+    std::fs::write(&first, b"first-image").expect("first image");
+    std::fs::write(&second, b"second-image").expect("second image");
+
+    let request = SemanticImageDrop::new(
+        canvas,
+        Point::new(64.0, 72.0).expect("point"),
+        vec![first, second],
+        SemanticImagePlacement::MediaNode,
+    );
+    let dropped = handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+        .expect("drop media nodes");
+    assert_eq!(dropped.canvas().node_ids().len(), 2);
+    assert!(dropped.entities().is_empty());
+
+    let text = read(&handle, "canvases/main.json").await;
+    let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
+    assert_eq!(document.nodes().len(), 2);
+    let positions = document
+        .nodes()
+        .iter()
+        .map(|node| (node.position().x(), node.position().y()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, vec![(64.0, 72.0), (64.0 + 288.0, 72.0)]);
+    let imported = document
+        .nodes()
+        .iter()
+        .filter_map(|node| match node.data() {
+            CanvasNodeData::Media(media) => Some(media.src().to_owned()),
+            CanvasNodeData::Reference(_)
+            | CanvasNodeData::Note(_)
+            | CanvasNodeData::Group(_)
+            | CanvasNodeData::TrumanMap(_) => None,
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(imported.len(), 2);
+    for media_path in &imported {
+        handle
+            .read_project_file(&path(media_path))
+            .await
+            .expect("imported media readable");
+    }
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    for media_path in imported {
+        assert!(handle.read_project_file(&path(&media_path)).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn image_drop_as_entities_is_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let first = temp.path().join("hero.png");
+    let second = temp.path().join("shadow.png");
+    std::fs::write(&first, b"hero-image").expect("hero image");
+    std::fs::write(&second, b"shadow-image").expect("shadow image");
+
+    let request = SemanticImageDrop::new(
+        canvas,
+        Point::new(40.0, 60.0).expect("point"),
+        vec![first, second],
+        SemanticImagePlacement::Entity,
+    )
+    .with_category("character");
+    let dropped = handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+        .expect("drop entities");
+    assert_eq!(dropped.canvas().node_ids().len(), 2);
+    assert_eq!(dropped.entities().len(), 2);
+    for entity in dropped.entities() {
+        let text = read(&handle, entity.path().as_str()).await;
+        assert!(text.contains("kind=\"character\""));
+        assert!(text.contains(&format!(
+            "media/imports/{}-primary.png",
+            entity.id().as_str()
+        )));
+        handle
+            .read_project_file(&path(&format!(
+                "media/imports/{}-primary.png",
+                entity.id().as_str()
+            )))
+            .await
+            .expect("entity media readable");
+    }
+    let text = read(&handle, "canvases/main.json").await;
+    let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
+    assert!(document.nodes().iter().all(|node| matches!(
+        node.data(),
+        CanvasNodeData::Reference(view)
+            if dropped
+                .entities()
+                .iter()
+                .any(|entity| entity.id().as_str() == view.target())
+    )));
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    for entity in dropped.entities() {
+        assert!(handle.read_project_file(entity.path()).await.is_err());
+        assert!(
+            handle
+                .read_project_file(&path(&format!(
+                    "media/imports/{}-primary.png",
+                    entity.id().as_str()
+                )))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn image_drop_refuses_unsupported_files_without_writing() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let valid = temp.path().join("valid.png");
+    let source = temp.path().join("notes.txt");
+    std::fs::write(&valid, b"image").expect("image file");
+    std::fs::write(&source, b"not an image").expect("text file");
+
+    let request = SemanticImageDrop::new(
+        canvas.clone(),
+        Point::new(10.0, 20.0).expect("point"),
+        vec![valid.clone(), source],
+        SemanticImagePlacement::MediaNode,
+    );
+    let error = match handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+    {
+        Ok(_) => panic!("unsupported file accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code().as_str(), "agent.attachment_invalid");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    let imports = temp
+        .path()
+        .join("semantic-canvas")
+        .join("media")
+        .join("imports");
+    if let Ok(entries) = std::fs::read_dir(&imports) {
+        assert_eq!(entries.count(), 0);
+    }
+
+    let missing = temp.path().join("missing.png");
+    let request = SemanticImageDrop::new(
+        canvas,
+        Point::new(10.0, 20.0).expect("point"),
+        vec![valid, missing],
+        SemanticImagePlacement::Entity,
+    );
+    let error = match handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+    {
+        Ok(_) => panic!("missing file accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code().as_str(), "agent.attachment_read_failed");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
 }
 
 #[tokio::test]
