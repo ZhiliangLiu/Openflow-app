@@ -375,6 +375,9 @@ impl RuntimeInner {
                 if !text.trim().is_empty() {
                     blocks.push(providers::MessageBlock::text(text));
                 }
+                if let Some(metadata) = metadata {
+                    append_template_mention_blocks(&metadata.mentions, &mut blocks);
+                }
                 if let Some(data) = project_data.entries.get(&entry.id) {
                     attached_project_data.insert(entry.id.clone());
                     if !data.text.is_empty() {
@@ -751,6 +754,29 @@ fn apply_mentions(mut text: String, mentions: &[crate::contracts::AgentMention])
     text
 }
 
+fn append_template_mention_blocks(
+    mentions: &[crate::contracts::AgentMention],
+    blocks: &mut Vec<providers::MessageBlock>,
+) {
+    for mention in mentions {
+        let crate::contracts::MentionSource::Template { id, template_kind } = &mention.source
+        else {
+            continue;
+        };
+        let Some(body) = mention.value.as_str().map(str::trim) else {
+            continue;
+        };
+        if body.is_empty() {
+            continue;
+        }
+        blocks.push(providers::MessageBlock::text(format!(
+            "<template id=\"{id}\" kind=\"{template_kind}\">
+{body}
+</template>"
+        )));
+    }
+}
+
 fn content_hash(entry: &SessionEntry) -> String {
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
@@ -776,6 +802,7 @@ const DEFAULT_SYSTEM_PROMPT: &str = r##"你是 Openflow 的 AI 创作搭档，�
 - workflow 是端到端制作主流程；单点资产设计、分镜拆解或模型视频提示词编写可按需读取对应的独立技能（如 asset-design、storyboard-shot、video-prompting）。首次编辑协议文件前，按文件类型用 read_skill 批量读取对应的 protocol/* 切片。
 - 普通聊天、咨询和讨论或编辑技能本身，不启动制作。用户明确只要对话文字时直接交付文字，不操作画布。已明确的风格与素材继续沿用；具体制作结构、方法、模板和阶段成果遵循当前技能，不机械补齐无关文档或重跑完整流程。
 - 检查 <available_skills> 中的技能目录，优先使用 read_skill（支持一次传入多个 names 批量读取，或指定单个技能的 reference 相对路径）读取正文及资料；不能只凭名称和描述开始执行。
+- 当用户消息已附带 <template> 块时优先遵循用户模板；若未指定模板且当前技能列出了默认模板 ID，用 read_template 批量读取对应模板。
 - 技能标记 disableModelInvocation=true 时，仅在用户明确指定后使用。技能缺失、正文不可读或本轮没有读取能力时，简短说明具体缺项，继续可独立完成的部分，不假称已启用技能。
 - references 只按当前问题读取；相对链接以所在文档目录解析并去掉章节锚点。当前上下文中已完整读取且适用的正文可复用，目录和旧摘要不能代替正文。
 
@@ -1163,5 +1190,28 @@ mod tests {
             Some("epoch-7")
         );
         assert!(stored_project_contexts(&document, "session-b").is_empty());
+    }
+
+    #[test]
+    fn template_mention_blocks_preserve_full_body_past_card_limit() {
+        let long_body = "x".repeat(900);
+        let mentions = vec![crate::contracts::AgentMention {
+            id: "m1".to_owned(),
+            label: "template:character/profile".to_owned(),
+            source: crate::contracts::MentionSource::Template {
+                id: "character/profile".to_owned(),
+                template_kind: "drafting".to_owned(),
+            },
+            data_type: "STRING".to_owned(),
+            value: serde_json::Value::String(long_body.clone()),
+        }];
+        let mut blocks = Vec::new();
+        super::append_template_mention_blocks(&mentions, &mut blocks);
+        assert_eq!(blocks.len(), 1);
+        let providers::MessageBlock::Text(text) = &blocks[0] else {
+            panic!("template mention must append a text block");
+        };
+        assert!(text.contains("<template id=\"character/profile\" kind=\"drafting\">"));
+        assert!(text.contains(&long_body));
     }
 }

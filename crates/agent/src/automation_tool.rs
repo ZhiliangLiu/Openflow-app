@@ -956,6 +956,7 @@ mod tests {
             runs: Mutex::new(HashMap::new()),
             automation: Mutex::new(Default::default()),
             command_sessions: crate::codex_tools::command_sessions(),
+            finalizing_subagents: Mutex::new(std::collections::HashSet::new()),
         });
         (inner, automations)
     }

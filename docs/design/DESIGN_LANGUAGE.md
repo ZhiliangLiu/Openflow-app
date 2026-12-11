@@ -33,7 +33,7 @@ Each type of surface has a fixed expressiveness tier. The tier decides which exp
 | Tier | Name | Surfaces | Allowed | Not allowed |
 | --- | --- | --- | --- | --- |
 | E0 | Tools | Settings pages, forms, Dialog, menus, Popover, Tooltip, logs, tables, status bar, workspace top bar and tab strip, canvas toolbar, command palette | Neutral and accent budgets; status colors; functional motion | Gradients, generated graphics, `Display` / `Hero` type sizes, celebration, category-color areas |
-| E1 | Content | Projects page, assets page, plugins page, document editor, AI conversation, inspector, file tree | Work-image-led cards; category-color marks; generated cover art; one feature row or mixed sizes; `SectionTitle` | Page-background gradients, `Display` / `Hero` type sizes, particle-tier celebration |
+| E1 | Content | Projects page, assets page, plugins page, document editor, AI conversation, inspector, file tree | Work-image-led cards; category-color marks; curated cover art; one feature row or mixed sizes; `SectionTitle` | Page-background gradients, `Display` / `Hero` type sizes, particle-tier celebration |
 | E2 | Creation | Canvas, generation results, media viewer, home input area, Previs | Category-colored nodes; `accent_glow()` active glow; generation reveal motion; one `accent_gradient()` generate button; result-first asymmetric composition; glow-tier celebration | Page-background gradients, illustrations |
 | E3 | Showcase | Home greeting area, welcome page, first run, empty project, empty asset library, About brand card, AI assistant empty state | `Display` / `Hero` type sizes; `hero_wash()`; generated graphics; staggered first reveal; particle-tier celebration | Stacking beyond the budget |
 
@@ -48,7 +48,7 @@ Expressive elements counted toward the budget: the `hero_wash()` background, an 
 
 ### Expressiveness Tools
 
-All are driven by theme tokens; they change with palette, style, and appearance, and introduce no bitmap assets.
+All procedural tools are driven by theme tokens and adapt to palette, style, and appearance; curated E1/E3 showcase surfaces (`Welcome`, `CoverArt`, page-level `EmptyState`, and the AI empty banner) may additionally use pre-sized Light/Dark studio art from `resources/art/` (≤ 1 MiB total budget). `CoverArt`, page-level `EmptyState`, and the Welcome hero keep a `GenerativeArt` decode fallback underneath.
 
 | Tool | Token / API | Usage | GPUI basis |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ All are driven by theme tokens; they change with palette, style, and appearance,
 | Type size contrast | `Display` 32/40, **NEW** `Hero` 40/48 | At most one place per E3 screen; the ratio of the largest type size on that screen to body text ≥ 2.4 | Typography roles |
 | Image-led | MediaCard ([Media Presentation](MEDIA.md#thumbnails-and-aspect-ratios)) | Browse page cards are led by the image, with text below or on a bottom fade mask | `img` + `ObjectFit::Cover` (`style.rs:29-40`) |
 | Layout rhythm | Feature rows, cross-column cards, 8 + 4 asymmetric split ([Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid)) | Browse page first screen, home, generation results | `grid_cols` / `col_span` / `row_span` (`styled.rs:752`, `:836`, `:878`) |
-| Generated graphics | **NEW** `GenerativeArt` ([Component Interfaces](COMPONENTS.md#generativeart)) | Project cover placeholder, E3 empty state, welcome page | `canvas()` (`elements/canvas.rs:10`) + `PathBuilder::cubic_bezier_to` / `arc_to` (`path_builder.rs:185`, `:196`) + `paint_path` accepting gradients (`window.rs:5252`) |
+| Generated graphics | **NEW** `GenerativeArt` ([Component Interfaces](COMPONENTS.md#generativeart)) | Project cover fallback, E3 empty state, welcome page | `canvas()` (`elements/canvas.rs:10`) + `PathBuilder::cubic_bezier_to` / `arc_to` (`path_builder.rs:185`, `:196`) + `paint_path` accepting gradients (`window.rs:5252`) |
 | Celebration | **NEW** `Celebration` ([Component Interfaces](COMPONENTS.md#celebration)) | Creation milestones | `with_animation` (`elements/animation.rs:98`); particles are drawn by `paint_quad` inside `canvas()` (`window.rs:5140`) |
 | Warm copy | [Copy and Formatting](WRITING.md) | Greetings, empty states, completion notices | — |
 
@@ -107,7 +107,7 @@ Token values are in [Design Spec · Color Tokens](DESIGN_SPEC.md#color-tokens-an
 | `border.focus` | Keyboard focus rings | Selection, hover |
 | `status.*` | Status dots, status text, error strokes, dangerous actions | Categories, decoration, brand |
 | Category colors (NEW, see below) | Canvas node type icons and top color strip, type icons in the add-node menu, asset type badges and asset page type count dots, generation result source marks ([Icons and Illustrations · Color and State](ICONOGRAPHY.md#color-and-state)) | Shell controls, navigation, menu command icons |
-| Gradients | Project cover placeholders; E2 / E3 generate primary buttons (`accent_gradient()`); E3 hero elements and generated graphics | E0 surfaces, tables, ordinary buttons |
+| Gradients | Project cover fallbacks; E2 / E3 generate primary buttons (`accent_gradient()`); E3 hero elements and generated graphics | E0 surfaces, tables, ordinary buttons |
 
 Accent budget: on any screen, `accent.default` may simultaneously mark only "one solid primary action + the current selection + keyboard focus". A second action that needs emphasis uses Outline.
 
@@ -143,7 +143,7 @@ GPUI provides only linear gradients `linear_gradient(angle, from, to)` (`gpui-pr
 
 | Name | Definition | Where it appears |
 | --- | --- | --- |
-| **NEW** `AppTheme::cover_gradient(seed: u64)` | Picks two adjacent hues from the project ID hash (28°–44° apart), Light L 82%→72% S 45%, Dark L 30%→22% S 40%, angle 135° | Project cover placeholder ([CoverArt](COMPONENTS.md#coverart)) |
+| **NEW** `AppTheme::cover_gradient(seed: u64)` | Picks two adjacent hues from the project ID hash (28°–44° apart), Light L 82%→72% S 45%, Dark L 30%→22% S 40%, angle 135° | Theme palette previews; `CoverArt` uses `curated_cover_gradient` ([CoverArt](COMPONENTS.md#coverart)) |
 | **NEW** `AppTheme::hero_wash()` | `accent.default` 8% → transparent, angle 160°; second layer `category(Language)` 6% → transparent, angle 220° | Welcome page, About brand card, AI assistant empty state ([BrandBackdrop](COMPONENTS.md#brandbackdrop)) |
 
 ## Typography

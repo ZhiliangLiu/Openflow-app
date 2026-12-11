@@ -489,6 +489,45 @@ async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
 }
 
 #[tokio::test]
+async fn read_template_batches_global_overrides_and_blocks_traversal() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-templates",
+            "read_template",
+            json!({"ids": ["character/profile", "doc/storyboard-table", "missing"]}),
+        ),
+        sse_tool_call_response(
+            "call-template-traversal",
+            "read_template",
+            json!({"ids": ["../escape"]}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    create_semantic_project(&handle, &temp, "templates").await;
+    let user_template = temp.path().join("user/templates/character/profile.md");
+    std::fs::create_dir_all(user_template.parent().expect("template parent"))
+        .expect("template directory");
+    std::fs::write(
+        &user_template,
+        "---\nname: Custom profile\nkind: drafting\ndescription: Global override.\n---\n\nCustom global profile\n",
+    )
+    .expect("user template");
+
+    run_agent(&handle, selection).await;
+
+    assert_eq!(server.count(), 3);
+    let recorded = server.recorded_requests();
+    assert!(recorded[1].contains("Custom global profile"));
+    assert!(recorded[1].contains("关联资产"));
+    assert!(recorded[1].contains("missing"));
+    assert!(recorded[2].contains("../escape"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn semantic_query_and_write_returns_are_bounded() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(vec![

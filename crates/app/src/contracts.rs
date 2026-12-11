@@ -3178,6 +3178,8 @@ pub enum MentionCandidateRef {
     },
     Template {
         id: String,
+        kind: crate::template_catalog::TemplateKind,
+        scope: crate::template_catalog::TemplateScope,
     },
 }
 

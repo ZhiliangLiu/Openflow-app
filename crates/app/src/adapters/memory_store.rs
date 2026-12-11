@@ -12,6 +12,7 @@ use crate::{AppHandle, PortFuture, Shared};
 const GLOBAL_MEMORY_DIR: &str = "memories/entries";
 const PROJECT_MEMORY_DIR: &str = ".openflow/memories";
 const FRONTMATTER_DELIMITER: &str = "---";
+const MAX_MEMORY_ID_LENGTH: usize = 96;
 
 pub(crate) struct AppMemoryStore {
     handle: Weak<Shared>,
@@ -32,6 +33,9 @@ impl AppMemoryStore {
         };
         match scope {
             MemoryScope::Global => {
+                if !crate::adapters::skill_catalog::memory_enabled(&handle) {
+                    return Ok(None);
+                }
                 let Ok(root) = WorkspaceRoot::open(&handle.0.data_directory).await else {
                     return Ok(None);
                 };
@@ -241,7 +245,9 @@ impl MemoryStore for AppMemoryStore {
 
 fn entry_path(directory: &str, id: &str) -> Result<WorkspacePath, AgentError> {
     let valid = !id.is_empty()
+        && id.len() <= MAX_MEMORY_ID_LENGTH
         && !id.starts_with('.')
+        && !id.ends_with('.')
         && !id.contains("..")
         && id.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
@@ -454,6 +460,8 @@ mod tests {
         assert!(entry_path(PROJECT_MEMORY_DIR, "../escape").is_err());
         assert!(entry_path(PROJECT_MEMORY_DIR, "nested/id").is_err());
         assert!(entry_path(GLOBAL_MEMORY_DIR, "..").is_err());
+        assert!(entry_path(GLOBAL_MEMORY_DIR, "trailing.").is_err());
+        assert!(entry_path(GLOBAL_MEMORY_DIR, &"a".repeat(MAX_MEMORY_ID_LENGTH + 1)).is_err());
     }
 
     #[test]

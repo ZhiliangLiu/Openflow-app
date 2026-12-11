@@ -52,3 +52,7 @@ When work costs money or someone else must accept it and the client's standard i
 | S5 | Generation and assembly with continuity across clips |
 | S6 | Voiceover, sound effects, score, and subtitles |
 | S7 | Acceptance against the SOP checklist and delivery of each version |
+
+## Default Templates
+
+When drafting entities, scripts, storyboards, or reference sheet prompts, follow any `<template>` block attached by the user via `@template:`. If no template is attached, load the stage-appropriate default template(s) via `read_template` (`doc/script-scene`, `doc/storyboard-table`, `character/profile`, `character/variant-state`, `location/scene-design`, `prop/design`, `style/art-direction`, `voice/profile`, `sheet/character-turnaround`, `sheet/prop-2x2`, `portrait/front-closeup`, `framing/location-establishing`, `lighting/studio-neutral`, `lighting/cinematic-mood`).

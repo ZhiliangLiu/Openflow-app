@@ -940,6 +940,12 @@ fn known_safe(argv: &[String]) -> bool {
                         | '"'
                         | '\\'
                         | '#'
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
                 )
         }) {
             return false;
@@ -1479,6 +1485,39 @@ mod tests {
             "/bin/sh".to_owned(),
             "-c".to_owned(),
             "ls back\\slash".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "rg \"--pre=sh\" needle".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "git diff '--output=/tmp/out' --no-ext-diff --no-textconv".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--".to_owned(),
+            "--no-patch".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "rg *".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "rg {--pre=sh,needle}".to_owned()
         ]));
     }
 

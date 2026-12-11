@@ -169,6 +169,11 @@ struct Composition {
     primitives: Vec<Primitive>,
 }
 
+#[cfg(test)]
+pub(crate) fn palette_slot(seed: u64) -> usize {
+    (Composition::new(seed).hue_seed % 12) as usize
+}
+
 impl Composition {
     fn new(seed: u64) -> Self {
         let mut state = seed;

@@ -16,11 +16,11 @@ Design system:
 6. **Lightest overlay that works**, opened through `Root` / `Window` overlay APIs, never hand-rolled z-index layers. At most one modal; `Escape` closes the topmost overlay and returns focus to its trigger.
 7. **Destructive actions.** Undoable deletes use hold-to-confirm plus an Undo toast; irreversible ones use an AlertDialog. Name the exact target and count, never offer "approve all", and assert that cancel does not call `app`.
 8. **Motion through `crate::motion`**, with reduced motion handled by its transition policy. No unconditional timers or animation frames while idle, unfocused or paused.
-9. **Icons from the concept map** (`design::icons`). Do not match on `IconName` per screen; illustrations are `GenerativeArt` only, never bitmaps or multicolor SVG.
+9. **Icons from the concept map** (`design::icons`). Do not match on `IconName` per screen; illustrations use `GenerativeArt` or theme-paired curated studio art under `resources/art/` (paired light and dark variants, total asset budget ≤ 1 MiB enforced by unit tests, with `GenerativeArt` fallback), never uncurated bitmaps, mascots, or multicolor SVG.
 10. **Respect the expressiveness budget.** E0 surfaces (settings, dialogs, menus, tables) get no gradient, generative art, `Display` / `Hero` type or celebration.
 11. **Every state is designed:** loading, empty, error and disabled (with the reason in a tooltip or caption).
 12. **Copy.** Every visible string goes through `t!("area.component.item")` with `en` and `zh-CN`. Map each stable `AppError` code to `error.<code>` and each `StageCode` to `task.stage.<code>`, and show `external_message` as secondary quoted text below the localized message. Format numbers, sizes and times with `crate::format`.
-13. **Media.** Show images through `MediaFrame` and decode at display size × scale factor. Video and audio go only through the playback interface. Markdown links and media loading go through host policies, so rejected or unauthorized URIs render placeholders.
+13. **Media.** Show user and project images through `MediaFrame` and decode at display size × scale factor (bundled static UI artwork in `resources/art/` is pre-sized for 2× display slots and cached by stable asset path via `AppAssets`). Video and audio go only through the playback interface. Markdown links and media loading go through host policies, so rejected or unauthorized URIs render placeholders.
 
 GPUI and architecture:
 

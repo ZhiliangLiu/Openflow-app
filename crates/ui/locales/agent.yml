@@ -224,3 +224,30 @@ agent.reasoning.max:
 agent.reasoning.other:
   en: 'Other'
   zh-CN: '其他'
+agent.mention.group.symbols:
+  en: 'Project references'
+  zh-CN: '项目引用'
+agent.mention.group.scopes:
+  en: 'Browse context'
+  zh-CN: '浏览上下文'
+agent.mention.group.templates:
+  en: 'Templates'
+  zh-CN: '模板'
+agent.mention.group.canvas:
+  en: 'Canvases'
+  zh-CN: '画布'
+agent.mention.group.assets:
+  en: 'Assets'
+  zh-CN: '素材'
+agent.mention.scope_hint.templates:
+  en: 'Browse drafting and fragment templates'
+  zh-CN: '浏览起草模板与片段模板'
+agent.mention.scope_hint.canvas:
+  en: 'Browse canvas files and node outputs'
+  zh-CN: '浏览画布文件与节点输出'
+agent.mention.scope_hint.assets:
+  en: 'Browse global asset files'
+  zh-CN: '浏览全局素材文件'
+agent.mention.remove:
+  en: 'Remove %{label}'
+  zh-CN: '移除 %{label}'

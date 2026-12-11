@@ -31,6 +31,12 @@ fn cover_seed(project_id: &str) -> u64 {
     hash
 }
 
+const COVER_FALLBACK_SEEDS: [u64; 4] = [19, 32, 5, 9];
+
+fn cover_fallback_seed(seed: u64) -> u64 {
+    COVER_FALLBACK_SEEDS[(seed % 4) as usize]
+}
+
 #[derive(IntoElement)]
 pub struct CoverArt {
     seed: u64,
@@ -100,12 +106,9 @@ impl RenderOnce for CoverArt {
             .when(!has_image, |cover| {
                 cover
                     .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .child(GenerativeArt::new(seed).tone(ArtTone::Soft)),
+                        div().absolute().top_0().left_0().size_full().child(
+                            GenerativeArt::new(cover_fallback_seed(seed)).tone(ArtTone::Soft),
+                        ),
                     )
                     .child(
                         div()
@@ -331,10 +334,25 @@ fn watermark_paths(bounds: Bounds<Pixels>, mode: ResolvedMode) -> WatermarkPaths
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, cover_seed, point, px, watermark_opacity, watermark_paths};
+    use super::{
+        Bounds, cover_fallback_seed, cover_seed, point, px, watermark_opacity, watermark_paths,
+    };
     use gpui_kit::Size as Dimensions;
     use std::collections::HashSet;
     use theme::ResolvedMode;
+
+    #[test]
+    fn cover_fallback_seed_matches_curated_cover_slots() {
+        use crate::design::generative_art::palette_slot;
+
+        for (seed, palette) in [(0, 0), (1, 1), (2, 2), (3, 4), (4, 0), (7, 4)] {
+            assert_eq!(
+                palette_slot(cover_fallback_seed(seed)),
+                palette,
+                "cover slot {seed}"
+            );
+        }
+    }
 
     #[test]
     fn same_project_identifier_keeps_cover_seed() {
