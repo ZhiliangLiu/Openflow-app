@@ -1019,6 +1019,10 @@ impl CanvasPanel {
             .collect()
     }
 
+    pub fn selected_node_ids(&self) -> Vec<app::NodeId> {
+        self.selection_nodes()
+    }
+
     fn context_menu_nodes(&self, target: &GraphTarget) -> Vec<app::NodeId> {
         let selected = self.selection_nodes();
         let target_node = match target {

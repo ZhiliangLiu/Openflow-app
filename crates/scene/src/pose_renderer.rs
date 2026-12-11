@@ -424,6 +424,8 @@ pub fn build_pose_prompt_with_slots(
     let effective_sheet = use_composite_sheet && count > 1;
     let effective_depth = include_depth_map && !effective_sheet;
     let reference_start_slot = if effective_depth { 3 } else { 2 };
+    let mut unique_reference_slots: Vec<(String, usize)> = Vec::new();
+    let mut next_reference_slot = reference_start_slot;
     let mut mappings = Vec::with_capacity(count);
     for (index, subject, screen_x, depth) in entries {
         let x_rank = sorted_by_x
@@ -461,6 +463,30 @@ pub fn build_pose_prompt_with_slots(
             DepthPlacement::Midground
         };
 
+        let reference_image_slot = if effective_sheet {
+            reference_start_slot
+        } else if let Some(normalized) = subject
+            .entity_reference
+            .as_deref()
+            .map(normalize_entity_reference)
+            .filter(|value| !value.is_empty())
+        {
+            if let Some((_, existing_slot)) = unique_reference_slots
+                .iter()
+                .find(|(key, _)| key == &normalized)
+            {
+                *existing_slot
+            } else {
+                let assigned = next_reference_slot;
+                unique_reference_slots.push((normalized, assigned));
+                next_reference_slot += 1;
+                assigned
+            }
+        } else {
+            let assigned = next_reference_slot;
+            next_reference_slot += 1;
+            assigned
+        };
         mappings.push(PoseSubjectMapping {
             badge_number: index + 1,
             subject_id: subject.subject_id.clone(),
@@ -472,11 +498,7 @@ pub fn build_pose_prompt_with_slots(
             depth: depth_placement,
             screen_center_x: screen_x,
             camera_depth: depth,
-            reference_image_slot: if effective_sheet {
-                reference_start_slot
-            } else {
-                index + reference_start_slot
-            },
+            reference_image_slot,
         });
     }
 
@@ -561,7 +583,7 @@ pub fn build_pose_prompt_with_slots(
     let required_reference_images = if effective_sheet {
         2
     } else {
-        count + usize::from(effective_depth) + 1
+        next_reference_slot.saturating_sub(1)
     };
     Ok(CompiledPosePrompt {
         prompt: prompt_lines.join("\n"),
@@ -569,6 +591,14 @@ pub fn build_pose_prompt_with_slots(
         required_reference_images,
         requires_composite_sheet_for_two_slot_models: count > 1,
     })
+}
+
+fn normalize_entity_reference(reference: &str) -> String {
+    reference
+        .trim()
+        .trim_start_matches("@{")
+        .trim_end_matches('}')
+        .to_owned()
 }
 
 pub fn compose_color_coded_reference_sheet(
@@ -701,6 +731,29 @@ impl CameraProjection {
             + self.right * (ndc_x * self.tan_half_fov * self.aspect)
             + self.up * (ndc_y * self.tan_half_fov))
             .normalize_or(self.forward)
+    }
+
+    fn clip_segment_to_near_plane(&self, start: Vec3, end: Vec3) -> Option<(Vec3, Vec3)> {
+        const NEAR_PLANE: f32 = 0.08;
+        let depth_start = (start - self.eye).dot(self.forward);
+        let depth_end = (end - self.eye).dot(self.forward);
+        if depth_start < NEAR_PLANE && depth_end < NEAR_PLANE {
+            return None;
+        }
+        if depth_start >= NEAR_PLANE && depth_end >= NEAR_PLANE {
+            return Some((start, end));
+        }
+        let delta = depth_end - depth_start;
+        if delta.abs() <= 1.0e-6 {
+            return None;
+        }
+        let factor = ((NEAR_PLANE - depth_start) / delta).clamp(0.0, 1.0);
+        let clipped = start.lerp(end, factor);
+        if depth_start < NEAR_PLANE {
+            Some((clipped, end))
+        } else {
+            Some((start, clipped))
+        }
     }
 
     fn world_radius_to_pixels(&self, world_radius: f32, depth: f32) -> f32 {
@@ -861,8 +914,12 @@ fn draw_world_line(
     thickness: i32,
     projection: &CameraProjection,
 ) {
-    let (screen_start, _, visible_start) = projection.project_point(start);
-    let (screen_end, _, visible_end) = projection.project_point(end);
+    let Some((clipped_start, clipped_end)) = projection.clip_segment_to_near_plane(start, end)
+    else {
+        return;
+    };
+    let (screen_start, _, visible_start) = projection.project_point(clipped_start);
+    let (screen_end, _, visible_end) = projection.project_point(clipped_end);
     if !visible_start && !visible_end {
         return;
     }
@@ -932,8 +989,13 @@ fn rasterize_capsule(
 ) {
     let start_world = subject.joint_position(capsule.start_joint);
     let end_world = subject.joint_position(capsule.end_joint);
-    let (start_2d, start_depth, start_visible) = projection.project_point(start_world);
-    let (end_2d, end_depth, end_visible) = projection.project_point(end_world);
+    let Some((clipped_start, clipped_end)) =
+        projection.clip_segment_to_near_plane(start_world, end_world)
+    else {
+        return;
+    };
+    let (start_2d, start_depth, start_visible) = projection.project_point(clipped_start);
+    let (end_2d, end_depth, end_visible) = projection.project_point(clipped_end);
     if !start_visible && !end_visible {
         return;
     }
@@ -1061,23 +1123,33 @@ fn rasterize_prop_box(
     let mut max_x = f32::NEG_INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_y = f32::NEG_INFINITY;
+    let mut any_in_front = false;
+    let mut any_behind = false;
     for corner in corners {
         let (screen, depth, _) = projection.project_point(center + corner);
         if depth <= 0.05 {
+            any_behind = true;
             continue;
         }
+        any_in_front = true;
         min_x = min_x.min(screen.x);
         max_x = max_x.max(screen.x);
         min_y = min_y.min(screen.y);
         max_y = max_y.max(screen.y);
     }
-    if !min_x.is_finite() || !max_x.is_finite() {
+    if !any_in_front {
         return;
     }
-    let start_x = min_x.floor().max(0.0) as u32;
-    let end_x = max_x.ceil().min((width.saturating_sub(1)) as f32) as u32;
-    let start_y = min_y.floor().max(0.0) as u32;
-    let end_y = max_y.ceil().min((height.saturating_sub(1)) as f32) as u32;
+    let (start_x, end_x, start_y, end_y) = if any_behind {
+        (0, width.saturating_sub(1), 0, height.saturating_sub(1))
+    } else {
+        (
+            min_x.floor().max(0.0) as u32,
+            max_x.ceil().min((width.saturating_sub(1)) as f32) as u32,
+            min_y.floor().max(0.0) as u32,
+            max_y.ceil().min((height.saturating_sub(1)) as f32) as u32,
+        )
+    };
     let light_key = Vec3::new(0.45, 0.78, 0.42).normalize_or(Vec3::UNIT_Y);
     let light_rim = Vec3::new(-0.55, 0.40, -0.72).normalize_or(Vec3::UNIT_Y);
     for pixel_y in start_y..=end_y {
@@ -1116,7 +1188,7 @@ fn rasterize_prop_box(
                     break;
                 }
             }
-            if !hit || !far.is_finite() {
+            if !hit || !far.is_finite() || near <= 0.05 {
                 continue;
             }
             let camera_depth = near * direction.dot(projection.forward);

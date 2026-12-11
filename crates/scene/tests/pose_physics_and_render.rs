@@ -283,3 +283,72 @@ fn duplicate_subject_ids_are_rejected_by_scene_validation() {
         Err(error) if error.code() == SceneErrorCode::InvalidPose
     ));
 }
+
+#[test]
+fn prop_collision_pushes_interior_limb_outside_aabb() {
+    let mut scene = PoseScene::default();
+    let mut prop = scene::SceneProp::default();
+    prop.center = Vec3::new(0.45, 1.0, 0.0);
+    prop.half_extents = Vec3::new(0.25, 0.30, 0.25);
+    scene.props.push(prop.clone());
+
+    let drag = JointDragTarget::new(
+        "subject_1",
+        SkeletonJoint::HandRight,
+        Vec3::new(0.45, 1.0, 0.0),
+        1.0,
+    );
+    let report = solve_pose_scene(&mut scene, Some(&drag)).expect("solve prop collision");
+    assert!(report.environment_collisions_resolved > 0);
+    let hand = scene.subjects[0].joint_position(SkeletonJoint::HandRight);
+    let min_bound = prop.center - prop.half_extents;
+    let max_bound = prop.center + prop.half_extents;
+    let clamped = hand.clamp(min_bound, max_bound);
+    assert!(hand.distance(clamped) >= 0.02);
+}
+
+#[test]
+fn duplicate_character_reference_shares_image_slot_without_gaps() {
+    let mut scene = PoseScene::dual_default();
+    scene.subjects.push(PoseSubject::standing(
+        "subject_3",
+        2,
+        Vec3::new(0.85, 0.0, 0.0),
+    ));
+    scene.subjects[0].entity_reference = Some(String::from("@{linxiao}"));
+    scene.subjects[1].entity_reference = Some(String::from("linxiao"));
+    scene.subjects[2].entity_reference = Some(String::from("@{suqing}"));
+
+    let compiled = build_pose_prompt_with_slots(&scene, OrbitCamera::default(), false, true)
+        .expect("compiled prompt");
+    assert_eq!(compiled.required_reference_images, 4);
+    assert_eq!(compiled.mappings[0].reference_image_slot, 3);
+    assert_eq!(compiled.mappings[1].reference_image_slot, 3);
+    assert_eq!(compiled.mappings[2].reference_image_slot, 4);
+    assert!(compiled.prompt.contains("Image 3 (@{linxiao})"));
+    assert!(compiled.prompt.contains("Image 3 (linxiao)"));
+    assert!(compiled.prompt.contains("Image 4 (@{suqing})"));
+}
+
+#[tokio::test]
+async fn near_plane_clipping_handles_close_camera_and_straddling_props() {
+    let context = SceneContext::new_sync(SceneConfig::new());
+    let renderer = PoseRenderer::new(&context).expect("renderer");
+    let mut scene = PoseScene::from_preset(PosePreset::SingleSitting);
+    scene.props.push(scene::SceneProp::default());
+    let close_camera = OrbitCamera::new(0.0, 4.0, 0.85).with_target(Vec3::new(0.0, 0.95, 0.0));
+    let size = PreviewSize::new(160, 120).expect("size");
+    let (depth_frame, _) = renderer
+        .render(
+            &scene,
+            close_camera,
+            size,
+            PreviewQuality::Final,
+            PoseRenderChannel::Depth,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("close depth render");
+    assert_eq!(depth_frame.rgba8().len(), 160 * 120 * 4);
+    assert_eq!(depth_frame.rgba8()[0..4], [0, 0, 0, 255]);
+}

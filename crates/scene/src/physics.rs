@@ -1194,17 +1194,9 @@ fn resolve_environment_collisions(
         for prop in &props {
             let min_bound = prop.center - prop.half_extents;
             let max_bound = prop.center + prop.half_extents;
-            let (closest_seg, parameter) = closest_point_on_segment(prop.center, start, end);
-            let clamped_box = closest_seg.clamp(min_bound, max_bound);
-            let delta = closest_seg - clamped_box;
-            let distance = delta.length();
-            if distance < capsule.radius {
-                let push_normal = if distance > 1.0e-5 {
-                    delta * (1.0 / distance)
-                } else {
-                    Vec3::UNIT_Y
-                };
-                let push = push_normal * (capsule.radius - distance);
+            if let Some((push, parameter)) =
+                capsule_aabb_push(start, end, capsule.radius, min_bound, max_bound)
+            {
                 start += push * (1.0 - parameter);
                 end += push * parameter;
                 modified = true;
@@ -1218,6 +1210,64 @@ fn resolve_environment_collisions(
             scene.subjects[capsule.subject_index].set_joint_position(capsule.end_joint, end);
         }
     }
+}
+
+fn capsule_aabb_push(
+    start: Vec3,
+    end: Vec3,
+    radius: f32,
+    min_bound: Vec3,
+    max_bound: Vec3,
+) -> Option<(Vec3, f32)> {
+    let (center_seg, center_param) =
+        closest_point_on_segment((min_bound + max_bound) * 0.5, start, end);
+    let candidates = [(start, 0.0f32), (end, 1.0f32), (center_seg, center_param)];
+    let mut best_seg = center_seg;
+    let mut best_param = center_param;
+    let mut best_dist_sq = f32::INFINITY;
+    for (mut seg_point, mut param) in candidates {
+        for _ in 0..2 {
+            let box_point = seg_point.clamp(min_bound, max_bound);
+            let (next_seg, next_param) = closest_point_on_segment(box_point, start, end);
+            seg_point = next_seg;
+            param = next_param;
+        }
+        let box_point = seg_point.clamp(min_bound, max_bound);
+        let dist_sq = (seg_point - box_point).length_squared();
+        if dist_sq < best_dist_sq {
+            best_dist_sq = dist_sq;
+            best_seg = seg_point;
+            best_param = param;
+        }
+    }
+    let clamped_box = best_seg.clamp(min_bound, max_bound);
+    let delta = best_seg - clamped_box;
+    let distance = delta.length();
+    if distance >= radius {
+        return None;
+    }
+    if distance > 1.0e-5 {
+        let normal = delta * (1.0 / distance);
+        return Some((normal * (radius - distance), best_param));
+    }
+    let face_candidates = [
+        (best_seg.x - min_bound.x, Vec3::new(-1.0, 0.0, 0.0)),
+        (max_bound.x - best_seg.x, Vec3::new(1.0, 0.0, 0.0)),
+        (best_seg.y - min_bound.y, Vec3::new(0.0, -1.0, 0.0)),
+        (max_bound.y - best_seg.y, Vec3::new(0.0, 1.0, 0.0)),
+        (best_seg.z - min_bound.z, Vec3::new(0.0, 0.0, -1.0)),
+        (max_bound.z - best_seg.z, Vec3::new(0.0, 0.0, 1.0)),
+    ];
+    let mut min_face_depth = f32::INFINITY;
+    let mut best_normal = Vec3::UNIT_Y;
+    for (depth, normal) in face_candidates {
+        if depth < min_face_depth {
+            min_face_depth = depth;
+            best_normal = normal;
+        }
+    }
+    let push_distance = min_face_depth.max(0.0) + radius;
+    Some((best_normal * push_distance, best_param))
 }
 
 fn measure_max_penetration(scene: &PoseScene, capsules: &[CapsuleSegment]) -> f32 {

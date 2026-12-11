@@ -5,6 +5,7 @@ mod builtin_assets;
 mod canvas_run;
 mod canvas_slot;
 pub mod contracts;
+pub mod creative_workflow;
 mod credentials;
 mod directories;
 mod documents;
@@ -40,6 +41,9 @@ mod watcher;
 pub mod test_support;
 
 pub use contracts::*;
+pub use creative_workflow::{
+    AudioFirstPlan, BudgetedMatrixPlan, CreativeWorkflowService, NleExportFormat,
+};
 pub use pose_studio::{
     PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome, PosePreviewOutput,
 };

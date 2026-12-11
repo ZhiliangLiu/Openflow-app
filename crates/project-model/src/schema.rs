@@ -9,6 +9,7 @@ use roxmltree::{Attribute, Document, Node, NodeType, ParsingOptions};
 use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::audio_first::VoiceBinding;
 use crate::contracts::{
     Diagnostic, DiagnosticCode, Parsed, RelatedLocation, Severity, SourceLocation, SymbolId,
     TextEdit, is_valid_id,
@@ -224,13 +225,14 @@ impl Variant {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entity {
     id: SymbolId,
     kind: EntityKind,
     name: String,
     aliases: Vec<String>,
     summary: Option<String>,
+    voice: Option<VoiceBinding>,
     variants: Vec<Variant>,
 }
 
@@ -247,6 +249,7 @@ impl Entity {
             name: name.into(),
             aliases: Vec::new(),
             summary: None,
+            voice: None,
             variants: vec![Variant::base(base_variant_name)],
         }
     }
@@ -259,6 +262,15 @@ impl Entity {
     pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
         self.summary = Some(summary.into());
         self
+    }
+
+    pub fn with_voice(mut self, voice: VoiceBinding) -> Self {
+        self.voice = Some(voice);
+        self
+    }
+
+    pub fn voice(&self) -> Option<&VoiceBinding> {
+        self.voice.as_ref()
     }
 
     pub fn with_variant(mut self, variant: Variant) -> Self {
@@ -318,6 +330,28 @@ impl Entity {
         }
         if let Some(summary) = &self.summary {
             writer.text_element(1, "summary", summary);
+        }
+        if let Some(voice) = &self.voice
+            && !voice.provider.trim().is_empty()
+            && !voice.voice_id.trim().is_empty()
+        {
+            let speech_rate = format!("{:.2}", voice.speech_rate.clamp(0.5, 2.0));
+            let pitch_semitones = format!("{:.1}", voice.pitch_semitones.clamp(-12.0, 12.0));
+            let reference_audio = voice.reference_audio.as_deref().unwrap_or("");
+            let emotion_default = voice.emotion_default.as_deref().unwrap_or("");
+            let mut attributes = vec![
+                ("provider", voice.provider.as_str()),
+                ("voice-id", voice.voice_id.as_str()),
+                ("speech-rate", speech_rate.as_str()),
+                ("pitch-semitones", pitch_semitones.as_str()),
+            ];
+            if !reference_audio.is_empty() {
+                attributes.push(("reference-audio", reference_audio));
+            }
+            if !emotion_default.is_empty() {
+                attributes.push(("emotion-default", emotion_default));
+            }
+            writer.self_closing(1, "voice", &attributes);
         }
         let mut variants = self.base_variant().into_iter().chain(
             self.variants
@@ -1983,6 +2017,8 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
     validate_alias_sequence(&aliases, "alias", &mut context);
 
     let mut summary = None;
+    let mut voice = None;
+    let mut voice_elements = 0;
     let mut variant_elements = 0;
     let mut variant_values: Vec<ParsedVariant> = Vec::new();
     for child in root.children().filter(|child| child.is_element()) {
@@ -2002,6 +2038,22 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
                     summary = Some(value);
                 }
             }
+            "voice" => {
+                voice_elements += 1;
+                if voice_elements > 1 {
+                    context.error(
+                        DiagnosticCode::INVALID_XML,
+                        child.range(),
+                        Some("entity.voice"),
+                        Some("at-most-one-voice"),
+                    );
+                    continue;
+                }
+                match VoiceBinding::parse_from_entity_xml(source) {
+                    Ok(binding) => voice = binding,
+                    Err(diagnostic) => context.diagnostics.push(diagnostic),
+                }
+            }
             "variant" => {
                 variant_elements += 1;
                 if let Some(variant) = parse_variant(child, text, &mut context) {
@@ -2013,7 +2065,7 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
                     DiagnosticCode::INVALID_XML,
                     child.range(),
                     Some("entity"),
-                    Some("alias|summary|variant"),
+                    Some("alias|summary|voice|variant"),
                 );
             }
         }
@@ -2098,6 +2150,7 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
         name,
         aliases: alias_values(&aliases),
         summary,
+        voice,
         variants,
     })
 }

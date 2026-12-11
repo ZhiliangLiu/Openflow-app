@@ -5083,6 +5083,12 @@ impl AppHandle {
                 logging::warn!("semantic freshness update failed");
             }
         }
+        if let Err(error) = self.save_adopted_digest_for_node(request.node()).await {
+            logging::warn!(
+                error.code = error.code().as_str(),
+                "adopted digest persistence failed"
+            );
+        }
         Ok(receipt)
     }
 
