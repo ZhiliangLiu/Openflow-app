@@ -1729,34 +1729,6 @@ impl ImportedImage {
 }
 
 #[derive(Clone, Debug)]
-pub struct GenerationRequest {
-    pub(crate) request: MediaRequest,
-    pub(crate) target: Option<(CanvasId, NodeId)>,
-}
-
-impl GenerationRequest {
-    pub fn new(request: MediaRequest) -> Self {
-        Self {
-            request,
-            target: None,
-        }
-    }
-
-    pub fn with_target(mut self, canvas: CanvasId, node: NodeId) -> Self {
-        self.target = Some((canvas, node));
-        self
-    }
-
-    pub fn target(&self) -> Option<(&CanvasId, &NodeId)> {
-        self.target.as_ref().map(|(canvas, node)| (canvas, node))
-    }
-
-    pub fn request(&self) -> &MediaRequest {
-        &self.request
-    }
-}
-
-#[derive(Clone, Debug)]
 pub struct GenerationOutput {
     pub(crate) media: Vec<GeneratedMedia>,
 }
@@ -4056,7 +4028,6 @@ mod tests {
         let _ = contract_size::<ProjectEntry>();
         let _ = contract_size::<ProjectFileSource>();
         let _ = contract_size::<ImportedImage>();
-        let _ = contract_size::<GenerationRequest>();
         let _ = contract_size::<GenerationOutput>();
         let _ = contract_size::<AgentMessage>();
         let _ = contract_size::<AgentOutput>();

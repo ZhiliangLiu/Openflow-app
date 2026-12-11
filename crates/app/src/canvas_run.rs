@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use crate::*;
 
-pub(crate) use crate::semantic_run::QuoteCache;
-
 pub(crate) type NodeRunStates = HashMap<(CanvasId, NodeId), NodeRunState>;
 
 impl AppHandle {

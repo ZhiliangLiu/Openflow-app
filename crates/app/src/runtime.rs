@@ -34,7 +34,7 @@ pub(crate) struct Shared {
     pub(crate) lifecycle: Mutex<()>,
     pub(crate) personalization_lock: Mutex<()>,
     pub(crate) balance_cache: StateMutex<crate::provider_settings::BalanceCache>,
-    pub(crate) quote_cache: StateMutex<crate::canvas_run::QuoteCache>,
+    pub(crate) quote_cache: StateMutex<crate::semantic_run::QuoteCache>,
     #[cfg(feature = "test-support")]
     pub(crate) scripted_text: StateMutex<Option<Arc<crate::test_support::ScriptedTextProvider>>>,
     pub(crate) state: StateMutex<State>,
