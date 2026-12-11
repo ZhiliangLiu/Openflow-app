@@ -1,6 +1,7 @@
 mod adapters;
 mod agent_queries;
 mod asset_library;
+mod builtin_assets;
 pub mod contracts;
 mod credentials;
 mod directories;
@@ -26,6 +27,7 @@ mod semantic_recipe;
 mod semantic_run;
 mod startup;
 mod tasks;
+mod template_catalog;
 mod text_search;
 mod updates;
 mod watcher;
@@ -54,6 +56,7 @@ pub use semantic_run::{
     SemanticProviderRequest, SemanticRunScope,
 };
 pub use startup::App;
+pub use template_catalog::{TemplateDocument, TemplateEntry, TemplateKind, TemplateScope};
 
 pub(crate) use documents::DocumentSlot;
 pub(crate) use logging::LogGuard;

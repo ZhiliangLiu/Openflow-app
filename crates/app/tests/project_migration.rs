@@ -456,7 +456,10 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
         .await
         .expect("start migration");
     let (project, _session, task) = migration.into_parts();
-    assert_eq!(project.directory(), target.as_path());
+    assert_eq!(
+        project.directory(),
+        target.canonicalize().expect("canonical target").as_path()
+    );
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), task.result()).await;
     let outcome = outcome
         .expect("migration outcome timeout")

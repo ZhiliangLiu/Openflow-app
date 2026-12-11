@@ -17,6 +17,7 @@ pub(crate) struct Shared {
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) installation: WorkspaceRoot,
     pub(crate) data_directory: PathBuf,
+    pub(crate) user_directory: Option<PathBuf>,
     pub(crate) storage: StoragePaths,
     pub(crate) startup_directory: Option<PathBuf>,
     pub(crate) lock_directory: PathBuf,
