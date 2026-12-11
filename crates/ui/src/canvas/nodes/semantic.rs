@@ -1014,6 +1014,13 @@ pub fn scene_tools(generation: SemanticGenerationCategory) -> Vec<SceneTool> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SemanticCanvasEvent {
+    OpenInspector(String),
+}
+
+impl gpui_kit::EventEmitter<SemanticCanvasEvent> for SemanticCanvasPanel {}
+
 pub struct SemanticCanvasActions {
     handle: AppHandle,
     path: WorkspacePath,
@@ -1188,7 +1195,12 @@ pub fn existing_input_roles(snapshot: &SemanticSnapshot, row: &SymbolRow) -> Vec
 
 actions!(
     openflow_semantic_canvas,
-    [SemanticCanvasAddNode, SemanticCanvasDelete]
+    [
+        SemanticCanvasAddNode,
+        SemanticCanvasDelete,
+        SemanticCanvasCopy,
+        SemanticCanvasPaste
+    ]
 );
 
 struct SemanticOverlayMenu {
@@ -1313,6 +1325,10 @@ impl SemanticCanvasPanel {
             KeyBinding::new("tab", SemanticCanvasAddNode, Some("SemanticCanvas")),
             KeyBinding::new("delete", SemanticCanvasDelete, Some("SemanticCanvas")),
             KeyBinding::new("backspace", SemanticCanvasDelete, Some("SemanticCanvas")),
+            KeyBinding::new("cmd-c", SemanticCanvasCopy, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-c", SemanticCanvasCopy, Some("SemanticCanvas")),
+            KeyBinding::new("cmd-v", SemanticCanvasPaste, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-v", SemanticCanvasPaste, Some("SemanticCanvas")),
         ]);
     }
 
@@ -1411,6 +1427,10 @@ impl SemanticCanvasPanel {
             KeyBinding::new("tab", SemanticCanvasAddNode, Some("SemanticCanvas")),
             KeyBinding::new("delete", SemanticCanvasDelete, Some("SemanticCanvas")),
             KeyBinding::new("backspace", SemanticCanvasDelete, Some("SemanticCanvas")),
+            KeyBinding::new("cmd-c", SemanticCanvasCopy, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-c", SemanticCanvasCopy, Some("SemanticCanvas")),
+            KeyBinding::new("cmd-v", SemanticCanvasPaste, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-v", SemanticCanvasPaste, Some("SemanticCanvas")),
         ]);
         panel.rebuild_graph(cx);
         panel
@@ -1739,6 +1759,44 @@ impl SemanticCanvasPanel {
         self.mount_at(addresses, None, cx);
     }
 
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let mut addresses = Vec::new();
+        for id in self.selection.nodes() {
+            if let Ok(node_id) = NodeId::parse(id.as_str())
+                && let Some(address) = self
+                    .projection
+                    .card(&node_id)
+                    .and_then(|card| card.address().map(str::to_owned))
+            {
+                addresses.push(address);
+            }
+        }
+        if addresses.is_empty() {
+            return;
+        }
+        let count = addresses.len();
+        cx.write_to_clipboard(ClipboardItem::new_string(addresses.join("\n")));
+        self.notice = Some(t!("canvas.semantic.copied", count = count).into());
+        cx.notify();
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else {
+            return;
+        };
+        let addresses = text
+            .lines()
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .take(50)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        self.mount_at(addresses, None, cx);
+    }
+
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
         let nodes: Vec<NodeId> = self
             .selection
@@ -2047,7 +2105,18 @@ impl SemanticCanvasPanel {
                 GraphTarget::Edge(_) => {}
                 _ => {}
             },
-            GraphEvent::NodeActivated(_) => {}
+            GraphEvent::NodeActivated(node) => {
+                let Ok(node_id) = NodeId::parse(node.as_str()) else {
+                    return;
+                };
+                if let Some(address) = self
+                    .projection
+                    .card(&node_id)
+                    .and_then(|card| card.address().map(str::to_owned))
+                {
+                    cx.emit(SemanticCanvasEvent::OpenInspector(address));
+                }
+            }
             GraphEvent::NodeMeasured(id, size) => {
                 let id = node_graph::NodeId::new(id.as_str().to_owned());
                 let size = *size;
@@ -2239,6 +2308,12 @@ impl SemanticCanvasPanel {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &SemanticCanvasAddNode, window, cx| {
                 this.open_add_menu(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SemanticCanvasCopy, _, cx| {
+                this.copy_selection(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SemanticCanvasPaste, _, cx| {
+                this.paste(cx);
             }))
             .on_action(cx.listener(|this, _: &SemanticCanvasDelete, _, cx| {
                 this.delete_selection(cx);
