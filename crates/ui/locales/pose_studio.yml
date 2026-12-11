@@ -127,3 +127,15 @@ pose.studio.section_description:
 pose.studio.display_name:
   en: "{node} Pose"
   zh-CN: "{node} 姿势"
+pose.studio.pin_ground:
+  en: "Pin to Ground"
+  zh-CN: "钉选到地面"
+pose.studio.pin_partner:
+  en: "Pin to Partner"
+  zh-CN: "钉选到搭档"
+pose.studio.clear_pin:
+  en: "Clear Pin"
+  zh-CN: "清除钉选"
+pose.studio.pin_count:
+  en: "{count} pins"
+  zh-CN: "{count} 个钉选"

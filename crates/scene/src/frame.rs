@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{SceneError, SceneErrorCode};
 use crate::math::Vec3;
+use crate::wgpu_renderer::WgpuPoseBackend;
 
 const MAX_PREVIEW_DIMENSION: u32 = 1920;
 const MAX_PREVIEW_PIXELS: usize = 2_073_600;
@@ -270,6 +271,7 @@ pub struct SceneContext {
     config: SceneConfig,
     in_flight: Arc<AtomicUsize>,
     staging_bytes: Arc<AtomicUsize>,
+    wgpu_backend: Arc<tokio::sync::OnceCell<Option<Arc<WgpuPoseBackend>>>>,
 }
 
 impl SceneContext {
@@ -282,7 +284,26 @@ impl SceneContext {
             config,
             in_flight: Arc::new(AtomicUsize::new(0)),
             staging_bytes: Arc::new(AtomicUsize::new(0)),
+            wgpu_backend: Arc::new(tokio::sync::OnceCell::new()),
         }
+    }
+
+    pub(crate) async fn wgpu_backend(&self) -> Option<Arc<WgpuPoseBackend>> {
+        self.wgpu_backend
+            .get_or_init(|| async { WgpuPoseBackend::try_new().await.map(Arc::new) })
+            .await
+            .clone()
+    }
+
+    pub fn has_wgpu_backend(&self) -> bool {
+        self.wgpu_backend_name().is_some()
+    }
+
+    pub fn wgpu_backend_name(&self) -> Option<&str> {
+        self.wgpu_backend
+            .get()
+            .and_then(|backend| backend.as_ref())
+            .map(|backend| backend.backend_name())
     }
 
     pub(crate) fn acquire_readback_slot(&self, bytes: usize) -> Result<ReadbackLease, SceneError> {
