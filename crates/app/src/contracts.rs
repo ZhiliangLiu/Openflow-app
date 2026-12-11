@@ -25,9 +25,8 @@ pub use agent::{
     SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
 };
 pub use canvas::{
-    ArrangeScope, CanvasChange, CanvasCommand, CanvasDocument, CanvasDocumentV2, CanvasNode,
-    CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, Edge, EdgeId, GroupContent,
-    GroupStyle, MediaContent, NewConnection, Node, NodeId, NodeStyle, NoteContent, Point,
+    CanvasChange, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, CanvasPatch,
+    CanvasSessionV2, GroupContent, GroupStyle, MediaContent, NodeId, NoteContent, Point,
     ReferenceView, Size, TrumanMapContent, ViewPatch, Viewport,
 };
 pub use connectors::{
@@ -87,8 +86,10 @@ pub use crate::semantic::{
     SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
-    SemanticCanvasEdit, SemanticCanvasMount, SemanticCanvasReceipt, SemanticCanvasView,
-    SemanticEntityMountReceipt, SemanticInputBindingRequest, SemanticInputRemoval,
+    SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit, SemanticCanvasMount,
+    SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView, SemanticEntityMountReceipt,
+    SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
+    SemanticMediaImportReceipt, SemanticMediaMount,
 };
 pub use crate::semantic_recipe::{
     SemanticGenerationModel, SemanticGenerationRecipeEdit, SemanticGenerationRecipeReceipt,
@@ -650,66 +651,6 @@ impl ProjectSummary {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CanvasId(pub(crate) u64);
-
-impl CanvasId {
-    pub fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-
-impl fmt::Display for CanvasId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct CanvasView {
-    pub(crate) id: CanvasId,
-    pub(crate) path: WorkspacePath,
-    pub(crate) document: Arc<CanvasDocument>,
-    pub(crate) edit_revision: u64,
-    pub(crate) content_revision: u64,
-    pub(crate) can_undo: bool,
-    pub(crate) can_redo: bool,
-}
-
-impl CanvasView {
-    pub fn id(&self) -> &CanvasId {
-        &self.id
-    }
-
-    pub fn path(&self) -> &WorkspacePath {
-        &self.path
-    }
-
-    pub fn document(&self) -> &CanvasDocument {
-        self.document.as_ref()
-    }
-
-    pub fn shared_document(&self) -> Arc<CanvasDocument> {
-        Arc::clone(&self.document)
-    }
-
-    pub fn edit_revision(&self) -> u64 {
-        self.edit_revision
-    }
-
-    pub fn content_revision(&self) -> u64 {
-        self.content_revision
-    }
-
-    pub fn can_undo(&self) -> bool {
-        self.can_undo
-    }
-
-    pub fn can_redo(&self) -> bool {
-        self.can_redo
-    }
-}
-
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SaveResolution {
@@ -729,41 +670,9 @@ pub enum ExternalFileChange {
     Removed,
 }
 
-#[derive(Clone, Debug)]
-pub struct CanvasSaveState {
-    pub(crate) canvas: CanvasId,
-    pub(crate) modified: bool,
-    pub(crate) save_error: Option<AppError>,
-    pub(crate) external_change: Option<ExternalFileChange>,
-    pub(crate) saved_at: Option<Instant>,
-}
-
-impl CanvasSaveState {
-    pub fn canvas(&self) -> &CanvasId {
-        &self.canvas
-    }
-
-    pub fn is_modified(&self) -> bool {
-        self.modified
-    }
-
-    pub fn save_error(&self) -> Option<&AppError> {
-        self.save_error.as_ref()
-    }
-
-    pub fn external_change(&self) -> Option<&ExternalFileChange> {
-        self.external_change.as_ref()
-    }
-
-    pub fn saved_at(&self) -> Option<Instant> {
-        self.saved_at
-    }
-}
-
 pub struct AppSnapshot {
     pub(crate) sequence: u64,
     pub(crate) project: Option<ProjectSummary>,
-    pub(crate) canvases: Vec<CanvasSaveState>,
     pub(crate) unavailable: Vec<AppError>,
     pub(crate) tasks: Vec<TaskSnapshot>,
     pub(crate) pending_questions: Vec<PendingQuestion>,
@@ -778,10 +687,6 @@ impl AppSnapshot {
 
     pub fn project(&self) -> Option<&ProjectSummary> {
         self.project.as_ref()
-    }
-
-    pub fn canvases(&self) -> &[CanvasSaveState] {
-        &self.canvases
     }
 
     pub fn unavailable_capabilities(&self) -> &[AppError] {
@@ -834,36 +739,10 @@ pub enum AppEventDelivery {
 #[non_exhaustive]
 pub enum AppEvent {
     ProjectChanged(Option<ProjectSummary>),
-    CanvasOpened {
-        canvas: CanvasId,
-    },
-    CanvasChanged {
-        canvas: CanvasId,
-        change: CanvasChange,
-    },
     SemanticCanvasChanged {
         path: WorkspacePath,
         revision: FileRevision,
         snapshot_version: u64,
-    },
-    CanvasDirty {
-        canvas: CanvasId,
-        dirty: bool,
-    },
-    CanvasReloaded {
-        previous: CanvasId,
-        canvas: CanvasId,
-    },
-    SaveFailed {
-        canvas: CanvasId,
-        error: AppError,
-    },
-    SaveSucceeded {
-        canvas: CanvasId,
-    },
-    CanvasCheckFailed {
-        canvas: CanvasId,
-        error: AppError,
     },
     ExternalChange {
         path: WorkspacePath,
@@ -897,11 +776,6 @@ pub enum AppEvent {
     DocumentReloaded {
         previous: DocumentId,
         document: DocumentId,
-    },
-    NodeRunChanged {
-        canvas: CanvasId,
-        node: NodeId,
-        state: NodeRunState,
     },
     SemanticSnapshotChanged {
         project: ProjectId,
@@ -1062,14 +936,6 @@ pub enum ApprovalRequest {
     AgentPatch {
         approval: PatchApproval,
     },
-    GenerationCost {
-        canvas: CanvasId,
-        node: NodeId,
-        provider: String,
-        total: f64,
-        price: String,
-        reminder: CostReminder,
-    },
     SemanticGenerationGate {
         quote: TaskId,
         layer: usize,
@@ -1188,7 +1054,6 @@ pub enum TaskType {
 pub struct TaskSource {
     pub(crate) project_id: Option<u64>,
     pub(crate) project_name: Option<String>,
-    pub(crate) canvas: Option<CanvasId>,
     pub(crate) node: Option<NodeId>,
     pub(crate) node_label: Option<String>,
     pub(crate) asset: Option<AssetPath>,
@@ -1203,13 +1068,7 @@ impl TaskSource {
         }
     }
 
-    pub fn with_canvas(mut self, canvas: CanvasId) -> Self {
-        self.canvas = Some(canvas);
-        self
-    }
-
-    pub fn with_node(mut self, canvas: CanvasId, node: NodeId) -> Self {
-        self.canvas = Some(canvas);
+    pub fn with_node(mut self, node: NodeId) -> Self {
         self.node = Some(node);
         self
     }
@@ -1251,7 +1110,6 @@ impl TaskSource {
     pub(crate) fn is_empty(&self) -> bool {
         self.project_id.is_none()
             && self.project_name.is_none()
-            && self.canvas.is_none()
             && self.node.is_none()
             && self.node_label.is_none()
             && self.asset.is_none()
@@ -1473,35 +1331,6 @@ impl PendingAgentMessage {
 
     pub fn attachments(&self) -> &[Attachment] {
         &self.attachments
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-#[non_exhaustive]
-pub struct NewProject {
-    pub(crate) directory: PathBuf,
-    pub(crate) message: Option<PendingAgentMessage>,
-}
-
-impl NewProject {
-    pub fn new(directory: PathBuf) -> Self {
-        Self {
-            directory,
-            message: None,
-        }
-    }
-
-    pub fn with_message(mut self, message: PendingAgentMessage) -> Self {
-        self.message = Some(message);
-        self
-    }
-
-    pub fn directory(&self) -> &Path {
-        &self.directory
-    }
-
-    pub fn message(&self) -> Option<&PendingAgentMessage> {
-        self.message.as_ref()
     }
 }
 
@@ -1745,45 +1574,6 @@ impl ImportedImage {
 
     pub fn mime_type(&self) -> &str {
         &self.mime_type
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct GenerationRequest {
-    pub(crate) request: MediaRequest,
-    pub(crate) target: Option<(CanvasId, NodeId)>,
-}
-
-impl GenerationRequest {
-    pub fn new(request: MediaRequest) -> Self {
-        Self {
-            request,
-            target: None,
-        }
-    }
-
-    pub fn with_target(mut self, canvas: CanvasId, node: NodeId) -> Self {
-        self.target = Some((canvas, node));
-        self
-    }
-
-    pub fn target(&self) -> Option<(&CanvasId, &NodeId)> {
-        self.target.as_ref().map(|(canvas, node)| (canvas, node))
-    }
-
-    pub fn request(&self) -> &MediaRequest {
-        &self.request
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct GenerationOutput {
-    pub(crate) media: Vec<GeneratedMedia>,
-}
-
-impl GenerationOutput {
-    pub fn media(&self) -> &[GeneratedMedia] {
-        &self.media
     }
 }
 
@@ -2373,7 +2163,6 @@ impl RunSummary {
 #[derive(Clone, Debug)]
 pub struct AgentMessage {
     pub(crate) session: SessionHandle,
-    pub(crate) canvas: Option<CanvasId>,
     pub(crate) message: UserMessage,
     pub(crate) options: RunOptions,
 }
@@ -2382,23 +2171,13 @@ impl AgentMessage {
     pub fn new(session: SessionHandle, message: UserMessage, options: RunOptions) -> Self {
         Self {
             session,
-            canvas: None,
             message,
             options,
         }
     }
 
-    pub fn with_canvas(mut self, canvas: CanvasId) -> Self {
-        self.canvas = Some(canvas);
-        self
-    }
-
     pub fn session(&self) -> &SessionHandle {
         &self.session
-    }
-
-    pub fn canvas(&self) -> Option<&CanvasId> {
-        self.canvas.as_ref()
     }
 
     pub fn message(&self) -> &UserMessage {
@@ -3305,16 +3084,11 @@ impl AssetImportReport {
 
 #[derive(Clone, Debug)]
 pub struct CanvasImportReport {
-    pub(crate) change: Option<CanvasChange>,
     pub(crate) nodes: Vec<NodeId>,
     pub(crate) failed: Vec<(String, AppError)>,
 }
 
 impl CanvasImportReport {
-    pub fn change(&self) -> Option<&CanvasChange> {
-        self.change.as_ref()
-    }
-
     pub fn nodes(&self) -> &[NodeId] {
         &self.nodes
     }
@@ -3324,94 +3098,9 @@ impl CanvasImportReport {
     }
 }
 
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct SaveToAssets {
-    pub nodes: Vec<NodeId>,
-    pub directory: AssetPath,
-    pub file_name: Option<String>,
-    pub output_id: Option<String>,
-}
-
-impl SaveToAssets {
-    pub fn new(nodes: Vec<NodeId>, directory: AssetPath) -> Self {
-        Self {
-            nodes,
-            directory,
-            file_name: None,
-            output_id: None,
-        }
-    }
-
-    pub fn with_file_name(mut self, file_name: String) -> Self {
-        self.file_name = Some(file_name);
-        self
-    }
-
-    pub fn with_output_id(mut self, output_id: String) -> Self {
-        self.output_id = Some(output_id);
-        self
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct AssetSaveReport {
-    pub(crate) saved: Vec<AssetPath>,
-    pub(crate) failed: Vec<(String, AppError)>,
-}
-
-impl AssetSaveReport {
-    pub fn saved(&self) -> &[AssetPath] {
-        &self.saved
-    }
-
-    pub fn failed(&self) -> &[(String, AppError)] {
-        &self.failed
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RunScope {
-    Node(NodeId),
-    Downstream(NodeId),
-    All,
-}
-
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum NodeRunState {
-    Waiting,
-    Running {
-        task: Option<TaskId>,
-        progress: Option<TaskProgress>,
-    },
-    Succeeded,
-    Failed(AppError),
-    ResultUnknown {
-        task: TaskId,
-        error: AppError,
-    },
-    Cancelled,
-    Blocked,
-    Skipped,
-}
-
-#[derive(Clone, Debug)]
-pub struct CanvasRunOutput {
-    pub(crate) nodes: Vec<(NodeId, NodeRunState)>,
-}
-
-impl CanvasRunOutput {
-    pub fn nodes(&self) -> &[(NodeId, NodeRunState)] {
-        &self.nodes
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MentionScope {
-    CurrentCanvas { canvas: CanvasId },
     ProjectCanvases,
     CanvasFile { path: WorkspacePath },
     Assets { directory: AssetPath },
@@ -4035,15 +3724,11 @@ mod tests {
         let _ = contract_size::<SaveTarget>();
         let _ = contract_size::<ProjectLocation>();
         let _ = contract_size::<ProjectSummary>();
-        let _ = contract_size::<CanvasId>();
-        let _ = contract_size::<CanvasView>();
         let _ = contract_size::<SaveResolution>();
         let _ = contract_size::<ExternalFileChange>();
-        let _ = contract_size::<CanvasSaveState>();
         let _ = contract_size::<AppEvents>();
         let _ = contract_size::<AppEventDelivery>();
         let _ = contract_size::<AppEvent>();
-        let _ = contract_size::<TaskHandle<GenerationOutput>>();
         let _ = contract_size::<QuestionId>();
         let _ = contract_size::<ApprovalId>();
         let _ = contract_size::<PendingQuestion>();
@@ -4073,15 +3758,12 @@ mod tests {
         let _ = contract_size::<TaskState>();
         let _ = contract_size::<SettingsPatch>();
         let _ = contract_size::<PendingAgentMessage>();
-        let _ = contract_size::<NewProject>();
         let _ = contract_size::<ProjectDirectoryStatus>();
         let _ = contract_size::<CloneProjectRequest>();
         let _ = contract_size::<ProjectExport>();
         let _ = contract_size::<ProjectEntry>();
         let _ = contract_size::<ProjectFileSource>();
         let _ = contract_size::<ImportedImage>();
-        let _ = contract_size::<GenerationRequest>();
-        let _ = contract_size::<GenerationOutput>();
         let _ = contract_size::<AgentMessage>();
         let _ = contract_size::<AgentOutput>();
         let _ = contract_size::<AgentCommandResult>();
@@ -4117,11 +3799,6 @@ mod tests {
         let _ = contract_size::<AssetFileSource>();
         let _ = contract_size::<AssetImportReport>();
         let _ = contract_size::<CanvasImportReport>();
-        let _ = contract_size::<SaveToAssets>();
-        let _ = contract_size::<AssetSaveReport>();
-        let _ = contract_size::<RunScope>();
-        let _ = contract_size::<NodeRunState>();
-        let _ = contract_size::<CanvasRunOutput>();
         let _ = contract_size::<MentionScope>();
         let _ = contract_size::<MentionQuery>();
         let _ = contract_size::<MentionCursor>();
@@ -4156,7 +3833,6 @@ mod tests {
         assert_send_sync::<MediaProviderSettings>();
         assert_send_sync::<DocumentView>();
         assert_send_sync::<AssetPage>();
-        assert_send_sync::<CanvasRunOutput>();
         assert_send_sync::<MentionPage>();
         assert_send_sync::<TextSearchReport>();
         assert_send_sync::<TextReplaceReport>();
@@ -4169,12 +3845,7 @@ mod tests {
             Value::String("dark".into()),
         );
         assert_eq!(patch.paths().len(), 1);
-        let save = SaveToAssets::new(Vec::new(), AssetPath::root()).with_output_id("image".into());
-        assert_eq!(save.output_id.as_deref(), Some("image"));
         assert_eq!(AssetSort::Size, AssetSort::Size);
-        let canvas = CanvasId(42);
-        assert_eq!(canvas.as_u64(), 42);
-        assert_eq!(canvas.to_string(), "42");
         let document = DocumentId(7);
         assert_eq!(document.as_u64(), 7);
         assert_eq!(document.to_string(), "7");

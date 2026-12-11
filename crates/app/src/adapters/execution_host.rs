@@ -11,13 +11,13 @@ use agent::{
 };
 #[cfg(target_os = "macos")]
 use agent::{WorkspaceDirectoryEntry, WorkspaceFileMetadata};
-use canvas::CanvasDocument;
+use canvas::CanvasDocumentV2;
 use project_model::{Diagnostic, Severity};
 use serde_json::{Value, json};
 use types::{CancellationToken, RunId};
 use workspace::{
-    EntryType, FileRevision, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath,
-    WorkspaceRoot,
+    EntryType, FileRevision, PrivateTemporaryDirectory, Workspace, WorkspaceChange, WorkspaceError,
+    WorkspacePath, WorkspaceRoot,
 };
 #[cfg(target_os = "macos")]
 use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
@@ -27,7 +27,7 @@ use crate::adapters::run_admission::RunRegistry;
 use crate::project_transaction::{
     AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
 };
-use crate::{AppError, AppHandle, CanvasId, Shared, StateMutex};
+use crate::{AppError, AppHandle, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
 const MAXIMUM_AGENT_DIAGNOSTICS: usize = 20;
@@ -581,16 +581,25 @@ pub(crate) fn build_execution_host(
     )))
 }
 
-pub(crate) async fn refresh_open_canvases_after_command(handle: &AppHandle, project_id: u64) {
-    let canvas_ids: Vec<CanvasId> = {
+pub(crate) async fn refresh_project_after_command(handle: &AppHandle, project_id: u64) {
+    let current = {
         let state = handle.state();
-        match &state.project {
-            Some(project) if project.id == project_id => project.canvases.keys().copied().collect(),
-            _ => return,
-        }
+        state
+            .project
+            .as_ref()
+            .is_some_and(|project| project.id == project_id)
     };
-    for canvas_id in canvas_ids {
-        handle.refresh_external_change(canvas_id).await;
+    if !current {
+        return;
+    }
+    if let Err(error) = handle
+        .semantic_watch(&WorkspaceChange::RescanRequired)
+        .await
+    {
+        logging::warn!(
+            error.code = %error.code(),
+            "semantic rescan after command failed"
+        );
     }
 }
 
@@ -620,22 +629,13 @@ impl ProjectExecutionHost {
     fn resolve_project(
         &self,
         workspace_id: &WorkspaceId,
-    ) -> Result<
-        (
-            AppHandle,
-            WorkspaceRoot,
-            bool,
-            Workspace,
-            Vec<WorkspacePath>,
-        ),
-        AgentError,
-    > {
+    ) -> Result<(AppHandle, WorkspaceRoot, bool, Workspace), AgentError> {
         let handle = self
             .handle
             .upgrade()
             .map(AppHandle)
             .ok_or(AgentError::SandboxUnavailable)?;
-        let (root, case_insensitive_root, workspace, open_canvases) = {
+        let (root, case_insensitive_root, workspace) = {
             let state = handle.state();
             let project = state
                 .project
@@ -645,25 +645,13 @@ impl ProjectExecutionHost {
             if workspace_id.as_str() != expected {
                 return Err(AgentError::SandboxUnavailable);
             }
-            let open_canvases = project
-                .canvases
-                .values()
-                .map(|slot| slot.path.clone())
-                .collect();
             (
                 project.root.clone(),
                 project.case_insensitive_root,
                 project.workspace.clone(),
-                open_canvases,
             )
         };
-        Ok((
-            handle,
-            root,
-            case_insensitive_root,
-            workspace,
-            open_canvases,
-        ))
+        Ok((handle, root, case_insensitive_root, workspace))
     }
 }
 
@@ -708,7 +696,7 @@ impl ExecutionHost for ProjectExecutionHost {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            let (handle, _, _, workspace, _) = self.resolve_project(&request.workspace)?;
+            let (handle, _, _, workspace) = self.resolve_project(&request.workspace)?;
             if !project_is_semantic(&handle) {
                 return Ok(None);
             }
@@ -745,19 +733,16 @@ impl ExecutionHost for ProjectExecutionHost {
             if context.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            let (handle, _, _, _, _) = self
+            let (handle, _, _, _) = self
                 .resolve_project(&request.workspace)
                 .map_err(ToolError::from)?;
-            let epoch = {
-                let state = handle.state();
-                let project = state
-                    .project()
-                    .map_err(|_| ToolError::Failed("app.no_project".to_owned()))?;
-                let semantic = project.semantic.as_ref().ok_or_else(|| {
+            let epoch = handle
+                .semantic_project()
+                .map_err(|_| {
                     ToolError::Failed("project_model.semantic_project_unavailable".to_owned())
-                })?;
-                semantic.epoch().clone()
-            };
+                })?
+                .epoch()
+                .clone();
             if context.session.workspace() != &request.workspace {
                 return Err(ToolError::Failed("agent.workspace_mismatch".to_owned()));
             }
@@ -793,12 +778,8 @@ impl ProjectExecutionHost {
         }
         self.runs
             .record_execution(request.run_id.clone(), request.scope);
-        let (handle, root, _, workspace, open_canvases) =
-            self.resolve_project(&request.workspace)?;
-        let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
-        for path in &open_canvases {
-            protected_relative.insert(path.as_str().to_ascii_lowercase());
-        }
+        let (handle, root, _, workspace) = self.resolve_project(&request.workspace)?;
+        let protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
         let mut protected_paths = vec![root.path().join(".agent")];
         if project_is_semantic(&handle) {
             for reserved in [".git", ".openflow", "results"] {
@@ -808,9 +789,6 @@ impl ProjectExecutionHost {
         }
         for relative in protected_relative {
             protected_paths.push(root.path().join(relative));
-        }
-        for path in open_canvases {
-            protected_paths.push(root.path().join(path.as_str()));
         }
         protected_paths.sort();
         protected_paths.dedup();
@@ -841,12 +819,9 @@ impl ProjectExecutionHost {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let (handle, root, case_insensitive_root, workspace, open_canvases) =
+        let (handle, root, case_insensitive_root, workspace) =
             self.resolve_project(&workspace_id)?;
-        let mut protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
-        for path in open_canvases {
-            protected_canvases.insert(path.as_str().to_ascii_lowercase());
-        }
+        let protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
         Ok(Arc::new(AppWorkspaceFiles {
             root,
             case_insensitive_root,
@@ -876,12 +851,17 @@ impl ProjectExecutionHost {
     }
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 pub(crate) async fn collect_canvas_paths(
     workspace: &Workspace,
     cancel: &CancellationToken,
 ) -> Result<HashSet<String>, AgentError> {
     let mut found = HashSet::new();
-    let mut queue = vec![WorkspacePath::parse("").map_err(|_| AgentError::SandboxUnavailable)?];
+    let mut queue =
+        vec![WorkspacePath::parse("canvases").map_err(|_| AgentError::SandboxUnavailable)?];
     while let Some(directory) = queue.pop() {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
@@ -912,6 +892,10 @@ pub(crate) async fn collect_canvas_paths(
     Ok(found)
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 async fn is_canvas_file(
     workspace: &Workspace,
     path: &WorkspacePath,
@@ -923,19 +907,30 @@ async fn is_canvas_file(
     {
         Ok(content) => {
             let (bytes, _) = content.into_parts();
-            Ok(CanvasDocument::parse(&bytes).is_ok())
+            Ok(CanvasDocumentV2::parse(&bytes).is_ok())
         }
         Err(WorkspaceError::Cancelled) => Err(AgentError::Cancelled),
         Err(_) => Ok(false),
     }
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 fn is_skipped_scan_segment(path: &str) -> bool {
     path.split('/').any(|segment| {
-        segment.eq_ignore_ascii_case(".agent") || segment.eq_ignore_ascii_case("assets")
+        segment.eq_ignore_ascii_case(".agent")
+            || segment.eq_ignore_ascii_case(".git")
+            || segment.eq_ignore_ascii_case(".openflow")
+            || segment.eq_ignore_ascii_case("assets")
     })
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 pub(crate) fn is_protected_write_path(
     relative: &str,
     protected_canvases: &HashSet<String>,
@@ -961,11 +956,7 @@ fn is_managed_protected_path(relative: &str) -> bool {
 }
 
 fn project_is_semantic(handle: &AppHandle) -> bool {
-    let state = handle.state();
-    state
-        .project
-        .as_ref()
-        .is_some_and(|project| project.semantic.is_some())
+    handle.semantic_project().is_ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -1083,7 +1074,6 @@ impl AppWorkspaceFiles {
         &self,
         root: &WorkspacePath,
     ) -> Result<bool, AgentError> {
-        let cancel = CancellationToken::new();
         let mut queue = vec![root.clone()];
         while let Some(directory) = queue.pop() {
             let entries = match self.workspace.list(&directory).await {
@@ -1102,13 +1092,7 @@ impl AppWorkspaceFiles {
                 }
                 match entry.entry_type() {
                     EntryType::Directory => queue.push(entry.path().clone()),
-                    EntryType::File
-                        if relative.to_ascii_lowercase().ends_with(".json")
-                            && !is_skipped_scan_segment(relative)
-                            && is_canvas_file(&self.workspace, entry.path(), &cancel).await? =>
-                    {
-                        return Ok(true);
-                    }
+                    EntryType::File => {}
                     _ => {}
                 }
             }
@@ -1225,12 +1209,6 @@ impl WorkspaceFiles for AppWorkspaceFiles {
                 return Err(AgentError::InvalidCommand("invalid_path".to_owned()));
             }
             if self.is_protected_delete(relative.as_str()) {
-                return Err(AgentError::InvalidCommand("protected_path".to_owned()));
-            }
-            if relative.as_str().to_ascii_lowercase().ends_with(".json")
-                && !is_skipped_scan_segment(relative.as_str())
-                && is_canvas_file(&self.workspace, &relative, &CancellationToken::new()).await?
-            {
                 return Err(AgentError::InvalidCommand("protected_path".to_owned()));
             }
             let target = self

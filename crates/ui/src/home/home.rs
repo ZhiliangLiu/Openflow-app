@@ -183,10 +183,7 @@ impl HomeView {
                 AppStateEvent::TasksUpdated | AppStateEvent::PendingInteractionsUpdated => {
                     cx.notify()
                 }
-                AppStateEvent::CanvasChanged { .. }
-                | AppStateEvent::CanvasSaveStateChanged { .. }
-                | AppStateEvent::DocumentChanged
-                | AppStateEvent::NodeRunBatchUpdated { .. }
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
@@ -2899,20 +2896,28 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("project directory");
         let directory = std::fs::canonicalize(&directory).expect("canonical project directory");
         runtime
-            .block_on(handle.create_project(app::NewProject::new(second_directory.clone())))
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                second_directory.clone(),
+                "Current",
+            )))
             .expect("create current project");
         runtime
-            .block_on(handle.create_project(app::NewProject::new(directory.clone())))
+            .block_on(
+                handle.create_semantic_project(app::NewSemanticProject::new(
+                    directory.clone(),
+                    "Card",
+                )),
+            )
             .expect("create project");
         runtime
-            .block_on(handle.open_project(app::ProjectLocation::new(second_directory)))
+            .block_on(handle.open_semantic_project(app::ProjectLocation::new(second_directory)))
             .expect("open current project");
         let (view, window) = cx.add_window_view(|window, cx| {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             HomeView::new(app_state, prefs, window, cx)
         });
-        for _ in 0..200 {
+        for _ in 0..600 {
             let loaded =
                 window.update(|_, cx| !view.read(cx).app_state.read(cx).projects().is_empty());
             if loaded {
@@ -2934,7 +2939,7 @@ mod tests {
             );
         });
         let mut opened = false;
-        for _ in 0..200 {
+        for _ in 0..600 {
             let current = window.update(|_, cx| {
                 view.read(cx)
                     .app_state

@@ -8,7 +8,6 @@ use crate::*;
 
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
-const MAX_CANVAS_BYTES: u64 = 20 * 1024 * 1024;
 const CLONE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_CLONE_URL_BYTES: usize = 16_384;
 
@@ -86,12 +85,8 @@ pub(crate) async fn clone(
             &cancel,
         )
         .await?;
-    match has_canvas(staged.workspace(), &cancel).await {
-        Ok(true) => {}
-        Ok(false) => {
-            discard(staged).await;
-            return Err(app_error("app.invalid_project_archive"));
-        }
+    match crate::semantic::validate_semantic_package(staged.workspace(), &cancel).await {
+        Ok(()) => {}
         Err(error) => {
             discard(staged).await;
             return Err(error);
@@ -109,43 +104,6 @@ pub(crate) async fn clone(
     ))
 }
 
-async fn has_canvas(workspace: &Workspace, cancel: &CancellationToken) -> Result<bool, AppError> {
-    let mut pending = vec![WorkspacePath::parse("").map_err(AppError::from)?];
-    while let Some(directory) = pending.pop() {
-        if cancel.is_cancelled() {
-            return Err(app_error("app.cancelled"));
-        }
-        for entry in workspace.list(&directory).await? {
-            let path = entry.path();
-            if has_assets_segment(path) {
-                continue;
-            }
-            if entry.entry_type() == EntryType::Directory {
-                pending.push(path.clone());
-                continue;
-            }
-            if !is_canvas_candidate(path) {
-                continue;
-            }
-            let Some(info) = workspace.stat(path).await? else {
-                continue;
-            };
-            if info.entry_type() != EntryType::File || info.size() > MAX_CANVAS_BYTES {
-                continue;
-            }
-            let content = workspace
-                .read_limited(path, MAX_CANVAS_BYTES, cancel)
-                .await?;
-            let (bytes, _) = content.into_parts();
-            let parsed = tokio::task::spawn_blocking(move || CanvasDocument::parse(&bytes)).await;
-            if parsed.map_err(join_error)?.is_ok() {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
 async fn discard(staged: StagedProject) {
     if let Err(error) = staged.discard().await {
         logging::warn!(
@@ -154,16 +112,6 @@ async fn discard(staged: StagedProject) {
             "project archive cleanup failed"
         );
     }
-}
-
-fn has_assets_segment(path: &WorkspacePath) -> bool {
-    path.as_str()
-        .split('/')
-        .any(|segment| segment.eq_ignore_ascii_case("assets"))
-}
-
-fn is_canvas_candidate(path: &WorkspacePath) -> bool {
-    path.as_str().to_ascii_lowercase().ends_with(".json")
 }
 
 fn name_from_url(url: &str) -> String {
@@ -197,7 +145,9 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use project_model::ManifestDraft;
     use workspace::ExportOptions;
+    use workspace::{PROJECT_GITIGNORE, RepositoryInit, WriteMode};
 
     use super::*;
 
@@ -253,24 +203,94 @@ mod tests {
         Workspace::new(WorkspaceRoot::open(root).await.expect("workspace root"))
     }
 
-    async fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn path(text: &str) -> WorkspacePath {
+        WorkspacePath::parse(text).expect("workspace path")
+    }
+
+    async fn semantic_archive() -> Vec<u8> {
         let source = tempfile::tempdir().expect("source");
-        for (name, bytes) in entries {
-            let path = source.path().join(name);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).expect("fixture directory");
-            }
-            fs::write(path, bytes).expect("fixture");
+        let root = WorkspaceRoot::open(source.path())
+            .await
+            .expect("source root");
+        let workspace = Workspace::new(root);
+        for directory in [
+            "entities",
+            "nodes",
+            "docs",
+            "results",
+            "canvases",
+            "scenes",
+            "media/imports",
+            "media/outputs",
+            ".agent",
+            ".openflow/cache",
+            ".openflow/tasks",
+            ".openflow/sessions",
+            ".openflow/attachments",
+            ".openflow/journal",
+            ".openflow/trash",
+        ] {
+            workspace
+                .create_directory(&path(directory))
+                .await
+                .expect("project directory");
         }
+        let manifest = ProjectManifest::create(
+            ManifestDraft::new("Imported", CreativeDefaults::default()),
+            ProjectId::new(),
+            "2026-01-01T00:00:00Z",
+            "0.1.0",
+        )
+        .expect("manifest");
+        let manifest_path = path("openflow.toml");
+        let gitignore_path = path(".gitignore");
+        let canvas_path = path("canvases/main.json");
+        workspace
+            .write(
+                &manifest_path,
+                manifest.to_toml().as_bytes(),
+                WriteMode::CreateNew,
+            )
+            .await
+            .expect("manifest write");
+        workspace
+            .write(
+                &gitignore_path,
+                PROJECT_GITIGNORE.as_bytes(),
+                WriteMode::CreateNew,
+            )
+            .await
+            .expect("gitignore write");
+        let canvas =
+            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas document");
+        workspace
+            .write(
+                &canvas_path,
+                &canvas.to_bytes().expect("canvas bytes"),
+                WriteMode::CreateNew,
+            )
+            .await
+            .expect("canvas write");
+        workspace
+            .init_repository(
+                RepositoryInit::new().with_entries([manifest_path, gitignore_path, canvas_path]),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("repository");
+        archive_directory(source.path()).await
+    }
+
+    async fn archive_directory(source: &std::path::Path) -> Vec<u8> {
         let output = tempfile::tempdir().expect("output");
         let root = WorkspaceRoot::open(output.path())
             .await
             .expect("output root");
-        workspace(source.path())
+        workspace(source)
             .await
             .export_project_archive(
                 &root,
-                &WorkspacePath::parse("project.zip").expect("archive name"),
+                &path("project.zip"),
                 ExportOptions::new(),
                 &CancellationToken::new(),
             )
@@ -279,14 +299,10 @@ mod tests {
         fs::read(output.path().join("project.zip")).expect("archive bytes")
     }
 
-    fn canvas() -> Vec<u8> {
-        CanvasDocument::new().to_bytes().expect("canvas bytes")
-    }
-
     #[tokio::test]
-    async fn publishes_a_project_archive_with_a_canvas() {
+    async fn publishes_a_semantic_project_archive() {
         let parent = tempfile::tempdir().expect("parent");
-        let bytes = archive(&[("Canvas.json", &canvas())]).await;
+        let bytes = semantic_archive().await;
         let downloader = FakeDownloader::new(bytes);
         let parent_root = WorkspaceRoot::open(parent.path())
             .await
@@ -312,13 +328,17 @@ mod tests {
         assert!(deadline <= before + CLONE_TIMEOUT + Duration::from_secs(1));
         assert!(summary.name().starts_with("Imported-"));
         assert_eq!(summary.directory(), parent_root.path().join(summary.name()));
-        assert!(summary.directory().join("Canvas.json").is_file());
+        assert!(summary.directory().join("openflow.toml").is_file());
+        assert!(summary.directory().join("canvases/main.json").is_file());
+        assert!(summary.directory().join(".git").is_dir());
     }
 
     #[tokio::test]
-    async fn rejects_an_archive_without_a_canvas() {
+    async fn rejects_an_archive_without_a_semantic_project() {
         let parent = tempfile::tempdir().expect("parent");
-        let bytes = archive(&[("notes.txt", b"hello")]).await;
+        let source = tempfile::tempdir().expect("source");
+        fs::write(source.path().join("notes.txt"), b"hello").expect("notes");
+        let bytes = archive_directory(source.path()).await;
         let downloader = FakeDownloader::new(bytes);
         let parent_root = WorkspaceRoot::open(parent.path())
             .await
@@ -326,8 +346,8 @@ mod tests {
         let request = CloneProjectRequest::new("https://example.com/project.zip");
         let error = clone(&downloader, parent_root, &request, CancellationToken::new())
             .await
-            .expect_err("no canvas");
-        assert_eq!(error.code().as_str(), "app.invalid_project_archive");
+            .expect_err("no semantic project");
+        assert_eq!(error.code().as_str(), "project_model.unsupported_project");
         assert_eq!(
             fs::read_dir(parent.path()).expect("parent entries").count(),
             0
@@ -335,13 +355,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignores_canvases_inside_assets_and_malformed_json() {
+    async fn rejects_a_legacy_project_archive() {
         let parent = tempfile::tempdir().expect("parent");
-        let bytes = archive(&[
-            ("Assets/Canvas.json", &canvas()),
-            ("broken.json", b"not json"),
-        ])
-        .await;
+        let source = tempfile::tempdir().expect("source");
+        fs::create_dir_all(source.path().join("canvases")).expect("canvases");
+        fs::write(
+            source.path().join("canvases/Canvas.json"),
+            br#"{"toonflowCanvas":true,"nodes":[],"edges":[]}"#,
+        )
+        .expect("legacy canvas");
+        let bytes = archive_directory(source.path()).await;
         let downloader = FakeDownloader::new(bytes);
         let parent_root = WorkspaceRoot::open(parent.path())
             .await
@@ -349,8 +372,8 @@ mod tests {
         let request = CloneProjectRequest::new("https://example.com/project.zip");
         let error = clone(&downloader, parent_root, &request, CancellationToken::new())
             .await
-            .expect_err("no valid canvas");
-        assert_eq!(error.code().as_str(), "app.invalid_project_archive");
+            .expect_err("legacy project");
+        assert_eq!(error.code().as_str(), "project_model.legacy_project");
     }
 
     #[tokio::test]

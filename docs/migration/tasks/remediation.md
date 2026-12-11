@@ -4,6 +4,8 @@
 
 This work order splits the code changes of the design revision to already delivered modules (logging, types, workspace, canvas, providers, agent, connectors, app) into independently executable tasks. Each task applies one section of a module specification and closes one or more gaps in `issues/`. Each module's original work order ([logging](logging.md), [types](types.md), [workspace](workspace.md), [canvas](canvas.md), [providers](providers.md), [agent](agent.md), [connectors](connectors.md), [app](app.md)) still describes the first-delivery build steps; where the two conflict, the module specification and this work order take precedence.
 
+This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../modules/project-model.md#implementation-plan) removes legacy project loading and the legacy project checkpoint path from the normal project boundary; legacy projects and canvases are refused before any write, and the built-in AI migration guide moves content into a new project. Independent provider, template and global settings formats keep their own compatibility rules. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
+
 Design sources: [logging](../modules/logging.md), [types](../modules/types.md), [workspace](../modules/workspace.md), [canvas](../modules/canvas.md), [providers](../modules/providers.md), [agent](../modules/agent.md), [connectors](../modules/connectors.md), [app](../modules/app.md). For the gap list see [issues/README.md](../../../issues/README.md); this file does not repeat gap descriptions.
 
 ## 2. Implementer rules

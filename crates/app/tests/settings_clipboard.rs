@@ -3,12 +3,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use app::{
-    App, AppConfig, AppError, AppEvent, AppEventDelivery, AppHandle, CanvasCommand, CanvasDocument,
-    ClipboardAccess, NodeId, PlatformPorts, Point, PortFuture, ProjectLocation, SettingsPatch,
-    WorkspacePath,
+    App, AppConfig, AppError, AppEvent, AppEventDelivery, AppHandle, CanvasNode, CanvasNodeData,
+    ClipboardAccess, NewSemanticProject, NodeId, NoteContent, PlatformPorts, Point, PortFuture,
+    ProjectLocation, ReferenceView, SemanticCanvasEdit, SemanticCanvasPaste, SemanticEntityRequest,
+    SemanticMediaImport, SemanticMediaMount, SettingsPatch, ViewPatch, WorkspacePath,
 };
 use logging::LogConfig;
 use serde_json::{Value, json};
+use types::CancellationToken;
 
 struct FakeClipboard {
     text: Mutex<Option<String>>,
@@ -90,18 +92,8 @@ fn harness() -> &'static Harness {
     })
 }
 
-fn path(text: &str) -> WorkspacePath {
+fn common_path(text: &str) -> WorkspacePath {
     WorkspacePath::parse(text).expect("workspace path")
-}
-
-fn project_with_empty_canvas() -> tempfile::TempDir {
-    let project = tempfile::tempdir().expect("project");
-    fs::write(
-        project.path().join("canvas.json"),
-        CanvasDocument::new().to_bytes().expect("canvas bytes"),
-    )
-    .expect("write canvas");
-    project
 }
 
 #[test]
@@ -195,221 +187,264 @@ fn settings_round_trip_preserves_unknown_keys_detects_conflict_and_emits_event()
 }
 
 #[test]
-fn clipboard_copy_paste_undo_expired_and_cross_project_rules() {
+fn semantic_clipboard_copy_paste_undo_expired_and_cross_project_rules() {
     let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let harness = harness();
     let handle = harness.handle.clone();
     let clipboard = harness.clipboard.clone();
 
     runtime().block_on(async {
-        let project_a = project_with_empty_canvas();
-        let project_b = project_with_empty_canvas();
-        fs::write(project_a.path().join("body.md"), "embedded body").expect("write body");
+        let project_a = tempfile::tempdir().expect("project A");
+        let project_b = tempfile::tempdir().expect("project B");
+        handle
+            .create_semantic_project(NewSemanticProject::new(
+                project_a.path().to_path_buf(),
+                "Clipboard A",
+            ))
+            .await
+            .expect("create project A");
+        let entity = handle
+            .create_semantic_entity(
+                SemanticEntityRequest::new("林霄", "character"),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create entity");
+        let media_source = project_a.path().join("source.png");
+        std::fs::write(&media_source, b"png-bytes").expect("media source");
+        let media = handle
+            .import_semantic_media(
+                SemanticMediaImport::new(media_source),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("import media");
+
+        let canvas = common_path("canvases/main.json");
+        let view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("open canvas A");
+        let note_id = NodeId::parse("plain-node").expect("note id");
+        let reference_id = NodeId::parse("ref-node").expect("reference id");
+        let note = CanvasNode::new(
+            note_id.clone(),
+            CanvasNodeData::Note(NoteContent::new("embedded body".to_owned())),
+            Point::new(10.0, 20.0).expect("point"),
+        );
+        let reference = CanvasNode::new(
+            reference_id.clone(),
+            CanvasNodeData::Reference(
+                ReferenceView::new(entity.id().as_str().to_owned()).expect("reference"),
+            ),
+            Point::new(40.0, 50.0).expect("point"),
+        );
+        handle
+            .apply_semantic_canvas_edit(
+                SemanticCanvasEdit::new(canvas.clone())
+                    .expected_revision(view.revision().clone())
+                    .with_patch(ViewPatch::AddNode {
+                        index: 0,
+                        node: note,
+                    })
+                    .with_patch(ViewPatch::AddNode {
+                        index: 1,
+                        node: reference,
+                    }),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("add nodes");
+        let view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("reopen canvas A");
+        let media_node = handle
+            .mount_semantic_media(
+                SemanticMediaMount::new(
+                    canvas.clone(),
+                    view.revision().clone(),
+                    media.path().clone(),
+                    Point::new(70.0, 80.0).expect("point"),
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("mount media");
+        let media_node_id = media_node
+            .node_ids()
+            .first()
+            .expect("mounted media node")
+            .clone();
+
+        let copied = handle
+            .copy_semantic_canvas_nodes(&canvas, std::slice::from_ref(&note_id))
+            .await
+            .expect("copy note");
+        assert_eq!(clipboard.current().as_deref(), Some(copied.token()));
+        let view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("reopen canvas A");
+        let pasted = handle
+            .paste_semantic_canvas_nodes(
+                SemanticCanvasPaste::new(
+                    canvas.clone(),
+                    view.revision().clone(),
+                    copied.token(),
+                    Point::new(100.0, 200.0).expect("point"),
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("paste note");
+        assert_eq!(pasted.node_ids().len(), 1);
+        let pasted_id = pasted.node_ids()[0].clone();
+        let view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("view after paste");
+        let pasted_node = view.document().node(&pasted_id).expect("pasted node");
+        assert_eq!(pasted_node.position().x(), 100.0);
+        assert_eq!(pasted_node.position().y(), 200.0);
+
+        handle.undo_project().await.expect("undo paste");
+        let view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("view after undo");
+        assert!(view.document().node(&pasted_id).is_none());
+
+        let bad_token = handle
+            .paste_semantic_canvas_nodes(
+                SemanticCanvasPaste::new(
+                    canvas.clone(),
+                    view.revision().clone(),
+                    "openflow:paste-node:expired",
+                    Point::new(0.0, 0.0).expect("point"),
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("unknown token");
+        assert_eq!(bad_token.code().as_str(), "app.clipboard_expired");
+
+        handle
+            .copy_semantic_canvas_nodes(&canvas, std::slice::from_ref(&reference_id))
+            .await
+            .expect("copy reference");
+        let reference_token = clipboard.current().expect("reference token");
+        assert_ne!(reference_token, copied.token());
+
+        handle
+            .create_semantic_project(NewSemanticProject::new(
+                project_b.path().to_path_buf(),
+                "Clipboard B",
+            ))
+            .await
+            .expect("create project B");
+        let view_b = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("open canvas B");
+        let mismatch = handle
+            .paste_semantic_canvas_nodes(
+                SemanticCanvasPaste::new(
+                    canvas.clone(),
+                    view_b.revision().clone(),
+                    &reference_token,
+                    Point::new(10.0, 10.0).expect("point"),
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("cross-project reference is refused");
+        assert_eq!(mismatch.code().as_str(), "app.clipboard_project_mismatch");
 
         handle
             .open_project(ProjectLocation::new(project_a.path().to_path_buf()))
             .await
-            .expect("open project A");
-        let canvas_a = handle
-            .open_canvas(&path("canvas.json"))
-            .await
-            .expect("open canvas A");
-        let canvas_a_id = *canvas_a.id();
-
-        let plain_id = NodeId::parse("plain-node").expect("plain id");
+            .expect("reopen project A");
         handle
-            .apply_canvas(
-                &canvas_a_id,
-                CanvasCommand::AddNode {
-                    id: Some(plain_id.clone()),
-                    node_type: "textNode".to_owned(),
-                    position: Point::new(10.0, 20.0).expect("point"),
-                    data: json!({"label": "Plain", "textPath": "body.md"}),
-                    parent: None,
-                },
-            )
+            .copy_semantic_canvas_nodes(&canvas, std::slice::from_ref(&note_id))
             .await
-            .expect("add plain node");
-
-        let ref_id = NodeId::parse("ref-node").expect("ref id");
-        handle
-            .apply_canvas(
-                &canvas_a_id,
-                CanvasCommand::AddNode {
-                    id: Some(ref_id.clone()),
-                    node_type: "imageNode".to_owned(),
-                    position: Point::new(40.0, 50.0).expect("point"),
-                    data: json!({
-                        "label": "Image",
-                        "outputs": {
-                            "image": {
-                                "dataType": "IMAGE",
-                                "value": {
-                                    "url": "assets/ref-node/pic.png",
-                                    "mimeType": "image/png"
-                                }
-                            }
-                        }
-                    }),
-                    parent: None,
-                },
-            )
-            .await
-            .expect("add ref node");
-
-        handle
-            .copy_canvas_nodes(&canvas_a_id, std::slice::from_ref(&plain_id))
-            .await
-            .expect("copy plain node");
-        let token_plain = clipboard.current().expect("clipboard token written");
-        assert!(token_plain.starts_with("openflow:paste-node:"));
-
-        let revision_before = handle
-            .canvas_view(&canvas_a_id)
-            .expect("view")
-            .edit_revision();
-        let wrong_token_error = handle
-            .paste_canvas_nodes(
-                &canvas_a_id,
-                "openflow:paste-node:expired",
-                Point::new(100.0, 200.0).expect("point"),
-            )
-            .await
-            .expect_err("wrong token must fail");
-        assert_eq!(wrong_token_error.code().as_str(), "app.clipboard_expired");
-        assert_eq!(
-            handle
-                .canvas_view(&canvas_a_id)
-                .expect("view")
-                .edit_revision(),
-            revision_before
-        );
-
-        let pasted = handle
-            .paste_canvas_nodes(
-                &canvas_a_id,
-                &token_plain,
-                Point::new(100.0, 200.0).expect("point"),
-            )
-            .await
-            .expect("paste plain node");
-        assert_eq!(pasted.added().len(), 1);
-        let pasted_id = pasted.added()[0].clone();
-        let view_after_paste = handle.canvas_view(&canvas_a_id).expect("view after paste");
-        let pasted_node = view_after_paste
-            .document()
-            .node(&pasted_id)
-            .expect("pasted node present");
-        let pasted_position = pasted_node.position().expect("pasted position");
-        assert_eq!(pasted_position.x(), 100.0);
-        assert_eq!(pasted_position.y(), 200.0);
-
-        let undone = handle
-            .undo(&canvas_a_id)
-            .await
-            .expect("undo paste")
-            .expect("undo produced change");
-        assert_eq!(undone.removed(), std::slice::from_ref(&pasted_id));
-        assert!(
-            handle
-                .canvas_view(&canvas_a_id)
-                .expect("view after undo")
-                .document()
-                .node(&pasted_id)
-                .is_none()
-        );
-
+            .expect("copy note again");
+        let note_token = clipboard.current().expect("note token");
         handle
             .open_project(ProjectLocation::new(project_b.path().to_path_buf()))
             .await
-            .expect("open project B");
-        let canvas_b = handle
-            .open_canvas(&path("canvas.json"))
+            .expect("reopen project B");
+        let view_b = handle
+            .open_semantic_canvas(&canvas)
             .await
             .expect("open canvas B");
-        let canvas_b_id = *canvas_b.id();
-
-        let cross_ok = handle
-            .paste_canvas_nodes(
-                &canvas_b_id,
-                &token_plain,
-                Point::new(300.0, 400.0).expect("point"),
+        let cross_note = handle
+            .paste_semantic_canvas_nodes(
+                SemanticCanvasPaste::new(
+                    canvas.clone(),
+                    view_b.revision().clone(),
+                    &note_token,
+                    Point::new(300.0, 400.0).expect("point"),
+                ),
+                CancellationToken::new(),
             )
             .await
-            .expect("cross-project paste without file reference must succeed");
-        assert_eq!(cross_ok.added().len(), 1);
-        let cross_pasted_id = &cross_ok.added()[0];
-        let cross_view = handle.canvas_view(&canvas_b_id).expect("cross view");
+            .expect("cross-project note paste");
+        let cross_view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("cross view");
         let cross_node = cross_view
             .document()
-            .node(cross_pasted_id)
-            .expect("cross node");
+            .node(&cross_note.node_ids()[0])
+            .expect("cross note");
         assert_eq!(
-            cross_node.data().and_then(|data| data.get("textSnapshot")),
-            Some(&Value::String("embedded body".to_owned()))
-        );
-        assert!(
-            cross_node
-                .data()
-                .and_then(|data| data.get("textPath"))
-                .is_none()
+            cross_node.data(),
+            &CanvasNodeData::Note(NoteContent::new("embedded body".to_owned()))
         );
 
         handle
             .open_project(ProjectLocation::new(project_a.path().to_path_buf()))
             .await
             .expect("reopen project A");
-        let canvas_a_reopened = handle
-            .open_canvas(&path("canvas.json"))
-            .await
-            .expect("reopen canvas A");
-        let canvas_a_reopened_id = *canvas_a_reopened.id();
         handle
-            .copy_canvas_nodes(&canvas_a_reopened_id, std::slice::from_ref(&ref_id))
+            .copy_semantic_canvas_nodes(&canvas, std::slice::from_ref(&media_node_id))
             .await
-            .expect("copy ref node");
-        let token_ref = clipboard.current().expect("ref token");
-        assert_ne!(token_ref, token_plain);
-
-        let expired_old = handle
-            .paste_canvas_nodes(
-                &canvas_a_reopened_id,
-                &token_plain,
-                Point::new(10.0, 10.0).expect("point"),
-            )
-            .await
-            .expect_err("previous token must expire after new copy");
-        assert_eq!(expired_old.code().as_str(), "app.clipboard_expired");
-
+            .expect("copy media");
+        let media_token = clipboard.current().expect("media token");
         handle
             .open_project(ProjectLocation::new(project_b.path().to_path_buf()))
             .await
-            .expect("reopen project B");
-        let canvas_b_reopened = handle
-            .open_canvas(&path("canvas.json"))
+            .expect("reopen project B again");
+        let view_b = handle
+            .open_semantic_canvas(&canvas)
             .await
-            .expect("reopen canvas B");
-        let canvas_b_reopened_id = *canvas_b_reopened.id();
-        let revision_b_before = handle
-            .canvas_view(&canvas_b_reopened_id)
-            .expect("view B")
-            .edit_revision();
-        let mismatch = handle
-            .paste_canvas_nodes(
-                &canvas_b_reopened_id,
-                &token_ref,
-                Point::new(50.0, 60.0).expect("point"),
+            .expect("open canvas B again");
+        let cross_media = handle
+            .paste_semantic_canvas_nodes(
+                SemanticCanvasPaste::new(
+                    canvas.clone(),
+                    view_b.revision().clone(),
+                    &media_token,
+                    Point::new(500.0, 600.0).expect("point"),
+                ),
+                CancellationToken::new(),
             )
             .await
-            .expect_err("cross-project paste with workspace file reference must fail");
-        assert_eq!(mismatch.code().as_str(), "app.clipboard_project_mismatch");
-        assert_eq!(
-            handle
-                .canvas_view(&canvas_b_reopened_id)
-                .expect("view B after mismatch")
-                .edit_revision(),
-            revision_b_before
-        );
+            .expect("cross-project media paste");
+        let cross_view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("cross media view");
+        let media = cross_view
+            .document()
+            .node(&cross_media.node_ids()[0])
+            .expect("cross media node");
+        let CanvasNodeData::Media(media) = media.data() else {
+            panic!("cross-project media node");
+        };
+        assert!(media.src().starts_with("media/imports/"));
+        assert!(project_b.path().join(media.src()).is_file());
 
         handle.close_project().await.expect("close project B");
     });

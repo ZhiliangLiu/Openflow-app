@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use agent::{ToolError, ToolRequest, ToolScope, WorkspaceId};
 use app::{
-    App, AppConfig, AppHandle, ApprovalDecision, CanvasDocument, ConnectorSettingsChange,
+    App, AppConfig, AppHandle, ApprovalDecision, ConnectorSettingsChange, NewSemanticProject,
     PlatformPorts, ProjectLocation,
 };
 use connectors::BrowserSessionId;
@@ -20,7 +20,6 @@ use types::{CancellationToken, RunId};
 const SERVER_A: &str = "11111111-1111-4111-8111-111111111111";
 #[cfg(unix)]
 const SERVER_B: &str = "22222222-2222-4222-8222-222222222222";
-const CANVAS: &str = "画布1.json";
 
 #[cfg(unix)]
 const FAKE_SERVER: &str = r#"
@@ -107,14 +106,13 @@ async fn start(root: &Path) -> (App, AppHandle, PathBuf) {
     (app, handle, data)
 }
 
-fn project_directory(root: &Path, name: &str) -> PathBuf {
+async fn project_directory(handle: &AppHandle, root: &Path, name: &str) -> PathBuf {
     let directory = root.join(name);
     fs::create_dir(&directory).expect("project directory");
-    fs::write(
-        directory.join(CANVAS),
-        CanvasDocument::new().to_bytes().expect("empty canvas"),
-    )
-    .expect("initial canvas");
+    handle
+        .create_semantic_project(NewSemanticProject::new(directory.clone(), name))
+        .await
+        .expect("create semantic project");
     directory
 }
 
@@ -161,9 +159,9 @@ async fn approve(handle: &AppHandle, server: McpServerId) {
 async fn registers_only_authorized_current_revision_tools() {
     let root = tempfile::tempdir().expect("root");
     let (mut app, handle, _data) = start(root.path()).await;
-    let project = project_directory(root.path(), "project");
+    let project = project_directory(&handle, root.path(), "project").await;
     handle
-        .open_project(ProjectLocation::new(project))
+        .open_semantic_project(ProjectLocation::new(project))
         .await
         .expect("open project");
     let script = write_server_script(root.path());
@@ -236,9 +234,9 @@ async fn registers_only_authorized_current_revision_tools() {
 async fn projects_agent_results_without_credentials() {
     let root = tempfile::tempdir().expect("root");
     let (mut app, handle, _data) = start(root.path()).await;
-    let project = project_directory(root.path(), "project");
+    let project = project_directory(&handle, root.path(), "project").await;
     handle
-        .open_project(ProjectLocation::new(project))
+        .open_semantic_project(ProjectLocation::new(project))
         .await
         .expect("open project");
     let script = write_server_script(root.path());
@@ -301,9 +299,9 @@ async fn projects_agent_results_without_credentials() {
 async fn stops_tool_dispatch_on_unknown_remote_result() {
     let root = tempfile::tempdir().expect("root");
     let (mut app, handle, _data) = start(root.path()).await;
-    let project = project_directory(root.path(), "project");
+    let project = project_directory(&handle, root.path(), "project").await;
     handle
-        .open_project(ProjectLocation::new(project))
+        .open_semantic_project(ProjectLocation::new(project))
         .await
         .expect("open project");
     let script = write_server_script(root.path());
@@ -364,10 +362,10 @@ async fn stops_tool_dispatch_on_unknown_remote_result() {
 async fn closes_project_scoped_browser_on_switch() {
     let root = tempfile::tempdir().expect("root");
     let (mut app, handle, data) = start(root.path()).await;
-    let first = project_directory(root.path(), "first");
-    let second = project_directory(root.path(), "second");
+    let first = project_directory(&handle, root.path(), "first").await;
+    let second = project_directory(&handle, root.path(), "second").await;
     handle
-        .open_project(ProjectLocation::new(first))
+        .open_semantic_project(ProjectLocation::new(first))
         .await
         .expect("open first project");
     let error = handle
@@ -389,7 +387,7 @@ async fn closes_project_scoped_browser_on_switch() {
         assert_eq!(mode, 0o700);
     }
     handle
-        .open_project(ProjectLocation::new(second))
+        .open_semantic_project(ProjectLocation::new(second))
         .await
         .expect("open second project");
     let error = handle
@@ -583,9 +581,9 @@ async fn projects_remote_team_results_without_credentials() {
 async fn keeps_web_fetch_when_search_credentials_are_missing() {
     let root = tempfile::tempdir().expect("root");
     let (mut app, handle, _data) = start(root.path()).await;
-    let project = project_directory(root.path(), "project");
+    let project = project_directory(&handle, root.path(), "project").await;
     handle
-        .open_project(ProjectLocation::new(project))
+        .open_semantic_project(ProjectLocation::new(project))
         .await
         .expect("open project");
     let initial = handle.connector_settings().await.expect("settings");

@@ -3,8 +3,8 @@ mod common;
 use app::{
     AppHandle, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject, Point,
     ProjectPatch, ProjectTransaction, ReferenceView, SemanticCanvasEdit, SemanticCanvasMount,
-    SemanticEntityRequest, SemanticInputBindingRequest, SemanticInputRemoval, SemanticSnapshot,
-    SymbolId, ViewPatch, WorkspacePath,
+    SemanticEntityRequest, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
+    SemanticMediaMount, SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
 };
 use types::CancellationToken;
 
@@ -364,4 +364,61 @@ async fn viewport_updates_do_not_enter_undo() {
     let state = handle.local_project_state().expect("local state");
     assert_eq!(state.viewport(canvas.as_str()), Some(viewport));
     assert!(handle.undo_project().await.expect("undo").is_none());
+}
+
+#[tokio::test]
+async fn imported_media_mounts_as_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    let source = temp.path().join("portrait.png");
+    std::fs::write(&source, b"png").expect("source media");
+    let imported = handle
+        .import_semantic_media(SemanticMediaImport::new(source), CancellationToken::new())
+        .await
+        .expect("import media");
+    assert!(imported.path().as_str().starts_with("media/imports/"));
+    assert!(
+        temp.path()
+            .join("semantic-canvas")
+            .join(imported.path().as_str())
+            .is_file()
+    );
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("open canvas");
+    let mounted = handle
+        .mount_semantic_media(
+            SemanticMediaMount::new(
+                canvas.clone(),
+                view.revision().clone(),
+                imported.path().clone(),
+                Point::new(40.0, 60.0).expect("point"),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("mount media");
+    assert_eq!(mounted.node_ids().len(), 1);
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("reopen canvas");
+    assert!(view.document().nodes().iter().any(|node| matches!(
+        node.data(),
+        CanvasNodeData::Media(media) if media.src() == imported.path().as_str()
+    )));
+    handle.undo_project().await.expect("undo");
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas after undo");
+    assert!(
+        !view
+            .document()
+            .nodes()
+            .iter()
+            .any(|node| matches!(node.data(), CanvasNodeData::Media(_)))
+    );
 }

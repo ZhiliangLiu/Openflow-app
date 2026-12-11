@@ -2,9 +2,15 @@ _version: 2
 assets.title:
   en: 'Asset library'
   zh-CN: '素材库'
-assets.action.new_folder:
-  en: 'New folder'
-  zh-CN: '新建文件夹'
+assets.section.all:
+  en: 'All media'
+  zh-CN: '全部素材'
+assets.section.imports:
+  en: 'Imports'
+  zh-CN: '导入'
+assets.section.outputs:
+  en: 'Outputs'
+  zh-CN: '输出'
 assets.action.import:
   en: 'Import assets…'
   zh-CN: '导入素材…'
@@ -122,6 +128,12 @@ assets.empty:
 assets.empty.drop:
   en: 'Drag images, videos, or audio here to import them.'
   zh-CN: '将图像、视频或音频拖到这里导入。'
+assets.empty.no_project:
+  en: 'Open a project to browse its assets'
+  zh-CN: '打开项目后浏览素材'
+assets.empty.no_project_description:
+  en: 'Assets belong to a project. Open an existing project or create one from Home.'
+  zh-CN: '素材属于项目。请从主页打开已有项目或新建项目。'
 assets.empty.filtered:
   en: 'No matching assets'
   zh-CN: '没有符合条件的素材'
@@ -146,6 +158,9 @@ assets.detail.file_required:
 assets.detail.no_canvas:
   en: 'Open a canvas to add assets'
   zh-CN: '打开画布后即可添加素材'
+assets.detail.section:
+  en: 'Location: %{section}'
+  zh-CN: '位置：%{section}'
 assets.import.picker_failed:
   en: 'Couldn’t open the file picker'
   zh-CN: '无法打开文件选择器'
@@ -192,12 +207,12 @@ assets.delete.failures:
 assets.search.placeholder:
   en: 'Search assets'
   zh-CN: '搜索素材'
-assets.folder.new_name:
-  en: 'Folder'
-  zh-CN: '文件夹'
 assets.notice.added:
   en: 'Added to canvas'
   zh-CN: '已添加到画布'
-assets.notice.added_partial:
-  en: '%{failed} assets couldn’t be added to the canvas'
-  zh-CN: '%{failed} 个素材无法添加到画布'
+assets.notice.retained:
+  en: '%{count} assets are still referenced and were kept'
+  zh-CN: '%{count} 个素材仍被引用，已保留'
+assets.notice.retained_one:
+  en: '1 asset is still referenced and was kept'
+  zh-CN: '1 个素材仍被引用，已保留'

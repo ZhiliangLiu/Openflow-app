@@ -89,6 +89,21 @@ tasks.action.cancelling:
 tasks.action.retry:
   en: 'Retry'
   zh-CN: '重试'
+tasks.action.resume:
+  en: 'Resume'
+  zh-CN: '继续'
+tasks.action.resuming:
+  en: 'Resuming…'
+  zh-CN: '正在继续…'
+tasks.resume.body:
+  en: 'The request may already be submitted. Resume checks the provider without resubmitting.'
+  zh-CN: '请求可能已经提交。继续只会向供应商核对结果，不会重新提交。'
+tasks.notice.resumed:
+  en: 'Recovered the submitted result. Review the candidate takes.'
+  zh-CN: '已恢复已提交的结果，请在候选中查看。'
+tasks.notice.resume_empty:
+  en: 'No finished result was found. The task remains under review.'
+  zh-CN: '未找到已完成的结果，任务仍待核对。'
 tasks.action.open_result:
   en: 'Open result'
   zh-CN: '打开结果'

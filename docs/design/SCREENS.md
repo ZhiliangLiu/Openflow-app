@@ -188,9 +188,9 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 | --- | --- | --- |
 | `command-palette` | Attaches to the window root layer, `scrim_soft` scrim, centered on the window with the top edge at 12%; remove repeated group names per row, the right column holds only shortcuts | Surface Overlay, `scrim_soft()`, Kit `Kbd` |
 | `quick-open` | Same as above; file rows show the relative path on the right (`text.muted`, single-line elided); the panel height follows content when there are few results | Same as above |
-| `canvas-add-node-menu` | The right column shows small category color icons instead of repeating type names; 4 from the toolbar; the search field focus ring is inset | Surface Floating, `category()`, SearchField |
-| `canvas-context-menu` | Clear edges in dark mode (inner highlight); the whole icon column aligned; "添加节点" (Add node) shows its shortcut | AppMenu, `floating_shadow()` |
-| `canvas-node-context-menu` | Copy and delete both have icons and shortcuts; the menu does not cover the node title | AppMenu |
+| `canvas-add-node-menu` | Opens from Add node or a canvas double-click; the single "新建实体" (New entity) row expands into the six entity categories; the floating menu has no search field | Surface Floating, `floating_shadow()` |
+| `canvas-context-menu` | Right-clicking the empty canvas places the "新建实体" (New entity) menu at the pointer; one row with a submenu chevron and no icon column | AppMenu, `floating_shadow()` |
+| `canvas-node-context-menu` | "从画布移除" (Remove from canvas) and "复制地址" (Copy address); the menu does not cover the node title | AppMenu |
 | `workspace-file-tree-context-menu` | All items have icons; rename and delete show shortcuts | AppMenu |
 | `workspace-tab-context-menu` | No icon column reserved when there are no icons; add close and reopen shortcuts; disabled contrast matches `text.muted` | AppMenu |
 | `hover-primary-button` | Hover is `accent.hover`, cursor is the arrow | Kit `Button` projection |

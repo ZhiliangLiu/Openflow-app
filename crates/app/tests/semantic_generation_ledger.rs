@@ -11,16 +11,17 @@ use std::time::Duration;
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness};
 use app::{
     AdoptSemanticTake, App, AppConfig, AppHandle, CandidateTakePreview, CreativeDefaults,
-    GeneratedMedia, ImageRequest, MediaRequest, MediaSelection, MediaSource, MediaType,
-    NewSemanticProject, PlatformPorts, ProjectLocation, ProjectPatch, ProjectTransaction,
-    ProviderBalance, ProviderDescriptor, ProviderModel, ProviderModelType, ProviderPrice, SymbolId,
-    TaskId, TrashQuery, TrashReason, WorkspacePath,
+    GeneratedMedia, ImageRequest, LegacyMigrationAdoption, LegacyMigrationOutput, MediaRequest,
+    MediaSelection, MediaSource, MediaType, NewSemanticProject, PlatformPorts, ProjectLocation,
+    ProjectPatch, ProjectTransaction, ProviderBalance, ProviderDescriptor, ProviderModel,
+    ProviderModelType, ProviderPrice, SymbolId, TaskId, TaskState, TaskType, TrashQuery,
+    TrashReason, WorkspacePath,
 };
 use futures::future::BoxFuture;
 use logging::LogConfig;
 use providers::{
-    FinishReason, MediaCancel, MediaPoll, MediaProviderPlugin, MediaSubmission, PluginContext,
-    PriceRequest, ProviderError, ProviderTaskData, TextEvent,
+    FinishReason, MediaCancel, MediaPoll, MediaProviderPlugin, MediaSubmission,
+    ModelParameterSchema, PluginContext, PriceRequest, ProviderError, ProviderTaskData, TextEvent,
 };
 use types::CancellationToken;
 
@@ -101,6 +102,19 @@ fn generated(bytes: Vec<u8>) -> Vec<GeneratedMedia> {
 impl MediaProviderPlugin for ScriptedLedgerProvider {
     fn descriptor(&self) -> ProviderDescriptor {
         self.descriptor.clone()
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        if model_id == MODEL {
+            Some(ModelParameterSchema::new(
+                PROVIDER,
+                MODEL,
+                "scripted",
+                MediaType::Image,
+            ))
+        } else {
+            None
+        }
     }
 
     fn adapter_identity(&self) -> &str {
@@ -839,6 +853,97 @@ async fn concurrent_run_and_restart_never_submit_a_paid_attempt_twice() {
 }
 
 #[tokio::test]
+async fn reopening_a_project_reports_interrupted_attempts_as_unknown() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "interrupted").await;
+    write_node(&handle, NODE, "interrupted prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+
+    let task = TaskId::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    provider.push_generate(GenerateAction::Block(Arc::clone(&gate)));
+    let in_flight = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        provider.generate_entered.notified(),
+    )
+    .await
+    .expect("provider submission started");
+    in_flight.abort();
+    if let Err(error) = in_flight.await {
+        assert!(error.is_cancelled());
+    }
+    let record = record_value(&handle, &task).await;
+    assert!(
+        matches!(
+            record["state"].as_str(),
+            Some("pending") | Some("running") | Some("fenced")
+        ),
+        "interrupted record state: {:?}",
+        record["state"]
+    );
+
+    handle.close_project().await.expect("close project");
+    assert!(handle.task(&task).is_none());
+    handle
+        .open_project(ProjectLocation::new(directory))
+        .await
+        .expect("reopen project");
+
+    let recovered = handle.task(&task).expect("recovered task snapshot");
+    let TaskState::ResultUnknown(error) = recovered.state() else {
+        panic!("interrupted attempt must recover as result unknown");
+    };
+    assert_eq!(error.code().as_str(), "providers.result_unknown");
+    assert_eq!(recovered.task_type(), TaskType::Other);
+    assert_eq!(
+        recovered.source().project_id(),
+        handle.open_project_id(),
+        "recovered snapshot belongs to the reopened project"
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_changed_provider_identity_refuses_delivery_without_resubmitting() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"paid image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (_, _) = create_project(&handle, &temp, "identity").await;
+    write_node(&handle, NODE, "identity prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let task = TaskId::new();
+    handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("delivery");
+    let mut record = record_value(&handle, &task).await;
+    let generate_calls = provider.generate_calls();
+    record["provider"]["connectionRevision"] = serde_json::Value::String("changed".to_owned());
+    write_record_value(&handle, &task, record).await;
+
+    let error = handle
+        .semantic_generation_execute_media_for_test(node, task, image_request())
+        .await
+        .expect_err("changed identity is not resubmitted");
+    assert_eq!(error.code().as_str(), "app.task_not_resumable");
+    assert_eq!(provider.generate_calls(), generate_calls);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedLedgerProvider::new());
@@ -1239,4 +1344,32 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
     assert!(!directory.join("results/line.json").exists());
     assert!(!directory.join("media/outputs/line-old.png").exists());
     harness.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn legacy_migration_adoption_writes_managed_results() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, provider).await;
+    let (directory, _) = create_project(&handle, &temp, "migration").await;
+    write_node(&handle, NODE, "migrated prompt").await;
+    let imports = directory.join("media/imports");
+    std::fs::create_dir_all(&imports).expect("imports directory");
+    std::fs::write(imports.join("legacy.png"), b"legacy image bytes").expect("legacy media");
+
+    handle
+        .adopt_legacy_migration_output(LegacyMigrationAdoption::new(
+            NODE.to_owned(),
+            "media/imports/legacy.png".to_owned(),
+            LegacyMigrationOutput::Media,
+        ))
+        .await
+        .expect("adopt legacy output");
+
+    let record =
+        std::fs::read_to_string(directory.join(format!("results/{NODE}.json"))).expect("result");
+    assert!(record.contains("media/outputs/"));
+    let outputs = std::fs::read_dir(directory.join("media/outputs")).expect("outputs");
+    assert_eq!(outputs.count(), 1);
+    app.shutdown().await.expect("shutdown");
 }

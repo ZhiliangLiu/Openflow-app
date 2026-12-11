@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
@@ -14,12 +16,14 @@ use crate::design::{
     ScrollRegion, StatusTone, action_button, typography,
 };
 use crate::format::integer;
-use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
+use crate::home::new_project::{
+    OpenProjectCallback, open_project_with_prompts, pick_and_open_project, show_new_project_dialog,
+};
 use crate::i18n::LocalePreference;
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::root::{Navigate, Route, SettingsSection};
-use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+use crate::state::{AppState, AppStateEvent, UiPreferences};
 
 const LOCALES: [LocalePreference; 3] = [
     LocalePreference::System,
@@ -110,10 +114,7 @@ impl WelcomeView {
                 AppStateEvent::ProjectChanged | AppStateEvent::ProjectsListChanged => {
                     cx.notify();
                 }
-                AppStateEvent::CanvasChanged { .. }
-                | AppStateEvent::CanvasSaveStateChanged { .. }
-                | AppStateEvent::DocumentChanged
-                | AppStateEvent::NodeRunBatchUpdated { .. }
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::ExternalChange { .. }
@@ -220,20 +221,16 @@ impl WelcomeView {
         let Some(project) = self.app_state.read(cx).projects().first().cloned() else {
             return;
         };
-        let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
         let directory = project.directory().to_path_buf();
         cx.spawn(async move |this, cx| {
-            match handle
-                .open_project(app::ProjectLocation::new(directory))
-                .await
-            {
-                Ok(_) => {
-                    if let Some(this) = this.upgrade() {
-                        this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                    }
+            let navigate = this.clone();
+            let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
+                if let Some(this) = navigate.upgrade() {
+                    this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
                 }
-                Err(error) => cx.update(|cx| ErrorCenter::report("projects.open", error, cx)),
-            }
+            });
+            open_project_with_prompts(app_state, directory, on_opened, cx).await;
         })
         .detach();
     }

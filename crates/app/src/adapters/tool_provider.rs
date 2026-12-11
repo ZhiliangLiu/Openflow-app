@@ -4,8 +4,6 @@ use std::sync::Arc;
 use agent::{AgentError, SessionFile, Tool, ToolProvider, ToolRequest, ToolScope, WorkspaceId};
 use types::CancellationToken;
 
-use std::sync::Arc as StdArc;
-
 use crate::PortFuture;
 
 #[derive(Clone, Debug)]
@@ -134,77 +132,13 @@ impl ToolProvider for RunToolProvider {
     }
 }
 
-fn node_tool_allowed(
-    settings: Option<&serde_json::Map<String, serde_json::Value>>,
-    name: &str,
-) -> bool {
-    let Some(settings) = settings else {
-        return true;
-    };
-    let value = settings
-        .get("settings")
-        .and_then(|settings| settings.get("agentNodeTools"))
-        .or_else(|| settings.get("agentNodeTools"));
-    let Some(value) = value.and_then(serde_json::Value::as_object) else {
-        return true;
-    };
-    let name = name.strip_prefix("node:").unwrap_or(name);
-    let categories = [
-        ("allowImage", "imageToolNames", "generateImage"),
-        ("allowVideo", "videoToolNames", "generateVideo"),
-        ("allowAudio", "audioToolNames", "generateAudio"),
-    ];
-    for (allow_key, list_key, builtin) in categories {
-        let allowed = value
-            .get(allow_key)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true);
-        if allowed {
-            continue;
-        }
-        if name == builtin {
-            return false;
-        }
-        if let Some(items) = value.get(list_key).and_then(serde_json::Value::as_array)
-            && items
-                .iter()
-                .take(100)
-                .filter_map(serde_json::Value::as_str)
-                .filter(|item| valid_node_tool_name(item))
-                .any(|item| item == name)
-        {
-            return false;
-        }
-    }
-    true
-}
-
-fn valid_node_tool_name(name: &str) -> bool {
-    let mut characters = name.chars();
-    let Some(first) = characters.next() else {
-        return false;
-    };
-    name.len() <= 64
-        && first.is_ascii_lowercase()
-        && characters.all(|character| character.is_ascii_alphanumeric())
-}
-
 pub(crate) struct AppToolProvider {
-    settings: StdArc<dyn Fn() -> Option<serde_json::Map<String, serde_json::Value>> + Send + Sync>,
     providers: Vec<Arc<dyn ToolProvider>>,
 }
 
 impl AppToolProvider {
-    pub(crate) fn new(
-        settings: StdArc<
-            dyn Fn() -> Option<serde_json::Map<String, serde_json::Value>> + Send + Sync,
-        >,
-        providers: Vec<Arc<dyn ToolProvider>>,
-    ) -> Self {
-        Self {
-            settings,
-            providers,
-        }
+    pub(crate) fn new(providers: Vec<Arc<dyn ToolProvider>>) -> Self {
+        Self { providers }
     }
 }
 
@@ -218,16 +152,12 @@ impl ToolProvider for AppToolProvider {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            let settings = (self.settings)();
             let mut combined = Vec::new();
             let mut names = HashSet::new();
             for provider in &self.providers {
                 let batch = provider.tools(request.clone(), cancel.clone()).await?;
                 for tool in batch {
                     let name = tool.definition().name;
-                    if !node_tool_allowed(settings.as_ref(), &name) {
-                        continue;
-                    }
                     if !names.insert(name.clone()) {
                         return Err(AgentError::ToolDuplicate(name));
                     }
