@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use app::{AppHandle, AssetType};
@@ -7,13 +9,14 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, point, px,
-    size,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window, div,
+    point, px, size,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, StyleTheme, TypographyRole};
 
 use crate::bench_fixtures::{SNAPSHOT_MEDIA_HEIGHT, SNAPSHOT_MEDIA_WIDTH, generated_png};
+use crate::layout::WindowClass;
 use crate::state::AppState;
 
 use super::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -53,7 +56,9 @@ const CELEBRATION_ID: &str = "design-gallery-celebration";
 const MEDIA_READY_WIDTH: u32 = SNAPSHOT_MEDIA_WIDTH;
 const MEDIA_READY_HEIGHT: u32 = SNAPSHOT_MEDIA_HEIGHT;
 const ART_TILE: f32 = 44.;
-const MEDIA_TILE_WIDTH: f32 = 132.;
+const ART_TILES: usize = 20;
+const ART_ROW_COLUMNS: [usize; 6] = [20, 10, 5, 4, 2, 1];
+const MEDIA_TILE_WIDTH: f32 = 184.;
 const MEDIA_TILE_HEIGHT: f32 = 96.;
 
 pub struct GalleryView {
@@ -62,6 +67,7 @@ pub struct GalleryView {
     search_focused: Entity<InputState>,
     cache: Entity<ThumbnailCache>,
     ready_request: ThumbnailRequest,
+    content_bottom: Rc<Cell<Option<Pixels>>>,
     _cache_observation: Subscription,
 }
 
@@ -105,8 +111,13 @@ impl GalleryView {
             search_focused,
             cache,
             ready_request,
+            content_bottom: Rc::new(Cell::new(None)),
             _cache_observation: cache_observation,
         }
+    }
+
+    pub fn content_bottom(&self) -> Option<Pixels> {
+        self.content_bottom.get()
     }
 
     pub fn set_page(&mut self, page: GalleryPage, cx: &mut Context<Self>) {
@@ -170,11 +181,11 @@ impl Render for GalleryView {
             GalleryPage::Two => vec![
                 progression_section(cx, &theme).into_any_element(),
                 surface_section(cx, &theme).into_any_element(),
-                collection_section(cx, &theme).into_any_element(),
+                collection_section(cx, &theme, window).into_any_element(),
                 layout_section(cx, &theme, window, &self.search).into_any_element(),
                 empty_section(cx, &theme).into_any_element(),
                 expressiveness_section(cx, &theme).into_any_element(),
-                generative_section(cx, &theme).into_any_element(),
+                generative_section(cx, &theme, window).into_any_element(),
                 media_section(cx, &theme, ready).into_any_element(),
             ],
         };
@@ -189,8 +200,17 @@ impl Render for GalleryView {
                     v_flex()
                         .w_full()
                         .min_w_0()
+                        .max_w(theme.style.layout.browse_max_width)
+                        .mx_auto()
                         .gap(theme.style.space.section_gap)
                         .p(theme.style.space.panel_padding)
+                        .on_children_prepainted({
+                            let content_bottom = self.content_bottom.clone();
+                            move |bounds, _, _| {
+                                content_bottom
+                                    .set(bounds.iter().map(|bounds| bounds.bottom()).max());
+                            }
+                        })
                         .children(sections),
                 ),
             )
@@ -230,6 +250,13 @@ fn caption(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
         .text_color(theme.colors.text.muted)
         .child(text)
+}
+
+fn disabled_sample(control: impl IntoElement, reason: &'static str, cx: &App) -> impl IntoElement {
+    v_flex()
+        .gap(cx.global::<AppTheme>().style.space.control_gap)
+        .child(control)
+        .child(caption(reason, cx))
 }
 
 fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
@@ -324,7 +351,7 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
             .child(
                 h_flex()
                     .flex_wrap()
-                    .items_center()
+                    .items_start()
                     .gap(theme.style.space.control_gap)
                     .child(primary)
                     .child(secondary)
@@ -332,7 +359,11 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                     .child(ghost)
                     .child(danger)
                     .child(link)
-                    .child(disabled)
+                    .child(disabled_sample(
+                        disabled,
+                        "Disabled: no project is open",
+                        cx,
+                    ))
                     .child(loading),
             )
             .child(sizes)
@@ -373,13 +404,17 @@ fn icon_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
             .gap(theme.style.space.control_gap)
             .child(
                 h_flex()
-                    .items_center()
+                    .items_start()
                     .gap(theme.style.space.control_gap)
                     .child(icon)
                     .child(outline)
                     .child(ghost)
                     .child(selected)
-                    .child(disabled)
+                    .child(disabled_sample(
+                        disabled,
+                        "Disabled: built-in assets cannot be deleted",
+                        cx,
+                    ))
                     .child(
                         IconButton::new(
                             "gallery-icon-small",
@@ -463,24 +498,32 @@ fn input_section(
             .child(
                 h_flex()
                     .flex_wrap()
-                    .items_center()
+                    .items_start()
                     .gap(theme.style.space.control_gap)
                     .child(div().w(px(220.)).child(search_field))
                     .child(div().w(px(220.)).child(focused))
-                    .child(div().w(px(220.)).child(disabled))
+                    .child(disabled_sample(
+                        div().w(px(220.)).child(disabled),
+                        "Disabled: no active workspace",
+                        cx,
+                    ))
                     .child(div().w(px(220.)).child(small_search))
                     .child(div().w(px(220.)).child(large_search)),
             )
             .child(
                 h_flex()
                     .flex_wrap()
-                    .items_center()
+                    .items_start()
                     .gap(theme.style.space.control_gap)
                     .child(segmented)
                     .child(selected_second)
                     .child(compact)
                     .child(small)
-                    .child(segmented_disabled),
+                    .child(disabled_sample(
+                        segmented_disabled,
+                        "Disabled: the view is locked",
+                        cx,
+                    )),
             )
             .child(
                 h_flex()
@@ -489,14 +532,19 @@ fn input_section(
                     .gap(theme.style.space.control_gap)
                     .child(
                         ChoiceCard::new("gallery-choice-a", "Precision")
-                            .preview(ThemePreview::new(theme))
-                            .selected(true),
+                            .preview(ThemePreview::new(theme).style(StyleTheme::Precision))
+                            .selected(theme.style_theme == StyleTheme::Precision),
                     )
                     .child(
                         ChoiceCard::new("gallery-choice-b", "Tactile")
-                            .preview(ThemePreview::new(theme)),
+                            .preview(ThemePreview::new(theme).style(StyleTheme::Tactile))
+                            .selected(theme.style_theme == StyleTheme::Tactile),
                     )
-                    .child(ChoiceCard::new("gallery-choice-disabled", "Disabled").disabled(true)),
+                    .child(disabled_sample(
+                        ChoiceCard::new("gallery-choice-disabled", "Disabled").disabled(true),
+                        "Disabled: the theme is managed by the workspace",
+                        cx,
+                    )),
             ),
         theme,
         cx,
@@ -526,9 +574,16 @@ fn status_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                 .variant(StatusBadgeVariant::Soft)
         }));
     let dots = h_flex()
+        .flex_wrap()
         .items_center()
-        .gap(theme.style.space.control_gap)
-        .children(tones.into_iter().map(StatusDot::new));
+        .gap(theme.style.space.section_gap)
+        .children(tones.iter().map(|tone| {
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(StatusDot::new(*tone))
+                .child(caption(format!("{tone:?}"), cx))
+        }));
     section(
         "Status",
         v_flex()
@@ -644,6 +699,11 @@ fn progression_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         SharedString::from(t!("tasks.state.running").into_owned()),
         SharedString::from(t!("tasks.state.succeeded").into_owned()),
     ];
+    let failed_stages = vec![
+        SharedString::from("Prepare"),
+        SharedString::from("Generate"),
+        SharedString::from("Save"),
+    ];
     section(
         "Disclosure and progress",
         v_flex()
@@ -667,7 +727,7 @@ fn progression_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
             )
             .child(
                 StageProgress::new("gallery-stage-failed")
-                    .stages(stages)
+                    .stages(failed_stages)
                     .current(2, Some(0.8))
                     .failed(Some(1)),
             ),
@@ -705,14 +765,16 @@ fn surface_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                     .selected(true)
                     .child(caption("Selected", cx)),
             )
-            .child(
+            .child(disabled_sample(
                 Surface::new()
                     .interactive("gallery-surface-disabled")
                     .w(px(150.))
                     .h(px(72.))
                     .disabled(true)
                     .child(caption("Disabled", cx)),
-            )
+                "Disabled: no compatible file types",
+                cx,
+            ))
             .child(
                 DropZone::new("gallery-drop")
                     .label("Drop files")
@@ -720,7 +782,7 @@ fn surface_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                     .child(
                         Surface::new()
                             .variant(SurfaceVariant::Inset)
-                            .w(px(220.))
+                            .w(px(150.))
                             .h(px(72.))
                             .child(caption("Drop zone", cx)),
                     ),
@@ -730,7 +792,23 @@ fn surface_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
     )
 }
 
-fn collection_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
+fn collection_section(cx: &App, theme: &AppTheme, window: &Window) -> impl IntoElement {
+    let compact = WindowClass::from_width(window.viewport_size().width) == WindowClass::Compact;
+    let item_count = if compact { 3 } else { 4 };
+    let feature_height = if compact {
+        px(120.)
+    } else {
+        px(240.) + theme.style.space.control_gap
+    };
+    let items = (0..item_count)
+        .map(|index| {
+            Surface::new()
+                .variant(SurfaceVariant::Card)
+                .w_full()
+                .h(px(120.))
+                .child(caption(format!("Item {}", index + 1), cx))
+        })
+        .collect::<Vec<_>>();
     let mut table = SimpleTable::new("gallery-table")
         .flush(true)
         .column(TableColumn::new("name", "Name").width(super::ColumnWidth::Flex(1.)))
@@ -780,22 +858,11 @@ fn collection_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                     .feature(
                         Surface::new()
                             .variant(SurfaceVariant::Raised)
-                            .w(px(360.))
-                            .h(px(120.))
+                            .w_full()
+                            .h(feature_height)
                             .child(caption("Feature", cx)),
                     )
-                    .items(vec![
-                        Surface::new()
-                            .variant(SurfaceVariant::Card)
-                            .w(px(180.))
-                            .h(px(120.))
-                            .child(caption("Item", cx)),
-                        Surface::new()
-                            .variant(SurfaceVariant::Card)
-                            .w(px(180.))
-                            .h(px(120.))
-                            .child(caption("Item", cx)),
-                    ]),
+                    .items(items),
             ),
         theme,
         cx,
@@ -870,47 +937,58 @@ fn layout_section(
 }
 
 fn empty_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
+    let page = EmptyState::new(
+        "gallery-empty-page",
+        concept_icon(cx, super::icons::Concept::Image),
+        "No media yet",
+    )
+    .description("Generate an image or drop a file here.")
+    .action(
+        action_button("gallery-empty-action", true, cx)
+            .outline()
+            .label("Add media"),
+    );
+    let inline = EmptyState::new(
+        "gallery-empty-inline",
+        concept_icon(cx, super::icons::Concept::Search),
+        "No results",
+    )
+    .variant(EmptyStateVariant::Inline)
+    .description("Try a different search.");
+    let compact = EmptyState::new(
+        "gallery-empty-compact",
+        concept_icon(cx, super::icons::Concept::Close),
+        "Nothing selected",
+    )
+    .variant(EmptyStateVariant::Compact);
     section(
         "Empty states",
-        h_flex()
-            .flex_wrap()
-            .items_start()
-            .gap(theme.style.space.control_gap)
+        v_flex()
+            .w_full()
+            .gap(theme.style.space.section_gap)
             .child(
-                div().w(px(360.)).child(
-                    EmptyState::new(
-                        "gallery-empty-page",
-                        concept_icon(cx, super::icons::Concept::Image),
-                        "No media yet",
+                h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(theme.style.space.section_gap)
+                    .child(
+                        v_flex()
+                            .gap(theme.style.space.control_gap)
+                            .child(caption("Page", cx))
+                            .child(div().w(px(360.)).child(page)),
                     )
-                    .description("Generate an image or drop a file here.")
-                    .action(
-                        action_button("gallery-empty-action", true, cx)
-                            .outline()
-                            .label("Add media"),
+                    .child(
+                        v_flex()
+                            .gap(theme.style.space.control_gap)
+                            .child(caption("Inline", cx))
+                            .child(div().w(px(300.)).child(inline)),
                     ),
-                ),
             )
             .child(
-                div().w(px(300.)).child(
-                    EmptyState::new(
-                        "gallery-empty-inline",
-                        concept_icon(cx, super::icons::Concept::Search),
-                        "No results",
-                    )
-                    .variant(EmptyStateVariant::Inline)
-                    .description("Try a different search."),
-                ),
-            )
-            .child(
-                div().w(px(260.)).child(
-                    EmptyState::new(
-                        "gallery-empty-compact",
-                        concept_icon(cx, super::icons::Concept::Close),
-                        "Nothing selected",
-                    )
-                    .variant(EmptyStateVariant::Compact),
-                ),
+                v_flex()
+                    .gap(theme.style.space.control_gap)
+                    .child(caption("Compact", cx))
+                    .child(div().w(px(420.)).child(compact)),
             ),
         theme,
         cx,
@@ -1021,22 +1099,43 @@ fn expressiveness_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
     )
 }
 
-fn generative_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
+fn art_columns(available: Pixels, gap: Pixels) -> usize {
+    let stride = px(ART_TILE) + gap;
+    let fit = (available + gap) / stride;
+    let fit = fit.floor().max(1.) as usize;
+    ART_ROW_COLUMNS
+        .into_iter()
+        .find(|columns| *columns <= fit)
+        .unwrap_or(1)
+}
+
+fn generative_section(cx: &App, theme: &AppTheme, window: &Window) -> impl IntoElement {
     let tones = [ArtTone::Vivid, ArtTone::Soft, ArtTone::Muted];
+    let content_width = window
+        .viewport_size()
+        .width
+        .min(theme.style.layout.browse_max_width);
+    let available = (content_width - theme.style.space.panel_padding * 4.).max(px(0.));
+    let columns = art_columns(available, theme.style.space.control_gap);
+    let seeds = (0..ART_TILES as u64).collect::<Vec<_>>();
     section(
         "Generative art",
         v_flex()
             .w_full()
             .gap(theme.style.space.control_gap)
             .children(tones.into_iter().map(|tone| {
-                h_flex()
-                    .flex_wrap()
+                v_flex()
+                    .w_full()
                     .gap(theme.style.space.control_gap)
-                    .children((0..20).map(|seed| {
-                        GenerativeArt::new(seed)
-                            .tone(tone)
-                            .w(px(ART_TILE))
-                            .h(px(ART_TILE))
+                    .children(seeds.chunks(columns).map(|row| {
+                        h_flex()
+                            .gap(theme.style.space.control_gap)
+                            .children(row.iter().map(|seed| {
+                                GenerativeArt::new(*seed)
+                                    .tone(tone)
+                                    .w(px(ART_TILE))
+                                    .h(px(ART_TILE))
+                            }))
                     }))
             })),
         theme,
@@ -1176,5 +1275,21 @@ impl Render for TaskCenterPreview {
             .p(theme.style.space.panel_padding)
             .bg(theme.colors.surface.canvas)
             .child(self.center.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ART_TILES, art_columns};
+    use gpui_kit::px;
+
+    #[test]
+    fn art_rows_always_fill_completely() {
+        for width in [px(300.), px(600.), px(900.), px(1200.), px(1400.)] {
+            let columns = art_columns(width, px(4.));
+            assert_eq!(ART_TILES % columns, 0);
+        }
+        assert_eq!(art_columns(px(900.), px(4.)), 10);
+        assert_eq!(art_columns(px(1200.), px(4.)), 20);
     }
 }

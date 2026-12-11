@@ -5,9 +5,8 @@ const MIN_CONTROL_EXTENT: f32 = 1.0;
 const CONTROL_EXTENT_RATIO: f32 = 0.40;
 const CORNER_RADIUS: f32 = 8.0;
 const CORNER_KAPPA: f32 = 0.5522848;
-const DETOUR_LEAD_RATIO: f32 = 3.0;
-const DETOUR_LEAD_INSET: f32 = 8.0;
 const CORRIDOR_INSET: f32 = 12.0;
+const LEVEL_CLEARANCE: f32 = 0.5;
 const MIN_PIECE_LENGTH: f32 = 0.01;
 
 pub(crate) fn port_anchor(node_position: Point, node_size: Size, port: &GraphPort) -> Point {
@@ -113,9 +112,9 @@ fn bezier_points(
     from_rect: Option<Rect>,
     to_rect: Option<Rect>,
 ) -> Vec<Point> {
-    if from_side == PortSide::Right && to_side == PortSide::Left && to.x > from.x {
+    if from_side == PortSide::Right && to_side == PortSide::Left {
         let extent = control_extent(from, to);
-        if extent <= to.x - from.x {
+        if to.x > from.x && extent <= to.x - from.x {
             return vec![
                 from,
                 Point::new(from.x + extent, from.y),
@@ -123,10 +122,7 @@ fn bezier_points(
                 to,
             ];
         }
-        return detour_points(from, to, from_rect, to_rect, extent);
-    }
-    if from_side == PortSide::Right && to_side == PortSide::Left {
-        return detour_points(from, to, from_rect, to_rect, control_extent(from, to));
+        return detour_points(from, to, from_rect, to_rect);
     }
     vec![
         from,
@@ -149,23 +145,102 @@ fn detour_points(
     to: Point,
     from_rect: Option<Rect>,
     to_rect: Option<Rect>,
-    extent: f32,
 ) -> Vec<Point> {
     let from_rect = from_rect.unwrap_or_else(|| Rect::new(from, Size::default()));
     let to_rect = to_rect.unwrap_or_else(|| Rect::new(to, Size::default()));
-    let lead = extent * DETOUR_LEAD_RATIO + DETOUR_LEAD_INSET;
-    let right_lead_x = (from.x + lead).max(to_rect.right() + CORRIDOR_INSET);
-    let left_lead_x = (to.x - lead).min(from_rect.origin.x - CORRIDOR_INSET);
-    let corridor_y = from_rect.origin.y.min(to_rect.origin.y) - CORRIDOR_INSET;
+    if to.x > from.x {
+        return forward_detour_points(from, to);
+    }
+    backward_detour_points(from, to, from_rect, to_rect)
+}
+
+fn forward_detour_points(from: Point, to: Point) -> Vec<Point> {
+    let lead = (to.x - from.x) / 2.0;
     let vertices = [
         from,
-        Point::new(right_lead_x, from.y),
-        Point::new(right_lead_x, corridor_y),
-        Point::new(left_lead_x, corridor_y),
-        Point::new(left_lead_x, to.y),
+        Point::new(from.x + lead, from.y),
+        Point::new(from.x + lead, to.y),
         to,
     ];
+    rounded_chain(&vertices, lead.min(CORNER_RADIUS))
+}
+
+fn backward_detour_points(from: Point, to: Point, from_rect: Rect, to_rect: Rect) -> Vec<Point> {
+    let inner = (from.x + CORRIDOR_INSET, to.x - CORRIDOR_INSET);
+    let outer = (
+        from.x.max(to_rect.right()) + CORRIDOR_INSET,
+        to.x.min(from_rect.origin.x) - CORRIDOR_INSET,
+    );
+    let top = from_rect.origin.y.min(to_rect.origin.y) - CORRIDOR_INSET;
+    let bottom = from_rect.bottom().max(to_rect.bottom()) + CORRIDOR_INSET;
+    let mut levels = vec![top, bottom];
+    if from_rect.bottom() + LEVEL_CLEARANCE < to_rect.origin.y {
+        levels.push((from_rect.bottom() + to_rect.origin.y) / 2.0);
+    }
+    if to_rect.bottom() + LEVEL_CLEARANCE < from_rect.origin.y {
+        levels.push((to_rect.bottom() + from_rect.origin.y) / 2.0);
+    }
+    let mut best: Option<Vec<Point>> = None;
+    let mut best_length = f32::INFINITY;
+    for (exit_x, entry_x) in [inner, outer] {
+        for level in &levels {
+            let candidate = detour_vertices(from, to, exit_x, entry_x, *level);
+            if !detour_clear(&candidate, from_rect, to_rect) {
+                continue;
+            }
+            let length = polyline_length(&candidate);
+            if length + MIN_PIECE_LENGTH < best_length {
+                best = Some(candidate);
+                best_length = length;
+            }
+        }
+    }
+    let vertices = match best {
+        Some(vertices) => vertices,
+        None => detour_vertices(from, to, outer.0, outer.1, top),
+    };
     rounded_chain(&vertices, CORNER_RADIUS)
+}
+
+fn detour_vertices(from: Point, to: Point, exit_x: f32, entry_x: f32, level: f32) -> Vec<Point> {
+    vec![
+        from,
+        Point::new(exit_x, from.y),
+        Point::new(exit_x, level),
+        Point::new(entry_x, level),
+        Point::new(entry_x, to.y),
+        to,
+    ]
+}
+
+fn polyline_length(points: &[Point]) -> f32 {
+    let mut length = 0.0;
+    for pair in points.windows(2) {
+        if let [start, end] = pair {
+            length += point_distance(*start, *end);
+        }
+    }
+    length
+}
+
+fn detour_clear(points: &[Point], from_rect: Rect, to_rect: Rect) -> bool {
+    for pair in points.windows(2) {
+        if let [start, end] = pair
+            && (axis_aligned_segment_enters_rect(*start, *end, from_rect)
+                || axis_aligned_segment_enters_rect(*start, *end, to_rect))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn axis_aligned_segment_enters_rect(start: Point, end: Point, rect: Rect) -> bool {
+    let min_x = start.x.min(end.x);
+    let max_x = start.x.max(end.x);
+    let min_y = start.y.min(end.y);
+    let max_y = start.y.max(end.y);
+    max_x > rect.origin.x && min_x < rect.right() && max_y > rect.origin.y && min_y < rect.bottom()
 }
 
 fn rounded_chain(vertices: &[Point], limit: f32) -> Vec<Point> {
@@ -412,6 +487,21 @@ mod tests {
             .count()
     }
 
+    fn assert_route_stays_clear(geometry: &EdgeGeometry, from: Rect, to: Rect) {
+        assert_eq!(inner_samples(geometry, from), 0);
+        assert_eq!(inner_samples(geometry, to), 0);
+        let corridor = from.union(&to).inflate(CORRIDOR_INSET + 0.001);
+        for sample in &geometry.samples {
+            assert!(
+                corridor.contains(*sample),
+                "sample {sample:?} left the endpoint corridor {corridor:?}"
+            );
+        }
+        let last = geometry.points.len() - 1;
+        assert_close(geometry.points[1].y, geometry.points[0].y, 1e-4);
+        assert_close(geometry.points[last - 1].y, geometry.points[last].y, 1e-4);
+    }
+
     #[test]
     fn simple_bezier_controls_match_master() {
         let from = Point::new(0.0, 0.0);
@@ -429,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn right_to_left_cubics_leave_cards_horizontally() {
+    fn forward_bezier_keeps_controls_off_the_cards() {
         let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
         let target = Rect::new(Point::new(300.0, 40.0), Size::new(100.0, 50.0));
         let forward = EdgeGeometry::compute_between(
@@ -441,54 +531,132 @@ mod tests {
             Some(source),
             Some(target),
         );
+        assert_eq!(forward.points.len(), 4);
         assert_eq!(forward.points[0], Point::new(100.0, 25.0));
         assert_eq!(forward.points.last(), Some(&Point::new(300.0, 65.0)));
         assert_eq!(forward.points[1].y, 25.0);
         assert_eq!(forward.points[2].y, 65.0);
         assert!(forward.points[1].x > 100.0 && forward.points[2].x < 300.0);
-        assert_eq!(inner_samples(&forward, source), 0);
-        assert_eq!(inner_samples(&forward, target), 0);
+        assert!(lead_rule_satisfied(&forward));
+        assert_route_stays_clear(&forward, source, target);
+        let midpoint = forward.samples[forward.samples.len() / 2];
+        assert_close(forward.distance_to(midpoint), 0.0, 1e-3);
+    }
 
-        let left_target = Rect::new(Point::new(-200.0, 40.0), Size::new(100.0, 50.0));
-        let reverse = EdgeGeometry::compute_between(
+    #[test]
+    fn steep_forward_detour_stays_between_the_cards() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
+        let target = Rect::new(Point::new(110.0, 200.0), Size::new(100.0, 50.0));
+        let geometry = EdgeGeometry::compute_between(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 25.0),
+            PortSide::Right,
+            Point::new(110.0, 225.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+        );
+        assert!(geometry.points.len() > 4);
+        assert_route_stays_clear(&geometry, source, target);
+        assert_close(geometry.bounds.origin.x, 100.0, 1e-3);
+        assert_close(geometry.bounds.right(), 110.0, 1e-3);
+    }
+
+    #[test]
+    fn backward_detour_stays_within_the_endpoint_corridor() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
+        let target = Rect::new(Point::new(-200.0, 40.0), Size::new(100.0, 50.0));
+        let geometry = EdgeGeometry::compute_between(
             EdgeStyle::Bezier,
             Point::new(100.0, 25.0),
             PortSide::Right,
             Point::new(-200.0, 65.0),
             PortSide::Left,
             Some(source),
-            Some(left_target),
+            Some(target),
         );
-        assert_eq!(reverse.points[0], Point::new(100.0, 25.0));
-        assert_eq!(reverse.points.last(), Some(&Point::new(-200.0, 65.0)));
-        assert!(reverse.points.len() > 4);
-        assert_eq!(inner_samples(&reverse, source), 0);
-        assert_eq!(inner_samples(&reverse, left_target), 0);
-        assert!(lead_rule_satisfied(&reverse));
+        assert!(geometry.points.len() > 4);
+        assert_route_stays_clear(&geometry, source, target);
+        assert_close(geometry.bounds.origin.x, -212.0, 1e-3);
+        assert_close(geometry.bounds.right(), 112.0, 1e-3);
+        assert_close(geometry.bounds.origin.y, -12.0, 1e-3);
+    }
 
-        let below = Rect::new(Point::new(100.0, 200.0), Size::new(100.0, 50.0));
-        let equal_x = EdgeGeometry::compute_between(
+    #[test]
+    fn stacked_cards_route_through_the_vertical_gap() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
+        let target = Rect::new(Point::new(0.0, 200.0), Size::new(100.0, 50.0));
+        let geometry = EdgeGeometry::compute_between(
             EdgeStyle::Bezier,
             Point::new(100.0, 25.0),
             PortSide::Right,
-            Point::new(100.0, 225.0),
+            Point::new(0.0, 225.0),
             PortSide::Left,
             Some(source),
-            Some(below),
+            Some(target),
         );
-        assert_eq!(equal_x.points[0], Point::new(100.0, 25.0));
-        assert_eq!(equal_x.points.last(), Some(&Point::new(100.0, 225.0)));
-        assert!(equal_x.points.len() > 4);
-        assert_eq!(inner_samples(&equal_x, source), 0);
-        assert_eq!(inner_samples(&equal_x, below), 0);
+        assert_route_stays_clear(&geometry, source, target);
+        assert_close(geometry.bounds.origin.y, 25.0, 1e-3);
+        assert_close(geometry.bounds.bottom(), 225.0, 1e-3);
+        assert_close(geometry.bounds.origin.x, -12.0, 1e-3);
+        assert_close(geometry.bounds.right(), 112.0, 1e-3);
+        assert!(
+            geometry
+                .samples
+                .iter()
+                .any(|sample| (sample.y - 125.0).abs() < 0.5)
+        );
+    }
 
-        for geometry in [&forward, &reverse, &equal_x] {
-            for sample in &geometry.samples {
-                assert!(geometry.bounds.inflate(0.001).contains(*sample));
-            }
-            let midpoint = geometry.samples[geometry.samples.len() / 2];
-            assert_close(geometry.distance_to(midpoint), 0.0, 1e-3);
-        }
+    #[test]
+    fn backward_detour_takes_the_nearer_card_side() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 200.0));
+        let target = Rect::new(Point::new(-300.0, 0.0), Size::new(100.0, 50.0));
+        let near_bottom = EdgeGeometry::compute_between(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 190.0),
+            PortSide::Right,
+            Point::new(-300.0, 25.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+        );
+        assert_route_stays_clear(&near_bottom, source, target);
+        assert_close(near_bottom.bounds.bottom(), 212.0, 1e-3);
+        assert_close(near_bottom.bounds.origin.y, 25.0, 1e-3);
+
+        let near_top = EdgeGeometry::compute_between(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 10.0),
+            PortSide::Right,
+            Point::new(-300.0, 25.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+        );
+        assert_route_stays_clear(&near_top, source, target);
+        assert_close(near_top.bounds.origin.y, -12.0, 1e-3);
+        assert_close(near_top.bounds.bottom(), 25.0, 1e-3);
+    }
+
+    #[test]
+    fn overlapping_cards_route_around_the_outside() {
+        let source = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 100.0));
+        let target = Rect::new(Point::new(-50.0, 50.0), Size::new(100.0, 100.0));
+        let geometry = EdgeGeometry::compute_between(
+            EdgeStyle::Bezier,
+            Point::new(100.0, 50.0),
+            PortSide::Right,
+            Point::new(-50.0, 100.0),
+            PortSide::Left,
+            Some(source),
+            Some(target),
+        );
+        assert_route_stays_clear(&geometry, source, target);
+        assert_close(geometry.bounds.origin.y, -12.0, 1e-3);
+        assert_close(geometry.bounds.bottom(), 100.0, 1e-3);
+        assert_close(geometry.bounds.origin.x, -62.0, 1e-3);
+        assert_close(geometry.bounds.right(), 112.0, 1e-3);
     }
 
     #[test]

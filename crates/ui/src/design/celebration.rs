@@ -19,6 +19,7 @@ const CELEBRATION_SPACING: Duration = Duration::new(10, 0);
 const BURST_COUNT: usize = 8;
 const BURST_NEAR: f32 = 16.0;
 const BURST_FAR: f32 = 28.0;
+const GLOW_BLUR_RINGS: f32 = 8.;
 
 #[derive(Default)]
 pub struct CelebrationGate {
@@ -134,7 +135,7 @@ impl RenderOnce for Celebration {
             (
                 theme.style.motion,
                 theme.accent_glow(),
-                theme.style.elevation.node_blur,
+                theme.style.focus_ring_width() * GLOW_BLUR_RINGS,
                 theme.style.focus_ring_width(),
             )
         };

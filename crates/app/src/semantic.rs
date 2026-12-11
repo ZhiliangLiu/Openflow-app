@@ -2025,6 +2025,13 @@ impl AppHandle {
         let handle = self.clone();
         let previous = previous.to_path_buf();
         self.on_runtime(async move {
+            let canonical_previous = match std::fs::canonicalize(&previous) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    logging::debug!(%error, "relocate source is not canonicalizable");
+                    None
+                }
+            };
             let original_id = {
                 let registry = handle
                     .0
@@ -2034,7 +2041,10 @@ impl AppHandle {
                 registry
                     .recent()?
                     .into_iter()
-                    .find(|entry| entry.directory() == previous.as_path())
+                    .find(|entry| {
+                        entry.directory() == previous.as_path()
+                            || canonical_previous.as_deref() == Some(entry.directory())
+                    })
                     .and_then(|entry| entry.project_id().map(str::to_owned))
                     .ok_or_else(|| app_error("app.not_found"))?
             };

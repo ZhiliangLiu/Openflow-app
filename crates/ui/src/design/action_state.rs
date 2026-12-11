@@ -143,18 +143,8 @@ fn label_width(label: &SharedString, size: Size, window: &Window, cx: &App) -> P
         .width
 }
 
-fn width_target(
-    phase: ActionPhase,
-    idle_width: Pixels,
-    current_width: Pixels,
-    icon_slot: Pixels,
-    padding: Pixels,
-) -> Pixels {
-    let label = match phase {
-        ActionPhase::Failed => idle_width,
-        ActionPhase::Idle | ActionPhase::Running | ActionPhase::Done => current_width,
-    };
-    label + padding * 2. + icon_slot
+fn width_target(current_width: Pixels, icon_slot: Pixels, padding: Pixels) -> Pixels {
+    current_width + padding * 2. + icon_slot
 }
 
 fn variant_foreground(theme: &AppTheme, variant: ButtonVariant) -> gpui_kit::Hsla {
@@ -295,7 +285,6 @@ impl RenderOnce for MultiStateButton {
             ActionPhase::Done => self.done_label(),
             ActionPhase::Failed => self.failed_label(),
         };
-        let idle_width = label_width(&idle_label, size, window, cx);
         let current_width = label_width(&current_label, size, window, cx);
         let leading_icon_size = match visible {
             ActionPhase::Running => running_icon_size,
@@ -307,7 +296,7 @@ impl RenderOnce for MultiStateButton {
         } else {
             Pixels::ZERO
         };
-        let target = width_target(visible, idle_width, current_width, icon_slot, padding);
+        let target = width_target(current_width, icon_slot, padding);
         let width = motion::transition(
             ElementId::NamedChild(Arc::new(self.id.clone()), "button-width".into()),
             target,
@@ -499,15 +488,16 @@ mod tests {
     }
 
     #[test]
-    fn failure_preserves_label_at_idle_width() {
+    fn width_target_fits_the_visible_label_in_every_phase() {
         let idle = px(80.);
         let failure = px(160.);
         let padding = px(10.);
 
-        let idle_width = width_target(ActionPhase::Idle, idle, idle, px(0.), padding);
-        let failed_width = width_target(ActionPhase::Failed, idle, failure, px(0.), padding);
+        let idle_width = width_target(idle, px(0.), padding);
+        let failed_width = width_target(failure, px(0.), padding);
 
-        assert_eq!(failed_width, idle_width);
-        assert!(width_target(ActionPhase::Failed, idle, failure, px(0.), padding) < failure);
+        assert_eq!(idle_width, idle + padding * 2.);
+        assert_eq!(failed_width, failure + padding * 2.);
+        assert!(failed_width > idle_width);
     }
 }

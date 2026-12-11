@@ -12,6 +12,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::canvas::nodes::media_nodes::{MediaNodeInteraction, PlayHandler, ScrubHandler};
 use crate::canvas::nodes::{
     self, NodeKind, basic, generation, media_nodes, scene_nodes, truman_map,
 };
@@ -23,13 +24,11 @@ use crate::design::media::cache::{
     DecodeTier, ThumbnailCache as MediaCache, ThumbnailPresentation, ThumbnailRequest,
 };
 use crate::design::media::extract::ExtractionService;
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::media::generation::GenerationStatus;
 use crate::design::media::video::VideoPlayer;
 use crate::design::status::StatusDot;
 use crate::design::typography;
-
-const WORLD_UNITS_PER_REM: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeCardAction {
@@ -39,6 +38,7 @@ pub enum NodeCardAction {
 }
 
 pub type NodeCardActionHandler = Rc<dyn Fn(NodeCardAction, &app::NodeId, &mut Window, &mut App)>;
+pub type ScrubNotify = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeCardState {
@@ -107,6 +107,9 @@ pub struct NodeCardRenderer {
     focus: FocusHandle,
     actions: Option<NodeCardActionHandler>,
     playback: Rc<RefCell<Option<NodePlayback>>>,
+    scrub: Rc<RefCell<Option<(app::NodeId, f32)>>>,
+    scrub_notify: Option<ScrubNotify>,
+    playback_action: Option<PlayHandler>,
     extractor: Entity<ExtractionService>,
 }
 
@@ -124,6 +127,9 @@ impl NodeCardRenderer {
             focus,
             actions: None,
             playback: Rc::new(RefCell::new(None)),
+            scrub: Rc::new(RefCell::new(None)),
+            scrub_notify: None,
+            playback_action: None,
             extractor,
         }
     }
@@ -143,6 +149,39 @@ impl NodeCardRenderer {
     pub fn with_actions(mut self, actions: NodeCardActionHandler) -> Self {
         self.actions = Some(actions);
         self
+    }
+
+    pub fn with_scrub_notify(mut self, notify: ScrubNotify) -> Self {
+        self.scrub_notify = Some(notify);
+        self
+    }
+
+    pub fn with_playback_action(mut self, action: PlayHandler) -> Self {
+        self.playback_action = Some(action);
+        self
+    }
+
+    fn hover_fraction(&self, node: &app::NodeId) -> Option<f32> {
+        self.scrub
+            .borrow()
+            .as_ref()
+            .filter(|(scrubbed, _)| scrubbed == node)
+            .map(|(_, fraction)| *fraction)
+    }
+
+    fn scrub_handler(&self, node: app::NodeId, item: MediaItem) -> ScrubHandler {
+        let scrub = self.scrub.clone();
+        let extractor = self.extractor.clone();
+        let notify = self.scrub_notify.clone();
+        Rc::new(move |fraction, window, cx| {
+            *scrub.borrow_mut() = fraction.map(|fraction| (node.clone(), fraction));
+            if fraction.is_some() {
+                extractor.update(cx, |service, cx| service.request_frames(item.clone(), cx));
+            }
+            if let Some(notify) = &notify {
+                notify(window, cx);
+            }
+        })
     }
 
     pub fn thumbnails(&self) -> &Entity<MediaCache> {
@@ -250,17 +289,14 @@ impl NodeCardRenderer {
         let label = display_title(view);
         let title_tooltip = label.clone();
         let theme_color = theme.category(category);
-        let controls = if reveal {
-            self.controls(view, is_group, cx)
-        } else {
-            div().flex_none().into_any_element()
-        };
-        let footer_height = footer_height(&theme);
+        let controls = reveal.then(|| self.controls(view, is_group, cx));
         let radius = px(f32::from(theme.style.radius.md) * zoom);
         v_flex()
             .id(ElementId::Name(format!("node-card-{id}").into()))
+            .relative()
             .w(rems(CARD_WIDTH_REMS))
             .min_w_0()
+            .pb(theme.style.space.node_padding)
             .rounded(radius)
             .gap(theme.style.space.control_gap)
             .child(
@@ -300,14 +336,26 @@ impl NodeCardRenderer {
                     ),
             )
             .when(!is_group, |card| {
-                card.child(self.body(view, kind, zoom, window, cx)).child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .min_w_0()
-                        .h(rems(footer_height / WORLD_UNITS_PER_REM))
-                        .child(controls),
-                )
+                card.child(self.body(view, kind, zoom, window, cx))
+                    .when_some(controls, |card, controls| {
+                        card.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .w_full()
+                                .min_w_0()
+                                .rounded(radius)
+                                .bg(theme.colors.surface.node)
+                                .border_t(theme.style.border.width)
+                                .border_color(theme.colors.border.subtle)
+                                .px(theme.style.space.node_padding)
+                                .pt(theme.style.space.control_gap)
+                                .pb(theme.style.space.node_padding)
+                                .child(controls),
+                        )
+                    })
             })
             .into_any_element()
     }
@@ -332,7 +380,7 @@ impl NodeCardRenderer {
                         zoom,
                         media_world_width(media, padding),
                     );
-                    Some(self.media_frame(&view.id, media, width, height, window, cx))
+                    Some(self.media_frame(&view.id, media, (width, height), zoom, window, cx))
                 }
                 _ => None,
             };
@@ -367,15 +415,26 @@ impl NodeCardRenderer {
                         self.playback_body(player, view, zoom)
                     }
                     Some(NodePlaybackPlayer::Audio(_)) | None => {
-                        let (poster, duration) =
-                            view.media.as_ref().map_or((None, None), |media| {
+                        let (poster, duration, frames) =
+                            view.media.as_ref().map_or((None, None, None), |media| {
                                 let extractor = self.extractor.read(cx);
                                 (
                                     extractor.poster(&media.item),
                                     extractor.duration(&media.item),
+                                    extractor.frames(&media.item),
                                 )
                             });
-                        media_nodes::body(view, zoom, poster, duration, None, cx)
+                        let on_scrub = view
+                            .media
+                            .as_ref()
+                            .map(|media| self.scrub_handler(view.id.clone(), media.item.clone()));
+                        let interaction = MediaNodeInteraction {
+                            frames,
+                            hover_fraction: self.hover_fraction(&view.id),
+                            on_scrub,
+                            on_play: None,
+                        };
+                        media_nodes::body(view, zoom, poster, duration, None, interaction, cx)
                     }
                 }
             }
@@ -398,7 +457,11 @@ impl NodeCardRenderer {
                                 extractor.duration(&media.item),
                             )
                         });
-                        media_nodes::body(view, zoom, None, duration, peaks, cx)
+                        let interaction = MediaNodeInteraction {
+                            on_play: self.playback_action.clone(),
+                            ..MediaNodeInteraction::default()
+                        };
+                        media_nodes::body(view, zoom, None, duration, peaks, interaction, cx)
                     }
                 }
             }
@@ -428,9 +491,9 @@ impl NodeCardRenderer {
         let padding = f32::from(cx.global::<AppTheme>().style.space.node_padding);
         let (width, height) = image_frame_size_for(aspect, zoom, media_world_width(media, padding));
         div()
-            .w(px(width))
+            .w_full()
             .flex_shrink_0()
-            .child(self.media_frame(&view.id, media, width, height, window, cx))
+            .child(self.media_frame(&view.id, media, (width, height), zoom, window, cx))
             .into_any_element()
     }
 
@@ -441,11 +504,11 @@ impl NodeCardRenderer {
         zoom: f32,
     ) -> AnyElement {
         let aspect = view.media.as_ref().and_then(|media| media.aspect);
-        let (width, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
+        let (_, height) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
         let weak = player.downgrade();
         div()
             .relative()
-            .w(px(width))
+            .w_full()
             .h(px(height))
             .flex_shrink_0()
             .overflow_hidden()
@@ -476,17 +539,11 @@ impl NodeCardRenderer {
     fn audio_playback_body(
         &self,
         player: Entity<AudioPlayer>,
-        view: &NodeViewModel,
-        zoom: f32,
+        _view: &NodeViewModel,
+        _zoom: f32,
     ) -> AnyElement {
-        let aspect = view
-            .media
-            .as_ref()
-            .and_then(|media| media.aspect)
-            .or(Some(2.5));
-        let (width, _) = image_frame_size_for(aspect, zoom, IMAGE_WORLD_WIDTH);
         div()
-            .w(px(width))
+            .w_full()
             .flex_shrink_0()
             .child(player)
             .into_any_element()
@@ -513,11 +570,13 @@ impl NodeCardRenderer {
         &self,
         id: &app::NodeId,
         media: &NodeMedia,
-        width: f32,
-        height: f32,
+        frame_size: (f32, f32),
+        zoom: f32,
         window: &mut Window,
         cx: &mut App,
     ) -> MediaFrame {
+        let (width, height) = frame_size;
+        let radius = media_radius(cx.global::<AppTheme>(), zoom);
         MediaFrame::new(
             ElementId::NamedChild(
                 Arc::new(ElementId::Name(
@@ -530,6 +589,7 @@ impl NodeCardRenderer {
         .asset_type(app::AssetType::Image)
         .fit(MediaFit::Contain)
         .aspect(Some(width / height))
+        .corner_radius(radius)
         .presentation(self.image_presentation(media, width, height, window, cx))
     }
 
@@ -735,22 +795,18 @@ pub(crate) fn cached_image_aspect(
         .or(media.aspect)
 }
 
+pub(crate) fn media_radius(theme: &AppTheme, zoom: f32) -> Pixels {
+    let card = f32::from(theme.style.radius.md);
+    let padding = f32::from(theme.style.space.node_padding);
+    let floor = f32::from(theme.style.radius.sm);
+    px((card - padding).max(floor) * zoom)
+}
+
 pub(crate) fn media_world_width(media: &NodeMedia, padding: f32) -> f32 {
     media
         .outer_width
         .map(|outer| (outer - padding * 2.0).clamp(1.0, IMAGE_WORLD_WIDTH))
         .unwrap_or(IMAGE_WORLD_WIDTH)
-}
-
-fn footer_height(theme: &AppTheme) -> f32 {
-    let metrics = theme.style.size_metrics(gpui_kit::component::Size::XSmall);
-    let caption = theme
-        .style
-        .typography(TypographyRole::Caption, theme.style.default_size)
-        .line_height;
-    f32::from(metrics.button_height) * 2.0
-        + f32::from(theme.style.space.control_gap) * 2.0
-        + f32::from(caption)
 }
 
 pub(crate) fn display_title(view: &NodeViewModel) -> SharedString {
@@ -769,7 +825,131 @@ pub(crate) fn local_text(role: TypographyRole, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::image_frame_size;
+    use std::time::Duration;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div, px,
+    };
+    use theme::{Category, ThemePreference, ThemeRegistry};
+
+    use super::{image_frame_size, media_radius};
+    use crate::canvas::nodes::media_nodes::{self, MediaNodeInteraction};
+    use crate::canvas::projection::{NodeMedia, NodeViewModel};
+    use crate::design::media::frame::{MediaItem, MediaSource, MediaState};
+    use crate::design::status::StatusTone;
+
+    fn media_view(node_type: &str, asset_type: app::AssetType, aspect: f32) -> NodeViewModel {
+        let id = format!("{node_type}-probe");
+        NodeViewModel {
+            id: app::NodeId::parse(&id).expect("node id"),
+            node_type: node_type.to_owned().into(),
+            title: "Probe".into(),
+            summary: gpui_kit::SharedString::default(),
+            detail_meta: None,
+            run_state: None,
+            quote_label: None,
+            category: Category::Tool,
+            status: StatusTone::Neutral,
+            generation: None,
+            media: Some(NodeMedia {
+                item: MediaItem::new(
+                    format!("{node_type}-item"),
+                    "Probe",
+                    asset_type,
+                    MediaSource::Placeholder(MediaState::Loading),
+                ),
+                aspect: Some(aspect),
+                has_result: true,
+                outer_width: None,
+            }),
+            revision: 0,
+            running: false,
+            deletable: true,
+            title_is_default: false,
+        }
+    }
+
+    struct MediaWidthProbe {
+        video: NodeViewModel,
+        audio: NodeViewModel,
+    }
+
+    impl Render for MediaWidthProbe {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("media-probe-root")
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().w(px(120.)).child(media_nodes::body(
+                    &self.video,
+                    0.56,
+                    None,
+                    Some(Duration::from_secs(12)),
+                    None,
+                    MediaNodeInteraction::default(),
+                    cx,
+                )))
+                .child(div().w(px(120.)).child(media_nodes::body(
+                    &self.audio,
+                    0.56,
+                    None,
+                    Some(Duration::from_secs(12)),
+                    None,
+                    MediaNodeInteraction::default(),
+                    cx,
+                )))
+        }
+    }
+
+    fn install_theme(cx: &mut gpui_kit::App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    #[gpui_kit::test]
+    fn media_bodies_fill_the_card_content_width(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| MediaWidthProbe {
+            video: media_view("video", app::AssetType::Video, 16. / 9.),
+            audio: media_view("audio", app::AssetType::Audio, 16. / 9.),
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("node-media-hover-video-probe")
+                    .bounds()
+                    .size
+                    .width,
+                px(120.)
+            );
+            assert_eq!(
+                window.find("node-audio-audio-probe").bounds().size.width,
+                px(120.)
+            );
+        });
+    }
+
+    #[test]
+    fn media_radius_is_never_larger_than_the_card_radius() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let card = f32::from(theme.style.radius.md) * 0.56;
+        let radius = f32::from(media_radius(&theme, 0.56));
+        assert!(radius <= card);
+        assert!(radius > 0.);
+    }
 
     #[test]
     fn image_frame_geometry_uses_oriented_dimensions_and_clamps() {
