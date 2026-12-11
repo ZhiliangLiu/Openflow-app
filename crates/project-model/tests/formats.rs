@@ -7,9 +7,10 @@ use project_model::{
     Diagnostic, DiagnosticCode, Entity, EntityKind, GenerationKind, GenerationNode,
     GenerationParams, IdLocation, InputBinding, MarkerTime, MediaBinding, MediaOutput, NameEntry,
     OutputRecordRef, Parsed, SymbolId, TextOutput, TimeMarker, TimeMilliseconds, Variant,
-    ascii_short_name, check_duplicate_ids, duplicate_search_names, generate_id,
-    is_object_file_name, normalize_search_text, output_ownership_conflicts, parse_entity,
-    parse_generation_node, parse_id, parse_media_output, parse_text_output, transliterate,
+    ascii_short_name, check_duplicate_ids, duplicate_search_names, escape_xml_attribute,
+    escape_xml_text, generate_id, is_generation_parameter_name, is_object_file_name,
+    normalize_search_text, output_ownership_conflicts, parse_entity, parse_generation_node,
+    parse_generation_recipe_source, parse_id, parse_media_output, parse_text_output, transliterate,
     validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,
 };
 
@@ -427,6 +428,81 @@ fn generation_node_requires_paired_provider_and_model() -> TestResult {
     let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
     assert_eq!(field_of(&diagnostic)?, "params.provider");
     Ok(())
+}
+
+#[test]
+fn generation_recipe_source_reports_attribute_and_prompt_ranges() -> TestResult {
+    let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"m\" note=\"a > b\" />\n  <prompt>a &amp; b</prompt>\n</image-gen>\n";
+    let parsed = parse_generation_recipe_source("nodes/shot.xml", source, "revision-1");
+    assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
+    let recipe = parsed.value().ok_or("recipe missing")?;
+    assert_eq!(
+        source_slice(source, recipe.params().range())?,
+        "<params provider=\"studio\" model=\"m\" note=\"a > b\" />"
+    );
+    assert_eq!(
+        source_slice(source, recipe.prompt().range())?,
+        "<prompt>a &amp; b</prompt>"
+    );
+    assert_eq!(
+        source_slice(source, recipe.prompt_content().range())?,
+        "a &amp; b"
+    );
+    assert!(!recipe.prompt_self_closing());
+    assert_eq!(source_slice(source, recipe.insertion().range())?, "");
+    let note = recipe
+        .attributes()
+        .iter()
+        .find(|attribute| attribute.name() == "note")
+        .ok_or("note attribute missing")?;
+    assert_eq!(note.value(), "a > b");
+    assert_eq!(
+        source_slice(source, note.value_location().range())?,
+        "a > b"
+    );
+    assert_eq!(
+        source_slice(source, note.attribute_location().range())?,
+        "note=\"a > b\""
+    );
+    assert_eq!(note.value_location().path(), "nodes/shot.xml");
+    assert_eq!(note.value_location().revision(), "revision-1");
+    Ok(())
+}
+
+#[test]
+fn generation_recipe_source_reports_a_self_closing_prompt() -> TestResult {
+    let source = "<text-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt />\n</text-gen>\n";
+    let parsed = parse_generation_recipe_source("nodes/a.xml", source, "revision-1");
+    assert!(parsed.is_valid(), "{:?}", parsed.diagnostics());
+    let recipe = parsed.value().ok_or("recipe missing")?;
+    assert!(recipe.prompt_self_closing());
+    assert_eq!(source_slice(source, recipe.prompt().range())?, "<prompt />");
+    assert!(recipe.attributes().is_empty());
+    Ok(())
+}
+
+#[test]
+fn generation_recipe_source_refuses_an_invalid_node() -> TestResult {
+    let source =
+        "<text-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" />\n  <prompt />\n</text-gen>\n";
+    let parsed = parse_generation_recipe_source("nodes/a.xml", source, "revision-1");
+    assert!(!parsed.is_valid());
+    let diagnostic = first_diagnostic(&parsed, DiagnosticCode::INVALID_XML)?;
+    assert_eq!(field_of(&diagnostic)?, "params.provider");
+    Ok(())
+}
+
+#[test]
+fn generation_parameter_names_and_xml_escaping_follow_the_writer_rules() {
+    assert!(is_generation_parameter_name("aspect-ratio"));
+    assert!(is_generation_parameter_name("duration2"));
+    assert!(!is_generation_parameter_name("Bad_Name"));
+    assert!(!is_generation_parameter_name("note x"));
+    assert_eq!(escape_xml_text("a & <b>"), "a &amp; &lt;b&gt;");
+    assert_eq!(
+        escape_xml_attribute("say \"hi\" & <bye>"),
+        "say &quot;hi&quot; &amp; &lt;bye&gt;"
+    );
 }
 
 #[test]

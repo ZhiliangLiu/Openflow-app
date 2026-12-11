@@ -722,9 +722,9 @@ fn inputs_xml(inputs: &[project_model::InputBinding]) -> String {
     let mut output = String::from("<inputs>");
     for binding in inputs {
         output.push_str("\n    <ref role=\"");
-        output.push_str(&escape_xml(binding.role()));
+        output.push_str(&project_model::escape_xml_attribute(binding.role()));
         output.push_str("\" target=\"");
-        output.push_str(&escape_xml(binding.target()));
+        output.push_str(&project_model::escape_xml_attribute(binding.target()));
         output.push_str("\" />");
     }
     output.push_str("\n  </inputs>");
@@ -772,12 +772,4 @@ fn input_key(target: &str) -> Option<String> {
                 .unwrap_or_else(|| target.as_str().to_owned()),
         ),
     }
-}
-
-fn escape_xml(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
