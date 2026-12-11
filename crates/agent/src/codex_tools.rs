@@ -926,7 +926,24 @@ fn known_safe(argv: &[String]) -> bool {
             character.is_control()
                 || matches!(
                     character,
-                    '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '\\'
+                    '|' | '&'
+                        | ';'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '$'
+                        | '`'
+                        | '\\'
+                        | '\''
+                        | '"'
+                        | '#'
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
                 )
         }) {
             return false;
@@ -1173,6 +1190,9 @@ fn safe_git_diff_drivers(args: &[String], default_patch: bool) -> bool {
     let mut no_ext_diff = false;
     let mut no_textconv = false;
     for arg in args {
+        if arg == "--" {
+            break;
+        }
         let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
         match flag {
             "--no-ext-diff" => no_ext_diff = true,
@@ -1419,6 +1439,39 @@ mod tests {
             "/bin/sh".to_owned(),
             "-c".to_owned(),
             "ls back\\slash".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "rg \"--pre=sh\" needle".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "git diff '--output=/tmp/out' --no-ext-diff --no-textconv".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--".to_owned(),
+            "--no-patch".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "rg *".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "rg {--pre=sh,needle}".to_owned()
         ]));
     }
 

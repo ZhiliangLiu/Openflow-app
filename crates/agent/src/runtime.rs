@@ -704,6 +704,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) runs: Mutex<HashMap<types::RunId, RunSlot>>,
     pub(crate) automation: Mutex<crate::automation::AutomationManager>,
     pub(crate) command_sessions: crate::codex_tools::CommandSessions,
+    pub(crate) finalizing_subagents: Mutex<HashSet<SessionKey>>,
 }
 
 impl AgentRuntime {
@@ -715,6 +716,7 @@ impl AgentRuntime {
                 runs: Mutex::new(HashMap::new()),
                 automation: Mutex::new(crate::automation::AutomationManager::default()),
                 command_sessions: crate::codex_tools::command_sessions(),
+                finalizing_subagents: Mutex::new(HashSet::new()),
             }),
             temporary: Default::default(),
         })

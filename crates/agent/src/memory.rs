@@ -32,33 +32,49 @@ pub(crate) fn render_memory_index(memories: &[MemorySummary]) -> String {
     let total_count = ordered.len();
     for entry in ordered.into_iter().take(MAX_INDEX_ENTRIES) {
         let scope_label = scope_name(entry.scope);
-        let id = truncate_chars(entry.id.trim(), MAX_ID_LENGTH);
-        let title = truncate_chars(entry.title.trim(), 120);
-        let summary_text = truncate_chars(entry.summary.trim(), 240);
+        let id = sanitize_index_field(&entry.id, MAX_ID_LENGTH);
+        let title = sanitize_index_field(&entry.title, 120);
+        let summary_text = sanitize_index_field(&entry.summary, 240);
         let line = if summary_text.is_empty() {
             format!("- [{scope_label}/{id}] {title}")
         } else {
             format!("- [{scope_label}/{id}] {title}: {summary_text}")
         };
-        let next_bytes = total_bytes + line.len() + 1;
-        if next_bytes > MAX_INDEX_BYTES && !lines.is_empty() {
+        let added_bytes = if lines.is_empty() {
+            line.len()
+        } else {
+            1 + line.len()
+        };
+        if total_bytes + added_bytes > MAX_INDEX_BYTES && !lines.is_empty() {
             break;
         }
-        total_bytes = next_bytes;
+        total_bytes += added_bytes;
         lines.push(line);
     }
     if total_count > lines.len() {
-        let note = format!(
-            "- ... ({} more memories available via memory_search/memory_list)",
-            total_count - lines.len()
-        );
-        while total_bytes + note.len() > MAX_INDEX_BYTES && !lines.is_empty() {
-            if let Some(removed) = lines.pop() {
-                total_bytes = total_bytes.saturating_sub(removed.len() + 1);
+        loop {
+            let remaining = total_count - lines.len();
+            let note = format!(
+                "- ... ({remaining} more memories available via memory_search/memory_list)"
+            );
+            let added_bytes = if lines.is_empty() {
+                note.len()
+            } else {
+                1 + note.len()
+            };
+            if total_bytes + added_bytes <= MAX_INDEX_BYTES {
+                lines.push(note);
+                break;
             }
-        }
-        if total_bytes + note.len() <= MAX_INDEX_BYTES {
-            lines.push(note);
+            let Some(removed) = lines.pop() else {
+                break;
+            };
+            let removed_bytes = if lines.is_empty() {
+                removed.len()
+            } else {
+                1 + removed.len()
+            };
+            total_bytes = total_bytes.saturating_sub(removed_bytes);
         }
     }
     lines.join("\n")
@@ -78,8 +94,9 @@ fn scope_name(scope: MemoryScope) -> &'static str {
     }
 }
 
-fn truncate_chars(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
+fn sanitize_index_field(text: &str, limit: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(limit).collect()
 }
 
 fn parse_scope(value: &str) -> Result<MemoryScope, ToolError> {
@@ -106,7 +123,7 @@ fn validate_memory_id(id: &str) -> Result<String, ToolError> {
     let valid = trimmed
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'));
-    if !valid || trimmed.starts_with('.') || trimmed.contains("..") {
+    if !valid || trimmed.starts_with('.') || trimmed.ends_with('.') || trimmed.contains("..") {
         return Err(ToolError::InvalidArguments("id".to_owned()));
     }
     Ok(trimmed.to_owned())
@@ -735,7 +752,26 @@ mod tests {
             .collect::<Vec<_>>();
         let rendered = render_memory_index(&memories);
         assert!(rendered.len() <= MAX_INDEX_BYTES);
-        assert!(rendered.contains("more memories available"));
+        let lines: Vec<&str> = rendered.lines().collect();
+        let kept_entries = lines.len() - 1;
+        let expected_note = format!(
+            "- ... ({} more memories available via memory_search/memory_list)",
+            memories.len() - kept_entries
+        );
+        assert_eq!(lines.last().copied(), Some(expected_note.as_str()));
+    }
+
+    #[test]
+    fn render_memory_index_flattens_multiline_fields() {
+        let entry = MemorySummary::new(
+            MemoryScope::Project,
+            "tone".to_owned(),
+            "Line 1\nLine 2".to_owned(),
+            "First\r\nSecond".to_owned(),
+        );
+        let rendered = render_memory_index(&[entry]);
+        assert_eq!(rendered.lines().count(), 1);
+        assert_eq!(rendered, "- [project/tone] Line 1 Line 2: First Second");
     }
 
     #[test]

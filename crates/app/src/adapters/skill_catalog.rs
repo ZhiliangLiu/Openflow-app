@@ -375,7 +375,7 @@ fn project_workspace_for_id(handle: &AppHandle, workspace: &WorkspaceId) -> Opti
     })
 }
 
-fn memory_enabled(handle: &AppHandle) -> bool {
+pub(crate) fn memory_enabled(handle: &AppHandle) -> bool {
     let Some(store) = &handle.0.settings else {
         return true;
     };
