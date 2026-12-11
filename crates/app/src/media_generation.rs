@@ -37,8 +37,8 @@ use crate::semantic_run::{
 use crate::{
     AdoptSemanticTake, CandidateCost, CandidateTake, CandidateTakeId, CandidateTakePreview,
     LegacyMigrationAdoption, LegacyMigrationOutput, MediaRequest, ModelSelection, ProjectEpoch,
-    ProjectId, ProjectPatch, ProjectTransaction, SymbolId, TransactionReceipt, TrashId,
-    TrashReason,
+    ProjectId, ProjectPatch, ProjectTransaction, SymbolId, TaskDisplay, TaskSnapshot, TaskSource,
+    TaskState, TaskType, TransactionReceipt, TrashId, TrashReason,
 };
 use crate::{AppEvent, AppHandle, PlatformPorts, app_error};
 #[cfg(feature = "test-support")]
@@ -710,6 +710,98 @@ fn semantic_trash_id(path: &WorkspacePath) -> Option<TrashId> {
         return None;
     }
     TrashId::parse(id).ok()
+}
+
+pub(crate) async fn recover_semantic_generation_snapshots(
+    workspace: &Workspace,
+    project_id: &str,
+    project_name: &str,
+    runtime_project_id: u64,
+) -> Vec<TaskSnapshot> {
+    let directory = match WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY) {
+        Ok(directory) => directory,
+        Err(error) => {
+            logging::debug!(reason = ?error, "semantic task recovery path rejected");
+            return Vec::new();
+        }
+    };
+    let entries = match workspace.list(&directory).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            logging::debug!(reason = ?error, "semantic task recovery listing failed");
+            return Vec::new();
+        }
+    };
+    let mut recovered = Vec::new();
+    let mut inspected = 0usize;
+    for entry in entries {
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        inspected = inspected.saturating_add(1);
+        if inspected > 500 {
+            logging::debug!("semantic task recovery reached the record limit");
+            break;
+        }
+        let Some(file_name) = entry.path().as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(task_id) = TaskId::parse(stem) else {
+            continue;
+        };
+        let Ok(Some(loaded)) = read_semantic_record(workspace, project_id, &task_id).await else {
+            continue;
+        };
+        let record = loaded.record;
+        if record.engine != StoredSemanticEngine::Media {
+            continue;
+        }
+        if !matches!(
+            record.state,
+            SemanticTaskState::Pending
+                | SemanticTaskState::Running
+                | SemanticTaskState::ResultUnknown
+        ) {
+            continue;
+        }
+        recovered.push((
+            record.created_at_milliseconds,
+            recovered_generation_snapshot(&record, task_id, project_name, runtime_project_id),
+        ));
+    }
+    recovered.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.id().as_str().cmp(right.1.id().as_str()))
+    });
+    recovered
+        .into_iter()
+        .map(|(_, snapshot)| snapshot)
+        .collect()
+}
+
+fn recovered_generation_snapshot(
+    record: &SemanticTaskRecord,
+    task_id: TaskId,
+    project_name: &str,
+    runtime_project_id: u64,
+) -> TaskSnapshot {
+    let mut display = TaskDisplay::new(
+        format!("Generation {}", record.node),
+        TaskType::Other,
+        TaskSource::project(runtime_project_id, project_name),
+    );
+    display.finished_at = Some(display.started_at);
+    TaskSnapshot {
+        id: task_id,
+        display: Box::new(display),
+        progress: None,
+        cancellation_requested: false,
+        state: TaskState::ResultUnknown(app_error("providers.result_unknown")),
+    }
 }
 
 async fn read_semantic_record(

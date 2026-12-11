@@ -202,6 +202,36 @@ impl TaskRegistry {
             .collect()
     }
 
+    pub(crate) fn seed_recovered_tasks(
+        &mut self,
+        project_id: u64,
+        snapshots: Vec<TaskSnapshot>,
+    ) -> Vec<TaskSnapshot> {
+        let mut inserted = Vec::new();
+        for snapshot in snapshots {
+            let id = snapshot.id.clone();
+            if self.tasks.contains_key(&id) {
+                continue;
+            }
+            self.order.push(id.clone());
+            self.tasks.insert(
+                id,
+                TaskRecord {
+                    execution_id: 0,
+                    snapshot: snapshot.clone(),
+                    cancel_token: CancellationToken::new(),
+                    on_cancel: None,
+                    project_id: Some(project_id),
+                    retry: None,
+                    last_published: Instant::now(),
+                    flush: None,
+                },
+            );
+            inserted.push(snapshot);
+        }
+        inserted
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn seed_snapshot_tasks(&mut self, snapshots: Vec<TaskSnapshot>) {
         for snapshot in snapshots {

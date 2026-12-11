@@ -14,7 +14,8 @@ use app::{
     GeneratedMedia, ImageRequest, LegacyMigrationAdoption, LegacyMigrationOutput, MediaRequest,
     MediaSelection, MediaSource, MediaType, NewSemanticProject, PlatformPorts, ProjectLocation,
     ProjectPatch, ProjectTransaction, ProviderBalance, ProviderDescriptor, ProviderModel,
-    ProviderModelType, ProviderPrice, SymbolId, TaskId, TrashQuery, TrashReason, WorkspacePath,
+    ProviderModelType, ProviderPrice, SymbolId, TaskId, TaskState, TaskType, TrashQuery,
+    TrashReason, WorkspacePath,
 };
 use futures::future::BoxFuture;
 use logging::LogConfig;
@@ -848,6 +849,69 @@ async fn concurrent_run_and_restart_never_submit_a_paid_attempt_twice() {
         .expect("candidate delivery is idempotent");
     assert_eq!(repeated, recovered);
     assert_eq!(provider.resume_calls(), resume_calls_before + 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn reopening_a_project_reports_interrupted_attempts_as_unknown() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "interrupted").await;
+    write_node(&handle, NODE, "interrupted prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+
+    let task = TaskId::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    provider.push_generate(GenerateAction::Block(Arc::clone(&gate)));
+    let in_flight = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        provider.generate_entered.notified(),
+    )
+    .await
+    .expect("provider submission started");
+    in_flight.abort();
+    if let Err(error) = in_flight.await {
+        assert!(error.is_cancelled());
+    }
+    let record = record_value(&handle, &task).await;
+    assert!(
+        matches!(
+            record["state"].as_str(),
+            Some("pending") | Some("running") | Some("fenced")
+        ),
+        "interrupted record state: {:?}",
+        record["state"]
+    );
+
+    handle.close_project().await.expect("close project");
+    assert!(handle.task(&task).is_none());
+    handle
+        .open_project(ProjectLocation::new(directory))
+        .await
+        .expect("reopen project");
+
+    let recovered = handle.task(&task).expect("recovered task snapshot");
+    let TaskState::ResultUnknown(error) = recovered.state() else {
+        panic!("interrupted attempt must recover as result unknown");
+    };
+    assert_eq!(error.code().as_str(), "providers.result_unknown");
+    assert_eq!(recovered.task_type(), TaskType::Other);
+    assert_eq!(
+        recovered.source().project_id(),
+        handle.open_project_id(),
+        "recovered snapshot belongs to the reopened project"
+    );
     app.shutdown().await.expect("shutdown");
 }
 
