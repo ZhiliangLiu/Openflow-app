@@ -27,6 +27,7 @@ pub(crate) struct Shared {
     pub(crate) settings: Option<workspace::SettingsStore>,
     pub(crate) logs: Option<LogHandle>,
     pub(crate) media: Arc<crate::media_generation::MediaCoordinator>,
+    pub(crate) pose_studio: Arc<crate::pose_studio::PoseStudioCoordinator>,
     pub(crate) agent: Arc<crate::adapters::session_store::AgentCoordinator>,
     pub(crate) clipboard: StateMutex<Option<ClipboardEntry>>,
     pub(crate) clipboard_lock: Mutex<()>,

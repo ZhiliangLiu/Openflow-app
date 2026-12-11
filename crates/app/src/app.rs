@@ -11,6 +11,7 @@ mod media_generation;
 mod operations;
 mod personalization;
 pub mod playback;
+mod pose_studio;
 
 mod platform_entry;
 mod project;
@@ -37,6 +38,9 @@ mod watcher;
 pub mod test_support;
 
 pub use contracts::*;
+pub use pose_studio::{
+    PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome, PosePreviewOutput,
+};
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
