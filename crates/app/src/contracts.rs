@@ -77,7 +77,7 @@ pub use crate::semantic::{
 };
 pub use crate::semantic_canvas::{
     SemanticCanvasEdit, SemanticCanvasMount, SemanticCanvasReceipt, SemanticCanvasView,
-    SemanticEntityMountReceipt, SemanticInputBindingRequest,
+    SemanticEntityMountReceipt, SemanticInputBindingRequest, SemanticInputRemoval,
 };
 pub use crate::semantic_run::{CompiledPrompt, CompiledPromptPart, compiled_prompt};
 pub use providers::FinishReason;
