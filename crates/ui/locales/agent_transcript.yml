@@ -5,3 +5,15 @@ agent.transcript.menu:
 agent.transcript.new_content:
   en: '%{count} new'
   zh-CN: '%{count} 条新消息'
+agent.transcript.references:
+  en: 'References'
+  zh-CN: '引用'
+agent.transcript.reference_preview:
+  en: 'Preview reference'
+  zh-CN: '预览引用'
+agent.transcript.diagnostics:
+  en: 'Reference problems'
+  zh-CN: '引用问题'
+agent.transcript.diagnostic_location:
+  en: 'Line %{line}, column %{column}'
+  zh-CN: '第 %{line} 行，第 %{column} 列'

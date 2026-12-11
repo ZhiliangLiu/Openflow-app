@@ -6,20 +6,21 @@ use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, StyleTokens, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, SectionHeader,
-    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button, check_menu_item,
-    icon_button, textarea_style, typography,
+    AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
+    MentionPicker, MentionState, SectionHeader, SegmentedControl, SegmentedItem, StatusTone,
+    ToolbarSeparator, action_button, check_menu_item, completion, icon_button, reference_catalog,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -72,8 +73,9 @@ pub struct DocumentPanel {
     path: app::WorkspacePath,
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
-    editor: Entity<TextareaState>,
+    editor: Option<Entity<RichTextEditor>>,
     preview: Entity<TextViewState>,
+    mention: MentionState,
     document: Option<app::DocumentView>,
     mode: DocumentViewMode,
     error: Option<app::AppError>,
@@ -81,6 +83,7 @@ pub struct DocumentPanel {
     dirty: bool,
     conflict: bool,
     autosave_task: Option<Task<()>>,
+    editor_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,7 +95,6 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| TextareaState::new(window, cx));
         let preview = cx.new(|cx| {
             TextViewState::markdown("", cx)
                 .selectable(true)
@@ -119,31 +121,29 @@ impl DocumentPanel {
             path,
             app_state,
             prefs,
-            editor,
+            editor: None,
             preview,
+            mention: MentionState::default(),
             document: None,
-            mode: DocumentViewMode::Source,
+            mode: DocumentViewMode::RichText,
             error: None,
             saved_text: Arc::from(""),
             dirty: false,
             conflict: false,
             autosave_task: None,
+            editor_subscription: None,
             _subscriptions: Vec::new(),
         };
-        let editor_subscription = cx.subscribe(&panel.editor, |this, _, event: &InputEvent, cx| {
-            this.on_editor_event(event, cx);
-            if matches!(event, InputEvent::Focus | InputEvent::Blur) {
-                cx.notify();
-            }
-        });
         let state_subscription = cx.subscribe(
             &panel.app_state,
             |this, _, event: &AppStateEvent, cx| match event {
                 AppStateEvent::ExternalChange { path, change } => {
                     this.on_external_change(path, change.as_ref(), cx);
                 }
-                AppStateEvent::SnapshotReplaced
-                | AppStateEvent::ProjectChanged
+                AppStateEvent::SnapshotReplaced => {
+                    this.refresh_references(cx);
+                }
+                AppStateEvent::ProjectChanged
                 | AppStateEvent::ProjectsListChanged
                 | AppStateEvent::CanvasChanged { .. }
                 | AppStateEvent::CanvasSaveStateChanged { .. }
@@ -157,7 +157,6 @@ impl DocumentPanel {
                 | AppStateEvent::UpdateChanged => {}
             },
         );
-        panel._subscriptions.push(editor_subscription);
         panel._subscriptions.push(state_subscription);
         panel
     }
@@ -169,25 +168,174 @@ impl DocumentPanel {
         cx: &mut Context<Self>,
     ) {
         let text = document.text().to_string();
-        self.editor
-            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        let editor = match RichTextEditor::open(&text, window, cx) {
+            Ok(editor) => editor,
+            Err(error) => {
+                self.error = Some(app::AppError::new(app::ErrorCode::from_static(
+                    "doc.unsupported",
+                )));
+                logging::warn!(reason = ?error, "rich text document open refused");
+                return;
+            }
+        };
+        self.editor_subscription = Some(cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Changed) {
+                let panel = cx.weak_entity();
+                cx.defer(move |cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.update(cx, |panel, cx| panel.on_editor_changed(cx));
+                    }
+                });
+            }
+        }));
+        self.editor = Some(editor);
         self.saved_text = document.text().clone();
         self.path = document.path().clone();
         self.document = Some(document);
         self.conflict = false;
+        self.mention.clear();
+        self.apply_mode(window, cx);
+        self.refresh_references(cx);
         self.refresh_dirty(cx);
         self.sync_preview(cx);
     }
 
-    fn on_editor_event(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
-        if !changes_text(event) {
-            return;
-        }
+    fn on_editor_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_dirty(cx);
         self.sync_preview(cx);
+        self.refresh_mention(cx);
         if self.dirty {
             self.schedule_autosave(cx);
         }
+    }
+
+    fn refresh_references(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let catalog = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .cloned()
+            .map(|snapshot| reference_catalog(snapshot.core()))
+            .unwrap_or_default();
+        let project_id = self
+            .app_state
+            .read(cx)
+            .project()
+            .and_then(|project| project.project_id().map(str::to_owned));
+        editor.update(cx, |editor, cx| {
+            editor.set_reference_project(project_id);
+            editor.set_references(catalog, cx);
+        });
+    }
+
+    fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            self.mention.clear();
+            cx.notify();
+            return;
+        };
+        if self.mode == DocumentViewMode::Preview {
+            self.mention.clear();
+            cx.notify();
+            return;
+        }
+        let Some(caret) = editor.read(cx).caret_source() else {
+            self.mention.clear();
+            cx.notify();
+            return;
+        };
+        if caret.in_code() {
+            self.mention.clear();
+            cx.notify();
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.mention.clear();
+            cx.notify();
+            return;
+        };
+        let result = completion(snapshot.core(), caret.text(), caret.offset());
+        if result.candidates().is_empty() {
+            self.mention.clear();
+        } else {
+            self.mention
+                .refresh(result.candidates().to_vec(), result.range().clone());
+        }
+        cx.notify();
+    }
+
+    fn apply_mention(
+        &mut self,
+        acceptance: MentionAcceptance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let result = editor.update(cx, |editor, cx| {
+            editor.replace_caret_source_range(
+                acceptance.range().clone(),
+                acceptance.text(),
+                window,
+                cx,
+            )
+        });
+        if let Err(error) = result {
+            logging::warn!(reason = ?error, "mention insertion refused");
+        }
+        self.refresh_mention(cx);
+    }
+
+    fn handle_mention_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.mention.is_active() {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
+        if key == "up" {
+            self.mention.move_up();
+            cx.notify();
+            return true;
+        }
+        if key == "down" {
+            self.mention.move_down();
+            cx.notify();
+            return true;
+        }
+        if key == "escape" {
+            self.mention.clear();
+            cx.notify();
+            return true;
+        }
+        if key == "enter" {
+            if let Some(acceptance) = self.mention.acceptance() {
+                self.apply_mention(acceptance, window, cx);
+            }
+            return true;
+        }
+        let marker = if key == "/" || key == "slash" {
+            Some('/')
+        } else if key == "#" || (key == "3" && shift) {
+            Some('#')
+        } else {
+            None
+        };
+        if let Some(marker) = marker {
+            if let Some(acceptance) = self.mention.refinement(marker) {
+                self.apply_mention(acceptance, window, cx);
+            }
+            return true;
+        }
+        false
     }
 
     fn on_external_change(
@@ -207,8 +355,15 @@ impl DocumentPanel {
         cx.notify();
     }
 
+    fn editor_text(&self, cx: &App) -> String {
+        self.editor
+            .as_ref()
+            .map(|editor| editor.read(cx).source_text().to_owned())
+            .unwrap_or_default()
+    }
+
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
-        let text = self.editor.read(cx).text();
+        let text = self.editor_text(cx);
         let dirty =
             text.len() != self.saved_text.len() || !text.chars().eq(self.saved_text.chars());
         if self.dirty != dirty {
@@ -222,7 +377,7 @@ impl DocumentPanel {
         if self.mode != DocumentViewMode::Preview {
             return;
         }
-        let text = self.editor.read(cx).text().to_string();
+        let text = self.editor_text(cx);
         self.preview
             .update(cx, |preview, cx| preview.set_text(&text, cx));
     }
@@ -257,7 +412,7 @@ impl DocumentPanel {
             return Task::ready(Ok(()));
         }
         let id = *document.id();
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle.save_document(&id, text, None).await;
@@ -392,7 +547,7 @@ impl DocumentPanel {
         };
         let id = *document.id();
         let revision = document.revision().clone();
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle
@@ -416,7 +571,7 @@ impl DocumentPanel {
             return;
         };
         let id = *document.id();
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.editor_text(cx);
         let file_name = copy_file_name(self.path.as_str());
         let Some(project_directory) = self
             .app_state
@@ -490,10 +645,27 @@ impl DocumentPanel {
         self.document.is_some()
     }
 
-    pub fn set_mode(&mut self, mode: DocumentViewMode, cx: &mut Context<Self>) {
+    pub fn set_mode(
+        &mut self,
+        mode: DocumentViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.mode = mode;
+        self.apply_mode(window, cx);
         self.sync_preview(cx);
+        self.refresh_mention(cx);
         cx.notify();
+    }
+
+    fn apply_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let source_mode = self.mode == DocumentViewMode::Source;
+        editor.update(cx, |editor, cx| {
+            editor.set_source_mode(source_mode, window, cx)
+        });
     }
 
     fn render_toolbar(&self, overflow: &[DocumentToolbarGroup], cx: &mut Context<Self>) -> Div {
@@ -517,9 +689,9 @@ impl DocumentPanel {
                 SegmentedControl::new("doc-modes", self.mode).with_size(style.default_size),
                 |control, (mode, label)| control.item(SegmentedItem::text(*mode, label.clone())),
             )
-            .on_change(
-                cx.listener(|panel, mode: &DocumentViewMode, _, cx| panel.set_mode(*mode, cx)),
-            );
+            .on_change(cx.listener(|panel, mode: &DocumentViewMode, window, cx| {
+                panel.set_mode(*mode, window, cx)
+            }));
         let current_mode = self.mode;
         let panel = cx.weak_entity();
         let more = icon_button(
@@ -535,9 +707,9 @@ impl DocumentPanel {
                 let mode = *mode;
                 menu.item(
                     check_menu_item(label.clone(), mode == current_mode, None, cx).on_click(
-                        move |_, _, cx| {
+                        move |_, window, cx| {
                             if let Some(panel) = panel.upgrade() {
-                                panel.update(cx, |panel, cx| panel.set_mode(mode, cx));
+                                panel.update(cx, |panel, cx| panel.set_mode(mode, window, cx));
                             }
                         },
                     ),
@@ -626,13 +798,6 @@ impl DocumentPanel {
     }
 }
 
-fn changes_text(event: &InputEvent) -> bool {
-    match event {
-        InputEvent::Change => true,
-        InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => false,
-    }
-}
-
 fn is_external_link(url: &str) -> bool {
     let Some((scheme, _)) = url.split_once("://") else {
         return false;
@@ -682,20 +847,6 @@ impl Render for DocumentPanel {
         let handle = self.app_state.read(cx).handle().clone();
         let size = style.default_size;
         let content = {
-            let editor = || {
-                textarea_style(
-                    Textarea::new(&self.editor),
-                    loaded,
-                    self.editor.read(cx).focus_handle(cx).is_focused(window),
-                    false,
-                    cx,
-                )
-                .flex_1()
-                .min_h_0()
-                .when(self.mode == DocumentViewMode::Source, |editor| {
-                    typography(editor, TypographyRole::Code, size, cx)
-                })
-            };
             if !loaded && self.error.is_none() {
                 v_flex()
                     .flex_1()
@@ -710,18 +861,14 @@ impl Render for DocumentPanel {
                     .into_any_element()
             } else {
                 match self.mode {
-                    DocumentViewMode::RichText => v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .gap(style.space.control_gap)
-                        .child(
-                            typography(div(), TypographyRole::Caption, size, cx)
-                                .text_color(colors.text.muted)
-                                .child(t!("doc.rich_unavailable")),
-                        )
-                        .child(editor())
-                        .into_any_element(),
-                    DocumentViewMode::Source => editor().into_any_element(),
+                    DocumentViewMode::RichText | DocumentViewMode::Source => {
+                        match self.editor.clone() {
+                            Some(editor) => {
+                                v_flex().flex_1().min_h_0().child(editor).into_any_element()
+                            }
+                            None => div().into_any_element(),
+                        }
+                    }
                     DocumentViewMode::Preview => TextView::new(&self.preview)
                         .flex_1()
                         .min_h_0()
@@ -745,6 +892,26 @@ impl Render for DocumentPanel {
                 }
             }
         };
+        let picker = self.mention.is_active().then(|| {
+            let panel = cx.weak_entity();
+            MentionPicker::new("doc-mention-picker", &self.mention).on_pick(
+                move |index, window, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        let editor = panel.read(cx).editor.clone();
+                        let acceptance = panel.update(cx, |panel, _cx| {
+                            panel.mention.select(index);
+                            panel.mention.acceptance()
+                        });
+                        if let (Some(editor), Some(acceptance)) = (editor, acceptance)
+                            && let Err(error) =
+                                crate::design::apply_mention(&editor, &acceptance, window, cx)
+                        {
+                            logging::warn!(reason = ?error, "mention insertion refused");
+                        }
+                    }
+                },
+            )
+        });
         let conflict_alert =
             InlineAlert::new("doc-conflict", t!("doc.conflict.notice").into_owned())
                 .tone(StatusTone::Warning)
@@ -758,11 +925,17 @@ impl Render for DocumentPanel {
                 );
         let localized_error = self.error.as_ref().map(crate::i18n::localize_error);
         let body = v_flex()
+            .id("doc-body")
             .flex_1()
             .min_h_0()
             .w_full()
             .px(style.layout.page_padding_x_compact)
             .pt(toolbar_height(style))
+            .capture_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
+                if panel.handle_mention_key(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 v_flex()
                     .flex_1()
@@ -781,6 +954,7 @@ impl Render for DocumentPanel {
                                 }),
                         )
                     })
+                    .when_some(picker, |column, picker| column.child(picker))
                     .child(content),
             );
         v_flex()
@@ -797,23 +971,11 @@ impl gpui_kit::EventEmitter<DocumentDirtyChanged> for DocumentPanel {}
 #[cfg(test)]
 mod tests {
     use super::{
-        DocumentToolbarGroup, changes_text, copy_file_name, is_external_link, overflowing_groups,
+        DocumentToolbarGroup, copy_file_name, is_external_link, overflowing_groups,
         project_relative,
     };
-    use gpui_kit::component::input::InputEvent;
     use gpui_kit::px;
     use std::path::Path;
-
-    #[test]
-    fn editor_events_only_report_text_changes() {
-        assert!(changes_text(&InputEvent::Change));
-        assert!(!changes_text(&InputEvent::Focus));
-        assert!(!changes_text(&InputEvent::Blur));
-        assert!(!changes_text(&InputEvent::PressEnter {
-            secondary: false,
-            shift: false,
-        }));
-    }
 
     #[test]
     fn only_web_links_open_externally() {

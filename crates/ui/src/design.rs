@@ -18,6 +18,7 @@ pub mod icon_button;
 pub mod icons;
 pub mod inline_alert;
 pub mod media;
+pub mod mention_picker;
 pub mod menu;
 pub mod overlay_panel;
 pub mod page;
@@ -53,6 +54,12 @@ pub use hero::{HeroHeader, HeroHeaderVariant};
 pub use hold_confirm::HoldToConfirmButton;
 pub use icon_button::{IconButton, IconButtonVariant};
 pub use inline_alert::InlineAlert;
+pub use mention_picker::{
+    MentionAcceptance, MentionCandidate, MentionCompletion, MentionPicker, MentionState,
+    ReferenceChip, apply_mention, category_name, completion, diagnostic_key, diagnostic_message,
+    reference_addresses, reference_catalog, reference_category, reference_chips, reference_preview,
+    reference_source_address,
+};
 pub use menu::{AppMenu, AppMenuItem};
 pub use overlay_panel::OverlayPanel;
 pub use page::{FloatingToolbar, PageScaffold, PageWidth, SectionHeader, ToolbarSeparator};

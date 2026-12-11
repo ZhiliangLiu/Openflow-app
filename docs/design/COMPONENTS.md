@@ -282,6 +282,12 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | Tokens | Kit Input + leading `IconName::Search`; height matches controls in the same row |
 | Replaces | `home/projects.rs` filter row search, `home/assets.rs:968` search, `workspace/file_tree.rs` filter box, `canvas/panel.rs` add-node search |
 
+#### MentionPicker, MentionState and ReferenceChip
+
+`MentionPicker::new(id, &MentionState)` renders the `@` reference completion for the document and prompt editors: a list of up to eight name-first candidates, the selected candidate's preview, and the keyboard hints for `/` members and `#` selectors. `MentionState` owns the candidate window, selection wrap, acceptance range and the `@{address/` and `@{address#` refinements; `completion(snapshot, source, cursor)` turns the project snapshot into candidates through `project_model::complete`. The host keeps the state, calls `refresh` after each edit, and applies an `MentionAcceptance` with `apply_mention`. The picker reads `surface.raised`, `border.default`, `radius.md`, `space.*` and the popover elevation.
+
+`ReferenceChip::new(id, label, accessibility_label, category)` is the read-only chip used in Assistant replies and other reference rows. It shows the category icon and label, exposes the accessible name, and accepts `.preview(...)` for a tooltip and `.on_click(...)` for a preview action. `reference_catalog(snapshot)` builds the chip catalog from the semantic snapshot, and `reference_chips(id_prefix, sources, snapshot, on_click)` renders a wrapping row with previews.
+
 #### Field, FieldRow, FormSection, SettingRow
 
 | Component | API | Rule |

@@ -1,19 +1,20 @@
-use gpui_kit::base::ElementExt as _;
+use std::sync::Arc;
+
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariant;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{Disableable as _, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use crate::design::wrap_text;
 use crate::design::{
-    ActionState, MultiStateButton, action_button, check_menu_item, textarea_style, typography,
+    ActionState, MentionAcceptance, MentionPicker, MentionState, MultiStateButton, action_button,
+    apply_mention, check_menu_item, completion, typography,
 };
 use crate::format;
 
@@ -77,34 +78,44 @@ pub enum ComposerEvent {
 impl EventEmitter<ComposerEvent> for Composer {}
 
 pub struct Composer {
-    input: Entity<TextareaState>,
-    min_rows: usize,
+    input: Option<Entity<RichTextEditor>>,
+    mention: MentionState,
+    snapshot: Option<Arc<app::SemanticSnapshot>>,
     running: bool,
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
     context_usage: Option<app::ContextUsage>,
-    _input_subscription: Subscription,
+    _input_subscription: Option<Subscription>,
 }
 
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(t!("agent.composer.placeholder").into_owned())
-                .submit_on_enter(true)
-                .auto_grow(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS)
-        });
-        let input_subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-            if matches!(
-                event,
-                InputEvent::Focus | InputEvent::Blur | InputEvent::Change
-            ) {
-                cx.notify();
+        let input = match RichTextEditor::open("", window, cx) {
+            Ok(editor) => Some(editor),
+            Err(error) => {
+                logging::warn!(reason = ?error, "composer editor unavailable");
+                None
             }
+        };
+        let input_subscription = input.as_ref().map(|input| {
+            cx.subscribe(input, |_, _, event: &EditorEvent, cx| {
+                if matches!(event, EditorEvent::Changed) {
+                    let composer = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        if let Some(composer) = composer.upgrade() {
+                            composer.update(cx, |composer, cx| {
+                                composer.refresh_mention(cx);
+                                cx.notify();
+                            });
+                        }
+                    });
+                }
+            })
         });
         Self {
             input,
-            min_rows: COMPOSER_MIN_ROWS,
+            mention: MentionState::default(),
+            snapshot: None,
             running: false,
             models: Vec::new(),
             selected_model: None,
@@ -113,47 +124,134 @@ impl Composer {
         }
     }
 
-    pub fn input(&self) -> &Entity<TextareaState> {
-        &self.input
+    pub fn input(&self) -> Option<&Entity<RichTextEditor>> {
+        self.input.as_ref()
     }
 
-    fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.input.read(cx);
-        let placeholder = if input.text().len() == 0 {
-            input.text_bounds().map(|bounds| {
-                wrap_text(
-                    &t!("agent.composer.placeholder"),
-                    TypographyRole::Control,
-                    cx.global::<AppTheme>().style.default_size,
-                    bounds.size.width,
-                    cx,
-                )
-            })
-        } else {
-            None
-        };
-        let min_rows = placeholder
+    pub fn text(&self, cx: &App) -> String {
+        self.input
             .as_ref()
-            .map_or(COMPOSER_MIN_ROWS, |text| text.lines().count())
-            .clamp(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS);
-        let placeholder =
-            placeholder.filter(|text| input.presentation().placeholder().as_str() != text);
-        let update_rows = min_rows != self.min_rows;
-        if update_rows || placeholder.is_some() {
-            self.input.update(cx, |input, cx| {
-                if let Some(placeholder) = placeholder {
-                    input.set_placeholder(placeholder, window, cx);
+            .map(|input| input.read(cx).source_text().to_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn set_semantic_snapshot(
+        &mut self,
+        snapshot: Option<Arc<app::SemanticSnapshot>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.snapshot = snapshot;
+        self.refresh_mention(cx);
+    }
+
+    fn refresh_mention(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.input.clone() else {
+            self.mention.clear();
+            cx.notify();
+            return;
+        };
+        let Some(snapshot) = self.snapshot.clone() else {
+            self.mention.clear();
+            cx.notify();
+            return;
+        };
+        let Some(caret) = input.read(cx).caret_source() else {
+            self.mention.clear();
+            cx.notify();
+            return;
+        };
+        if caret.in_code() {
+            self.mention.clear();
+            cx.notify();
+            return;
+        }
+        let result = completion(snapshot.core(), caret.text(), caret.offset());
+        if result.candidates().is_empty() {
+            self.mention.clear();
+        } else {
+            self.mention
+                .refresh(result.candidates().to_vec(), result.range().clone());
+        }
+    }
+
+    fn apply_mention(
+        &mut self,
+        acceptance: MentionAcceptance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = self.input.clone() else {
+            return;
+        };
+        if let Err(error) = apply_mention(&input, &acceptance, window, cx) {
+            logging::warn!(reason = ?error, "composer reference insertion refused");
+        }
+        self.refresh_mention(cx);
+    }
+
+    fn handle_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
+        if self.mention.is_active() {
+            if key == "up" {
+                self.mention.move_up();
+                cx.notify();
+                return true;
+            }
+            if key == "down" {
+                self.mention.move_down();
+                cx.notify();
+                return true;
+            }
+            if key == "escape" {
+                self.mention.clear();
+                cx.notify();
+                return true;
+            }
+            if key == "enter" {
+                if let Some(acceptance) = self.mention.acceptance() {
+                    self.apply_mention(acceptance, window, cx);
                 }
-                if update_rows {
-                    input.set_auto_grow(min_rows, COMPOSER_MAX_ROWS, cx);
+                return true;
+            }
+            let marker = if key == "/" || key == "slash" {
+                Some('/')
+            } else if key == "#" || (key == "3" && shift) {
+                Some('#')
+            } else {
+                None
+            };
+            if let Some(marker) = marker {
+                if let Some(acceptance) = self.mention.refinement(marker) {
+                    self.apply_mention(acceptance, window, cx);
                 }
-            });
-            self.min_rows = min_rows;
+                return true;
+            }
+        }
+        if key != "enter" {
+            return false;
+        }
+        let empty = self.text(cx).trim().is_empty();
+        let composing = self
+            .input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).is_composing());
+        match enter_action(shift, composing, empty) {
+            EnterAction::Send => {
+                self.submit(window, cx);
+                true
+            }
+            EnterAction::InsertNewline | EnterAction::Ignore => false,
         }
     }
 
     pub fn value(&self, cx: &App) -> SharedString {
-        self.input.read(cx).value()
+        SharedString::from(self.text(cx))
     }
 
     pub fn set_value(
@@ -163,24 +261,29 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let text = text.into();
-        self.input
-            .update(cx, |state, cx| state.set_value(text, window, cx));
+        let Some(input) = self.input.clone() else {
+            return;
+        };
+        if let Err(error) = input.update(cx, |input, cx| input.set_source_text(&text, window, cx)) {
+            logging::warn!(reason = ?error, "composer text replaced");
+        }
     }
 
     pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.input.read(cx).value();
+        let current = self.text(cx);
         let next = if current.trim().is_empty() {
             text.to_owned()
         } else {
             format!("{current} {text}")
         };
-        self.input
-            .update(cx, |state, cx| state.set_value(next, window, cx));
+        self.set_value(next, window, cx);
         self.focus(window, cx);
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |state, cx| state.focus(window, cx));
+        if let Some(input) = self.input.clone() {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
@@ -240,13 +343,13 @@ impl Composer {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value();
+        let text = SharedString::from(self.text(cx));
         if text.trim().is_empty() {
             return;
         }
         let selection = self.selection();
-        self.input
-            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.mention.clear();
+        self.set_value("", window, cx);
         cx.emit(ComposerEvent::Send { text, selection });
     }
 
@@ -405,7 +508,7 @@ impl Composer {
 
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.running;
-        let has_text = !self.input.read(cx).value().trim().is_empty();
+        let has_text = !self.text(cx).trim().is_empty();
         let state = if running {
             ActionState::Running { progress: None }
         } else {
@@ -433,38 +536,59 @@ impl Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let theme = cx.global::<AppTheme>();
         let colors = &theme.colors;
+        let size = theme.style.default_size;
+        let focused = self
+            .input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        let empty = self.text(cx).is_empty();
         let composer_border = if focused {
             colors.border.focus
         } else {
             colors.border.default
         };
+        let picker = self.mention.is_active().then(|| {
+            let composer = cx.weak_entity();
+            MentionPicker::new("agent-composer-mention", &self.mention).on_pick(
+                move |index, window, cx| {
+                    if let Some(composer) = composer.upgrade() {
+                        let input = composer.read(cx).input.clone();
+                        let acceptance = composer.update(cx, |composer, _cx| {
+                            composer.mention.select(index);
+                            composer.mention.acceptance()
+                        });
+                        if let (Some(input), Some(acceptance)) = (input, acceptance)
+                            && let Err(error) = apply_mention(&input, &acceptance, window, cx)
+                        {
+                            logging::warn!(
+                                reason = ?error,
+                                "composer reference insertion refused"
+                            );
+                        }
+                    }
+                },
+            )
+        });
         v_flex()
+            .id("agent-composer")
             .w_full()
             .gap_2()
             .p(theme.style.space.panel_padding)
             .bg(colors.surface.panel)
             .border_t(theme.style.border.width)
             .border_color(colors.border.subtle)
-            .on_key_down(cx.listener(|composer, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "enter" {
-                    return;
-                }
-                let empty = composer.input.read(cx).value().trim().is_empty();
-                let composing = composer.input.read(cx).is_composing();
-                match enter_action(event.keystroke.modifiers.shift, composing, empty) {
-                    EnterAction::Send => {
-                        composer.submit(window, cx);
-                        cx.stop_propagation();
-                    }
-                    EnterAction::InsertNewline | EnterAction::Ignore => {}
+            .capture_key_down(cx.listener(|composer, event: &KeyDownEvent, window, cx| {
+                if composer.handle_key(event, window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             .child(
                 v_flex()
+                    .relative()
                     .w_full()
+                    .min_h(theme.style.size_metrics(Size::Medium).input_height)
                     .rounded(theme.style.radius.md)
                     .bg(colors.surface.sunken)
                     .border(theme.style.border.width)
@@ -474,26 +598,22 @@ impl Render for Composer {
                             theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken),
                         )
                     })
-                    .child(
-                        textarea_style(Textarea::new(&self.input), true, false, false, cx)
-                            .w_full()
-                            .border_0()
-                            .bg(colors.surface.sunken.alpha(0.)),
-                    )
-                    .on_prepaint({
-                        let composer = cx.weak_entity();
-                        move |_, window, cx| {
-                            let composer = composer.clone();
-                            window.defer(cx, move |window, cx| {
-                                if let Some(composer) = composer.upgrade() {
-                                    composer.update(cx, |composer, cx| {
-                                        composer.fit_placeholder(window, cx);
-                                    });
-                                }
-                            });
-                        }
-                    }),
+                    .when(empty, |composer| {
+                        composer.child(
+                            div()
+                                .absolute()
+                                .top(theme.style.space.control_padding_x)
+                                .left(theme.style.space.control_padding_x)
+                                .child(
+                                    typography(div(), TypographyRole::Control, size, cx)
+                                        .text_color(colors.text.muted)
+                                        .child(t!("agent.composer.placeholder").into_owned()),
+                                ),
+                        )
+                    })
+                    .when_some(self.input.clone(), |composer, input| composer.child(input)),
             )
+            .when_some(picker, |column, picker| column.child(picker))
             .child(
                 h_flex()
                     .w_full()
