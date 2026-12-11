@@ -660,6 +660,13 @@ fn plan_ungroup(document: &CanvasDocument, ids: Vec<NodeId>) -> Result<Edit, Can
     if group_set.is_empty() {
         return Ok(Edit::new());
     }
+    for id in &group_set {
+        if let Some(node) = document.node(id)
+            && is_forbidden(node.fields(), "deletable")
+        {
+            return Err(CanvasError::InvalidCommand);
+        }
+    }
     let mut edit = Edit::new();
     for node in document.nodes() {
         if group_set.contains(node.id()) {
@@ -688,6 +695,9 @@ fn plan_ungroup(document: &CanvasDocument, ids: Vec<NodeId>) -> Result<Edit, Can
     let mut edge_indices = Vec::new();
     for (index, edge) in document.edges().iter().enumerate() {
         if group_set.contains(edge.source()) || group_set.contains(edge.target()) {
+            if is_forbidden(edge.fields(), "deletable") {
+                return Err(CanvasError::InvalidCommand);
+            }
             edge_indices.push(index);
         }
     }
@@ -789,11 +799,20 @@ fn plan_merge_groups(
         set_detach(&mut edit, document, node.id())?;
     }
     let removed_groups: HashSet<&str> = roots.iter().skip(1).map(NodeId::as_str).collect();
+    for id in roots.iter().skip(1) {
+        let node = document.node(id).ok_or(CanvasError::NodeNotFound)?;
+        if is_forbidden(node.fields(), "deletable") {
+            return Err(CanvasError::InvalidCommand);
+        }
+    }
     let mut edge_indices = Vec::new();
     for (index, edge) in document.edges().iter().enumerate() {
         if removed_groups.contains(edge.source().as_str())
             || removed_groups.contains(edge.target().as_str())
         {
+            if is_forbidden(edge.fields(), "deletable") {
+                return Err(CanvasError::InvalidCommand);
+            }
             edge_indices.push(index);
         }
     }

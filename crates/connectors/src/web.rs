@@ -1289,7 +1289,7 @@ impl WebClient {
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .dns_resolver(PinnedResolver::new(addresses.to_vec()))
-            .connector_layer(PeerGuard::new(allowed))
+            .connector_layer(PeerGuard::new(allowed, self.network.allow_loopback))
             .pool_max_idle_per_host(0)
             .no_proxy();
         self.trust_configured_root(builder).build().map_err(|_| {
@@ -2141,15 +2141,24 @@ impl Resolve for PinnedResolver {
     }
 }
 
+fn normalize_peer_ip(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(address, IpAddr::V4),
+    }
+}
+
 #[derive(Clone)]
 struct PeerGuard {
     allowed: Arc<Vec<IpAddr>>,
+    allow_loopback: bool,
 }
 
 impl PeerGuard {
-    fn new(allowed: Vec<IpAddr>) -> Self {
+    fn new(allowed: Vec<IpAddr>, allow_loopback: bool) -> Self {
         Self {
             allowed: Arc::new(allowed),
+            allow_loopback,
         }
     }
 }
@@ -2161,6 +2170,7 @@ impl<S> Layer<S> for PeerGuard {
         PeerGuardService {
             inner,
             allowed: self.allowed.clone(),
+            allow_loopback: self.allow_loopback,
         }
     }
 }
@@ -2169,6 +2179,7 @@ impl<S> Layer<S> for PeerGuard {
 struct PeerGuardService<S> {
     inner: S,
     allowed: Arc<Vec<IpAddr>>,
+    allow_loopback: bool,
 }
 
 type BoxError = Box<dyn Error + Send + Sync>;
@@ -2191,13 +2202,18 @@ where
     fn call(&mut self, request: Request) -> Self::Future {
         let future = self.inner.call(request);
         let allowed = self.allowed.clone();
+        let allow_loopback = self.allow_loopback;
         Box::pin(async move {
             let response = future.await.map_err(Into::into)?;
             let mut extensions = Extensions::new();
             response.connected().get_extras(&mut extensions);
-            let verified = extensions
-                .get::<HttpInfo>()
-                .is_some_and(|info| allowed.contains(&info.remote_addr().ip()));
+            let verified = extensions.get::<HttpInfo>().is_some_and(|info| {
+                let peer_ip = normalize_peer_ip(info.remote_addr().ip());
+                public_address(peer_ip, allow_loopback)
+                    && allowed
+                        .iter()
+                        .any(|candidate| normalize_peer_ip(*candidate) == peer_ip)
+            });
             if !verified {
                 return Err(Box::new(PeerDenied) as BoxError);
             }

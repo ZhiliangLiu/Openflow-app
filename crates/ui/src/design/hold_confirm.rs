@@ -561,15 +561,20 @@ impl RenderOnce for HoldToConfirmButton {
                     .child(label_text)
             })
             .on_children_prepainted(move |_, window, cx| {
-                ignore_dropped(entity.update(cx, |state, cx| {
-                    state.enabled = enabled;
-                    state.confirm = live_confirm.clone();
-                    state.cancel = live_cancel.clone();
-                    if !enabled && state.progress.is_holding() {
-                        cancel_hold(state, window, cx);
-                        state._hold_task = None;
-                    }
-                }));
+                let entity = entity.clone();
+                let live_confirm = live_confirm.clone();
+                let live_cancel = live_cancel.clone();
+                window.defer(cx, move |window, cx| {
+                    ignore_dropped(entity.update(cx, |state, cx| {
+                        state.enabled = enabled;
+                        state.confirm = live_confirm;
+                        state.cancel = live_cancel;
+                        if !enabled && state.progress.is_holding() {
+                            cancel_hold(state, window, cx);
+                            state._hold_task = None;
+                        }
+                    }));
+                });
             });
 
         div()

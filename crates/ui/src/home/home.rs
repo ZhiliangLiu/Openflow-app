@@ -910,7 +910,13 @@ impl HomeView {
         motion.normal + motion::stagger_delay(self.reveal_blocks(cx).saturating_sub(1), cx)
     }
 
-    fn block_progress(&self, index: usize, window: &mut Window, cx: &mut App) -> f32 {
+    fn block_progress(
+        &self,
+        id: &'static str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> f32 {
         if self.reveal == RevealState::Finished {
             return 1.;
         }
@@ -939,7 +945,7 @@ impl HomeView {
             RevealState::Revealing | RevealState::Finished => 1.,
         };
         let sample = gpui_kit::base::motion::transition_with_status(
-            ElementId::named_usize("home-reveal", index),
+            ElementId::Name(id.into()),
             target,
             policy,
             window,
@@ -982,11 +988,18 @@ impl Render for HomeView {
         let recent = has_recent.then(|| self.render_recent(window, cx));
         let activity = self.render_activity_column(window, cx);
 
-        let greeting = self.reveal_wrap(greeting, 0, window, cx);
-        let composer = self.reveal_wrap(composer, 0, window, cx);
-        let quick = self.reveal_wrap(quick, 1, window, cx);
-        let recent = recent.map(|recent| self.reveal_wrap(recent, 2, window, cx));
-        let activity = self.reveal_wrap(activity, if has_recent { 3 } else { 2 }, window, cx);
+        let greeting = self.reveal_wrap(greeting, "home-reveal-greeting", 0, window, cx);
+        let composer = self.reveal_wrap(composer, "home-reveal-composer", 0, window, cx);
+        let quick = self.reveal_wrap(quick, "home-reveal-quick", 1, window, cx);
+        let recent =
+            recent.map(|recent| self.reveal_wrap(recent, "home-reveal-recent", 2, window, cx));
+        let activity = self.reveal_wrap(
+            activity,
+            "home-reveal-activity",
+            if has_recent { 3 } else { 2 },
+            window,
+            cx,
+        );
 
         let content = if compact {
             v_flex()
@@ -1061,11 +1074,12 @@ impl HomeView {
     fn reveal_wrap(
         &self,
         element: impl IntoElement,
+        id: &'static str,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let progress = self.block_progress(index, window, cx);
+        let progress = self.block_progress(id, index, window, cx);
         let distance = cx.global::<AppTheme>().style.motion.distance_medium;
         div()
             .relative()

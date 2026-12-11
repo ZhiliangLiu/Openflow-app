@@ -19,6 +19,7 @@ use crate::platform::EntryKind;
 use crate::platform::WorkspaceRoot;
 
 const OWNER_FILE: &str = ".owner";
+const OWNER_STAGING_FILE: &str = ".owner.tmp";
 const ORPHAN_GRACE: Duration = Duration::from_secs(60);
 const PRIVATE_DIRECTORY_MODE: u16 = 0o700;
 
@@ -74,27 +75,32 @@ impl PrivateTemporaryRoot {
                         continue;
                     }
                 };
-                let abandoned = match child.open_regular_file(OWNER_FILE) {
+                let (abandoned, _owner_guard) = match child.open_regular_file(OWNER_FILE) {
                     Ok(owner) => match owner.try_lock() {
-                        Ok(()) => true,
-                        Err(std::fs::TryLockError::WouldBlock) => false,
+                        Ok(()) => (true, Some(owner)),
+                        Err(std::fs::TryLockError::WouldBlock) => (false, None),
                         Err(std::fs::TryLockError::Error(error)) => {
                             log_cleanup_failure(&WorkspaceError::io(
                                 "lock temporary owner",
                                 None,
                                 error,
                             ));
-                            false
+                            (false, None)
                         }
                     },
-                    Err(WorkspaceError::NotFound) => child
-                        .self_info()
-                        .map(|info| info.modified < cutoff)
-                        .unwrap_or(false),
-                    Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry) => false,
+                    Err(WorkspaceError::NotFound) => (
+                        child
+                            .self_info()
+                            .map(|info| info.modified < cutoff)
+                            .unwrap_or(false),
+                        None,
+                    ),
+                    Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry) => {
+                        (false, None)
+                    }
                     Err(error) => {
                         log_cleanup_failure(&error);
-                        false
+                        (false, None)
                     }
                 };
                 drop(child);
@@ -131,8 +137,19 @@ impl PrivateTemporaryRoot {
             handle.create_dir_mode(&name, PRIVATE_DIRECTORY_MODE)?;
             handle.sync()?;
             let directory = handle.open_dir(&name)?;
-            let owner = directory.create_temp_file(OWNER_FILE, 0o600)?;
-            if let Err(error) = lock_owner(&owner) {
+            let owner = match directory.create_temp_file(OWNER_STAGING_FILE, 0o600) {
+                Ok(owner) => owner,
+                Err(error) => {
+                    drop(directory);
+                    if let Err(cleanup) = handle.remove_dir_all(&name) {
+                        log_cleanup_failure(&cleanup);
+                    }
+                    return Err(error);
+                }
+            };
+            if let Err(error) = lock_owner(&owner)
+                .and_then(|()| directory.rename(OWNER_STAGING_FILE, &directory, OWNER_FILE, false))
+            {
                 drop(owner);
                 drop(directory);
                 if let Err(cleanup) = handle.remove_dir_all(&name) {

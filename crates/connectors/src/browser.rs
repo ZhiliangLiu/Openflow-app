@@ -1678,10 +1678,16 @@ impl Runtime {
         cancel: &CancellationToken,
         bypass_limit: bool,
     ) -> Result<tokio::sync::MutexGuard<'a, ()>, ConnectorError> {
+        struct WaitingGuard<'a>(&'a AtomicUsize);
+        impl Drop for WaitingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         self.check_deadline(deadline, cancel)?;
         let waiting = session.waiting.fetch_add(1, Ordering::SeqCst) + 1;
+        let _waiting_guard = WaitingGuard(&session.waiting);
         if !bypass_limit && waiting > QUEUE_LIMIT {
-            session.waiting.fetch_sub(1, Ordering::SeqCst);
             logging::debug!(
                 session_id = %session.id,
                 count = waiting,
@@ -1690,9 +1696,7 @@ impl Runtime {
             );
             return Err(connector_error(ConnectorErrorCode::BrowserBusy));
         }
-        let result = with_deadline(session.exec.lock(), deadline, cancel).await;
-        session.waiting.fetch_sub(1, Ordering::SeqCst);
-        result
+        with_deadline(session.exec.lock(), deadline, cancel).await
     }
 
     async fn execute(
@@ -2827,7 +2831,16 @@ impl Runtime {
         if held.keys.is_empty() && held.buttons.is_empty() {
             return Ok(());
         }
-        let (page, _) = self.active_page(session)?;
+        let page = match held.tab.as_ref() {
+            Some(tab_id) => {
+                let state = lock(&session.state);
+                match state.tabs.iter().find(|tab| &tab.id == tab_id) {
+                    Some(tab) => tab.page,
+                    None => return Ok(()),
+                }
+            }
+            None => self.active_page(session)?.0,
+        };
         for (button, (x, y)) in held.buttons.iter() {
             let spec = MouseSpec {
                 event: MouseDispatch::Up,
@@ -2989,9 +3002,25 @@ impl Runtime {
         }
         let (sender, mut receiver) = mpsc::unbounded_channel();
         self.backend.start_screencast(page, sender).await?;
-        {
+        let keep_streaming = {
             let mut state = lock(&session.state);
-            state.streaming_page = Some(page);
+            if state.closed || state.subscribers == 0 {
+                false
+            } else {
+                state.streaming_page = Some(page);
+                true
+            }
+        };
+        if !keep_streaming {
+            if let Err(error) = self.backend.stop_screencast(page).await {
+                logging::debug!(
+                    session_id = %session.id,
+                    phase = "stream",
+                    code = %error.code(),
+                    "browser stream stop failed"
+                );
+            }
+            return Ok(());
         }
         let weak_runtime = self.weak_self.clone();
         let weak_session = Arc::downgrade(session);
@@ -3072,22 +3101,25 @@ impl Runtime {
     }
 
     async fn on_last_subscriber(&self, session: &Arc<Session>) {
-        let page = {
-            let mut state = lock(&session.state);
-            if state.closed || state.subscribers != 0 {
-                return;
-            }
-            state.streaming_page.take()
-        };
-        if let Some(page) = page
-            && let Err(error) = self.backend.stop_screencast(page).await
         {
-            logging::debug!(
-                session_id = %session.id,
-                phase = "stream",
-                code = %error.code(),
-                "browser stream stop failed"
-            );
+            let _stream_guard = session.stream_lock.lock().await;
+            let page = {
+                let mut state = lock(&session.state);
+                if state.closed || state.subscribers != 0 {
+                    return;
+                }
+                state.streaming_page.take()
+            };
+            if let Some(page) = page
+                && let Err(error) = self.backend.stop_screencast(page).await
+            {
+                logging::debug!(
+                    session_id = %session.id,
+                    phase = "stream",
+                    code = %error.code(),
+                    "browser stream stop failed"
+                );
+            }
         }
         let deadline = Instant::now()
             .checked_add(ACTION_TIMEOUT)
@@ -3149,10 +3181,14 @@ impl Runtime {
                 if state.closed {
                     return Ok(session.state());
                 }
+                let same_tab = state.held.tab.as_ref() == Some(&target.tab_id);
+                let matches_active = state.active.as_ref() == Some(&target.tab_id)
+                    && state.input_generation == target.input_revision;
+                if !same_tab && !matches_active {
+                    return Ok(session.state());
+                }
                 state.input_generation = state.input_generation.wrapping_add(1);
-                if state.held.tab.as_ref() == Some(&target.tab_id)
-                    && state.held.generation == target.input_revision
-                {
+                if same_tab {
                     std::mem::take(&mut state.held)
                 } else {
                     HeldInput::default()
@@ -3887,6 +3923,37 @@ async fn remove_profile_directory(profile: &Path) {
     }
 }
 
+struct ProfileCleanupGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl ProfileCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(mut self) -> PathBuf {
+        self.armed = false;
+        std::mem::take(&mut self.path)
+    }
+}
+
+impl Drop for ProfileCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed
+            && let Err(error) = std::fs::remove_dir_all(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            logging::debug!(phase = "profile", "browser profile cleanup failed");
+        }
+    }
+}
+
 async fn discard_process(process: Box<dyn process_wrap::tokio::ChildWrapper>, profile: &Path) {
     let mut process = process;
     if let Err(_error) = Box::into_pin(process.kill()).await {
@@ -4007,9 +4074,12 @@ impl RealBackend {
         if !is_executable_file(executable) {
             return Err(connector_error(ConnectorErrorCode::BrowserMissing));
         }
-        let profile = create_profile_directory(profile_root)?;
+        let profile_guard = ProfileCleanupGuard::new(create_profile_directory(profile_root)?);
         let mut command = CommandWrap::with_new(executable, |command| {
-            command.arg(format!("--user-data-dir={}", profile.display()));
+            command.arg(format!(
+                "--user-data-dir={}",
+                profile_guard.path().display()
+            ));
             command.arg("--remote-debugging-port=0");
             command.arg("--no-first-run");
             command.arg("--no-default-browser-check");
@@ -4031,11 +4101,12 @@ impl RealBackend {
         let mut process = match command.spawn() {
             Ok(process) => process,
             Err(_error) => {
-                remove_profile_directory(&profile).await;
+                remove_profile_directory(profile_guard.path()).await;
+                let _ = profile_guard.disarm();
                 return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
             }
         };
-        let port_file = free_port_file_path(&profile);
+        let port_file = free_port_file_path(profile_guard.path());
         let deadline = Instant::now()
             .checked_add(CDP_TIMEOUT)
             .unwrap_or_else(Instant::now);
@@ -4056,7 +4127,8 @@ impl RealBackend {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         let Some(websocket) = websocket else {
-            discard_process(process, &profile).await;
+            discard_process(process, profile_guard.path()).await;
+            let _ = profile_guard.disarm();
             return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
         };
         let connection = tokio::time::timeout(
@@ -4067,7 +4139,8 @@ impl RealBackend {
         let (browser, handler) = match connection {
             Ok(Ok(value)) => value,
             _ => {
-                discard_process(process, &profile).await;
+                discard_process(process, profile_guard.path()).await;
+                let _ = profile_guard.disarm();
                 return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
             }
         };
@@ -4076,7 +4149,7 @@ impl RealBackend {
             owner: owner.clone(),
             browser: tokio::sync::Mutex::new(Some(browser)),
             process: Mutex::new(Some(process)),
-            profile,
+            profile: profile_guard.disarm(),
             handler: Mutex::new(None),
             target_watcher: Mutex::new(None),
             disconnected: AtomicBool::new(false),
@@ -4101,66 +4174,84 @@ impl RealBackend {
             }
         });
         *lock(&slot.handler) = Some(handler_task);
-        let watcher_slot = slot.clone();
-        let watcher = tokio::spawn(async move {
-            let mut events = {
-                let guard = watcher_slot.browser.lock().await;
-                let Some(browser) = guard.as_ref() else {
-                    return;
-                };
-                match browser.event_listener::<EventTargetCreated>().await {
-                    Ok(events) => events,
-                    Err(_) => return,
-                }
-            };
-            while let Some(event) = events.next().await {
-                let info = &event.target_info;
-                if info.r#type != "page" {
-                    continue;
-                }
-                let Some(context_id) = info.browser_context_id.as_ref() else {
-                    continue;
-                };
-                if !lock(&watcher_slot.contexts).contains(context_id) {
-                    continue;
-                }
-                let deadline = Instant::now()
-                    .checked_add(Duration::from_secs(1))
-                    .unwrap_or_else(Instant::now);
-                let page = loop {
-                    let attempt = tokio::time::timeout(Duration::from_millis(250), async {
-                        let guard = watcher_slot.browser.lock().await;
-                        match guard.as_ref() {
-                            Some(browser) => Some(browser.get_page(info.target_id.clone()).await),
-                            None => None,
-                        }
-                    })
-                    .await;
-                    match attempt {
-                        Ok(Some(Ok(page))) => break Some(page),
-                        Ok(None) => return,
-                        Ok(Some(Err(_))) => {
-                            if Instant::now() >= deadline {
-                                break None;
-                            }
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                        Err(_) => {
-                            if Instant::now() >= deadline {
-                                break None;
-                            }
-                        }
-                    }
-                };
-                let Some(page) = page else {
-                    continue;
-                };
-                if let Err(error) = install_document_policy(&watcher_slot, &page).await {
-                    logging::debug!(owner_id = %watcher_slot.owner, phase = "popup", code = %error.code(), "browser popup policy failed");
-                }
+        let events = {
+            let guard = slot.browser.lock().await;
+            match guard.as_ref() {
+                Some(browser) => tokio::time::timeout(
+                    CDP_TIMEOUT,
+                    browser.event_listener::<EventTargetCreated>(),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok),
+                None => None,
             }
-        });
-        *lock(&slot.target_watcher) = Some(watcher);
+        };
+        if let Some(mut events) = events {
+            let watcher_slot = slot.clone();
+            let watcher = tokio::spawn(async move {
+                while let Some(event) = events.next().await {
+                    let info = &event.target_info;
+                    if info.r#type != "page" {
+                        continue;
+                    }
+                    let Some(context_id) = info.browser_context_id.as_ref() else {
+                        continue;
+                    };
+                    if !lock(&watcher_slot.contexts).contains(context_id) {
+                        continue;
+                    }
+                    let task_slot = watcher_slot.clone();
+                    let target_id = info.target_id.clone();
+                    let initial_url = info.url.clone();
+                    tokio::spawn(async move {
+                        let deadline = Instant::now()
+                            .checked_add(Duration::from_secs(1))
+                            .unwrap_or_else(Instant::now);
+                        let page = loop {
+                            let attempt = tokio::time::timeout(Duration::from_millis(250), async {
+                                let guard = task_slot.browser.lock().await;
+                                match guard.as_ref() {
+                                    Some(browser) => {
+                                        Some(browser.get_page(target_id.clone()).await)
+                                    }
+                                    None => None,
+                                }
+                            })
+                            .await;
+                            match attempt {
+                                Ok(Some(Ok(page))) => break Some(page),
+                                Ok(None) => return,
+                                Ok(Some(Err(_))) => {
+                                    if Instant::now() >= deadline {
+                                        break None;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(10)).await;
+                                }
+                                Err(_) => {
+                                    if Instant::now() >= deadline {
+                                        break None;
+                                    }
+                                }
+                            }
+                        };
+                        let Some(page) = page else {
+                            return;
+                        };
+                        if let Err(error) = install_document_policy(&task_slot, &page).await {
+                            logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %error.code(), "browser popup policy failed");
+                        }
+                        let current_url = page.url().await.ok().flatten();
+                        let disallowed = !is_internal_popup_document(Some(initial_url.as_str()))
+                            || !is_internal_popup_document(current_url.as_deref());
+                        if disallowed && let Err(error) = page.close().await {
+                            logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %map_backend_error(error).code(), "browser popup close failed");
+                        }
+                    });
+                }
+            });
+            *lock(&slot.target_watcher) = Some(watcher);
+        }
         Ok(slot)
     }
 
@@ -5132,12 +5223,16 @@ fn flatten_ax_nodes(nodes: &[AxNode], depth_offset: usize, output: &mut Vec<AxSn
     if roots.is_empty() {
         roots = nodes.iter().collect();
     }
+    let mut visited: HashSet<&str> = HashSet::new();
     let mut stack: Vec<(&AxNode, usize)> = roots
         .into_iter()
         .rev()
         .map(|node| (node, depth_offset))
         .collect();
     while let Some((node, depth)) = stack.pop() {
+        if !visited.insert(node.node_id.as_ref()) {
+            continue;
+        }
         let children = node
             .child_ids
             .as_ref()

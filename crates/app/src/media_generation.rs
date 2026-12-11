@@ -1252,9 +1252,19 @@ impl AppHandle {
         };
         let settings = self.read_latest_settings().await;
         let hydrated = match settings.as_ref() {
-            Some(settings) => Some(crate::provider_settings::hydrate_media_settings(
-                self, settings,
-            )?),
+            Some(settings) => {
+                match crate::provider_settings::hydrate_media_settings(self, settings) {
+                    Ok(hydrated) => Some(hydrated),
+                    Err(error) => {
+                        self.finish_task_execution(
+                            &task_id,
+                            execution_id,
+                            TaskState::Failed(error.clone()),
+                        );
+                        return Err(error);
+                    }
+                }
+            }
             None => None,
         };
         let plugins = self.0.media.plugins_snapshot();
@@ -1355,7 +1365,7 @@ impl AppHandle {
             project_id,
         ));
         let client = match MediaClient::new(assembled.registry, checkpoint_sink) {
-            Ok(client) => client,
+            Ok(client) => self.apply_media_download_policy(client),
             Err(error) => {
                 let error: AppError = error.into();
                 self.persist_terminal_record(
@@ -1530,9 +1540,19 @@ impl AppHandle {
         };
         let settings = self.read_latest_settings().await;
         let hydrated = match settings.as_ref() {
-            Some(settings) => Some(crate::provider_settings::hydrate_media_settings(
-                self, settings,
-            )?),
+            Some(settings) => {
+                match crate::provider_settings::hydrate_media_settings(self, settings) {
+                    Ok(hydrated) => Some(hydrated),
+                    Err(error) => {
+                        self.finish_task_execution(
+                            &task_id,
+                            execution_id,
+                            TaskState::Failed(error.clone()),
+                        );
+                        return Err(error);
+                    }
+                }
+            }
             None => None,
         };
         let plugins = self.0.media.plugins_snapshot();
@@ -1630,7 +1650,7 @@ impl AppHandle {
             project_id,
         ));
         let client = match MediaClient::new(assembled.registry, checkpoint_sink) {
-            Ok(client) => client,
+            Ok(client) => self.apply_media_download_policy(client),
             Err(error) => {
                 let error: AppError = error.into();
                 self.finish_task_execution(
@@ -4226,6 +4246,38 @@ impl MediaCoordinator {
 }
 
 impl AppHandle {
+    pub(crate) fn apply_media_download_policy(&self, client: MediaClient) -> MediaClient {
+        if self.0.media_loopback_downloads {
+            client.with_loopback_downloads_for_tests()
+        } else {
+            client
+        }
+    }
+
+    fn live_semantic_media_identity(
+        &self,
+        model_id: &str,
+    ) -> Result<SemanticProviderIdentity, AppError> {
+        let provider = self
+            .0
+            .ports
+            .semantic_media_provider()
+            .cloned()
+            .ok_or_else(|| app_error("providers.model_unavailable"))?;
+        let descriptor = provider.descriptor();
+        let connection_revision = match provider.parameter_schema(model_id) {
+            Some(schema) => {
+                crate::platform_entry::provider_connection_revision(&descriptor, &schema)
+            }
+            None => format!("test-{}", provider.adapter_identity()),
+        };
+        Ok(SemanticProviderIdentity::new(
+            descriptor.id,
+            provider.adapter_identity().to_owned(),
+            connection_revision,
+        ))
+    }
+
     fn semantic_media_registry(
         &self,
         identity: &SemanticProviderIdentity,
@@ -4236,7 +4288,9 @@ impl AppHandle {
             .semantic_media_provider()
             .cloned()
             .ok_or_else(|| app_error("providers.model_unavailable"))?;
-        if provider.descriptor().id != identity.provider_id() {
+        if provider.descriptor().id != identity.provider_id()
+            || provider.adapter_identity() != identity.adapter_identity()
+        {
             return Err(app_error("providers.model_unavailable"));
         }
         let mut registry = ProviderRegistry::new();
@@ -4249,6 +4303,7 @@ impl AppHandle {
     }
 
     fn semantic_media_client_from_registry(
+        &self,
         registry: ProviderRegistry,
         store: &Arc<SemanticTaskStore>,
     ) -> Result<MediaClient, AppError> {
@@ -4256,7 +4311,9 @@ impl AppHandle {
         let delivery: Arc<dyn InlineAssetDelivery> =
             Arc::clone(store) as Arc<dyn InlineAssetDelivery>;
         let client = MediaClient::new(registry, sink).map_err(AppError::from)?;
-        Ok(client.with_inline_asset_delivery(delivery))
+        Ok(self
+            .apply_media_download_policy(client)
+            .with_inline_asset_delivery(delivery))
     }
 
     async fn semantic_media_client(
@@ -4265,7 +4322,7 @@ impl AppHandle {
         store: &Arc<SemanticTaskStore>,
     ) -> Result<MediaClient, AppError> {
         let registry = self.semantic_media_registry(identity)?;
-        Self::semantic_media_client_from_registry(registry, store)
+        self.semantic_media_client_from_registry(registry, store)
     }
 
     async fn execute_semantic_text(
@@ -4324,7 +4381,11 @@ impl AppHandle {
                     SemanticTaskState::ResultUnknown
                 };
                 store
-                    .mark_terminal(&cancel, state, Some(app_error.code().as_str()))
+                    .mark_terminal(
+                        &CancellationToken::new(),
+                        state,
+                        Some(app_error.code().as_str()),
+                    )
                     .await?;
                 return Err(app_error);
             }
@@ -4337,7 +4398,7 @@ impl AppHandle {
                 let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
                 if let Err(error) = store
                     .mark_terminal(
-                        &cancel,
+                        &CancellationToken::new(),
                         SemanticTaskState::ResultUnknown,
                         Some(unknown.code().as_str()),
                     )
@@ -4374,7 +4435,11 @@ impl AppHandle {
                         SemanticTaskState::Failed
                     };
                     store
-                        .mark_terminal(&cancel, state, Some(app_error.code().as_str()))
+                        .mark_terminal(
+                            &CancellationToken::new(),
+                            state,
+                            Some(app_error.code().as_str()),
+                        )
                         .await?;
                     return Err(app_error);
                 }
@@ -4416,7 +4481,7 @@ impl AppHandle {
             "providers.result_unknown" | "app.task_not_resumable" => error,
             _ => AppError::from(ProviderError::NotSubmitted),
         })?;
-        let client = Self::semantic_media_client_from_registry(registry, &store)?;
+        let client = self.semantic_media_client_from_registry(registry, &store)?;
         let cost = attempt_cost(attempt);
         let mut stream = client.generate(attempt.attempt_id().clone(), request, cancel.clone());
         self.consume_semantic_media_stream(store, &cancel, cost, |context| {
@@ -4453,7 +4518,7 @@ impl AppHandle {
             let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
             if let Err(error) = store
                 .mark_terminal(
-                    &cancel,
+                    &CancellationToken::new(),
                     SemanticTaskState::ResultUnknown,
                     Some(unknown.code().as_str()),
                 )
@@ -4469,12 +4534,28 @@ impl AppHandle {
         let Some(checkpoint) = checkpoint else {
             return Err(app_error("app.task_not_resumable"));
         };
-        let identity = SemanticProviderIdentity::new(
-            checkpoint.provider_id.clone(),
-            checkpoint.adapter_identity.clone(),
-            checkpoint.connection_revision.clone(),
-        );
-        let client = match self.semantic_media_client(&identity, &store).await {
+        let (stored_provider, model_id) = {
+            let guard = store.inner.lock().await;
+            (guard.record.provider.clone(), guard.record.model.clone())
+        };
+        let verified_identity = self
+            .live_semantic_media_identity(&model_id)
+            .and_then(|identity| {
+                let revision_matches = !checkpoint.connection_revision.is_empty()
+                    && checkpoint.connection_revision == identity.connection_revision()
+                    && stored_provider.matches(&identity);
+                let adapter_matches = !checkpoint.adapter_identity.is_empty()
+                    && checkpoint.adapter_identity == identity.adapter_identity();
+                if !revision_matches || !adapter_matches {
+                    return Err(app_error("providers.model_unavailable"));
+                }
+                Ok(identity)
+            });
+        let client = match verified_identity {
+            Ok(identity) => self.semantic_media_client(&identity, &store).await,
+            Err(error) => Err(error),
+        };
+        let client = match client {
             Ok(client) => client,
             Err(error) => {
                 let unknown: AppError = ProviderError::ResultUnknown {
@@ -4486,7 +4567,7 @@ impl AppHandle {
                 .into();
                 if let Err(error) = store
                     .mark_terminal(
-                        &cancel,
+                        &CancellationToken::new(),
                         SemanticTaskState::ResultUnknown,
                         Some(unknown.code().as_str()),
                     )
@@ -4543,7 +4624,7 @@ impl AppHandle {
                 TaskEvent::ResultUnknown { error, .. } => {
                     store
                         .mark_terminal(
-                            cancel,
+                            &CancellationToken::new(),
                             SemanticTaskState::ResultUnknown,
                             Some(error.code().as_str()),
                         )
@@ -4564,7 +4645,7 @@ impl AppHandle {
                         .into();
                         store
                             .mark_terminal(
-                                cancel,
+                                &CancellationToken::new(),
                                 SemanticTaskState::ResultUnknown,
                                 Some(unknown.code().as_str()),
                             )
@@ -4582,7 +4663,11 @@ impl AppHandle {
                         AppError::from(ProviderError::ResultUnknown { remote_id: None })
                     };
                     store
-                        .mark_terminal(cancel, state, Some(returned.code().as_str()))
+                        .mark_terminal(
+                            &CancellationToken::new(),
+                            state,
+                            Some(returned.code().as_str()),
+                        )
                         .await?;
                     return Err(returned);
                 }
@@ -4596,7 +4681,7 @@ impl AppHandle {
                             ProviderError::ResultUnknown { remote_id: None }.into();
                         store
                             .mark_terminal(
-                                cancel,
+                                &CancellationToken::new(),
                                 SemanticTaskState::ResultUnknown,
                                 Some(unknown.code().as_str()),
                             )
@@ -4604,7 +4689,11 @@ impl AppHandle {
                         return Err(unknown);
                     }
                     store
-                        .mark_terminal(cancel, SemanticTaskState::Cancelled, Some("app.cancelled"))
+                        .mark_terminal(
+                            &CancellationToken::new(),
+                            SemanticTaskState::Cancelled,
+                            Some("app.cancelled"),
+                        )
                         .await?;
                     return Err(app_error("app.cancelled"));
                 }
@@ -4614,7 +4703,7 @@ impl AppHandle {
                     });
                     store
                         .mark_terminal(
-                            cancel,
+                            &CancellationToken::new(),
                             SemanticTaskState::ResultUnknown,
                             Some(unknown.code().as_str()),
                         )
@@ -4627,7 +4716,7 @@ impl AppHandle {
         let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
         store
             .mark_terminal(
-                cancel,
+                &CancellationToken::new(),
                 SemanticTaskState::ResultUnknown,
                 Some(unknown.code().as_str()),
             )
@@ -4705,7 +4794,7 @@ impl AppHandle {
                     )?;
                     store
                         .mark_terminal(
-                            &cancel,
+                            &CancellationToken::new(),
                             SemanticTaskState::ResultUnknown,
                             Some(unknown.code().as_str()),
                         )
@@ -4833,7 +4922,7 @@ impl AppHandle {
             )?;
             store
                 .mark_terminal(
-                    &cancel,
+                    &CancellationToken::new(),
                     SemanticTaskState::ResultUnknown,
                     Some(unknown.code().as_str()),
                 )

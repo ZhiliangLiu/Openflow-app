@@ -92,10 +92,31 @@ impl VolcengineAdapter {
         body: Option<Value>,
         timeout: Duration,
         cancel: &CancellationToken,
+        is_submission: bool,
     ) -> Result<Value, ProviderError> {
+        self.send_with_status(method, path, body, timeout, cancel, is_submission)
+            .await
+            .map_err(|(_, error)| error)
+    }
+
+    async fn send_with_status(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        is_submission: bool,
+    ) -> Result<Value, (Option<u16>, ProviderError)> {
         let url = self.base_url.join(path).map_err(|error| {
-            ProviderError::invalid_config(format!("invalid request url: {error}"))
+            (
+                None,
+                ProviderError::invalid_config(format!("invalid request url: {error}")),
+            )
         })?;
+        if cancel.is_cancelled() {
+            return Err((None, ProviderError::Cancelled));
+        }
         let mut request = self
             .http
             .request(method, url)
@@ -107,12 +128,24 @@ impl VolcengineAdapter {
         if let Some(body) = body {
             request = request.json(&body);
         }
+        let cancel_error = || {
+            if is_submission {
+                ProviderError::ResultUnknown { remote_id: None }
+            } else {
+                ProviderError::Cancelled
+            }
+        };
         let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            _ = cancel.cancelled() => return Err((None, cancel_error())),
             response = request.send() => response,
         };
-        let response = response.map_err(|error| ProviderError::Network {
-            message: crate::redact::sanitize(&error.to_string(), self.secret()),
+        let response = response.map_err(|error| {
+            (
+                None,
+                ProviderError::Network {
+                    message: crate::redact::sanitize(&error.to_string(), self.secret()),
+                },
+            )
         })?;
         let status = response.status();
         if !status.is_success() {
@@ -122,22 +155,31 @@ impl VolcengineAdapter {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().parse::<u64>().ok());
             let text = read_body(response).await;
-            return Err(map_status(
-                status.as_u16(),
-                retry_after,
-                &text,
-                self.secret(),
+            return Err((
+                Some(status.as_u16()),
+                map_status(status.as_u16(), retry_after, &text, self.secret()),
             ));
         }
-        let bytes = read_limited_body(response, 64 * 1024 * 1024, cancel, self.secret()).await?;
+        let bytes = read_limited_body(
+            response,
+            64 * 1024 * 1024,
+            cancel,
+            self.secret(),
+            is_submission,
+        )
+        .await
+        .map_err(|error| (None, error))?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
         serde_json::from_slice(&bytes).map_err(|error| {
-            ProviderError::bad_response(crate::redact::sanitize(
-                &format!("provider response is not valid JSON: {error}"),
-                self.secret(),
-            ))
+            (
+                None,
+                ProviderError::bad_response(crate::redact::sanitize(
+                    &format!("provider response is not valid JSON: {error}"),
+                    self.secret(),
+                )),
+            )
         })
     }
 
@@ -266,6 +308,7 @@ impl VolcengineAdapter {
                 Some(Value::Object(body)),
                 Duration::from_secs(300),
                 &context.cancel,
+                true,
             )
             .await?;
         let data = response
@@ -408,6 +451,7 @@ impl VolcengineAdapter {
                 Some(Value::Object(body)),
                 Duration::from_secs(300),
                 &context.cancel,
+                true,
             )
             .await?;
         let id = response
@@ -475,22 +519,23 @@ impl MediaProviderPlugin for VolcengineAdapter {
             };
             let path = format!("contents/generations/tasks/{remote_id}");
             let response = match self
-                .send(
+                .send_with_status(
                     reqwest::Method::GET,
                     &path,
                     None,
                     Duration::from_secs(60),
                     &context.cancel,
+                    false,
                 )
                 .await
             {
                 Ok(response) => response,
-                Err(ProviderError::Server { status: 404 }) => {
+                Err((Some(404), _)) => {
                     return Ok(MediaPoll::Failed(ProviderError::task_failed(
                         "video task was not found or has expired",
                     )));
                 }
-                Err(error) => return Err(error),
+                Err((_, error)) => return Err(error),
             };
             match response.get("status").and_then(Value::as_str).unwrap_or("") {
                 "queued" | "running" => Ok(MediaPoll::Pending(None)),
@@ -545,19 +590,20 @@ impl MediaProviderPlugin for VolcengineAdapter {
             };
             let path = format!("contents/generations/tasks/{remote_id}");
             match self
-                .send(
+                .send_with_status(
                     reqwest::Method::DELETE,
                     &path,
                     None,
                     Duration::from_secs(30),
                     &context.cancel,
+                    false,
                 )
                 .await
             {
                 Ok(_) => Ok(MediaCancel::Confirmed),
-                Err(ProviderError::Server { status: 404 }) => Ok(MediaCancel::Confirmed),
-                Err(ProviderError::Server { status: 409 }) => Ok(MediaCancel::NotCancellable),
-                Err(error) => Err(error),
+                Err((Some(404), _)) => Ok(MediaCancel::Confirmed),
+                Err((Some(409), _)) => Ok(MediaCancel::NotCancellable),
+                Err((_, error)) => Err(error),
             }
         })
     }
@@ -1173,12 +1219,18 @@ async fn read_limited_body(
     limit: u64,
     cancel: &CancellationToken,
     secret: &str,
+    cancel_unknown: bool,
 ) -> Result<Vec<u8>, ProviderError> {
     let mut response = response;
     let mut bytes = Vec::new();
     loop {
         let chunk = tokio::select! {
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            _ = cancel.cancelled() => {
+                if cancel_unknown {
+                    return Err(ProviderError::ResultUnknown { remote_id: None });
+                }
+                return Err(ProviderError::Cancelled);
+            }
             chunk = response.chunk() => chunk,
         };
         let chunk = chunk.map_err(|error| ProviderError::Network {
@@ -1205,8 +1257,6 @@ fn map_status(status: u16, retry_after: Option<u64>, body: &str, secret: &str) -
     match status {
         401 | 403 => ProviderError::Unauthorized { status },
         402 => ProviderError::InsufficientBalance { status },
-        404 => ProviderError::Server { status },
-        409 => ProviderError::Server { status },
         413 => ProviderError::RequestTooLarge {
             budget: RequestBudget::Upstream,
             limit: 64 * 1024 * 1024,

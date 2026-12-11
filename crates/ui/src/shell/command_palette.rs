@@ -127,9 +127,9 @@ impl PaletteCommand {
             PaletteCommand::PickProjectDirectory => Some(Box::new(OpenProject)),
             PaletteCommand::OpenSettings => Some(Box::new(OpenSettings)),
             PaletteCommand::ToggleSidebar => Some(Box::new(ToggleSidebar)),
-            PaletteCommand::OpenLibrary => Some(Box::new(OpenLibrary)),
-            PaletteCommand::OpenInspector => Some(Box::new(OpenInspector)),
-            PaletteCommand::NewEntity => None,
+            PaletteCommand::OpenLibrary
+            | PaletteCommand::OpenInspector
+            | PaletteCommand::NewEntity => None,
         }
     }
 }

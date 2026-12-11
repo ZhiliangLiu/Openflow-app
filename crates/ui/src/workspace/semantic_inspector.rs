@@ -172,6 +172,7 @@ pub struct SemanticInspector {
     error: Option<SharedString>,
     saving: bool,
     media_generation: u64,
+    _thumbnails_subscription: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -302,6 +303,7 @@ impl SemanticInspector {
                     this.clear(window, cx);
                 }
                 crate::state::AppStateEvent::SnapshotReplaced => {
+                    this.reset_thumbnails(cx);
                     this.sync_from_snapshot(window, cx);
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
@@ -328,6 +330,7 @@ impl SemanticInspector {
         });
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_BUDGET));
+        let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         Self {
             app_state,
             selected: None,
@@ -376,6 +379,7 @@ impl SemanticInspector {
             error: None,
             saving: false,
             media_generation: 0,
+            _thumbnails_subscription: thumbnails_subscription,
             _subscriptions: vec![
                 name_subscription,
                 alias_subscription,
@@ -472,7 +476,12 @@ impl SemanticInspector {
             input.set_value("", window, cx);
         });
         self.set_description("", window, cx);
+        self.reset_thumbnails(cx);
         cx.notify();
+    }
+
+    fn reset_thumbnails(&mut self, cx: &mut Context<Self>) {
+        self.thumbnails.update(cx, |cache, cx| cache.clear(cx));
     }
 
     fn reset_generation_form(&mut self) {
@@ -971,7 +980,16 @@ impl SemanticInspector {
         let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
             return;
         };
-        let Some((range, expected)) = media_source_attribute(&source, media_id) else {
+        let Some(variant) = self.selected_variant.clone().or_else(|| {
+            self.selected
+                .as_deref()
+                .and_then(|address| default_variant(&snapshot, address))
+        }) else {
+            self.error = Some(t!("workspace.inspector.media_source_unavailable").into());
+            cx.notify();
+            return;
+        };
+        let Some((range, expected)) = media_source_attribute(&source, &variant, media_id) else {
             self.error = Some(t!("workspace.inspector.media_source_unavailable").into());
             cx.notify();
             return;
@@ -980,7 +998,6 @@ impl SemanticInspector {
         let revision = app::FileRevision::from_bytes(source.as_bytes());
         let handle = self.app_state.read(cx).handle().clone();
         let media_id = media_id.to_owned();
-        let variant = self.selected_variant.clone().unwrap_or_default();
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -2635,6 +2652,7 @@ impl Render for SemanticInspector {
             .filter_map(|media| self.media_request(media, window))
             .collect::<Vec<_>>();
         let interest_cache = self.thumbnails.clone();
+        let inspector_weak = cx.weak_entity();
         let save_state = if self.conflict.is_some() {
             (
                 t!("workspace.inspector.modified_by_assistant"),
@@ -2732,8 +2750,22 @@ impl Render for SemanticInspector {
         });
         let inspector = v_flex()
             .on_children_prepainted(move |_, window, cx| {
-                interest_cache.update(cx, |cache, cx| {
-                    cache.replace_interest(media_interests.clone(), Vec::new(), window, cx);
+                let interest_cache = interest_cache.clone();
+                let cache_id = interest_cache.entity_id();
+                let media_interests = media_interests.clone();
+                let inspector = inspector_weak.clone();
+                window.defer(cx, move |window, cx| {
+                    let still_current = inspector
+                        .read_with(cx, |inspector, _| {
+                            inspector.thumbnails.entity_id() == cache_id
+                        })
+                        .unwrap_or(false);
+                    if !still_current {
+                        return;
+                    }
+                    interest_cache.update(cx, |cache, cx| {
+                        cache.replace_interest(media_interests, Vec::new(), window, cx);
+                    });
                 });
             })
             .w_full()
@@ -3142,12 +3174,8 @@ impl SemanticInspector {
 
     fn schema_params(&self, cx: &App) -> Vec<(String, String)> {
         let Some(schema) = self.generation_schema.as_ref() else {
-            return self
-                .generation_recipe
-                .as_ref()
-                .map(GenerationRecipe::params)
-                .map(<[(String, String)]>::to_vec)
-                .unwrap_or_default();
+            let text = self.params_input.read(cx).value().to_string();
+            return parse_parameter_lines(&text);
         };
         let mut params = schema
             .parameters()
@@ -4672,12 +4700,21 @@ fn media_reorder_replacement(
     Some((first..last, ordered.join(&separator)))
 }
 
-fn media_source_attribute(source: &str, media_id: &str) -> Option<(Range<usize>, String)> {
-    let mut search_from = 0;
-    while let Some(offset) = source.get(search_from..)?.find("<media") {
+fn media_source_attribute(
+    source: &str,
+    variant: &str,
+    media_id: &str,
+) -> Option<(Range<usize>, String)> {
+    let (_, open_end, close_end) = variant_element(source, variant)?;
+    let close_start = close_end.saturating_sub("</variant>".len());
+    let mut search_from = open_end;
+    while search_from < close_start {
+        let Some(offset) = source.get(search_from..close_start)?.find("<media") else {
+            break;
+        };
         let start = search_from + offset;
         let open_end = source
-            .get(start..)?
+            .get(start..close_start)?
             .find('>')
             .map(|offset| start + offset + 1)?;
         if let Some(id_range) = attribute_value_range(source, start, open_end, "id")

@@ -171,7 +171,9 @@ fn media_client(adapter: Arc<FakeAdapter>, sink: Arc<Sink>) -> MediaClient {
     registry
         .register_plugin(MediaProviderConfig::new("fake", "fake-1"), adapter)
         .unwrap();
-    MediaClient::new(registry, sink).unwrap()
+    MediaClient::new(registry, sink)
+        .unwrap()
+        .with_loopback_downloads_for_tests()
 }
 
 fn checkpoint_with(
@@ -229,6 +231,36 @@ fn received_paths(requests: &[wiremock::Request]) -> Vec<String> {
         .iter()
         .map(|request| request.url.path().to_owned())
         .collect()
+}
+
+#[tokio::test]
+async fn cancellation_after_acceptance_reports_result_unknown_with_remote_id() {
+    let adapter = FakeAdapter::new(GenerateMode::Async, timeouts(Duration::from_secs(5)));
+    let client = media_client(adapter.clone(), Sink::new());
+    let cancel = types::CancellationToken::new();
+    let stream = client.generate(TaskId::new(), image_request(), cancel.clone());
+    let task = tokio::spawn(async move { stream.collect::<Vec<_>>().await });
+    for _ in 0..200 {
+        if adapter
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call == "resume")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    cancel.cancel();
+    let events = task.await.unwrap();
+    let Some(TaskEvent::ResultUnknown { error, .. }) = events.last() else {
+        panic!("expected result unknown, got {:?}", events.last());
+    };
+    assert!(matches!(
+        error.params().get("remote_id"),
+        Some(types::ParamValue::Text(remote_id)) if remote_id == "job-1"
+    ));
 }
 
 #[tokio::test]

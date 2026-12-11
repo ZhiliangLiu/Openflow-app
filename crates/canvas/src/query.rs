@@ -601,7 +601,8 @@ fn integer_value(value: &Value, min: u64, max: u64) -> Result<u64, CanvasError> 
     let number = if let Some(number) = value.as_u64() {
         number
     } else if let Some(number) = value.as_f64() {
-        if !number.is_finite() || number.fract() != 0.0 || number < 0.0 || number > u64::MAX as f64
+        const U64_UPPER_BOUND: f64 = 18_446_744_073_709_551_616.0;
+        if !number.is_finite() || number.fract() != 0.0 || number < 0.0 || number >= U64_UPPER_BOUND
         {
             return Err(CanvasError::InvalidQuery);
         }
@@ -1288,10 +1289,11 @@ fn viewport_value(document: &CanvasDocument) -> Value {
 }
 
 fn number_value(value: f64) -> Value {
+    const I64_UPPER_BOUND: f64 = 9_223_372_036_854_775_808.0;
     if value == 0.0 {
         return Value::from(0);
     }
-    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
+    if value.fract() == 0.0 && value >= i64::MIN as f64 && value < I64_UPPER_BOUND {
         return Value::from(value as i64);
     }
     Value::from(value)
@@ -1467,6 +1469,9 @@ impl Projector {
         let options = self.options;
         let length = utf16_len(text);
         let budget_units = ((self.remaining - reserve as i64) / 6).max(0) as usize;
+        if options.text_offset < length && (budget_units == 0 || options.text_limit == 0) {
+            return self.omit(path, "budget", Some(length), None);
+        }
         let mut end = length
             .min(options.text_offset.saturating_add(options.text_limit))
             .min(options.text_offset.saturating_add(budget_units));
@@ -1476,7 +1481,11 @@ impl Projector {
         let slice = utf16_slice(text, options.text_offset, end);
         self.remaining -= json_size(&Value::String(slice.clone()))? as i64;
         if options.text_offset > 0 || end < length {
-            let next_offset = if end < length { Some(end) } else { None };
+            let next_offset = if end > options.text_offset && end < length {
+                Some(end)
+            } else {
+                None
+            };
             self.omit(path, "text", Some(length), next_offset)?;
         }
         Ok(Value::String(slice))

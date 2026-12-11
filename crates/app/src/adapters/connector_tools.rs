@@ -31,9 +31,14 @@ struct McpRuntime {
 }
 
 static MCP_RUNTIMES: OnceLock<Mutex<Vec<McpRuntime>>> = OnceLock::new();
+static MCP_INIT: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 fn mcp_runtimes() -> &'static Mutex<Vec<McpRuntime>> {
     MCP_RUNTIMES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn mcp_init() -> &'static tokio::sync::Mutex<()> {
+    MCP_INIT.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 struct RunContext {
@@ -146,7 +151,7 @@ impl AppHandle {
                     continue;
                 }
             }
-            let config = match connect_config(&record, revision_number) {
+            let config = match connect_config(self, &record, revision_number) {
                 Ok(config) => config,
                 Err(error) => {
                     logging::warn!(
@@ -201,7 +206,7 @@ impl AppHandle {
                 }));
             }
         }
-        match web_client(&value) {
+        match web_client(self, &value) {
             Ok(web) => {
                 tools.push(Arc::new(ConnectorTool {
                     definition: web_search_definition(),
@@ -245,39 +250,43 @@ impl AppHandle {
     }
 
     async fn close_connector_clients_inner(&self) -> Result<(), AppError> {
-        let owner = Arc::downgrade(&self.0);
-        let runtimes: Vec<McpRuntime> = {
-            let mut registry = mcp_runtimes()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let mut kept = Vec::new();
-            let mut removed = Vec::new();
-            for entry in registry.drain(..) {
-                if Weak::ptr_eq(&entry.owner, &owner) || entry.owner.strong_count() == 0 {
-                    removed.push(entry);
-                } else {
-                    kept.push(entry);
+        {
+            let _init_guard = mcp_init().lock().await;
+            let owner = Arc::downgrade(&self.0);
+            let runtimes: Vec<McpRuntime> = {
+                let mut registry = mcp_runtimes()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let mut kept = Vec::new();
+                let mut removed = Vec::new();
+                for entry in registry.drain(..) {
+                    if Weak::ptr_eq(&entry.owner, &owner) || entry.owner.strong_count() == 0 {
+                        removed.push(entry);
+                    } else {
+                        kept.push(entry);
+                    }
                 }
-            }
-            *registry = kept;
-            removed
-        };
-        let context = RequestContext::new(
-            Instant::now() + Duration::from_secs(10),
-            CancellationToken::new(),
-        );
-        for entry in runtimes {
-            if let Err(error) = entry.client.close(&context).await {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "connector client close failed"
-                );
+                *registry = kept;
+                removed
+            };
+            let context = RequestContext::new(
+                Instant::now() + Duration::from_secs(10),
+                CancellationToken::new(),
+            );
+            for entry in runtimes {
+                if let Err(error) = entry.client.close(&context).await {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "connector client close failed"
+                    );
+                }
             }
         }
         self.close_connector_browser_inner().await
     }
 
     async fn connector_mcp_client(&self) -> Result<Arc<McpClient>, AppError> {
+        let _init_guard = mcp_init().lock().await;
         let project = {
             let state = self.state();
             state.project()?.root.path().to_path_buf()
@@ -740,15 +749,40 @@ fn server_authorized_value(
     }
 }
 
-fn connect_config(record: &McpServerRecord, revision: u64) -> Result<McpConnectConfig, AppError> {
-    let mut config = McpConnectConfig::new(record.id(), revision, record.transport().clone());
+fn connect_config(
+    handle: &AppHandle,
+    record: &McpServerRecord,
+    revision: u64,
+) -> Result<McpConnectConfig, AppError> {
+    let transport = match record.transport() {
+        McpTransport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => {
+            let mut resolved_env = std::collections::BTreeMap::new();
+            for (name, value) in env {
+                resolved_env.insert(name.clone(), handle.resolve_connector_secret_raw(value)?);
+            }
+            McpTransport::Stdio {
+                command: command.clone(),
+                args: args.clone(),
+                env: resolved_env,
+                cwd: cwd.clone(),
+            }
+        }
+        other => other.clone(),
+    };
+    let mut config = McpConnectConfig::new(record.id(), revision, transport);
     if requires_non_loopback_approval(record.transport()) {
         config = config.with_non_loopback_http_authorized(true);
     }
     if let McpTransport::StreamableHttp { headers, .. } = record.transport() {
         for (name, value) in headers {
+            let resolved = handle.resolve_connector_secret_raw(value)?;
             config = config
-                .with_secret_header(name, logging::Secret::new(value.clone()))
+                .with_secret_header(name, logging::Secret::new(resolved))
                 .map_err(AppError::from)?;
         }
     }
@@ -786,7 +820,7 @@ fn tool_name(server: &McpServerId, remote: &str) -> String {
     format!("{MCP_TOOL_PREFIX}{sanitized}_{suffix}")
 }
 
-pub(crate) fn web_client(value: &Value) -> Result<Arc<WebClient>, AppError> {
+pub(crate) fn web_client(handle: &AppHandle, value: &Value) -> Result<Arc<WebClient>, AppError> {
     let search = value
         .get("web_search")
         .and_then(Value::as_object)
@@ -801,10 +835,10 @@ pub(crate) fn web_client(value: &Value) -> Result<Arc<WebClient>, AppError> {
         .unwrap_or("duckduckgo");
     let provider = match provider {
         "deepseek" => SearchProvider::DeepSeek {
-            api_key: logging::Secret::new(required_secret(search, "deepseek_api_key")?),
+            api_key: logging::Secret::new(required_secret(handle, search, "deepseek_api_key")?),
         },
         "tavily" => SearchProvider::Tavily {
-            api_key: logging::Secret::new(required_secret(search, "tavily_api_key")?),
+            api_key: logging::Secret::new(required_secret(handle, search, "tavily_api_key")?),
         },
         "duckduckgo" => SearchProvider::DuckDuckGo,
         _ => return Err(app_error("app.connectors_invalid_settings")),
@@ -861,14 +895,18 @@ fn fetch_options(fetch: &Map<String, Value>) -> Result<FetchOptions, AppError> {
         .with_network(network))
 }
 
-fn required_secret(section: &Map<String, Value>, key: &str) -> Result<String, AppError> {
-    section
+fn required_secret(
+    handle: &AppHandle,
+    section: &Map<String, Value>,
+    key: &str,
+) -> Result<String, AppError> {
+    let stored = section
         .get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| app_error("app.connectors_invalid_settings"))
+        .ok_or_else(|| app_error("app.connectors_invalid_settings"))?;
+    handle.resolve_connector_secret(stored)
 }
 
 fn web_search_definition() -> ToolDefinition {

@@ -71,7 +71,38 @@ impl QuoteCache {
 
 pub(crate) type NodeRunStates = HashMap<(CanvasId, NodeId), NodeRunState>;
 
-static ACTIVE_RUNS: OnceLock<std::sync::Mutex<HashMap<CanvasId, ActiveRun>>> = OnceLock::new();
+static ACTIVE_RUNS: OnceLock<std::sync::Mutex<HashMap<(usize, CanvasId), ActiveRun>>> =
+    OnceLock::new();
+
+pub(crate) fn clear_active_runs_for_app(app_key: usize) {
+    if let Some(runs) = ACTIVE_RUNS.get() {
+        runs.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(owner, _), _| *owner != app_key);
+    }
+}
+#[cfg(test)]
+pub(crate) fn insert_active_run_for_test(
+    handle: &AppHandle,
+    canvas: CanvasId,
+    project_id: u64,
+    task_id: TaskId,
+    execution_id: u64,
+) {
+    ACTIVE_RUNS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(
+            (handle.active_run_app_key(), canvas),
+            ActiveRun {
+                project_id,
+                task_id,
+                execution_id,
+            },
+        );
+}
+
 static APPROVAL_LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
     OnceLock::new();
 
@@ -126,12 +157,13 @@ impl AppHandle {
         let task_id = registration.task_id.clone();
         let execution_id = registration.execution_id;
         let cancel = registration.cancel.clone();
+        let app_key = self.active_run_app_key();
         ACTIVE_RUNS
             .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .insert(
-                *canvas,
+                (app_key, *canvas),
                 ActiveRun {
                     project_id,
                     task_id: task_id.clone(),
@@ -163,11 +195,17 @@ impl AppHandle {
                 }
             };
             app.finish_task_execution(&task_id, execution_id, terminal);
-            ACTIVE_RUNS
+            let mut active_runs = ACTIVE_RUNS
                 .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
                 .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&canvas);
+                .unwrap_or_else(|error| error.into_inner());
+            if active_runs
+                .get(&(app_key, canvas))
+                .is_some_and(|run| run.execution_id == execution_id)
+            {
+                active_runs.remove(&(app_key, canvas));
+            }
+            drop(active_runs);
             drop(result_tx.send(outcome));
         });
         Ok(task_handle)
@@ -228,25 +266,31 @@ impl AppHandle {
         Ok(handle)
     }
 
+    fn active_run_app_key(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     pub(crate) fn cancel_for_canvas(&self, canvas: CanvasId) {
+        let app_key = self.active_run_app_key();
         let active = ACTIVE_RUNS
             .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(&canvas);
+            .remove(&(app_key, canvas));
         if let Some(active) = active {
             let _ = self.cancel_task_execution(&active.task_id, active.execution_id);
         }
     }
 
     pub(crate) fn cancel_all_for_project(&self, project_id: u64) {
+        let app_key = self.active_run_app_key();
         let runs = ACTIVE_RUNS
             .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .iter()
-            .filter(|(_, run)| run.project_id == project_id)
-            .map(|(canvas, run)| (*canvas, run.task_id.clone(), run.execution_id))
+            .filter(|((owner, _), run)| *owner == app_key && run.project_id == project_id)
+            .map(|((_, canvas), run)| (*canvas, run.task_id.clone(), run.execution_id))
             .collect::<Vec<_>>();
         for (canvas, task_id, execution_id) in runs {
             let _ = self.cancel_task_execution(&task_id, execution_id);
@@ -254,7 +298,7 @@ impl AppHandle {
                 .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .remove(&canvas);
+                .remove(&(app_key, canvas));
         }
     }
 
@@ -452,7 +496,7 @@ impl AppHandle {
         task_id: TaskId,
         execution_id: u64,
         cancel: CancellationToken,
-        view: CanvasView,
+        mut view: CanvasView,
         mut plan: Plan,
     ) -> Result<CanvasRunOutput, AppError> {
         if cancel.is_cancelled() {
@@ -561,13 +605,20 @@ impl AppHandle {
                 }
                 break;
             }
+            if let Ok(slot) = self.canvas_slot(&canvas) {
+                view = (*slot.shared_view()).clone();
+            }
             let mut join = tokio::task::JoinSet::new();
             for node in batch {
                 let app = self.clone();
                 let view = view.clone();
                 let task_id = task_id.clone();
                 let project_summary = project_summary.clone();
-                let node_state = plan.nodes.get(&node).cloned();
+                let node_state = view
+                    .document()
+                    .node(&node)
+                    .cloned()
+                    .or_else(|| plan.nodes.get(&node).cloned());
                 let cancel = cancel.clone();
                 join.spawn(async move {
                     let state = match node_state {
@@ -874,6 +925,9 @@ impl AppHandle {
                     let _guard = lock.lock().await;
                     let reminder = self.cost_reminder(&provider);
                     if reminder.enabled {
+                        if cancel.is_cancelled() {
+                            return NodeRunState::Cancelled;
+                        }
                         let (_, receiver) = self.register_generation_cost_approval(
                             project_id,
                             project_summary.clone(),
@@ -888,10 +942,18 @@ impl AppHandle {
                                 reminder: reminder.clone(),
                             },
                         );
-                        match receiver.await {
-                            Ok(Ok(ApprovalDecision::Approve)) => {}
-                            Ok(Ok(ApprovalDecision::Deny | ApprovalDecision::Abort))
-                            | Ok(Err(_)) => {
+                        let decision = tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => None,
+                            result = receiver => Some(result),
+                        };
+                        match decision {
+                            Some(Ok(Ok(ApprovalDecision::Approve))) => {}
+                            Some(
+                                Ok(Ok(ApprovalDecision::Deny | ApprovalDecision::Abort))
+                                | Ok(Err(_)),
+                            )
+                            | None => {
                                 if let Err(error) = self
                                     .patch_node_data(
                                         canvas,
@@ -910,7 +972,7 @@ impl AppHandle {
                                 }
                                 return NodeRunState::Cancelled;
                             }
-                            Err(_) => return NodeRunState::Cancelled,
+                            Some(Err(_)) => return NodeRunState::Cancelled,
                         }
                     }
                 }
@@ -971,7 +1033,13 @@ impl AppHandle {
         node: &canvas::Node,
         set: Map<String, Value>,
     ) -> Result<(), AppError> {
-        let mut data = node
+        let slot = self.canvas_slot(&canvas)?;
+        let current = slot.shared_view();
+        let current_node = current
+            .document()
+            .node(node.id())
+            .ok_or_else(|| app_error("app.not_found"))?;
+        let mut data = current_node
             .data()
             .and_then(Value::as_object)
             .cloned()
@@ -1465,6 +1533,7 @@ async fn quote_inner(
         assembled.registry,
         Arc::new(NoopCheckpointSink) as Arc<dyn TaskCheckpointSink>,
     )
+    .map(|client| app.apply_media_download_policy(client))
     .map_err(AppError::from)?;
     price_cached(app, &client, price_request, cache_key, fresh, cancel).await
 }

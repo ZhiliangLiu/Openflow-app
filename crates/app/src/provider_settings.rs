@@ -43,6 +43,11 @@ impl BalanceCache {
     }
 }
 
+enum PendingCredentialOp {
+    Set(CredentialKey, Secret<String>),
+    Delete(CredentialKey),
+}
+
 impl AppHandle {
     pub async fn text_provider_settings(&self) -> Result<TextProviderSettings, AppError> {
         let handle = self.clone();
@@ -83,6 +88,7 @@ impl AppHandle {
     ) -> Result<TextProviderSettings, AppError> {
         let store = self.settings_store()?;
         let mut values = configured_text_providers(&store.snapshot());
+        let mut pending_credential: Option<PendingCredentialOp> = None;
         match change {
             TextProviderChange::Upsert { config, api_key } => {
                 validate_text_provider(&config, &values, Some(&config.id))?;
@@ -93,20 +99,26 @@ impl AppHandle {
                 let existing_value = existing.and_then(|index| values.get(index));
                 let reference = match api_key {
                     Some(key) if key.trim().is_empty() => {
-                        self.delete_credential(&credential)?;
+                        pending_credential = Some(PendingCredentialOp::Delete(credential));
                         None
                     }
                     Some(key) => {
-                        self.set_credential(&credential, &Secret::new(key))?;
-                        Some(credential.reference())
+                        let reference = credential.reference();
+                        pending_credential =
+                            Some(PendingCredentialOp::Set(credential, Secret::new(key)));
+                        Some(reference)
                     }
                     None => match existing_value {
                         Some(value) => {
                             if let Some(reference) = api_key_reference(value) {
                                 Some(reference)
                             } else if let Some(legacy) = legacy_api_key(value) {
-                                self.set_credential(&credential, &Secret::new(legacy.to_owned()))?;
-                                Some(credential.reference())
+                                let reference = credential.reference();
+                                pending_credential = Some(PendingCredentialOp::Set(
+                                    credential,
+                                    Secret::new(legacy.to_owned()),
+                                ));
+                                Some(reference)
                             } else {
                                 None
                             }
@@ -129,7 +141,7 @@ impl AppHandle {
                     return Err(provider_error("providers.invalid_config"));
                 };
                 if let Ok(credential) = CredentialKey::text_provider(&provider) {
-                    self.delete_credential(&credential)?;
+                    pending_credential = Some(PendingCredentialOp::Delete(credential));
                 }
                 values.remove(index);
             }
@@ -148,8 +160,12 @@ impl AppHandle {
                 let reference = if let Some(reference) = api_key_reference(&values[index]) {
                     Some(reference)
                 } else if !secret.expose().is_empty() {
-                    self.set_credential(&credential, &Secret::new(secret.expose().clone()))?;
-                    Some(credential.reference())
+                    let reference = credential.reference();
+                    pending_credential = Some(PendingCredentialOp::Set(
+                        credential,
+                        Secret::new(secret.expose().clone()),
+                    ));
+                    Some(reference)
                 } else {
                     None
                 };
@@ -162,14 +178,31 @@ impl AppHandle {
                 values[index] = provider_value(&config, reference.as_deref());
             }
         }
-        store
+        let mut staged = Vec::new();
+        if let Some(PendingCredentialOp::Set(key, secret)) = pending_credential.take() {
+            match self.stage_credential(&key, &secret) {
+                Ok(credential) => staged.push(credential),
+                Err(error) => {
+                    self.rollback_credentials(staged);
+                    return Err(error);
+                }
+            }
+        }
+        if let Err(error) = store
             .set_if(
                 &expected,
                 &["settings", "customProviders"],
                 Value::Array(values),
             )
             .await
-            .map_err(map_settings_error)?;
+            .map_err(map_settings_error)
+        {
+            self.rollback_credentials(staged);
+            return Err(error);
+        }
+        if let Some(PendingCredentialOp::Delete(key)) = pending_credential {
+            self.apply_credential_deletes(std::iter::once(&key));
+        }
         publish_settings(self);
         text_provider_settings_from(self, &store)
     }
@@ -298,19 +331,21 @@ impl AppHandle {
                     .cloned()
                     .unwrap_or_default();
                 let credential = CredentialKey::media_provider(&provider)?;
+                let mut pending_credential: Option<PendingCredentialOp> = None;
                 match api_key {
                     Some(key) if key.trim().is_empty() => {
-                        self.delete_credential(&credential)?;
+                        pending_credential = Some(PendingCredentialOp::Delete(credential));
                         existing.remove("apiKey");
                         existing.remove("api_key");
                         existing.remove("apiKeyRef");
                     }
                     Some(key) => {
-                        self.set_credential(&credential, &Secret::new(key))?;
                         existing.insert(
                             "apiKeyRef".to_owned(),
                             Value::String(credential.reference()),
                         );
+                        pending_credential =
+                            Some(PendingCredentialOp::Set(credential, Secret::new(key)));
                         existing.remove("apiKey");
                         existing.remove("api_key");
                     }
@@ -323,11 +358,12 @@ impl AppHandle {
                                 .filter(|key| !key.trim().is_empty())
                                 .map(str::to_owned)
                         {
-                            self.set_credential(&credential, &Secret::new(legacy))?;
                             existing.insert(
                                 "apiKeyRef".to_owned(),
                                 Value::String(credential.reference()),
                             );
+                            pending_credential =
+                                Some(PendingCredentialOp::Set(credential, Secret::new(legacy)));
                             existing.remove("apiKey");
                             existing.remove("api_key");
                         }
@@ -338,20 +374,37 @@ impl AppHandle {
                         existing.insert(key, value);
                     }
                 }
-                store
+                let mut staged = Vec::new();
+                if let Some(PendingCredentialOp::Set(key, secret)) = pending_credential.take() {
+                    match self.stage_credential(&key, &secret) {
+                        Ok(credential) => staged.push(credential),
+                        Err(error) => {
+                            self.rollback_credentials(staged);
+                            return Err(error);
+                        }
+                    }
+                }
+                if let Err(error) = store
                     .set_if(
                         &expected,
                         &["settings", "mediaProviderConfigs", &provider],
                         Value::Object(existing),
                     )
                     .await
-                    .map_err(map_settings_error)?;
+                    .map_err(map_settings_error)
+                {
+                    self.rollback_credentials(staged);
+                    return Err(error);
+                }
+                if let Some(PendingCredentialOp::Delete(key)) = pending_credential {
+                    self.apply_credential_deletes(std::iter::once(&key));
+                }
                 logging::info!(provider = %provider, "provider settings updated");
             }
             MediaProviderChange::Clear { provider } => {
-                if let Ok(credential) = CredentialKey::media_provider(&provider) {
-                    self.delete_credential(&credential)?;
-                }
+                let pending_credential = CredentialKey::media_provider(&provider)
+                    .ok()
+                    .map(PendingCredentialOp::Delete);
                 let snapshot = store.snapshot();
                 let mut configs = media_provider_map(&snapshot);
                 configs.remove(&provider);
@@ -367,6 +420,9 @@ impl AppHandle {
                     )
                     .await
                     .map_err(map_settings_error)?;
+                if let Some(PendingCredentialOp::Delete(key)) = pending_credential {
+                    self.apply_credential_deletes(std::iter::once(&key));
+                }
                 logging::info!(provider = %provider, "provider settings cleared");
             }
             MediaProviderChange::SetCostReminder { provider, reminder } => {
@@ -526,6 +582,7 @@ async fn balance_inner(
         assembled.registry,
         Arc::new(NoopCheckpointSink) as Arc<dyn TaskCheckpointSink>,
     )
+    .map(|client| app.apply_media_download_policy(client))
     .map_err(AppError::from)?;
     let balance = tokio::time::timeout(Duration::from_secs(20), client.balance(provider, cancel))
         .await

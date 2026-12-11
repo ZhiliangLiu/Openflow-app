@@ -643,7 +643,7 @@ async fn damaged_and_foreign_session_files_are_listed_read_only_and_cached_by_re
     let runtime = runtime(sessions.clone());
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert_eq!(listed.len(), 10);
+    assert_eq!(listed.len(), 12);
     let first_loads = counters.loads.load(Ordering::SeqCst);
     assert_eq!(first_loads, 12);
 
@@ -683,25 +683,19 @@ async fn damaged_and_foreign_session_files_are_listed_read_only_and_cached_by_re
     assert!(no_header.name.is_none());
     assert!(!by_file("unknown.jsonl").readonly);
     assert_eq!(by_file("unknown.jsonl").message_count, 1);
-    assert!(
-        listed
-            .iter()
-            .all(|summary| summary.file.as_str() != "child.jsonl")
-    );
-    assert!(
-        listed
-            .iter()
-            .all(|summary| summary.file.as_str() != "child-path.jsonl")
-    );
+    assert_eq!(by_file("child.jsonl").message_count, 1);
+    assert!(by_file("child.jsonl").parent_file.is_none());
+    assert_eq!(by_file("child-path.jsonl").message_count, 1);
+    assert!(by_file("child-path.jsonl").parent_file.is_none());
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
     assert_eq!(counters.loads.load(Ordering::SeqCst), first_loads);
-    assert_eq!(listed.len(), 10);
+    assert_eq!(listed.len(), 12);
 
     sessions.set_revision(&workspace, "good-one.jsonl", 2);
     let listed = runtime.list_sessions(&workspace).await.unwrap();
     assert_eq!(counters.loads.load(Ordering::SeqCst), first_loads + 1);
-    assert_eq!(listed.len(), 10);
+    assert_eq!(listed.len(), 12);
 
     assert_eq!(sessions.bytes(&workspace, "truncated.jsonl"), truncated);
     assert_eq!(sessions.bytes(&workspace, "pi.jsonl"), pi);
@@ -982,11 +976,11 @@ async fn branch_writes_a_new_file_with_parent_and_without_controls() {
     assert_eq!(ids, vec!["user-a", "asst-a", "user-b"]);
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert!(
-        listed
-            .iter()
-            .all(|summary| summary.file.as_str() != branch.file().as_str())
-    );
+    let branch_summary = listed
+        .iter()
+        .find(|summary| summary.file.as_str() == branch.file().as_str())
+        .expect("user branch stays listed");
+    assert!(branch_summary.parent_file.is_none());
 }
 
 #[tokio::test]

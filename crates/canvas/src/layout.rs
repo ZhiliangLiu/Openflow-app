@@ -172,7 +172,7 @@ impl Arrangement {
         }
         if !self.groups.is_empty() {
             let mut staged = document.clone();
-            drop(edit.apply(&mut staged, true));
+            let _ = edit.apply(&mut staged, true)?;
             let groups: HashSet<NodeId> = self.groups.iter().cloned().collect();
             fit_group_bounds(&staged, &groups, &self.measured, &mut edit)?;
         }

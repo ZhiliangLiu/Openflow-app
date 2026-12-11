@@ -278,6 +278,7 @@ impl TemplateAdapter {
         request: &RequestTemplate,
         input: &Value,
         cancel: &CancellationToken,
+        is_submission: bool,
     ) -> Result<Value, ProviderError> {
         let method = request
             .method
@@ -292,6 +293,11 @@ impl TemplateAdapter {
         let mut url = self.base_url.join(&path).map_err(|error| {
             ProviderError::invalid_config(format!("template request path is invalid: {error}"))
         })?;
+        if url.origin() != self.base_url.origin() {
+            return Err(ProviderError::invalid_config(
+                "template request path escaped base origin",
+            ));
+        }
         if let Some(query) = &request.query {
             let mut pairs = url.query_pairs_mut();
             for (name, value) in query {
@@ -365,8 +371,16 @@ impl TemplateAdapter {
                 builder = builder.header(name, value);
             }
         }
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
         let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            _ = cancel.cancelled() => {
+                if is_submission {
+                    return Err(ProviderError::ResultUnknown { remote_id: None });
+                }
+                return Err(ProviderError::Cancelled);
+            }
             response = builder.send() => response,
         };
         let response = response.map_err(|error| ProviderError::Network {
@@ -387,7 +401,14 @@ impl TemplateAdapter {
                 self.secret(),
             ));
         }
-        let bytes = read_limited_body(response, 8 * 1024 * 1024, cancel, self.secret()).await?;
+        let bytes = read_limited_body(
+            response,
+            8 * 1024 * 1024,
+            cancel,
+            self.secret(),
+            is_submission,
+        )
+        .await?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
@@ -417,7 +438,7 @@ impl TemplateAdapter {
         };
         let input = template_request_value(&request)?;
         let response = self
-            .send(&generate.request, &input, &context.cancel)
+            .send(&generate.request, &input, &context.cancel, true)
             .await?;
         match &generate.response {
             ResponseTemplate::Sync {
@@ -509,7 +530,9 @@ impl TemplateAdapter {
             "kind": kind,
             "task": data.extra,
         });
-        let response = self.send(&poll.request, &input, &context.cancel).await?;
+        let response = self
+            .send(&poll.request, &input, &context.cancel, false)
+            .await?;
         let status = lookup_pointer(&response, &poll.status)
             .and_then(Value::as_str)
             .ok_or_else(|| {
@@ -570,7 +593,7 @@ impl TemplateAdapter {
         };
         let input = price_request_value(&request);
         let response = retry(DEFAULT_PRICE_DEADLINE, &context.cancel, || {
-            Box::pin(self.send(&operation.request, &input, &context.cancel))
+            Box::pin(self.send(&operation.request, &input, &context.cancel, false))
         })
         .await?;
         let price = operation
@@ -610,7 +633,7 @@ impl TemplateAdapter {
         };
         let input = Value::Object(Map::new());
         let response = retry(DEFAULT_BALANCE_DEADLINE, &context.cancel, || {
-            Box::pin(self.send(&operation.request, &input, &context.cancel))
+            Box::pin(self.send(&operation.request, &input, &context.cancel, false))
         })
         .await?;
         let balance = operation
@@ -1005,7 +1028,13 @@ fn validate_pointer(pointer: &str) -> Result<(), ProviderError> {
 }
 
 fn validate_path(path: &str) -> Result<(), ProviderError> {
-    if path.trim().is_empty() || path.starts_with('/') || path.contains("://") {
+    if path.trim().is_empty()
+        || path.starts_with('/')
+        || path.contains("://")
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains('\\')
+    {
         return Err(ProviderError::invalid_config(
             "template request path is invalid",
         ));
@@ -1227,6 +1256,7 @@ fn render_path(path: &str, input: &Value) -> Result<String, ProviderError> {
                 .ok_or_else(|| {
                     ProviderError::invalid_config("template path is missing remoteId")
                 })?;
+            validate_remote_id(id)?;
             segments.push(encode_segment(id));
         } else {
             segments.push(segment.to_owned());
@@ -1236,6 +1266,12 @@ fn render_path(path: &str, input: &Value) -> Result<String, ProviderError> {
 }
 
 fn encode_segment(value: &str) -> String {
+    if value == "." {
+        return "%2E".to_owned();
+    }
+    if value == ".." {
+        return "%2E%2E".to_owned();
+    }
     let mut result = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -1248,7 +1284,7 @@ fn encode_segment(value: &str) -> String {
 }
 
 fn validate_remote_id(id: &str) -> Result<(), ProviderError> {
-    if id.is_empty() || id.len() > 256 {
+    if id.is_empty() || id.len() > 256 || id == "." || id == ".." {
         return Err(ProviderError::bad_response("template remote id is invalid"));
     }
     Ok(())
@@ -1619,12 +1655,18 @@ async fn read_limited_body(
     limit: u64,
     cancel: &CancellationToken,
     secret: &str,
+    cancel_unknown: bool,
 ) -> Result<Vec<u8>, ProviderError> {
     let mut response = response;
     let mut bytes = Vec::new();
     loop {
         let chunk = tokio::select! {
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            _ = cancel.cancelled() => {
+                if cancel_unknown {
+                    return Err(ProviderError::ResultUnknown { remote_id: None });
+                }
+                return Err(ProviderError::Cancelled);
+            }
             chunk = response.chunk() => chunk,
         };
         let chunk = chunk.map_err(|error| ProviderError::Network {

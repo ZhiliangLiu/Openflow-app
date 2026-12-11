@@ -91,8 +91,17 @@ fn search_segment(
             .enumerate()
             .all(|(offset, character)| segment[index + offset].2 == *character);
         if found {
-            matches.push(segment[index].0..segment[index + needle.len() - 1].1);
+            let span = segment[index].0..segment[index + needle.len() - 1].1;
+            if matches
+                .last()
+                .is_none_or(|previous| previous.end <= span.start)
+            {
+                matches.push(span.clone());
+            }
             index += needle.len();
+            while index < segment.len() && segment[index].0 < span.end {
+                index += 1;
+            }
         } else {
             index += 1;
         }

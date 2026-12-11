@@ -92,6 +92,16 @@ impl ThemeRegistry {
             }
         };
         let id = parsed.id;
+        if id.trim().is_empty() {
+            let error = PaletteError::Parse;
+            reject_without_id(&error);
+            return Err(error);
+        }
+        if parsed.name.trim().is_empty() {
+            let error = PaletteError::Parse;
+            reject_with_id(&id, &error, 0);
+            return Err(error);
+        }
         if BUILTIN_PALETTE_IDS.contains(&id.as_str()) {
             let error = PaletteError::ReservedId;
             reject_with_id(&id, &error, 0);

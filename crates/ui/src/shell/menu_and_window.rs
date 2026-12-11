@@ -169,12 +169,7 @@ pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>,
         let Some(state) = app_state.upgrade() else {
             return true;
         };
-        let modified = state
-            .read(cx)
-            .snapshot()
-            .canvases()
-            .iter()
-            .any(|canvas| canvas.is_modified());
+        let modified = state.read(cx).has_unsaved_changes();
         if !modified {
             return true;
         }

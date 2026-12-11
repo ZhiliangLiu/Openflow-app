@@ -199,11 +199,6 @@ const ALLOW: &[Exception] = &[
         path: "src/design.rs",
         reason: "The design module owns the shared clickable helper and applies it to shared controls.",
     },
-    Exception {
-        check: CHECK_CURSOR,
-        path: "src/design.rs",
-        reason: "The shared clickable helper is the single owner of the pointing-hand cursor.",
-    },
 ];
 
 #[derive(Debug)]

@@ -58,6 +58,7 @@ pub struct UiPreferences {
     pending: BTreeMap<Vec<String>, Value>,
     scheduled: bool,
     flush_generation: u64,
+    flush_retries: u32,
 }
 
 impl UiPreferences {
@@ -103,6 +104,7 @@ impl UiPreferences {
             pending: BTreeMap::new(),
             scheduled: false,
             flush_generation: 0,
+            flush_retries: 0,
         };
         match initial_settings {
             Some(settings) => preferences.apply_settings(settings),
@@ -743,17 +745,21 @@ impl UiPreferences {
 
     fn queue(&mut self, path: Vec<String>, value: Value, cx: &mut gpui_kit::Context<Self>) {
         self.pending.insert(path, value);
+        self.flush_retries = 0;
         cx.notify();
+        self.schedule_flush(cx);
+    }
+
+    fn schedule_flush(&mut self, cx: &mut gpui_kit::Context<Self>) {
         if self.scheduled {
             return;
         }
         self.scheduled = true;
         self.flush_generation = self.flush_generation.saturating_add(1);
         let generation = self.flush_generation;
+        let delay = PREFERENCES_FLUSH_DEBOUNCE * 2u32.saturating_pow(self.flush_retries.min(6));
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(PREFERENCES_FLUSH_DEBOUNCE)
-                .await;
+            cx.background_executor().timer(delay).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |preferences, cx| {
                     if preferences.flush_generation != generation {
@@ -790,6 +796,7 @@ impl UiPreferences {
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |preferences, cx| {
                                 preferences.revision = Some(settings.revision().clone());
+                                preferences.flush_retries = 0;
                                 cx.notify();
                             });
                         }
@@ -810,28 +817,28 @@ impl UiPreferences {
                         }
                     }
                     Err(error) => {
+                        let retryable =
+                            error.code().as_str() == "app.conflict" || error.retryable();
                         logging::warn!(
                             error.code = %error.code(),
                             error.id = %error.id(),
+                            retryable,
                             "ui preference save failed"
                         );
-                        if let Some(this) = this.upgrade() {
+                        if retryable && let Some(this) = this.upgrade() {
                             this.update(cx, |preferences, cx| {
                                 for (path, value) in pending {
-                                    preferences.queue(path, value, cx);
+                                    preferences.pending.entry(path).or_insert(value);
                                 }
+                                preferences.flush_retries =
+                                    preferences.flush_retries.saturating_add(1);
+                                preferences.schedule_flush(cx);
                                 cx.notify();
                             });
                         }
                         return;
                     }
                 }
-            }
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |preferences, cx| {
-                    preferences.pending.extend(pending);
-                    cx.notify();
-                });
             }
         })
         .detach();

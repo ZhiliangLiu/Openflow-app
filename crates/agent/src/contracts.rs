@@ -1247,6 +1247,20 @@ impl ApprovalRequest {
             Self::Patch(request) => &request.call_id,
         }
     }
+
+    pub fn run_id(&self) -> Option<&RunId> {
+        match self {
+            Self::Command(request) => request.run_id.as_ref(),
+            Self::Patch(request) => request.run_id.as_ref(),
+        }
+    }
+
+    pub fn with_run_id(self, run_id: RunId) -> Self {
+        match self {
+            Self::Command(request) => Self::Command(request.with_run_id(run_id)),
+            Self::Patch(request) => Self::Patch(request.with_run_id(run_id)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1257,6 +1271,7 @@ pub struct CommandApproval {
     pub working_directory: String,
     pub reason: Option<String>,
     pub unsandboxed: bool,
+    pub run_id: Option<RunId>,
 }
 
 impl CommandApproval {
@@ -1271,6 +1286,7 @@ impl CommandApproval {
             working_directory: working_directory.into(),
             reason: None,
             unsandboxed: false,
+            run_id: None,
         }
     }
 
@@ -1283,6 +1299,11 @@ impl CommandApproval {
         self.unsandboxed = unsandboxed;
         self
     }
+
+    pub fn with_run_id(mut self, run_id: RunId) -> Self {
+        self.run_id = Some(run_id);
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1291,6 +1312,7 @@ pub struct PatchApproval {
     pub call_id: String,
     pub files: Vec<PatchFileView>,
     pub reason: Option<String>,
+    pub run_id: Option<RunId>,
 }
 
 impl PatchApproval {
@@ -1299,11 +1321,17 @@ impl PatchApproval {
             call_id: call_id.into(),
             files,
             reason: None,
+            run_id: None,
         }
     }
 
     pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
+        self
+    }
+
+    pub fn with_run_id(mut self, run_id: RunId) -> Self {
+        self.run_id = Some(run_id);
         self
     }
 }

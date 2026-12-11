@@ -1168,11 +1168,15 @@ impl Workspace {
         &self,
         path: &WorkspacePath,
     ) -> Result<(DirectoryHandle, String, WorkspacePath), WorkspaceError> {
+        if is_journal_path(path) {
+            return Err(WorkspaceError::Protected);
+        }
         let leaf = path.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
         let parent = path.parent().ok_or(WorkspaceError::Protected)?;
         let resolved = self.resolve_lock_path(&parent, true)?;
         let directory = resolved.directory.ok_or(WorkspaceError::NotFound)?;
-        if is_journal_path(&resolved.canonical) {
+        let full = resolved.canonical.join(&leaf)?;
+        if is_journal_path(&resolved.canonical) || is_journal_path(&full) {
             return Err(WorkspaceError::Protected);
         }
         Ok((directory, leaf, resolved.canonical))
@@ -1445,10 +1449,10 @@ fn cleanup_temp(parent: &DirectoryHandle, temp: &str, identity: EntryIdentity) {
     if !matches {
         return;
     }
-    if parent.remove_file(temp).is_err() {
+    if let Err(error) = parent.remove_file(temp) {
         logging::warn!(
             state = "degraded",
-            "error.code" = "workspace.io",
+            "error.code" = %error.code(),
             "temporary file cleanup failed"
         );
     }
@@ -1477,8 +1481,12 @@ impl Workspace {
         #[cfg(unix)]
         let permissions = owner_only.then_some(0o600);
         #[cfg(not(unix))]
-        let permissions = None;
-        let _ = owner_only;
+        let permissions = {
+            if owner_only {
+                return Err(WorkspaceError::UnsupportedFilesystem);
+            }
+            None
+        };
         self.write_internal(
             path,
             bytes,

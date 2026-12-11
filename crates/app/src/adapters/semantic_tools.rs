@@ -240,6 +240,20 @@ impl SemanticToolRun {
         bases.remove(path.as_str());
     }
 
+    fn check_deduplicated(&self, call: &ToolInvocation) -> Result<Option<ToolOutput>, ToolError> {
+        let results = self
+            .results
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = results.get(&call.call_id) {
+            if cached.arguments == call.arguments {
+                return Ok(Some(cached.output.clone()));
+            }
+            return Err(ToolError::Denied("agent.tool_arguments_changed".to_owned()));
+        }
+        Ok(None)
+    }
+
     fn deduplicated(
         &self,
         call: &ToolInvocation,
@@ -713,6 +727,9 @@ impl Tool for SemanticWriteTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
+            if let Some(cached) = self.run.check_deduplicated(&call)? {
+                return Ok(cached);
+            }
             let path = required_path(&call.arguments)?;
             deny_reserved_write(&path)?;
             self.run.deny_migration_path(&path)?;
@@ -863,6 +880,9 @@ impl Tool for SemanticEditTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
+            if let Some(cached) = self.run.check_deduplicated(&call)? {
+                return Ok(cached);
+            }
             let path = required_path(&call.arguments)?;
             deny_reserved_write(&path)?;
             self.run.deny_migration_path(&path)?;
@@ -974,6 +994,9 @@ impl Tool for SemanticRenameTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
+            if let Some(cached) = self.run.check_deduplicated(&call)? {
+                return Ok(cached);
+            }
             let request = parse_rename_request(&call.arguments, &self.run)?;
             let repair_path = match &request {
                 crate::SemanticRenameRequest::RepairLast { path, .. } => Some(path.clone()),
@@ -1413,19 +1436,23 @@ impl Tool for SemanticCanvasTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, true)?;
+            if let Some(cached) = self.run.check_deduplicated(&call)? {
+                return Ok(cached);
+            }
             let path = resolve_semantic_canvas(&self.run, &call.arguments, &context.cancel).await?;
-            match self.operation {
+            let output = match self.operation {
                 SemanticCanvasOperation::SetViewport => {
-                    set_canvas_viewport(&self.run, &path, &call.arguments).await
+                    set_canvas_viewport(&self.run, &path, &call.arguments).await?
                 }
                 SemanticCanvasOperation::AddNode
                 | SemanticCanvasOperation::UpdateNode
                 | SemanticCanvasOperation::DeleteNodes
                 | SemanticCanvasOperation::MoveNodes => {
                     apply_canvas_patch(&self.run, &context, &path, self.operation, &call.arguments)
-                        .await
+                        .await?
                 }
-            }
+            };
+            self.run.deduplicated(&call, output)
         })
     }
 }

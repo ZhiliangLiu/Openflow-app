@@ -208,7 +208,9 @@ fn media_client_with_revision(
     registry
         .register_plugin(MediaProviderConfig::new("fake", revision), adapter)
         .unwrap();
-    MediaClient::new(registry, sink).unwrap()
+    MediaClient::new(registry, sink)
+        .unwrap()
+        .with_loopback_downloads_for_tests()
 }
 
 fn media_client(adapter: Arc<FakeAdapter>, sink: Arc<Sink>) -> MediaClient {

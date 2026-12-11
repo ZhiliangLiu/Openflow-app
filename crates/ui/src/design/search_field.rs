@@ -40,8 +40,15 @@ impl SearchField {
     ) -> Self {
         let placeholder = placeholder.into();
         if self.state.read(cx).presentation().placeholder() != &placeholder {
-            self.state.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, window, cx);
+            let state = self.state.downgrade();
+            window.defer(cx, move |window, cx| {
+                if let Some(state) = state.upgrade() {
+                    state.update(cx, |input, cx| {
+                        if input.presentation().placeholder() != &placeholder {
+                            input.set_placeholder(placeholder, window, cx);
+                        }
+                    });
+                }
             });
         }
         self
@@ -146,11 +153,11 @@ mod tests {
         window.update(|window, cx| {
             let state = view.read(cx).0.clone();
             SearchField::new(&state).placeholder("Find projects", window, cx);
-            let input = state.read(cx);
-            assert_eq!(input.presentation().placeholder().as_ref(), "Find projects");
-            window.focus(&input.focus_handle(cx), cx);
+            window.focus(&state.read(cx).focus_handle(cx), cx);
         });
         window.update(|window, cx| {
+            let input = view.read(cx).0.read(cx);
+            assert_eq!(input.presentation().placeholder().as_ref(), "Find projects");
             window.draw(cx).clear(cx);
         });
         window.simulate_keystrokes("escape");

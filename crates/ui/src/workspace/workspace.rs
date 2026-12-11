@@ -231,6 +231,9 @@ pub struct WorkspaceShell {
     run_task: Option<app::TaskHandle<app::CanvasRunOutput>>,
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
+    canvas_open_generation: u64,
+    canvas_open_task: Option<Task<()>>,
+    _document_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -303,6 +306,9 @@ impl WorkspaceShell {
             run_task: None,
             error: None,
             save_badge_settle: None,
+            canvas_open_generation: 0,
+            canvas_open_task: None,
+            _document_subscription: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
@@ -448,9 +454,13 @@ impl WorkspaceShell {
         if project_key != self.active_project_key {
             self.active_project_key = project_key;
             self.canvas = None;
+            self.semantic_canvas = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
             self.document = None;
+            self._document_subscription = None;
+            self.canvas_open_generation = self.canvas_open_generation.wrapping_add(1);
+            self.canvas_open_task = None;
             self.tabs = TabStripModel::new();
             self.mode = CenterMode::Canvas;
         }
@@ -462,6 +472,9 @@ impl WorkspaceShell {
             self.canvas_path = None;
             self.pending_canvas_focus = None;
             self.document = None;
+            self._document_subscription = None;
+            self.canvas_open_generation = self.canvas_open_generation.wrapping_add(1);
+            self.canvas_open_task = None;
             self.tabs = TabStripModel::new();
             self.library_overlay = false;
             self.left_auto_collapsed = false;
@@ -1297,6 +1310,8 @@ impl WorkspaceShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.canvas_open_generation = self.canvas_open_generation.wrapping_add(1);
+        self.canvas_open_task = None;
         if self.canvas_path.as_ref() == Some(&path) {
             if let Some(canvas) = &self.semantic_canvas {
                 if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
@@ -1324,13 +1339,24 @@ impl WorkspaceShell {
                 }
             }
         }
+        let generation = self.canvas_open_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let semantic_project = self.app_state.read(cx).semantic_snapshot().is_some();
-        cx.spawn_in(window, async move |this, cx| {
+        self.canvas_open_task = Some(cx.spawn_in(window, async move |this, cx| {
             let semantic_view = if semantic_project {
-                handle.open_semantic_canvas(&path).await.ok()
+                match handle.open_semantic_canvas(&path).await {
+                    Ok(view) => Some(view),
+                    Err(error) => {
+                        logging::warn!(
+                            path = %path.as_str(),
+                            error.code = %error.code(),
+                            "workspace semantic canvas open failed, falling back to canvas"
+                        );
+                        None
+                    }
+                }
             } else {
                 None
             };
@@ -1339,6 +1365,10 @@ impl WorkspaceShell {
                     return;
                 };
                 if let Err(error) = this.update_in(cx, |workspace, _window, cx| {
+                    if workspace.canvas_open_generation != generation {
+                        return;
+                    }
+                    workspace.canvas_open_task = None;
                     workspace.semantic_canvas =
                         Some(cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx)));
                     workspace.canvas = None;
@@ -1358,8 +1388,31 @@ impl WorkspaceShell {
                 }
                 return;
             }
-            let Ok(view) = handle.open_canvas(&path).await else {
-                return;
+            let view = match handle.open_canvas(&path).await {
+                Ok(view) => view,
+                Err(error) => {
+                    logging::warn!(
+                        path = %path.as_str(),
+                        error.code = %error.code(),
+                        "workspace canvas open failed"
+                    );
+                    if let Some(this) = this.upgrade()
+                        && let Err(update_error) = this.update_in(cx, |workspace, _window, cx| {
+                            if workspace.canvas_open_generation != generation {
+                                return;
+                            }
+                            workspace.canvas_open_task = None;
+                            ErrorCenter::report("canvas.open", error, cx);
+                            cx.notify();
+                        })
+                    {
+                        logging::warn!(
+                            reason = ?update_error,
+                            "workspace canvas error update failed"
+                        );
+                    }
+                    return;
+                }
             };
             let id = *view.id();
             let counters = crate::perf::counters();
@@ -1367,6 +1420,10 @@ impl WorkspaceShell {
                 return;
             };
             if let Err(error) = this.update_in(cx, |workspace, window, cx| {
+                if workspace.canvas_open_generation != generation {
+                    return;
+                }
+                workspace.canvas_open_task = None;
                 workspace.canvas =
                     Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
                 workspace.semantic_canvas = None;
@@ -1384,8 +1441,7 @@ impl WorkspaceShell {
             }) {
                 logging::warn!(reason = ?error, "workspace canvas update failed");
             }
-        })
-        .detach();
+        }));
     }
 
     fn open_document(
@@ -1408,7 +1464,7 @@ impl WorkspaceShell {
             this.arm_save_badge_settle(cx);
             cx.notify();
         });
-        self._subscriptions.push(subscription);
+        self._document_subscription = Some(subscription);
         self.document = Some(document);
         cx.notify();
     }

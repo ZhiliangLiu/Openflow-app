@@ -1,7 +1,10 @@
+mod common;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use app::{App, AppConfig, AppHandle, LegacyImportReport, PlatformPorts};
 use logging::LogConfig;
@@ -45,21 +48,23 @@ fn write_settings(data: &Path, value: &Value) {
     .expect("settings file");
 }
 
-async fn start(root: &Path) -> (App, AppHandle, PathBuf) {
+async fn start(root: &Path) -> (App, AppHandle, PathBuf, Arc<common::MemoryCredentials>) {
     let data = root.join("data");
     let installation = root.join("installation");
     fs::create_dir_all(&data).expect("data directory");
     fs::create_dir_all(&installation).expect("installation directory");
+    let credentials = Arc::new(common::MemoryCredentials::default());
     let config = AppConfig::new(
         data.clone(),
         installation,
         LogConfig::new(root.join("logs"), "test").with_stderr(false),
-    );
+    )
+    .with_credential_store(credentials.clone());
     let app = App::start(config, PlatformPorts::default())
         .await
         .expect("app start");
     let handle = app.handle();
-    (app, handle, data)
+    (app, handle, data, credentials)
 }
 
 fn closed_port() -> u16 {
@@ -152,7 +157,7 @@ async fn imports_legacy_settings_with_report() {
     let offline_url = format!("http://127.0.0.1:{}/card", closed_port());
     let expected = legacy_fixture(&card_url, &offline_url);
     write_settings(&root.path().join("data"), &expected);
-    let (mut app, handle, data) = start(root.path()).await;
+    let (mut app, handle, data, credentials) = start(root.path()).await;
 
     let report = handle
         .import_legacy_connector_settings()
@@ -296,21 +301,38 @@ async fn imports_legacy_settings_with_report() {
             .as_i64()
             .is_some_and(|value| value > 0)
     );
-    assert_eq!(
-        raw["connectors"]["web_search"]["deepseek_api_key"],
-        json!(SEARCH_SECRET)
-    );
-    assert_eq!(
-        raw["connectors"]["web_search"]["tavily_api_key"],
-        json!(TAVILY_SECRET)
-    );
-    assert_eq!(
-        raw["connectors"]["a2a"]["remote_teams"]["researchTeam"]["token"],
-        json!(TEAM_SECRET)
-    );
-    assert_eq!(
-        raw["connectors"]["a2a"]["remote_teams"]["offlineTeam"]["token"],
-        json!(OFFLINE_SECRET)
+    let deepseek = raw["connectors"]["web_search"]["deepseek_api_key"]
+        .as_str()
+        .expect("deepseek reference");
+    assert!(deepseek.starts_with("keyring:v1:"));
+    assert_ne!(deepseek, SEARCH_SECRET);
+    let tavily = raw["connectors"]["web_search"]["tavily_api_key"]
+        .as_str()
+        .expect("tavily reference");
+    assert!(tavily.starts_with("keyring:v1:"));
+    assert_ne!(tavily, TAVILY_SECRET);
+    let research_token = raw["connectors"]["a2a"]["remote_teams"]["researchTeam"]["token"]
+        .as_str()
+        .expect("research token reference");
+    assert!(research_token.starts_with("keyring:v1:"));
+    assert_ne!(research_token, TEAM_SECRET);
+    let offline_token = raw["connectors"]["a2a"]["remote_teams"]["offlineTeam"]["token"]
+        .as_str()
+        .expect("offline token reference");
+    assert!(offline_token.starts_with("keyring:v1:"));
+    assert_ne!(offline_token, OFFLINE_SECRET);
+    for secret in [
+        ALPHA_SECRET,
+        TEAM_SECRET,
+        OFFLINE_SECRET,
+        SEARCH_SECRET,
+        TAVILY_SECRET,
+    ] {
+        assert!(credentials.contains_secret(secret), "missing {secret}");
+    }
+    assert!(
+        credentials.contains_secret(&format!("Bearer {BETA_SECRET}")),
+        "missing beta header credential"
     );
     let raw_servers = raw["connectors"]["mcp"]["servers"]
         .as_array()
@@ -319,10 +341,11 @@ async fn imports_legacy_settings_with_report() {
         .iter()
         .find(|server| server["name"] == "beta")
         .expect("raw beta");
-    assert_eq!(
-        raw_beta["headers"]["Authorization"],
-        json!("Bearer fixture-secret-beta")
-    );
+    let beta_header = raw_beta["headers"]["Authorization"]
+        .as_str()
+        .expect("beta header reference");
+    assert!(beta_header.starts_with("keyring:v1:"));
+    assert_ne!(beta_header, "Bearer fixture-secret-beta");
     assert_eq!(raw["a2a"]["token"], json!(INBOUND_SECRET));
     assert_eq!(
         raw["mcpServers"][0]["env"]["ALPHA_TOKEN"],
@@ -343,7 +366,7 @@ async fn repeated_import_deduplicates_without_rewriting_settings() {
         &root.path().join("data"),
         &legacy_fixture(&card_url, &offline_url),
     );
-    let (mut app, handle, data) = start(root.path()).await;
+    let (mut app, handle, data, _credentials) = start(root.path()).await;
 
     handle
         .import_legacy_connector_settings()
@@ -418,7 +441,7 @@ async fn skips_remote_team_with_invalid_token_without_aborting_import() {
         "enabled": true
     });
     write_settings(&root.path().join("data"), &settings);
-    let (mut app, handle, _data) = start(root.path()).await;
+    let (mut app, handle, _data, _credentials) = start(root.path()).await;
 
     let report = handle
         .import_legacy_connector_settings()

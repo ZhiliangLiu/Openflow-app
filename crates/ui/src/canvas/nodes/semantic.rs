@@ -614,7 +614,7 @@ fn note_title(text: &str) -> String {
     text.lines()
         .find(|line| !line.trim().is_empty())
         .map_or_else(
-            || "canvas.semantic.card.note".to_owned(),
+            || t!("canvas.semantic.card.note").into_owned(),
             |line| line.trim().to_owned(),
         )
 }

@@ -1,3 +1,4 @@
+use super::attachment_store::sha256_hex;
 use crate::*;
 use connectors::{
     A2aEndpoint, A2aTeamRecord, FetchOptions, McpBundleRecord, McpBundleState, McpServerDraft,
@@ -144,6 +145,11 @@ pub(crate) fn default_connectors() -> Value {
     ]))
 }
 
+enum ConnectorCredentialOp {
+    Set(CredentialKey, logging::Secret<String>),
+    Delete(CredentialKey),
+}
+
 impl AppHandle {
     pub(crate) fn connector_settings_value(
         &self,
@@ -178,10 +184,15 @@ impl AppHandle {
         expected: ConnectorSettingsRevision,
         command: ConnectorSettingsCommand,
     ) -> Result<ConnectorSettingsSnapshot, AppError> {
-        let (current, _) = self.connector_settings_value()?;
-        let change = connector_command_value(command, &current)?;
-        self.apply_connector_settings(expected, ConnectorSettingsChange::new(change))
-            .await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .apply_connector_settings_with(expected, |current| {
+                    connector_command_value(command, current)
+                })
+                .await
+        })
+        .await
     }
 
     pub async fn apply_connector_settings(
@@ -203,6 +214,18 @@ impl AppHandle {
         expected: ConnectorSettingsRevision,
         change: ConnectorSettingsChange,
     ) -> Result<ConnectorSettingsSnapshot, AppError> {
+        self.apply_connector_settings_with(expected, |_| Ok(change.value().clone()))
+            .await
+    }
+
+    async fn apply_connector_settings_with<F>(
+        &self,
+        expected: ConnectorSettingsRevision,
+        build_change: F,
+    ) -> Result<ConnectorSettingsSnapshot, AppError>
+    where
+        F: FnOnce(&Value) -> Result<Value, AppError>,
+    {
         let store = self
             .0
             .settings
@@ -215,14 +238,38 @@ impl AppHandle {
             logging::warn!(code = "app.conflict", "connector settings conflict");
             return Err(conflict());
         }
+        let change_value = build_change(&current)?;
         let mut updated = current.clone();
-        apply_change(&mut updated, change.value())?;
+        apply_change(&mut updated, &change_value)?;
         validate_connectors(&updated)?;
         remove_grants_for_missing_servers(&current, &mut updated)?;
-        store
+        let credential_ops = self.prepare_connector_credentials(&current, &mut updated)?;
+        let mut staged = Vec::new();
+        for operation in &credential_ops {
+            if let ConnectorCredentialOp::Set(key, secret) = operation {
+                match self.stage_credential(key, secret) {
+                    Ok(credential) => staged.push(credential),
+                    Err(error) => {
+                        self.rollback_credentials(staged);
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        if let Err(error) = store
             .set_if(&file_revision, &[CONNECTORS_KEY], updated.clone())
             .await
-            .map_err(write_error)?;
+            .map_err(write_error)
+        {
+            self.rollback_credentials(staged);
+            return Err(error);
+        }
+        self.apply_credential_deletes(credential_ops.iter().filter_map(
+            |operation| match operation {
+                ConnectorCredentialOp::Delete(key) => Some(key),
+                ConnectorCredentialOp::Set(_, _) => None,
+            },
+        ));
         self.refresh_connector_approvals();
         self.register_connector_approvals(&updated)?;
         let revision = connectors_revision(&updated)?;
@@ -239,6 +286,193 @@ impl AppHandle {
             settings,
             view,
         })
+    }
+
+    pub(crate) fn resolve_connector_secret(&self, stored: &str) -> Result<String, AppError> {
+        let trimmed = stored.trim();
+        if trimmed.is_empty() {
+            return Err(invalid_settings());
+        }
+        if let Some(key) = CredentialKey::parse_reference(trimmed) {
+            return self
+                .credential(&key)?
+                .map(logging::Secret::into_inner)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(invalid_settings);
+        }
+        Ok(trimmed.to_owned())
+    }
+
+    pub(crate) fn resolve_connector_secret_raw(&self, stored: &str) -> Result<String, AppError> {
+        if let Some(key) = CredentialKey::parse_reference(stored) {
+            return self
+                .credential(&key)?
+                .map(logging::Secret::into_inner)
+                .ok_or_else(invalid_settings);
+        }
+        Ok(stored.to_owned())
+    }
+
+    fn prepare_connector_credentials(
+        &self,
+        previous: &Value,
+        updated: &mut Value,
+    ) -> Result<Vec<ConnectorCredentialOp>, AppError> {
+        let mut operations = Vec::new();
+        for field in ["deepseek_api_key", "tavily_api_key"] {
+            let key = web_search_credential_key(field)?;
+            let had_previous = previous
+                .pointer(&format!("/web_search/{field}"))
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty());
+            let current_value = updated
+                .get_mut("web_search")
+                .and_then(Value::as_object_mut)
+                .and_then(|search| search.get_mut(field));
+            match current_value {
+                Some(slot @ Value::String(_)) => {
+                    let raw = slot.as_str().unwrap_or_default().to_owned();
+                    if raw.trim().is_empty() {
+                        if had_previous {
+                            operations.push(ConnectorCredentialOp::Delete(key));
+                        }
+                    } else if CredentialKey::parse_reference(&raw).is_none() {
+                        operations.push(ConnectorCredentialOp::Set(
+                            key.clone(),
+                            logging::Secret::new(raw),
+                        ));
+                        *slot = Value::String(key.reference());
+                    }
+                }
+                _ => {
+                    if had_previous {
+                        operations.push(ConnectorCredentialOp::Delete(key));
+                    }
+                }
+            }
+        }
+
+        let previous_a2a_tokens: HashSet<String> = previous
+            .pointer("/a2a/remote_teams")
+            .and_then(Value::as_object)
+            .map(|teams| {
+                teams
+                    .iter()
+                    .filter(|(_, team)| {
+                        team.get("token")
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| !text.is_empty())
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut active_a2a_tokens = HashSet::new();
+        if let Some(teams) = updated
+            .pointer_mut("/a2a/remote_teams")
+            .and_then(Value::as_object_mut)
+        {
+            for (name, team) in teams.iter_mut() {
+                let Some(object) = team.as_object_mut() else {
+                    continue;
+                };
+                if let Some(slot @ Value::String(_)) = object.get_mut("token") {
+                    let raw = slot.as_str().unwrap_or_default().to_owned();
+                    if !raw.is_empty() {
+                        let key = a2a_token_credential_key(name)?;
+                        if CredentialKey::parse_reference(&raw).is_none() {
+                            operations.push(ConnectorCredentialOp::Set(
+                                key.clone(),
+                                logging::Secret::new(raw),
+                            ));
+                            *slot = Value::String(key.reference());
+                        }
+                        active_a2a_tokens.insert(name.clone());
+                    }
+                }
+            }
+        }
+        for removed in previous_a2a_tokens.difference(&active_a2a_tokens) {
+            let key = a2a_token_credential_key(removed)?;
+            operations.push(ConnectorCredentialOp::Delete(key));
+        }
+
+        let previous_mcp_secrets = collect_mcp_secret_keys(previous);
+        let mut active_mcp_secrets = HashSet::new();
+        if let Some(servers) = updated
+            .pointer_mut("/mcp/servers")
+            .and_then(Value::as_array_mut)
+        {
+            for server in servers {
+                let Some(object) = server.as_object_mut() else {
+                    continue;
+                };
+                let Some(server_id) = object.get("id").and_then(Value::as_str).map(str::to_owned)
+                else {
+                    continue;
+                };
+                let transport = object
+                    .get("transport")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                match transport.as_deref() {
+                    Some("stdio") => {
+                        if let Some(env) = object.get_mut("env").and_then(Value::as_object_mut) {
+                            for (name, slot) in env.iter_mut() {
+                                if let Value::String(raw) = slot {
+                                    let key = mcp_env_credential_key(&server_id, name)?;
+                                    if CredentialKey::parse_reference(raw).is_none() {
+                                        operations.push(ConnectorCredentialOp::Set(
+                                            key.clone(),
+                                            logging::Secret::new(raw.clone()),
+                                        ));
+                                        *raw = key.reference();
+                                    }
+                                    active_mcp_secrets.insert((
+                                        server_id.clone(),
+                                        true,
+                                        name.clone(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Some("streamable_http") => {
+                        if let Some(headers) =
+                            object.get_mut("headers").and_then(Value::as_object_mut)
+                        {
+                            for (name, slot) in headers.iter_mut() {
+                                if let Value::String(raw) = slot {
+                                    let key = mcp_header_credential_key(&server_id, name)?;
+                                    if CredentialKey::parse_reference(raw).is_none() {
+                                        operations.push(ConnectorCredentialOp::Set(
+                                            key.clone(),
+                                            logging::Secret::new(raw.clone()),
+                                        ));
+                                        *raw = key.reference();
+                                    }
+                                    active_mcp_secrets.insert((
+                                        server_id.clone(),
+                                        false,
+                                        name.clone(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (server_id, is_env, name) in previous_mcp_secrets.difference(&active_mcp_secrets) {
+            let key = if *is_env {
+                mcp_env_credential_key(server_id, name)?
+            } else {
+                mcp_header_credential_key(server_id, name)?
+            };
+            operations.push(ConnectorCredentialOp::Delete(key));
+        }
+        Ok(operations)
     }
 
     pub fn start_connector_operation(
@@ -677,8 +911,7 @@ fn parse_server(value: &Value) -> Result<McpServerRecord, AppError> {
 }
 
 fn upsert_server(value: &mut Value, server: &Value) -> Result<(), AppError> {
-    let record = parse_server(server)?;
-    let serialized = serde_json::to_value(&record).map_err(|_| invalid_settings())?;
+    let mut record = parse_server(server)?;
     let servers = servers_mut(value)?;
     if let Some(existing) = servers.iter_mut().find(|entry| {
         entry
@@ -687,12 +920,22 @@ fn upsert_server(value: &mut Value, server: &Value) -> Result<(), AppError> {
             .and_then(|text| uuid::Uuid::parse_str(text).ok())
             == Some(*record.id().as_uuid())
     }) {
+        if record.bundle_id().is_none()
+            && let Some(bundle_id) = existing
+                .get("bundle_id")
+                .and_then(Value::as_str)
+                .and_then(|text| uuid::Uuid::parse_str(text).ok())
+        {
+            record = record.with_bundle_id(Some(bundle_id));
+        }
+        let serialized = serde_json::to_value(&record).map_err(|_| invalid_settings())?;
         *existing = serialized;
         return Ok(());
     }
     if servers.len() >= MAX_MCP_SERVERS {
         return Err(invalid_settings());
     }
+    let serialized = serde_json::to_value(&record).map_err(|_| invalid_settings())?;
     servers.push(serialized);
     Ok(())
 }
@@ -1048,6 +1291,9 @@ fn connector_command_value(
             let existing = server
                 .id
                 .and_then(|id| server_record(current, &id).ok().flatten());
+            if let Some(bundle_id) = existing.as_ref().and_then(McpServerRecord::bundle_id) {
+                object.insert("bundle_id".to_owned(), Value::String(bundle_id.to_string()));
+            }
             match server.transport {
                 McpTransportInput::Stdio {
                     command,
@@ -1285,6 +1531,67 @@ fn redact_server(value: &mut Value) {
         }
         _ => {}
     }
+}
+
+pub(crate) fn web_search_credential_key(field: &str) -> Result<CredentialKey, AppError> {
+    let suffix = match field {
+        "deepseek_api_key" => "connector-web-search-deepseek",
+        "tavily_api_key" => "connector-web-search-tavily",
+        _ => return Err(invalid_settings()),
+    };
+    CredentialKey::text_provider(suffix)
+}
+
+pub(crate) fn a2a_token_credential_key(team_name: &str) -> Result<CredentialKey, AppError> {
+    let hash = sha256_hex(team_name.as_bytes());
+    CredentialKey::text_provider(&format!("connector-a2a-{hash}"))
+}
+
+fn mcp_env_credential_key(server_id: &str, name: &str) -> Result<CredentialKey, AppError> {
+    let hash = sha256_hex(name.as_bytes());
+    CredentialKey::text_provider(&format!("connector-mcp-env-{server_id}-{}", &hash[..32]))
+}
+
+fn mcp_header_credential_key(server_id: &str, name: &str) -> Result<CredentialKey, AppError> {
+    let hash = sha256_hex(name.as_bytes());
+    CredentialKey::text_provider(&format!("connector-mcp-hdr-{server_id}-{}", &hash[..32]))
+}
+
+fn collect_mcp_secret_keys(value: &Value) -> HashSet<(String, bool, String)> {
+    let mut keys = HashSet::new();
+    let Some(servers) = value.pointer("/mcp/servers").and_then(Value::as_array) else {
+        return keys;
+    };
+    for server in servers {
+        let Some(object) = server.as_object() else {
+            continue;
+        };
+        let Some(server_id) = object.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        match object.get("transport").and_then(Value::as_str) {
+            Some("stdio") => {
+                if let Some(env) = object.get("env").and_then(Value::as_object) {
+                    for (name, val) in env {
+                        if val.is_string() {
+                            keys.insert((server_id.to_owned(), true, name.clone()));
+                        }
+                    }
+                }
+            }
+            Some("streamable_http") => {
+                if let Some(headers) = object.get("headers").and_then(Value::as_object) {
+                    for (name, val) in headers {
+                        if val.is_string() {
+                            keys.insert((server_id.to_owned(), false, name.clone()));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    keys
 }
 
 pub(crate) fn grant_now_ms() -> u64 {

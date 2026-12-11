@@ -389,31 +389,33 @@ impl AppHandle {
         if session.edit_revision() != edit_revision {
             return Err(app_error("app.stale_edit"));
         }
-        let mut state = self.state();
-        state.available()?;
         let old_id = slot.id;
-        if !Arc::ptr_eq(state.canvas(&old_id)?, &slot) {
-            return Err(app_error("app.not_found"));
-        }
-        if state
-            .project()?
-            .canvases
-            .iter()
-            .any(|(other, canvas)| *other != old_id && canvas.entry == entry)
         {
-            return Err(app_error("app.canvas_already_open"));
+            let mut state = self.state();
+            state.available()?;
+            if !Arc::ptr_eq(state.canvas(&old_id)?, &slot) {
+                return Err(app_error("app.not_found"));
+            }
+            if state
+                .project()?
+                .canvases
+                .iter()
+                .any(|(other, canvas)| *other != old_id && canvas.entry == entry)
+            {
+                return Err(app_error("app.canvas_already_open"));
+            }
+            let new_id = CanvasId(state.id());
+            let new_slot = CanvasSlot::new(new_id, path, entry, revision, document);
+            if let Some(project) = &mut state.project {
+                project.canvases.remove(&old_id);
+                project.canvases.insert(new_id, new_slot);
+            }
+            state.emit(AppEvent::CanvasReloaded {
+                previous: old_id,
+                canvas: new_id,
+            });
         }
         self.cancel_for_canvas(old_id);
-        let new_id = CanvasId(state.id());
-        let new_slot = CanvasSlot::new(new_id, path, entry, revision, document);
-        if let Some(project) = &mut state.project {
-            project.canvases.remove(&old_id);
-            project.canvases.insert(new_id, new_slot);
-        }
-        state.emit(AppEvent::CanvasReloaded {
-            previous: old_id,
-            canvas: new_id,
-        });
         Ok(())
     }
 
@@ -533,6 +535,7 @@ mod tests {
             personalization_lock: Mutex::new(()),
             balance_cache: StateMutex::new(Default::default()),
             quote_cache: StateMutex::new(Default::default()),
+            media_loopback_downloads: false,
             #[cfg(feature = "test-support")]
             scripted_text: StateMutex::new(None),
             state: StateMutex::new(State {
@@ -543,7 +546,7 @@ mod tests {
                         root.path(),
                     ),
                     root,
-                    _lease: lease,
+                    _lease: Some(lease),
                     watcher: None,
                     watch_revision: 0,
                     file_ops: Arc::new(Mutex::new(())),
@@ -675,6 +678,42 @@ mod tests {
         reload.await.expect("join").expect("reload");
         let reopened = handle.open_canvas(&path).await.expect("reopened canvas");
         assert_eq!(reopened.document().viewport().x(), 20.0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reload_cancels_an_active_run_without_holding_the_state_lock() {
+        let directory = tempfile::tempdir().expect("project");
+        let (handle, id, path, _workspace) = app_with_canvas(directory.path()).await;
+        let registration = handle.register_task_with(
+            TaskId::new(),
+            Some(1),
+            TaskState::Queued,
+            crate::tasks::TaskDescriptor::new(crate::TaskType::CanvasRun),
+            None,
+        );
+        crate::canvas_run::insert_active_run_for_test(
+            &handle,
+            id,
+            1,
+            registration.task_id.clone(),
+            registration.execution_id,
+        );
+        let edit_revision = handle.canvas_view(&id).expect("view").edit_revision();
+        let reload = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .save_canvas(&id, Some(SaveResolution::Reload { edit_revision }))
+                    .await
+            })
+        };
+        let result = tokio::time::timeout(Duration::from_secs(5), reload)
+            .await
+            .expect("reload must not deadlock while cancelling the active run")
+            .expect("join");
+        result.expect("reload");
+        assert!(registration.cancel.is_cancelled());
+        handle.open_canvas(&path).await.expect("reopened canvas");
     }
 
     fn viewport(x: f64) -> CanvasCommand {

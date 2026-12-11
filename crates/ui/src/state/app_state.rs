@@ -423,6 +423,16 @@ impl AppState {
             .any(|state| state.save_error().is_some())
     }
 
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.canvas_saves
+            .values()
+            .any(|canvas| canvas.is_modified() || canvas.save_error().is_some())
+            || self
+                .document_saves
+                .values()
+                .any(|document| document.save_error().is_some())
+    }
+
     pub fn local_model_status(&self) -> &LocalModelSummary {
         &self.local_model
     }

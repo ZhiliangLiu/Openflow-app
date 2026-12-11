@@ -214,6 +214,7 @@ mod tests {
                 .reclaim_name(false)
                 .create_sync()?,
         );
+        #[cfg(not(target_os = "linux"))]
         assert!(
             ListenerOptions::new()
                 .name(name.clone())

@@ -190,7 +190,8 @@ impl AppHandle {
         if !registered && !is_current {
             return Err(app_error("app.not_found"));
         }
-        let project_id = current.as_ref().map(|(id, _, _, _)| *id);
+        let current_match = if is_current { current } else { None };
+        let project_id = current_match.as_ref().map(|(id, _, _, _)| *id);
         let registration = self.register_task_with(
             TaskId::new(),
             project_id,
@@ -205,7 +206,8 @@ impl AppHandle {
         let cancel = registration.cancel.clone();
         let app = self.clone();
         let directory = directory.to_path_buf();
-        let current_workspace = current.map(|(_, _, workspace, canvases)| (workspace, canvases));
+        let current_workspace =
+            current_match.map(|(_, _, workspace, canvases)| (workspace, canvases));
         self.0.runtime.spawn(async move {
             let outcome = async {
                 if cancel.is_cancelled()

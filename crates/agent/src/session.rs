@@ -177,6 +177,7 @@ impl ConfirmedSession {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct SessionDocument {
     header: Map<String, Value>,
     header_line: Option<String>,

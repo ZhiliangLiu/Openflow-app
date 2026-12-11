@@ -795,22 +795,23 @@ impl ProjectExecutionHost {
             .record_execution(request.run_id.clone(), request.scope);
         let (handle, root, _, workspace, open_canvases) =
             self.resolve_project(&request.workspace)?;
-        let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
-        for path in &open_canvases {
-            protected_relative.insert(path.as_str().to_ascii_lowercase());
-        }
         let mut protected_paths = vec![root.path().join(".agent")];
         if project_is_semantic(&handle) {
             for reserved in [".git", ".openflow", "results"] {
                 protected_paths.push(root.path().join(reserved));
             }
             protected_paths.push(root.path().join(crate::semantic::MANIFEST_PATH_TEXT));
-        }
-        for relative in protected_relative {
-            protected_paths.push(root.path().join(relative));
-        }
-        for path in open_canvases {
-            protected_paths.push(root.path().join(path.as_str()));
+        } else {
+            let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
+            for path in &open_canvases {
+                protected_relative.insert(path.as_str().to_ascii_lowercase());
+            }
+            for relative in protected_relative {
+                protected_paths.push(root.path().join(relative));
+            }
+            for path in open_canvases {
+                protected_paths.push(root.path().join(path.as_str()));
+            }
         }
         protected_paths.sort();
         protected_paths.dedup();

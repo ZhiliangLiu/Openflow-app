@@ -341,9 +341,12 @@ impl Edit {
         Self { operations }
     }
 
-    pub(crate) fn apply(&mut self, document: &mut CanvasDocument, forward: bool) -> CanvasChange {
-        self.apply_operations(document, forward);
-        canvas_change(&self.operations, document, forward)
+    pub(crate) fn apply(
+        &mut self,
+        document: &mut CanvasDocument,
+        forward: bool,
+    ) -> Result<CanvasChange, CanvasError> {
+        self.apply_checked(document, forward)
     }
 
     fn apply_checked(
@@ -353,11 +356,6 @@ impl Edit {
     ) -> Result<CanvasChange, CanvasError> {
         self.try_apply_operations(document, forward, true)?;
         Ok(canvas_change(&self.operations, document, forward))
-    }
-
-    fn apply_operations(&mut self, document: &mut CanvasDocument, forward: bool) {
-        self.try_apply_operations(document, forward, false)
-            .unwrap_or_default();
     }
 
     fn try_apply_operations(
@@ -858,8 +856,11 @@ impl CanvasSession {
                 if edit.is_empty() {
                     return Ok(CanvasChange::default());
                 }
-                let change = edit.apply(Arc::make_mut(&mut self.document), true);
+                let mut staged = (*self.document).clone();
+                let change = edit.apply(&mut staged, true)?;
+                staged.validate()?;
                 let history = edit.into_history(|_| true);
+                self.document = Arc::new(staged);
                 self.record_change(&change, history);
                 change
             }
@@ -1438,7 +1439,8 @@ fn plan_batch(
             .operations
             .iter()
             .any(|operation| !matches!(operation, EditOperation::SetViewport { .. }));
-        planned.apply_operations(staged, true);
+        planned.try_apply_operations(staged, true, true)?;
+        staged.validate()?;
         edit.append(planned);
     }
     Ok(())

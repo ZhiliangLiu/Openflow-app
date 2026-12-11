@@ -2818,24 +2818,28 @@ fn compare_versions(left: &[u64], right: &[u64]) -> Ordering {
     Ordering::Equal
 }
 
-fn next_major(version: &[u64]) -> Vec<u64> {
-    vec![version.first().copied().unwrap_or(0) + 1, 0, 0]
-}
-
-fn next_minor(version: &[u64]) -> Vec<u64> {
-    vec![
-        version.first().copied().unwrap_or(0),
-        version.get(1).copied().unwrap_or(0) + 1,
+fn next_major(version: &[u64]) -> Option<Vec<u64>> {
+    Some(vec![
+        version.first().copied().unwrap_or(0).checked_add(1)?,
         0,
-    ]
+        0,
+    ])
 }
 
-fn next_patch(version: &[u64]) -> Vec<u64> {
-    vec![
+fn next_minor(version: &[u64]) -> Option<Vec<u64>> {
+    Some(vec![
+        version.first().copied().unwrap_or(0),
+        version.get(1).copied().unwrap_or(0).checked_add(1)?,
+        0,
+    ])
+}
+
+fn next_patch(version: &[u64]) -> Option<Vec<u64>> {
+    Some(vec![
         version.first().copied().unwrap_or(0),
         version.get(1).copied().unwrap_or(0),
-        version.get(2).copied().unwrap_or(0) + 1,
-    ]
+        version.get(2).copied().unwrap_or(0).checked_add(1)?,
+    ])
 }
 
 fn comparator_matches(version: &[u64], token: &str) -> Option<bool> {
@@ -2884,20 +2888,20 @@ fn comparator_matches(version: &[u64], token: &str) -> Option<bool> {
             }
         }
         "^" => {
-            ordering != Ordering::Less
-                && if target.len() == 1 || target.first().copied().unwrap_or(0) > 0 {
-                    compare_versions(version, &next_major(&target)) == Ordering::Less
-                } else if target.get(1).copied().unwrap_or(0) > 0 {
-                    compare_versions(version, &next_minor(&target)) == Ordering::Less
-                } else {
-                    compare_versions(version, &next_patch(&target)) == Ordering::Less
-                }
+            let upper = if target.len() == 1 || target.first().copied().unwrap_or(0) > 0 {
+                next_major(&target)?
+            } else if target.get(1).copied().unwrap_or(0) > 0 {
+                next_minor(&target)?
+            } else {
+                next_patch(&target)?
+            };
+            ordering != Ordering::Less && compare_versions(version, &upper) == Ordering::Less
         }
         "~" => {
             let upper = if target.len() == 1 {
-                next_major(&target)
+                next_major(&target)?
             } else {
-                next_minor(&target)
+                next_minor(&target)?
             };
             ordering != Ordering::Less && compare_versions(version, &upper) == Ordering::Less
         }

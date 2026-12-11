@@ -35,6 +35,7 @@ pub(crate) struct Shared {
     pub(crate) personalization_lock: Mutex<()>,
     pub(crate) balance_cache: StateMutex<crate::provider_settings::BalanceCache>,
     pub(crate) quote_cache: StateMutex<crate::canvas_run::QuoteCache>,
+    pub(crate) media_loopback_downloads: bool,
     #[cfg(feature = "test-support")]
     pub(crate) scripted_text: StateMutex<Option<Arc<crate::test_support::ScriptedTextProvider>>>,
     pub(crate) state: StateMutex<State>,
@@ -64,7 +65,7 @@ pub(crate) struct Project {
     pub(crate) watcher: Option<tokio::task::AbortHandle>,
     pub(crate) watch_revision: u64,
     pub(crate) file_ops: Arc<Mutex<()>>,
-    pub(crate) _lease: ProjectEditLease,
+    pub(crate) _lease: Option<ProjectEditLease>,
 }
 
 impl Drop for Project {

@@ -126,6 +126,7 @@ impl VideoPlayer {
         );
         subscriptions.push(cx.on_release(|player, cx| {
             player.cancel_tasks();
+            drop_display_frame(player.frame.take(), cx);
             if let Some(session) = player.session.take()
                 && let Err(error) = player
                     .runtime

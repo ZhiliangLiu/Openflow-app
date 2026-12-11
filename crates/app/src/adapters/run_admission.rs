@@ -54,7 +54,6 @@ pub(crate) struct ActiveRunBinding {
 struct RunRegistryState {
     runs: HashMap<RunId, ActiveRunBinding>,
     execution_scopes: HashMap<RunId, ToolScope>,
-    latest_interactive_by_project: HashMap<u64, RunId>,
 }
 
 #[derive(Default)]
@@ -105,9 +104,6 @@ impl RunRegistry {
     pub(crate) fn remove(&self, run_id: &RunId) -> Option<ActiveRunBinding> {
         let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         state.execution_scopes.remove(run_id);
-        state
-            .latest_interactive_by_project
-            .retain(|_, latest| latest != run_id);
         state.runs.remove(run_id)
     }
 
@@ -120,54 +116,37 @@ impl RunRegistry {
     pub(crate) fn record_execution(&self, run_id: RunId, scope: ToolScope) {
         let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         state.execution_scopes.insert(run_id.clone(), scope);
-        let project_id = if let Some(binding) = state.runs.get_mut(&run_id) {
-            if scope == ToolScope::Scheduled {
-                binding.scope = ToolScope::Scheduled;
-            }
-            Some((binding.project_id, binding.scope))
-        } else {
-            None
-        };
-        if let Some((project_id, effective_scope)) = project_id {
-            if effective_scope == ToolScope::Scheduled {
-                if state
-                    .latest_interactive_by_project
-                    .get(&project_id)
-                    .is_some_and(|latest| latest == &run_id)
-                {
-                    state.latest_interactive_by_project.remove(&project_id);
-                }
-            } else {
-                state
-                    .latest_interactive_by_project
-                    .insert(project_id, run_id);
-            }
+        if let Some(binding) = state.runs.get_mut(&run_id)
+            && scope == ToolScope::Scheduled
+        {
+            binding.scope = ToolScope::Scheduled;
         }
     }
 
-    pub(crate) fn latest_for_approval(
+    pub(crate) fn active_bindings(&self) -> Vec<ActiveRunBinding> {
+        let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        state.runs.values().cloned().collect()
+    }
+
+    pub(crate) fn for_approval(
         &self,
         current_project_id: Option<u64>,
+        run_id: Option<&RunId>,
     ) -> Option<ActiveRunBinding> {
-        let project_id = current_project_id?;
         let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(run_id) = state.latest_interactive_by_project.get(&project_id)
-            && let Some(binding) = state.runs.get(run_id)
-            && binding.project_id == project_id
-            && binding.scope != ToolScope::Scheduled
-        {
-            return Some(binding.clone());
+        if let Some(run_id) = run_id {
+            return state.runs.get(run_id).cloned();
         }
-        if let Some(binding) = state.runs.values().find(|binding| {
-            binding.project_id == project_id && binding.scope != ToolScope::Scheduled
-        }) {
-            return Some(binding.clone());
-        }
-        state
+        let project_id = current_project_id?;
+        let mut matches = state
             .runs
             .values()
-            .find(|binding| binding.project_id == project_id)
-            .cloned()
+            .filter(|binding| binding.project_id == project_id);
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first.clone())
     }
 
     pub(crate) fn runs_for_project(&self, project_id: u64) -> Vec<RunId> {

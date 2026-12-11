@@ -247,7 +247,7 @@ impl DiscoveredModels {
         if let Some(previous) = self.task_id.take()
             && let Err(error) = handle.cancel(&previous)
         {
-            logging::warn!(reason = ?error, "model discovery cancel failed");
+            logging::warn!(error.code = %error.code(), "model discovery cancel failed");
         }
         let task = match handle.discover_text_models(draft) {
             Ok(task) => task,
@@ -300,7 +300,7 @@ impl DiscoveredModels {
         if let Some(task_id) = self.task_id.take() {
             let handle = self.app_state.read(cx).handle().clone();
             if let Err(error) = handle.cancel(&task_id) {
-                logging::warn!(reason = ?error, "model discovery cancel failed");
+                logging::warn!(error.code = %error.code(), "model discovery cancel failed");
             }
         }
         self._task = None;
@@ -1342,7 +1342,7 @@ impl TextModelsPage {
                             )
                             .await;
                         if let Err(error) = result {
-                            logging::warn!(reason = ?error, "text provider removal failed");
+                            logging::warn!(error.code = %error.code(), "text provider removal failed");
                             crate::i18n::notify_async_error(cx, &error);
                         }
                         cx.update(|cx| cx.refresh_windows());
@@ -1853,8 +1853,8 @@ impl MediaModelsPage {
                     });
                 })
             });
-            if let Err(error) = outcome {
-                logging::warn!(reason = ?error, "media provider select window unavailable");
+            if outcome.is_err() {
+                logging::warn!("media provider select window unavailable");
             }
         })
         .detach();

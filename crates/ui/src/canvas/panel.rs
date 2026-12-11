@@ -96,6 +96,10 @@ pub struct CanvasPanel {
     hovered: Option<app::NodeId>,
     selected_edge: Option<app::EdgeId>,
     space_blur: Option<Subscription>,
+    playback_generation: u64,
+    playback_task: Option<Task<()>>,
+    playback_target: Option<app::NodeId>,
+    _thumbnails_subscription: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -227,6 +231,10 @@ impl CanvasPanel {
             hovered: None,
             selected_edge: None,
             space_blur: None,
+            playback_generation: 0,
+            playback_task: None,
+            playback_target: None,
+            _thumbnails_subscription: None,
             _subscriptions: Vec::new(),
         };
         let mut panel = panel;
@@ -235,8 +243,8 @@ impl CanvasPanel {
             this.handle_state_event(event, cx);
         });
         panel._subscriptions.push(subscription);
-        let subscription = cx.observe(&panel.thumbnails, |_, _, cx| cx.notify());
-        panel._subscriptions.push(subscription);
+        panel._thumbnails_subscription =
+            Some(cx.observe(&panel.thumbnails, |_, _, cx| cx.notify()));
         let subscription = cx.observe(panel.node_card.extractor(), |_, _, cx| cx.notify());
         panel._subscriptions.push(subscription);
         let subscription = cx.subscribe(&add_node_menu, |this, _, event: &AddNodePicked, cx| {
@@ -337,12 +345,9 @@ impl CanvasPanel {
     }
 
     fn reset_media_cache(&mut self, cx: &mut Context<Self>) {
-        let handle = self.app_state.read(cx).handle().clone();
+        self.stop_node_playback(cx);
         *self.media_signature.borrow_mut() = None;
-        self.thumbnails = cx.new(|_| ThumbnailCache::new(handle, MEDIA_CACHE_BUDGET));
-        self.node_card.set_cache(self.thumbnails.clone());
-        let subscription = cx.observe(&self.thumbnails, |_, _, cx| cx.notify());
-        self._subscriptions.push(subscription);
+        self.thumbnails.update(cx, |cache, cx| cache.clear(cx));
         cx.notify();
     }
 
@@ -439,32 +444,31 @@ impl CanvasPanel {
         nodes: &[app::NodeId],
         cx: &mut Context<Self>,
     ) {
-        let completed = nodes.iter().any(|node| {
-            let projection = self.projection.borrow();
-            let Some(view) = projection.view_model(node) else {
-                return false;
-            };
-            if view.generation != Some(GenerationStatus::Succeeded)
-                || !is_generation_node(&view.node_type)
-            {
-                return false;
-            }
-            let before = previous
-                .iter()
-                .find(|(id, _)| id == node)
-                .and_then(|(_, status)| *status);
-            before != Some(GenerationStatus::Succeeded)
-        });
-        if !completed {
+        let completed_glows = nodes
+            .iter()
+            .filter_map(|node| {
+                let projection = self.projection.borrow();
+                let view = projection.view_model(node)?;
+                if view.generation != Some(GenerationStatus::Succeeded)
+                    || !is_generation_node(&view.node_type)
+                {
+                    return None;
+                }
+                let before = previous
+                    .iter()
+                    .find(|(id, _)| id == node)
+                    .and_then(|(_, status)| *status);
+                (before != Some(GenerationStatus::Succeeded))
+                    .then(|| crate::canvas::nodes::generation::glow_id(view))
+            })
+            .collect::<Vec<_>>();
+        if completed_glows.is_empty() {
             return;
         }
         let Some(window) = cx.active_window() else {
             return;
         };
         let prefs = self.prefs.clone();
-        if prefs.read(cx).first_generation_celebrated() {
-            return;
-        }
         let result = window.update(cx, |_, window, cx| {
             if !window.is_window_active() {
                 return;
@@ -474,10 +478,17 @@ impl CanvasPanel {
                 cx.set_global(CelebrationGate::new());
             }
             let celebrated = prefs.read(cx).first_generation_celebrated();
-            if celebrate_first_generation(celebrated, cx.global_mut::<CelebrationGate>(), now) {
+            if !celebrated
+                && celebrate_first_generation(celebrated, cx.global_mut::<CelebrationGate>(), now)
+            {
                 prefs.update(cx, |prefs, cx| {
                     prefs.set_first_generation_celebrated(true, cx)
                 });
+            }
+            for glow in completed_glows.into_iter().flatten() {
+                if !CelebrationGate::trigger(glow, window, cx) {
+                    logging::debug!("generation glow celebration skipped by gate");
+                }
             }
         });
         if let Err(error) = result {
@@ -635,8 +646,10 @@ impl CanvasPanel {
             GraphEvent::SelectionChanged(selection) => {
                 self.selection = selection;
                 let selected = self.selection_nodes();
-                if let Some(playback) = self.node_card.playback()
-                    && !selected.contains(playback.node())
+                if self
+                    .playback_target
+                    .as_ref()
+                    .is_some_and(|node| !selected.contains(node))
                 {
                     self.stop_node_playback(cx);
                 }
@@ -922,8 +935,10 @@ impl CanvasPanel {
     }
 
     fn delete_nodes(&mut self, ids: Vec<app::NodeId>, cx: &mut Context<Self>) {
-        if let Some(playback) = self.node_card.playback()
-            && ids.contains(playback.node())
+        if self
+            .playback_target
+            .as_ref()
+            .is_some_and(|node| ids.contains(node))
         {
             self.stop_node_playback(cx);
         }
@@ -1111,8 +1126,20 @@ impl CanvasPanel {
                     .iter()
                     .any(|id| id.as_str() == playback.node().as_str())
             {
-                playback_card.set_playback(None);
-                playback.close(cx);
+                let playback_card = playback_card.clone();
+                let target_node = playback.node().clone();
+                let panel = panel_weak.clone();
+                window.defer(cx, move |_window, cx| {
+                    if let Some(current) = playback_card.playback()
+                        && current.node() == &target_node
+                    {
+                        playback_card.set_playback(None);
+                        current.close(cx);
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |_, cx| cx.notify());
+                        }
+                    }
+                });
             }
             let extraction_items = extraction_items_from(&extraction_projection, visible, overscan);
             let active_ids: Vec<ElementId> = extraction_items
@@ -1249,6 +1276,9 @@ impl CanvasPanel {
     }
 
     fn stop_node_playback(&mut self, cx: &mut Context<Self>) {
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.playback_task = None;
+        self.playback_target = None;
         let Some(playback) = self.node_card.playback() else {
             return;
         };
@@ -1279,16 +1309,31 @@ impl CanvasPanel {
         let Some(media) = view.media.clone() else {
             return;
         };
+        self.playback_target = Some(node.clone());
         let asset_type = media.item.asset_type();
         let source = media.item.source().clone();
         let app = self.node_card.app().clone();
-        let node_card = self.node_card.clone();
-        let panel = cx.weak_entity();
-        cx.spawn_in(window, async move |_this, cx| {
+        let generation = self.playback_generation;
+        self.playback_task = Some(cx.spawn_in(window, async move |this, cx| {
             let Some(path) = resolve_source_path(Some(&app), &source).await else {
+                logging::warn!(
+                    node = %node.as_str(),
+                    "canvas playback source path unavailable"
+                );
+                if let Err(error) = this.update_in(cx, |panel, _window, _cx| {
+                    if panel.playback_generation == generation {
+                        panel.playback_task = None;
+                    }
+                }) {
+                    logging::debug!(reason = ?error, "canvas playback cleanup skipped");
+                }
                 return;
             };
-            let result = cx.update(|window, cx| {
+            let result = this.update_in(cx, |panel, window, cx| {
+                if panel.playback_generation != generation {
+                    return;
+                }
+                panel.playback_task = None;
                 let external_app = app.clone();
                 let external_source = source.clone();
                 let open_external = move |_: &mut Window, cx: &mut App| {
@@ -1336,16 +1381,15 @@ impl CanvasPanel {
                     })),
                     _ => return,
                 };
-                node_card.set_playback(Some(NodePlayback::new(node.clone(), player)));
-                if let Some(panel) = panel.upgrade() {
-                    panel.update(cx, |_, cx| cx.notify());
-                }
+                panel
+                    .node_card
+                    .set_playback(Some(NodePlayback::new(node.clone(), player)));
+                cx.notify();
             });
             if let Err(error) = result {
-                logging::debug!(reason = %error, "canvas playback install dropped");
+                logging::warn!(reason = ?error, "canvas playback install failed");
             }
-        })
-        .detach();
+        }));
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1378,13 +1422,16 @@ impl CanvasPanel {
                 }
             }
             "left" | "right" | "up" | "down" => {
+                let modifiers = keystroke.modifiers;
                 if !self.focus_handle.is_focused(window)
-                    || keystroke.modifiers.modified()
+                    || modifiers.control
+                    || modifiers.alt
+                    || modifiers.platform
                     || event.is_held
                 {
                     return;
                 }
-                let step = if keystroke.modifiers.shift {
+                let step = if modifiers.shift {
                     crate::canvas::panel::NUDGE_FAST
                 } else {
                     crate::canvas::panel::NUDGE_STEP

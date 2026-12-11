@@ -832,6 +832,7 @@ struct SemanticPriceApproval<'a> {
     project_summary: &'a ProjectSummary,
     task_id: &'a TaskId,
     execution_id: u64,
+    cancel: &'a CancellationToken,
     unknown_authorized: bool,
     consumed: f64,
 }
@@ -842,12 +843,14 @@ impl<'a> SemanticPriceApproval<'a> {
         project_summary: &'a ProjectSummary,
         task_id: &'a TaskId,
         execution_id: u64,
+        cancel: &'a CancellationToken,
     ) -> Self {
         Self {
             project_id,
             project_summary,
             task_id,
             execution_id,
+            cancel,
             unknown_authorized: false,
             consumed: 0.0,
         }
@@ -978,6 +981,7 @@ impl AppHandle {
             assembled.registry,
             Arc::new(SemanticCheckpointSink) as Arc<dyn TaskCheckpointSink>,
         )
+        .map(|client| self.apply_media_download_policy(client))
         .map_err(AppError::from)
     }
 
@@ -1196,8 +1200,12 @@ impl AppHandle {
         project_summary: &ProjectSummary,
         task_id: &TaskId,
         execution_id: u64,
+        cancel: &CancellationToken,
         request: ApprovalRequest,
     ) -> Result<ApprovalDecision, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
         let (_id, receiver) = self.register_agent_approval(
             Some(project_id),
             Some(project_summary.clone()),
@@ -1206,10 +1214,14 @@ impl AppHandle {
             None,
             request,
         );
-        match receiver.await {
-            Ok(Ok(decision)) => Ok(decision),
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(app_error("app.request_expired")),
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(app_error("app.cancelled")),
+            result = receiver => match result {
+                Ok(Ok(decision)) => Ok(decision),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(app_error("app.request_expired")),
+            },
         }
     }
 
@@ -1219,13 +1231,21 @@ impl AppHandle {
         project_summary: &ProjectSummary,
         task_id: &TaskId,
         execution_id: u64,
+        cancel: &CancellationToken,
         quote: &RunQuote,
     ) -> Result<bool, AppError> {
         let request = ApprovalRequest::SemanticGenerationRequote {
             quote: quote.clone(),
         };
         match self
-            .request_semantic_approval(project_id, project_summary, task_id, execution_id, request)
+            .request_semantic_approval(
+                project_id,
+                project_summary,
+                task_id,
+                execution_id,
+                cancel,
+                request,
+            )
             .await
         {
             Ok(ApprovalDecision::Approve) => Ok(true),
@@ -1265,6 +1285,7 @@ impl AppHandle {
                     approval.project_summary,
                     approval.task_id,
                     approval.execution_id,
+                    approval.cancel,
                     &updated,
                 )
                 .await?
@@ -1289,6 +1310,7 @@ impl AppHandle {
                 approval.project_summary,
                 approval.task_id,
                 approval.execution_id,
+                approval.cancel,
                 &updated,
             )
             .await?
@@ -1508,8 +1530,13 @@ impl AppHandle {
         }
         let mut blocked: HashSet<SymbolId> = HashSet::new();
         let mut cancelled = false;
-        let mut approval =
-            SemanticPriceApproval::new(project_id, &project_summary, &task_id, execution_id);
+        let mut approval = SemanticPriceApproval::new(
+            project_id,
+            &project_summary,
+            &task_id,
+            execution_id,
+            &cancel,
+        );
         for (layer_index, layer) in quote.layers().iter().enumerate() {
             if cancel.is_cancelled() {
                 cancelled = true;
@@ -1686,6 +1713,7 @@ impl AppHandle {
                             &project_summary,
                             &task_id,
                             execution_id,
+                            &cancel,
                             request,
                         )
                         .await

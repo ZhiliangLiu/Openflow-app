@@ -62,13 +62,12 @@ impl AppHandle {
         &self,
         cancellable: bool,
     ) -> Result<InFlightOperation, AppError> {
-        let app = self.operation_key();
-        let mut operations = registry().lock().unwrap_or_else(|error| error.into_inner());
         let project = {
             let state = self.state();
             state.available()?;
             state.project()?.id
         };
+        let app = self.operation_key();
         let id = NEXT_OPERATION.fetch_add(1, Ordering::Relaxed);
         let entry = Arc::new(OperationEntry {
             project,
@@ -76,6 +75,7 @@ impl AppHandle {
             cancellation: CancellationToken::new(),
             done: watch::channel(false).0,
         });
+        let mut operations = registry().lock().unwrap_or_else(|error| error.into_inner());
         operations
             .entry(app)
             .or_default()
@@ -177,5 +177,6 @@ impl Drop for Shared {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&key);
+        crate::canvas_run::clear_active_runs_for_app(key);
     }
 }

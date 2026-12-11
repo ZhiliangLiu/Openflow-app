@@ -144,11 +144,16 @@ async fn load_summary(
             modified
         }
     };
+    let is_subagent = document.subagent_info().is_some();
     let parent = document.parent_session();
-    let parent_file = parent
-        .as_ref()
-        .and_then(|parent| SessionFile::parse(parent).ok());
-    let child = parent.is_some();
+    let parent_file = if is_subagent {
+        parent
+            .as_ref()
+            .and_then(|parent| SessionFile::parse(parent).ok())
+    } else {
+        None
+    };
+    let child = is_subagent;
     Some((
         SessionSummary {
             file: file.clone(),

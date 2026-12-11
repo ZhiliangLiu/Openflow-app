@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -403,7 +405,9 @@ async fn start_app_with_project(
     fs::create_dir_all(&install_dir).expect("install dir");
     fs::create_dir_all(&project_dir).expect("project dir");
     let config = AppConfig::new(data_dir, install_dir, LogConfig::new(logs_dir, "0.1.0"))
-        .with_runtime(tokio::runtime::Handle::current());
+        .with_runtime(tokio::runtime::Handle::current())
+        .with_credential_store(Arc::new(common::MemoryCredentials::default()))
+        .with_media_loopback_downloads_for_tests();
     let app = App::start(config, PlatformPorts::default())
         .await
         .expect("start app");
@@ -530,7 +534,7 @@ async fn concurrent_resume_deduplicates_and_project_switch_cancels() {
         .result()
         .await
         .expect_err("cancelled after accept yields result unknown");
-    assert_eq!(initial_err.code().as_str(), "providers.cancelled");
+    assert_eq!(initial_err.code().as_str(), "providers.result_unknown");
     assert!(matches!(
         handle.task(&task_id).expect("snapshot").state(),
         TaskState::ResultUnknown(_)
@@ -680,7 +684,7 @@ async fn checkpoint_write_failure_keeps_in_memory_remote_id_for_same_process_res
         .result()
         .await
         .expect_err("cancelled after accept");
-    assert_eq!(first_err.code().as_str(), "providers.cancelled");
+    assert_eq!(first_err.code().as_str(), "providers.result_unknown");
     assert!(matches!(
         handle.task(&task_id).expect("snapshot").state(),
         TaskState::ResultUnknown(_)
@@ -916,7 +920,7 @@ async fn connection_change_refuses_remote_query_while_unrelated_setting_still_re
         .result()
         .await
         .expect_err("cancelled after accept");
-    assert_eq!(cancelled_err.code().as_str(), "providers.cancelled");
+    assert_eq!(cancelled_err.code().as_str(), "providers.result_unknown");
 
     server_state.poll_count.store(0, Ordering::SeqCst);
     *server_state.poll_mode.lock().await = PollBehavior::ImmediateSuccess;

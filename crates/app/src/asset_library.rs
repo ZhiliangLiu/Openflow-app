@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -447,14 +446,7 @@ impl AppHandle {
             let state = self.state();
             state.project()?.workspace.clone()
         };
-        let slot = self.canvas_slot(canvas)?;
-        let view = slot.shared_view();
-        let available = view
-            .document()
-            .nodes()
-            .iter()
-            .filter_map(|node| node.node_type().map(str::to_owned))
-            .collect::<HashSet<_>>();
+        let _ = self.canvas_slot(canvas)?;
         let mut commands = Vec::new();
         let mut nodes = Vec::new();
         let mut failed = Vec::new();
@@ -465,10 +457,6 @@ impl AppHandle {
                 continue;
             };
             let node_type = format!("remote-{kind}Node");
-            if !available.is_empty() && !available.contains(&node_type) {
-                failed.push((file.name, app_error("app.node_type_unavailable")));
-                continue;
-            }
             let id = NodeId::new();
             let offset = index as f64 * 32.0;
             let data = if kind == "text" {

@@ -16,6 +16,8 @@ use crate::files::FileInfo;
 use crate::files::Workspace;
 use crate::files::blocking;
 use crate::files::file_info;
+use crate::journal::OPENFLOW_DIRECTORY;
+use crate::journal::is_journal_path;
 use crate::path::WorkspacePath;
 use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
@@ -70,7 +72,10 @@ pub struct DeletionApproval {
 
 impl Workspace {
     pub async fn create_directory(&self, path: &WorkspacePath) -> Result<(), WorkspaceError> {
-        if path.as_str().is_empty() {
+        if path.as_str().is_empty()
+            || is_journal_path(path)
+            || path.as_str().eq_ignore_ascii_case(OPENFLOW_DIRECTORY)
+        {
             return Err(WorkspaceError::Protected);
         }
         let workspace = self.clone();
@@ -103,7 +108,11 @@ impl Workspace {
         from: &WorkspacePath,
         to: &WorkspacePath,
     ) -> Result<(), WorkspaceError> {
-        if from.as_str().is_empty() || to.as_str().is_empty() {
+        if from.as_str().is_empty()
+            || to.as_str().is_empty()
+            || is_journal_path(from)
+            || is_openflow_root(to)
+        {
             return Err(WorkspaceError::Protected);
         }
         if from == to || from.is_ancestor_or_equal(to) {
@@ -115,7 +124,9 @@ impl Workspace {
         blocking("copy", move || {
             let _guard = workspace.lock_structure(&[&source_path, &target_path])?;
             let started = Instant::now();
-            let (source_parent, source_leaf, _) = workspace.resolve_parent(&source_path)?;
+            let (source_parent, source_leaf, source_parent_path) =
+                workspace.resolve_access_parent(&source_path)?;
+            ensure_not_journal_ancestor(&source_parent, &source_leaf, &source_parent_path)?;
             let source_info = source_parent
                 .inspect(&source_leaf)?
                 .ok_or(WorkspaceError::NotFound)?;
@@ -126,7 +137,7 @@ impl Workspace {
             let (target_parent, target_leaf) = match &source_directory {
                 Some(source) => resolve_directory_copy_target(&workspace, &target_path, source)?,
                 None => {
-                    let (parent, leaf, _) = workspace.resolve_parent(&target_path)?;
+                    let (parent, leaf, _) = workspace.resolve_access_parent(&target_path)?;
                     (parent, leaf)
                 }
             };
@@ -176,7 +187,11 @@ impl Workspace {
         from: &WorkspacePath,
         to: &WorkspacePath,
     ) -> Result<(), WorkspaceError> {
-        if from.as_str().is_empty() || to.as_str().is_empty() {
+        if from.as_str().is_empty()
+            || to.as_str().is_empty()
+            || is_journal_path(from)
+            || is_openflow_root(to)
+        {
             return Err(WorkspaceError::Protected);
         }
         if from == to {
@@ -191,11 +206,13 @@ impl Workspace {
         blocking("rename", move || {
             let _guard = workspace.lock_structure(&[&source_path, &target_path])?;
             let started = Instant::now();
-            let (source_parent, source_leaf, _) = workspace.resolve_parent(&source_path)?;
+            let (source_parent, source_leaf, source_parent_path) =
+                workspace.resolve_access_parent(&source_path)?;
+            ensure_not_journal_ancestor(&source_parent, &source_leaf, &source_parent_path)?;
             let source_info = source_parent
                 .inspect(&source_leaf)?
                 .ok_or(WorkspaceError::NotFound)?;
-            let (target_parent, target_leaf, _) = workspace.resolve_parent(&target_path)?;
+            let (target_parent, target_leaf, _) = workspace.resolve_access_parent(&target_path)?;
             let target_info = target_parent.inspect(&target_leaf)?;
             let same_entry = if let Some(target) = &target_info
                 && source_parent.identity() == target_parent.identity()
@@ -251,13 +268,14 @@ impl Workspace {
         target: &WorkspacePath,
         recursive: bool,
     ) -> Result<DeletionTarget, WorkspaceError> {
-        if target.as_str().is_empty() {
+        if target.as_str().is_empty() || is_journal_path(target) {
             return Err(WorkspaceError::Protected);
         }
         let workspace = self.clone();
         let requested = target.clone();
         blocking("prepare deletion", move || {
-            let (parent, leaf, _) = workspace.resolve_parent(&requested)?;
+            let (parent, leaf, parent_path) = workspace.resolve_access_parent(&requested)?;
+            ensure_not_journal_ancestor(&parent, &leaf, &parent_path)?;
             let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
             Ok(DeletionTarget {
                 workspace,
@@ -282,7 +300,8 @@ impl Workspace {
         blocking("remove", move || {
             let _guard = workspace.lock_structure(&[&path])?;
             let started = Instant::now();
-            let (parent, leaf, _) = workspace.resolve_parent(&path)?;
+            let (parent, leaf, parent_path) = workspace.resolve_access_parent(&path)?;
+            ensure_not_journal_ancestor(&parent, &leaf, &parent_path)?;
             let info = check_deletion_identity(&parent, &leaf, identity)?;
             match info.kind {
                 EntryKind::File => {
@@ -334,33 +353,36 @@ impl Workspace {
         let workspace = self.clone();
         let requested = target.clone();
         let prepared = blocking("prepare import", move || {
-            let metadata = std::fs::symlink_metadata(&source)
-                .map_err(|error| WorkspaceError::io("read import source", Some(&source), error))?;
-            if metadata.file_type().is_symlink() {
-                return Err(WorkspaceError::Symlink);
-            }
-            if !metadata.is_file() {
-                return Err(WorkspaceError::UnsupportedEntry);
-            }
-            if metadata.len() > MAX_IMPORT_BYTES {
-                return Err(WorkspaceError::FileTooLarge);
-            }
             let fd = rustix::fs::open(
                 &source,
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
                 Mode::empty(),
             )
             .map_err(|error| {
-                WorkspaceError::io("open import source", Some(&source), error.into())
+                if error == rustix::io::Errno::LOOP {
+                    WorkspaceError::Symlink
+                } else {
+                    WorkspaceError::io("open import source", Some(&source), error.into())
+                }
             })?;
             let file = std::fs::File::from(fd);
+            let metadata = file
+                .metadata()
+                .map_err(|error| WorkspaceError::io("read import source", Some(&source), error))?;
+            if !metadata.is_file() {
+                return Err(WorkspaceError::UnsupportedEntry);
+            }
+            let source_len = metadata.len();
+            if source_len > MAX_IMPORT_BYTES {
+                return Err(WorkspaceError::FileTooLarge);
+            }
             let (parent, leaf, parent_path) = workspace.resolve_access_parent(&requested)?;
             if parent.inspect(&leaf)?.is_some() {
                 return Err(WorkspaceError::AlreadyExists);
             }
             let key = WorkspaceEntryKey::new(parent.identity(), leaf.clone());
             let structural_path = parent_path.join(&leaf)?;
-            Ok((parent, leaf, key, structural_path, file, metadata.len()))
+            Ok((parent, leaf, key, structural_path, file, source_len))
         })
         .await?;
         let (parent, leaf, key, structural_path, source_file, source_len) = prepared;
@@ -400,7 +422,8 @@ impl Workspace {
         let requested = target.clone();
         let expected = expected.clone();
         blocking("prepare deletion", move || {
-            let (parent, leaf, _) = workspace.resolve_parent(&requested)?;
+            let (parent, leaf, parent_path) = workspace.resolve_access_parent(&requested)?;
+            ensure_not_journal_ancestor(&parent, &leaf, &parent_path)?;
             let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
             if info.kind != EntryKind::Directory {
                 return Err(WorkspaceError::UnsupportedEntry);
@@ -613,19 +636,57 @@ fn copy_file(
     Ok(())
 }
 
+fn is_openflow_root(path: &WorkspacePath) -> bool {
+    path.segments()
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(OPENFLOW_DIRECTORY))
+}
+
+fn ensure_not_journal_ancestor(
+    parent: &DirectoryHandle,
+    leaf: &str,
+    parent_path: &WorkspacePath,
+) -> Result<(), WorkspaceError> {
+    if !parent_path.as_str().is_empty() || !leaf.eq_ignore_ascii_case(OPENFLOW_DIRECTORY) {
+        return Ok(());
+    }
+    let Some(info) = parent.inspect(leaf)? else {
+        return Ok(());
+    };
+    if info.kind != EntryKind::Directory {
+        return Ok(());
+    }
+    let directory = parent.open_dir(leaf)?;
+    if directory.inspect("journal")?.is_some() {
+        return Err(WorkspaceError::Protected);
+    }
+    Ok(())
+}
+
 fn resolve_directory_copy_target(
     workspace: &Workspace,
     target: &WorkspacePath,
     source: &DirectoryHandle,
 ) -> Result<(DirectoryHandle, String), WorkspaceError> {
+    if is_journal_path(target) {
+        return Err(WorkspaceError::Protected);
+    }
     let leaf = target.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
     let parent = target.parent().ok_or(WorkspaceError::Protected)?;
     let mut directory = workspace.root().handle().try_clone()?;
+    let mut canonical = WorkspacePath::parse("")?;
     for segment in parent.segments() {
-        directory = directory.open_dir(segment)?;
-        if directory.identity() == source.identity() {
+        let child = directory.open_dir(segment)?;
+        let actual = directory.actual_name_for_identity(segment, child.identity())?;
+        canonical = canonical.join(&actual)?;
+        if is_journal_path(&canonical) || child.identity() == source.identity() {
             return Err(WorkspaceError::Protected);
         }
+        directory = child;
+    }
+    let full = canonical.join(&leaf)?;
+    if is_journal_path(&full) {
+        return Err(WorkspaceError::Protected);
     }
     Ok((directory, leaf))
 }

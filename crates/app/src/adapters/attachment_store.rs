@@ -1,8 +1,6 @@
 use agent::{AgentError, AttachmentStore, ImageInput, ImageReference, MentionMedia, WorkspaceId};
 use types::CancellationToken;
-use workspace::{
-    EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
-};
+use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
 
 use crate::PortFuture;
 use crate::adapters::session_store::ProjectStoreMode;
@@ -70,11 +68,19 @@ impl WorkspaceAttachmentStore {
             .map_err(|_| AgentError::AttachmentPublishFailed)
     }
 
-    async fn store(&self, path: &WorkspacePath, bytes: &[u8]) -> Result<(), AgentError> {
+    async fn store(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<(), AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         match self.mode {
             ProjectStoreMode::Legacy => self.write_private(path, bytes).await,
             ProjectStoreMode::Semantic => {
-                store_content_addressed(&self.workspace, path, bytes).await
+                store_content_addressed_with_cancel(&self.workspace, path, bytes, cancel).await
             }
         }
     }
@@ -85,6 +91,18 @@ pub(crate) async fn store_content_addressed(
     path: &WorkspacePath,
     bytes: &[u8],
 ) -> Result<(), AgentError> {
+    store_content_addressed_with_cancel(workspace, path, bytes, &CancellationToken::new()).await
+}
+
+async fn store_content_addressed_with_cancel(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    bytes: &[u8],
+    cancel: &CancellationToken,
+) -> Result<(), AgentError> {
+    if cancel.is_cancelled() {
+        return Err(AgentError::Cancelled);
+    }
     match workspace
         .write_with_options(
             path,
@@ -97,9 +115,12 @@ pub(crate) async fn store_content_addressed(
         Ok(_) => Ok(()),
         Err(WorkspaceError::AlreadyExists) => {
             let content = workspace
-                .read(path, &CancellationToken::new())
+                .read_limited(path, bytes.len() as u64, cancel)
                 .await
-                .map_err(|_| AgentError::AttachmentPublishFailed)?;
+                .map_err(|error| match error {
+                    WorkspaceError::Cancelled => AgentError::Cancelled,
+                    _ => AgentError::AttachmentPublishFailed,
+                })?;
             let (existing, _) = content.into_parts();
             if existing == bytes {
                 Ok(())
@@ -107,6 +128,7 @@ pub(crate) async fn store_content_addressed(
                 Err(AgentError::AttachmentPublishFailed)
             }
         }
+        Err(WorkspaceError::Cancelled) => Err(AgentError::Cancelled),
         Err(_) => Err(AgentError::AttachmentPublishFailed),
     }
 }
@@ -130,20 +152,14 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             }
             let source_path =
                 WorkspacePath::parse(&source.path).map_err(|_| AgentError::MentionInvalid)?;
-            let info = self
-                .workspace
-                .stat(&source_path)
-                .await
-                .map_err(|_| AgentError::MentionInvalid)?
-                .ok_or(AgentError::MentionInvalid)?;
-            if info.entry_type() != EntryType::File || info.size() > MAX_MENTION_BYTES {
-                return Err(AgentError::MentionInvalid);
-            }
             let content = self
                 .workspace
-                .read(&source_path, &cancel)
+                .read_limited(&source_path, MAX_MENTION_BYTES, &cancel)
                 .await
-                .map_err(|_| AgentError::MentionInvalid)?;
+                .map_err(|error| match error {
+                    WorkspaceError::Cancelled => AgentError::Cancelled,
+                    _ => AgentError::MentionInvalid,
+                })?;
             let (bytes, _) = content.into_parts();
             if bytes.is_empty() {
                 return Err(AgentError::MentionInvalid);
@@ -157,12 +173,18 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             let hash = sha256_hex(&bytes);
             let target = format!("{}/{hash}.{extension}", snapshot_root(self.mode));
             let target = WorkspacePath::parse(&target).map_err(|_| AgentError::MentionInvalid)?;
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
             self.ensure_directory(snapshot_root(self.mode))
                 .await
                 .map_err(|_| AgentError::MentionInvalid)?;
-            self.store(&target, &bytes)
+            self.store(&target, &bytes, &cancel)
                 .await
-                .map_err(|_| AgentError::MentionInvalid)?;
+                .map_err(|error| match error {
+                    AgentError::Cancelled => AgentError::Cancelled,
+                    _ => AgentError::MentionInvalid,
+                })?;
             Ok(MentionMedia::new(target.as_str(), mime_type))
         })
     }
@@ -190,11 +212,23 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             if canonical_extension(extension) != expected_extension {
                 return Err(AgentError::AttachmentInvalid);
             }
+            if reference.bytes > MAX_MENTION_BYTES {
+                return Err(AgentError::AttachmentInvalid);
+            }
+            let limit = if reference.bytes != 0 {
+                reference.bytes
+            } else {
+                MAX_MENTION_BYTES
+            };
             let content = self
                 .workspace
-                .read(&path, &cancel)
+                .read_limited(&path, limit, &cancel)
                 .await
-                .map_err(|_| AgentError::AttachmentReadFailed)?;
+                .map_err(|error| match error {
+                    WorkspaceError::Cancelled => AgentError::Cancelled,
+                    WorkspaceError::FileTooLarge => AgentError::AttachmentInvalid,
+                    _ => AgentError::AttachmentReadFailed,
+                })?;
             let (bytes, _) = content.into_parts();
             if reference.bytes != 0 && reference.bytes != bytes.len() as u64 {
                 return Err(AgentError::AttachmentInvalid);
@@ -231,8 +265,11 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             let relative = format!("{}/{hash}.{extension}", attachment_root(self.mode));
             let path =
                 WorkspacePath::parse(&relative).map_err(|_| AgentError::AttachmentPublishFailed)?;
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
             self.ensure_directory(attachment_root(self.mode)).await?;
-            self.store(&path, &image.bytes).await?;
+            self.store(&path, &image.bytes, &cancel).await?;
             Ok(ImageReference {
                 id: image.id,
                 path: relative.clone(),

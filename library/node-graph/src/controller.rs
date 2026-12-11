@@ -79,13 +79,17 @@ impl GraphController {
         max_zoom: f32,
         window: &mut Window,
     ) {
-        let Some(inputs) = self.inputs() else {
+        if self.inputs().is_none() {
             debug!("graph controller not attached");
             return;
-        };
+        }
         let selected = nodes.map(<[NodeId]>::to_vec);
         let controller = self.clone();
         window.on_next_frame(move |window, cx| {
+            let Some(inputs) = controller.inputs() else {
+                debug!("graph controller not attached");
+                return;
+            };
             let bounds = {
                 let graph = inputs.graph.read(cx);
                 graph.content_bounds(selected.as_deref())
@@ -110,12 +114,16 @@ impl GraphController {
     }
 
     pub fn center_on(&self, point: Point, zoom: Option<f32>, window: &mut Window) {
-        let Some(inputs) = self.inputs() else {
+        if self.inputs().is_none() {
             debug!("graph controller not attached");
             return;
-        };
+        }
         let controller = self.clone();
         window.on_next_frame(move |window, cx| {
+            let Some(inputs) = controller.inputs() else {
+                debug!("graph controller not attached");
+                return;
+            };
             let zoom = zoom.unwrap_or(inputs.viewport.zoom);
             let view = view_size(inputs.bounds.size);
             let viewport =

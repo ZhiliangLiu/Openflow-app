@@ -39,6 +39,7 @@ impl CheckpointStore {
         let content = match self.workspace.read(&path, &CancellationToken::new()).await {
             Ok(content) => content,
             Err(workspace::WorkspaceError::NotFound) => return Ok(None),
+            Err(workspace::WorkspaceError::Cancelled) => return Err(ProviderError::Cancelled),
             Err(error) => {
                 logging::warn!(error.code = %error.code(), "media checkpoint read failed");
                 return Err(checkpoint_write_failed());
@@ -151,18 +152,16 @@ pub(crate) async fn restore_legacy_blob(
     if size == 0 || size > MAX_LEGACY_BLOB_BYTES {
         return Err(checkpoint_invalid());
     }
-    let info = workspace
-        .stat(path)
-        .await
-        .map_err(|_| checkpoint_write_failed())?
-        .ok_or_else(checkpoint_invalid)?;
-    if info.entry_type() != workspace::EntryType::File || info.size() != size {
-        return Err(checkpoint_invalid());
-    }
     let content = workspace
-        .read(path, &CancellationToken::new())
+        .read_limited(path, size, &CancellationToken::new())
         .await
-        .map_err(|_| checkpoint_write_failed())?;
+        .map_err(|error| match error {
+            workspace::WorkspaceError::Cancelled => ProviderError::Cancelled,
+            workspace::WorkspaceError::NotFound
+            | workspace::WorkspaceError::FileTooLarge
+            | workspace::WorkspaceError::UnsupportedEntry => checkpoint_invalid(),
+            _ => checkpoint_write_failed(),
+        })?;
     let (bytes, _) = content.into_parts();
     if bytes.len() as u64 != size || sha256_hex(&bytes) != sha256 {
         return Err(checkpoint_invalid());
@@ -185,7 +184,7 @@ fn merge_checkpoint(
 ) -> MediaCheckpoint {
     let mut merged = incoming.clone();
     if let Some(previous) = previous {
-        if !previous.files.is_empty() {
+        if merged.files.is_empty() && !previous.files.is_empty() {
             merged.files = previous.files.clone();
         }
         let mut extra = previous.extra.clone();

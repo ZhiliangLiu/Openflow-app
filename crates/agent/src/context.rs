@@ -139,24 +139,27 @@ impl RuntimeInner {
         let plan_active = state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .plan_active();
         let scheduled = state
             .active
             .lock()
-            .expect("agent active lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .is_some_and(|active| active.scheduled);
         let subagent = state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .subagent_info()
             .is_some();
         let cheat_sheet = {
-            let document = state.document.lock().expect("agent document lock");
+            let document = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let contexts = stored_project_contexts_for_epoch(
                 &document.document,
                 state.handle.session_id().as_str(),
@@ -217,7 +220,10 @@ impl RuntimeInner {
             offloaded_thinking,
             project_contexts,
         ) = {
-            let loaded = state.document.lock().expect("agent document lock");
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let document = &loaded.document;
             let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
             let mut metadata = HashMap::new();
@@ -311,7 +317,6 @@ impl RuntimeInner {
         }
         let project_data = select_project_data(&entries, &project_contexts);
         let mut attached_project_data = HashSet::new();
-        let mut last_tool_call_ids = HashSet::new();
         for entry in &entries {
             if entry.custom_type() == Some("openflowDeletedUser")
                 || entry.custom_type() == Some("openflowDeletedEntry")
@@ -455,7 +460,6 @@ impl RuntimeInner {
                                 .get("arguments")
                                 .cloned()
                                 .unwrap_or_else(|| Value::Object(Default::default()));
-                            last_tool_call_ids.insert(id.clone());
                             blocks.push(providers::MessageBlock::tool_call(id, name, arguments));
                         }
                         _ => {}
@@ -473,7 +477,6 @@ impl RuntimeInner {
                 ));
             }
         }
-        let _ = last_tool_call_ids;
         if !task_id.is_empty()
             && !attached_project_data.contains(task_id)
             && let Some(frozen) = project_contexts.get(task_id)
@@ -905,6 +908,39 @@ fn build_system_prompt(
                 "## 全局长期记忆\n以下是跨对话保存的偏好与事实，使用前核对适用项目，以用户本轮要求为准。\n<global_memory>\n{memory}\n</global_memory>"
             ));
     }
+    if skills_active {
+        let mut skill_blocks = Vec::new();
+        for skill in resources
+            .skills
+            .iter()
+            .filter(|skill| !skill.disable_model_invocation)
+        {
+            let mut block = String::from("  <skill>\n");
+            block.push_str(&format!("    <name>{}</name>\n", escape_xml(&skill.name)));
+            if !skill.display_name.trim().is_empty() && skill.display_name != skill.name {
+                block.push_str(&format!(
+                    "    <display_name>{}</display_name>\n",
+                    escape_xml(&skill.display_name)
+                ));
+            }
+            block.push_str(&format!(
+                "    <description>{}</description>\n",
+                escape_xml(&skill.description)
+            ));
+            block.push_str(&format!(
+                "    <location>{}</location>\n",
+                escape_xml(&skill.location)
+            ));
+            block.push_str("  </skill>");
+            skill_blocks.push(block);
+        }
+        if !skill_blocks.is_empty() {
+            extras.push(format!(
+                "<available_skills>\n{}\n</available_skills>",
+                skill_blocks.join("\n")
+            ));
+        }
+    }
     let mut prompt = format!("{prompt}\n\n{}", extras.join("\n\n"));
     if prompt.chars().count() > crate::contracts::MAX_SYSTEM_PROMPT_LENGTH {
         prompt = prompt
@@ -913,6 +949,12 @@ fn build_system_prompt(
             .collect();
     }
     prompt
+}
+
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn first_line(text: &str) -> String {

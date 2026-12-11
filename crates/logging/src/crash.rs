@@ -46,11 +46,17 @@ pub(crate) fn has_report(directory: &Path, run_id: &str) -> bool {
 
 pub(crate) fn report_text(run: &RunInfo, observed_at: i64) -> String {
     let version = safe_version(&run.version);
+    let os = match run.os.as_str() {
+        "macos" | "windows" | "linux" => run.os.as_str(),
+        _ => std::env::consts::OS,
+    };
+    let arch = match run.arch.as_str() {
+        "x86" | "x86_64" | "arm" | "aarch64" => run.arch.as_str(),
+        _ => std::env::consts::ARCH,
+    };
     format!(
-        "run_id={}\nversion={version}\nos={}\narch={}\nobserved_at={observed_at}\n",
+        "run_id={}\nversion={version}\nos={os}\narch={arch}\nobserved_at={observed_at}\n",
         run.run_id,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
     )
 }
 

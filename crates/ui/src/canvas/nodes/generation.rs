@@ -19,8 +19,8 @@ use crate::design::media::generation::{GenerationFrame, GenerationStatus};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::toast::Toast;
 use crate::design::{
-    Celebration, CelebrationGate, FIRST_GENERATION, StatusBadge, StatusTone, Surface,
-    SurfaceVariant, action_button, typography,
+    Celebration, FIRST_GENERATION, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
+    typography,
 };
 use crate::state::ErrorCenter;
 
@@ -35,7 +35,7 @@ pub(crate) struct GenerationCanvasContext {
 pub(crate) fn body(
     view: &NodeViewModel,
     zoom: f32,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut App,
     context: GenerationCanvasContext,
 ) -> AnyElement {
@@ -96,7 +96,6 @@ pub(crate) fn body(
     let mut element = frame.into_any_element();
     if status == GenerationStatus::Succeeded {
         if let Some(glow) = glow_id(view) {
-            let _ = CelebrationGate::trigger(glow.clone(), window, cx);
             element = Celebration::glow(glow).child(element).into_any_element();
         }
         element = Celebration::burst(FIRST_GENERATION, point(px(width * 0.5), px(height * 0.5)))

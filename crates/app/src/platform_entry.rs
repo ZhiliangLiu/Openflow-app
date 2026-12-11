@@ -633,11 +633,38 @@ impl AppHandle {
     }
 
     pub async fn reveal_storage_path(&self, path: PathBuf) -> Result<(), AppError> {
+        if path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(app_error("app.invalid_path"));
+        }
         let paths = self.storage_paths();
         if !path.starts_with(paths.data()) && !path.starts_with(paths.logs()) {
             return Err(app_error("app.invalid_path"));
         }
-        self.reveal_path(path).await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let canonical = tokio::fs::canonicalize(&path).await.map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    app_error("app.not_found")
+                } else {
+                    app_error("app.invalid_path")
+                }
+            })?;
+            let allowed_data = tokio::fs::canonicalize(paths.data())
+                .await
+                .is_ok_and(|root| canonical.starts_with(&root));
+            let allowed_logs = tokio::fs::canonicalize(paths.logs())
+                .await
+                .is_ok_and(|root| canonical.starts_with(&root));
+            if !allowed_data && !allowed_logs {
+                return Err(app_error("app.invalid_path"));
+            }
+            let port = handle.0.ports.file_manager().cloned();
+            file_manager::reveal(port.as_ref(), canonical).await
+        })
+        .await
     }
 
     pub async fn reveal_registered_project(&self, directory: &Path) -> Result<(), AppError> {
@@ -738,9 +765,12 @@ impl AppHandle {
                     .map(|(id, slot)| (*id, Arc::clone(slot)))
                     .collect()
             };
+            let mut affected = affected;
+            affected.sort_by_key(|(id, _)| id.0);
+            let mut lane_guards = Vec::with_capacity(affected.len());
             for (_, slot) in &affected {
                 slot.cancel_timer();
-                let _writer = slot.lane.lock().await;
+                lane_guards.push(slot.lane.lock().await);
             }
             let target = workspace.prepare_deletion(&path, recursive).await?;
             ensure_not_last_canvas(&workspace, &path, recursive, case_insensitive).await?;
@@ -760,6 +790,7 @@ impl AppHandle {
                     }
                 }
             }
+            drop(lane_guards);
             Ok(())
         })
         .await
@@ -1621,7 +1652,7 @@ fn push_identity_part(target: &mut String, value: &str) {
     target.push('\n');
 }
 
-fn provider_connection_revision(
+pub(crate) fn provider_connection_revision(
     descriptor: &ProviderDescriptor,
     schema: &ModelParameterSchema,
 ) -> String {

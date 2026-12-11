@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::io;
 use std::io::Cursor;
 use std::io::Read;
 use std::io::Write;
@@ -109,10 +108,10 @@ impl StagedProject {
         }
         let started = Instant::now();
         parent.rename(&self.staging_name, &parent, &target_leaf, false)?;
-        if parent.sync().is_err() {
+        if let Err(error) = parent.sync() {
             logging::warn!(
                 state = "degraded",
-                "error.code" = "workspace.io",
+                "error.code" = %error.code(),
                 "staged project sync failed"
             );
         }
@@ -166,22 +165,32 @@ impl Drop for StagedProject {
         };
         let name = self.staging_name.clone();
         let identity = self.staging_identity;
-        std::thread::spawn(move || {
-            let eligible = matches!(
-                parent.inspect(&name),
-                Ok(Some(info)) if info.identity == identity
-            );
-            if !eligible {
-                return;
-            }
-            if parent.remove_dir_all(&name).is_err() {
-                logging::warn!(
-                    state = "degraded",
-                    "error.code" = "workspace.io",
-                    "staged project cleanup failed"
+        if let Err(error) = std::thread::Builder::new()
+            .name("openflow-staged-project".to_owned())
+            .spawn(move || {
+                let eligible = matches!(
+                    parent.inspect(&name),
+                    Ok(Some(info)) if info.identity == identity
                 );
-            }
-        });
+                if !eligible {
+                    return;
+                }
+                if let Err(error) = parent.remove_dir_all(&name) {
+                    logging::warn!(
+                        state = "degraded",
+                        "error.code" = %error.code(),
+                        "staged project cleanup failed"
+                    );
+                }
+            })
+        {
+            logging::warn!(
+                state = "degraded",
+                "error.code" = "workspace.io",
+                "staged project cleanup thread unavailable"
+            );
+            drop(error);
+        }
     }
 }
 
@@ -511,6 +520,9 @@ fn stage_archive(
     cancel: &CancellationToken,
     executable: Option<&ExecutableEntrySet>,
 ) -> Result<StagedProject, WorkspaceError> {
+    if target.as_str().is_empty() || is_openflow_entry(target) {
+        return Err(WorkspaceError::Protected);
+    }
     if archive.len() as u64 > limits.max_archive_bytes {
         return Err(WorkspaceError::ArchiveLimit);
     }
@@ -551,31 +563,21 @@ fn stage_archive(
             return Err(error);
         }
     };
-    if staging.sync().is_err() {
+    if let Err(error) = staging.sync() {
         cleanup_staging(&parent, &staging_name, staging_identity);
-        return Err(WorkspaceError::io(
-            "sync staged project",
-            None,
-            io::Error::other("staging sync failed"),
-        ));
+        return Err(error);
     }
     let parent_path = target.parent().ok_or(WorkspaceError::Protected)?;
-    let staging_path = workspace
-        .root()
-        .path()
-        .join(parent_path.as_str())
-        .join(&staging_name);
-    let staging_root = match WorkspaceRoot::open_blocking(&staging_path) {
-        Ok(root) if root.identity() == staging_identity => root,
-        Ok(_) => {
-            cleanup_staging(&parent, &staging_name, staging_identity);
-            return Err(WorkspaceError::Protected);
-        }
-        Err(error) => {
-            cleanup_staging(&parent, &staging_name, staging_identity);
-            return Err(error);
-        }
-    };
+    let mut staging_path = workspace.root().path().to_path_buf();
+    for segment in parent_path.segments() {
+        staging_path.push(segment);
+    }
+    staging_path.push(&staging_name);
+    let staging_root = WorkspaceRoot::from_handle(
+        staging,
+        staging_path,
+        crate::access::coordinator_for(staging_identity),
+    );
     let staged_workspace = Workspace::new(staging_root);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if executable.is_some() {
@@ -604,6 +606,12 @@ fn stage_archive(
         entry_count,
         finished: false,
     })
+}
+
+fn is_openflow_entry(path: &WorkspacePath) -> bool {
+    path.segments()
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(".openflow"))
 }
 
 fn extract_archive(
@@ -648,6 +656,7 @@ fn extract_archive(
             let name = name.strip_suffix('/').unwrap_or(&name);
             let path = WorkspacePath::parse(name).map_err(|_| WorkspaceError::InvalidArchive)?;
             if path.as_str().is_empty()
+                || is_openflow_entry(&path)
                 || files.contains(path.as_str())
                 || explicit_dirs.contains(path.as_str())
             {
@@ -694,7 +703,8 @@ fn extract_archive(
             }
         }
         let path = WorkspacePath::parse(&name).map_err(|_| WorkspaceError::InvalidArchive)?;
-        if files.contains(path.as_str())
+        if is_openflow_entry(&path)
+            || files.contains(path.as_str())
             || explicit_dirs.contains(path.as_str())
             || implicit_dirs.contains(path.as_str())
         {
@@ -858,10 +868,10 @@ fn cleanup_staging(parent: &DirectoryHandle, name: &str, identity: EntryIdentity
         );
         return;
     }
-    if parent.remove_dir_all(name).is_err() {
+    if let Err(error) = parent.remove_dir_all(name) {
         logging::warn!(
             state = "degraded",
-            "error.code" = "workspace.io",
+            "error.code" = %error.code(),
             "staged project cleanup failed"
         );
     }

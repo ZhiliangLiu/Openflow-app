@@ -39,23 +39,33 @@ impl AppHandle {
         self.state().available()?;
         let root = WorkspaceRoot::open(&location.0).await?;
         super::project_checks::check_project_location(&self.0, &root)?;
-        if let Some(project) = &self.state().project
-            && project.root.same_directory(&root)
-        {
-            let current_is_semantic = project.semantic.is_some();
-            let reuse = match mode {
-                crate::semantic::ProjectOpenMode::Auto => true,
-                crate::semantic::ProjectOpenMode::Semantic
-                | crate::semantic::ProjectOpenMode::SemanticCopy
-                | crate::semantic::ProjectOpenMode::SemanticRelocate => current_is_semantic,
-            };
-            if reuse {
-                return Ok(project.summary.clone());
+        let same_directory = {
+            let state = self.state();
+            if let Some(project) = &state.project
+                && project.root.same_directory(&root)
+            {
+                let current_is_semantic = project.semantic.is_some();
+                let reuse = match mode {
+                    crate::semantic::ProjectOpenMode::Auto => true,
+                    crate::semantic::ProjectOpenMode::Semantic
+                    | crate::semantic::ProjectOpenMode::SemanticCopy
+                    | crate::semantic::ProjectOpenMode::SemanticRelocate => current_is_semantic,
+                };
+                if reuse {
+                    return Ok(project.summary.clone());
+                }
+                true
+            } else {
+                false
             }
-        }
+        };
         let workspace = Workspace::new(root.clone());
         let mut semantic_plan = self.resolve_semantic_open(&root, &workspace, mode).await?;
-        let lease = root.try_lock_editing(&self.0.lock_directory).await?;
+        let mut new_lease = if same_directory {
+            None
+        } else {
+            Some(root.try_lock_editing(&self.0.lock_directory).await?)
+        };
         if let Some(plan) = semantic_plan.take() {
             let plan = if plan.copy {
                 self.rewrite_copy_identity(&workspace, plan).await?
@@ -75,13 +85,6 @@ impl AppHandle {
             async {
                 self.settle_project_operations().await?;
                 self.flush_canvases(ids).await?;
-                if previous_id.is_some() {
-                    self.close_history_hooks().await;
-                }
-                if let Some(previous_id) = previous_id {
-                    self.close_all_for_project(previous_id).await;
-                    self.cancel_all_for_project(previous_id);
-                }
                 match semantic_plan {
                     Some(plan) => {
                         let epoch = ProjectEpoch::new(plan.manifest.id().clone(), runtime_id);
@@ -107,7 +110,12 @@ impl AppHandle {
                 return Err(error);
             }
         };
+        if previous_id.is_some() {
+            self.close_history_hooks().await;
+        }
         if let Some(previous_id) = previous_id {
+            self.close_all_for_project(previous_id).await;
+            self.cancel_all_for_project(previous_id);
             self.invalidate_project_interactions(previous_id);
             self.0.agent.on_project_closed(previous_id).await;
             self.0.media.on_project_closed(previous_id).await;
@@ -133,7 +141,11 @@ impl AppHandle {
                 ),
                 Err(error) => (None, Some(super::watcher::watcher_error(Some(error)))),
             };
-            let previous = state.project.replace(Project {
+            let mut previous = state.project.take();
+            let lease = new_lease
+                .take()
+                .or_else(|| previous.as_mut().and_then(|project| project._lease.take()));
+            state.project = Some(Project {
                 id,
                 root,
                 case_insensitive_root,

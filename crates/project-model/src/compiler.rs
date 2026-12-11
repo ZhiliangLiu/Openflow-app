@@ -205,10 +205,11 @@ fn child_elements<'a, 'input>(node: Node<'a, 'input>, name: &'static str) -> Vec
         .collect()
 }
 
-fn text_range(node: &Node<'_, '_>) -> Option<Range<usize>> {
+fn text_ranges(node: &Node<'_, '_>, offset: usize) -> Vec<Range<usize>> {
     node.children()
-        .find(|child| child.is_text())
-        .map(|child| child.range())
+        .filter(|child| child.is_text())
+        .map(|child| shift_range(child.range(), offset))
+        .collect()
 }
 
 fn collect_references(
@@ -350,10 +351,11 @@ fn parse_entity_source(
     let document = Document::parse(parse_text).ok();
     let root_node = document.as_ref().map(Document::root_element);
     let variant_nodes = root_node.map_or_else(Vec::new, |node| child_elements(node, "variant"));
-    let summary_range = root_node
+    let summary_ranges = root_node
         .map(|node| child_elements(node, "summary"))
         .and_then(|nodes| nodes.first().copied())
-        .and_then(|node| text_range(&node).map(|range| shift_range(range, offset)));
+        .map(|node| text_ranges(&node, offset))
+        .unwrap_or_default();
     let root_definition = root_node
         .and_then(|node| attribute_range(&node, "id", offset))
         .unwrap_or_default();
@@ -447,8 +449,7 @@ fn parse_entity_source(
     let description_ranges = variant_nodes
         .iter()
         .filter_map(|node| child_elements(*node, "desc").first().copied())
-        .filter_map(|node| text_range(&node))
-        .map(|range| shift_range(range, offset))
+        .flat_map(|node| text_ranges(&node, offset))
         .collect::<Vec<_>>();
     collect_references(
         text,
@@ -459,10 +460,10 @@ fn parse_entity_source(
         &mut source.usages,
         &mut source.diagnostics,
     );
-    if let Some(range) = &summary_range {
+    if !summary_ranges.is_empty() {
         collect_references(
             text,
-            std::slice::from_ref(range),
+            &summary_ranges,
             UsageOrigin::EntitySummary,
             revision,
             &mut budget,
@@ -496,9 +497,10 @@ fn parse_node_source(
         .and_then(|node| attribute_range(&node, "id", offset))
         .unwrap_or_default();
     let prompt_nodes = root_node.map_or_else(Vec::new, |node| child_elements(node, "prompt"));
-    let prompt_range = prompt_nodes
+    let prompt_ranges = prompt_nodes
         .first()
-        .and_then(|node| text_range(node).map(|range| shift_range(range, offset)));
+        .map(|node| text_ranges(node, offset))
+        .unwrap_or_default();
     let marker_groups = root_node.map_or_else(Vec::new, |node| child_elements(node, "markers"));
     let marker_items = marker_groups
         .first()
@@ -509,7 +511,7 @@ fn parse_node_source(
         .map_or_else(Vec::new, |node| child_elements(*node, "ref"));
     let details = SymbolDetails {
         prompt: Some(node.prompt().to_owned()),
-        prompt_range: prompt_range.clone(),
+        prompt_ranges: prompt_ranges.clone(),
         params: Some(node.params().clone()),
         generation_kind: Some(node.kind()),
         locked: node.locked(),
@@ -559,14 +561,15 @@ fn parse_node_source(
         source.rows.push(marker_row);
     }
     let mut budget = MAX_REFERENCE_COUNT;
-    if let Some(range) = source
+    if let Some(ranges) = source
         .rows
         .first()
-        .and_then(|row| row.details.prompt_range.clone())
+        .map(|row| row.details.prompt_ranges.clone())
+        .filter(|ranges| !ranges.is_empty())
     {
         collect_references(
             text,
-            std::slice::from_ref(&range),
+            &ranges,
             UsageOrigin::Prompt,
             revision,
             &mut budget,
@@ -1295,6 +1298,7 @@ fn remove_file(snapshot: &mut SemanticSnapshot, path: &str) {
     if let Some(usages) = snapshot.file_usages.remove(path) {
         remove_usage_index(snapshot, path, &usages);
     }
+    remove_unresolved_index(snapshot, path);
     snapshot.raw_usages.remove(path);
     snapshot.heading_candidates.remove(path);
     snapshot.reference_diagnostics.remove(path);
@@ -1323,6 +1327,20 @@ fn remove_usage_index(snapshot: &mut SemanticSnapshot, path: &str, usages: &[Usa
     }
 }
 
+fn remove_unresolved_index(snapshot: &mut SemanticSnapshot, path: &str) {
+    let Some(keys) = snapshot.unresolved_targets_by_file.remove(path) else {
+        return;
+    };
+    for key in keys {
+        if let Some(files) = snapshot.unresolved_files_by_target.get_mut(&key) {
+            files.retain(|entry| entry != path);
+            if files.is_empty() {
+                snapshot.unresolved_files_by_target.remove(&key);
+            }
+        }
+    }
+}
+
 fn usage_key(usage: &Usage) -> String {
     usage.resolved_address.clone()
 }
@@ -1337,12 +1355,27 @@ fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
     };
     for (path, usages) in &snapshot.raw_usages {
         mix(path.as_bytes());
+        if let Some(owner) = snapshot.rows_by_file.get(path).and_then(|addresses| {
+            addresses
+                .iter()
+                .filter_map(|address| snapshot.rows.get(address))
+                .find(|row| row.members.is_empty())
+        }) {
+            mix(&[2]);
+            mix(owner.root.as_str().as_bytes());
+            mix(&[3]);
+            mix(owner.category.as_str().as_bytes());
+        }
+        mix(&[4]);
         for usage in usages {
             mix(usage.target.as_str().as_bytes());
             if let Some(root) = usage.target.root()
                 && let Some(target_row) = snapshot.rows.get(root.as_str())
             {
+                mix(&[5]);
                 mix(target_row.file.as_bytes());
+                mix(&[6]);
+                mix(target_row.category.as_str().as_bytes());
             }
             mix(&[0]);
         }
@@ -1401,11 +1434,23 @@ pub fn update_snapshot(
                 }
             }
         }
+        for (address, files) in &snapshot.unresolved_files_by_target {
+            if address == root_text || address.starts_with(&prefix) {
+                for file in files {
+                    affected.insert(file.clone());
+                }
+            }
+        }
     }
     for path in &fact_paths {
         if let Some(usages) = snapshot.usages_by_target.get(path) {
             for usage in usages {
                 affected.insert(usage.path.clone());
+            }
+        }
+        if let Some(files) = snapshot.unresolved_files_by_target.get(path) {
+            for file in files {
+                affected.insert(file.clone());
             }
         }
     }
@@ -1466,7 +1511,9 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
     let raw = snapshot.raw_usages.get(path).cloned().unwrap_or_default();
     let previous = snapshot.file_usages.remove(path).unwrap_or_default();
     remove_usage_index(snapshot, path, &previous);
+    remove_unresolved_index(snapshot, path);
     let mut resolved = Vec::with_capacity(raw.len());
+    let mut unresolved_keys = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for raw_usage in raw {
         match resolve_internal(snapshot, &raw_usage.target) {
@@ -1485,6 +1532,7 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
                 resolved.push((usage, key));
             }
             Err(failure) => {
+                unresolved_keys.insert(raw_usage.target.address_text());
                 diagnostics.push(failure.diagnostic(&revision, &raw_usage.segments));
             }
         }
@@ -1495,6 +1543,21 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
         if let Some(entries) = snapshot.usages_by_target.entry_or_default(key) {
             entries.push(usage);
         }
+    }
+    if !unresolved_keys.is_empty() {
+        let keys = unresolved_keys.into_iter().collect::<Vec<_>>();
+        for key in &keys {
+            if let Some(files) = snapshot
+                .unresolved_files_by_target
+                .entry_or_default(key.clone())
+                && !files.iter().any(|existing| existing == path)
+            {
+                files.push(path.to_owned());
+            }
+        }
+        snapshot
+            .unresolved_targets_by_file
+            .insert(path.to_owned(), keys);
     }
     snapshot.file_usages.insert(path.to_owned(), usages);
     snapshot
@@ -1734,9 +1797,8 @@ fn rebuild_graph(snapshot: &mut SemanticSnapshot) {
 
 fn rebuild_cycles(snapshot: &mut SemanticSnapshot) {
     snapshot.cross_diagnostics.retain(|_, diagnostics| {
-        !diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code() == DiagnosticCode::DEPENDENCY_CYCLE)
+        diagnostics.retain(|diagnostic| diagnostic.code() != DiagnosticCode::DEPENDENCY_CYCLE);
+        !diagnostics.is_empty()
     });
     let mut execution_graph = DependencyGraph::default();
     for row in snapshot.generation_nodes() {
@@ -2329,17 +2391,15 @@ pub(crate) fn resolve_internal(
     let root = target.root().ok_or_else(|| {
         ResolutionFailure::new(ReferenceDiagnosticCode::RootMissing, FailureSegment::Root)
     })?;
-    if let Some(candidates) = snapshot.duplicate_roots.get(root) {
+    if snapshot.duplicate_roots.contains_key(root) {
         let mut failure =
             ResolutionFailure::new(ReferenceDiagnosticCode::RootAmbiguous, FailureSegment::Root);
-        for address in candidates {
-            if let Some(row) = snapshot.rows.get(address) {
-                failure = failure.with_related(RelatedLocation::in_file(
-                    row.file.clone(),
-                    row.definition.clone(),
-                    row.revision.clone(),
-                ));
-            }
+        for row in snapshot.duplicate_root_rows(root) {
+            failure = failure.with_related(RelatedLocation::in_file(
+                row.file.clone(),
+                row.definition.clone(),
+                row.revision.clone(),
+            ));
         }
         return Err(failure);
     }
@@ -3536,7 +3596,12 @@ fn transform_for(selector: Option<SelectorValue>, media: &ResolvedMedia) -> Slot
     }
 }
 
-fn role_for_media(consumer: &Consumer, media: &ResolvedMedia) -> Option<InputRole> {
+fn role_for_media(
+    consumer: &Consumer,
+    media: &ResolvedMedia,
+    selector: Option<SelectorValue>,
+    model: &ModelSchema,
+) -> Option<InputRole> {
     match consumer {
         Consumer::ImagePrompt => {
             if media.media_type().is_image() || media.media_type().is_video() {
@@ -3546,8 +3611,17 @@ fn role_for_media(consumer: &Consumer, media: &ResolvedMedia) -> Option<InputRol
             }
         }
         Consumer::VideoPrompt => {
+            let frame_selected = selector
+                .or_else(|| media.selector())
+                .is_some_and(|selector| {
+                    selector == SelectorValue::Image || selector_is_frame(selector)
+                });
             if media.media_type().is_video() {
-                Some(InputRole::ReferenceVideo)
+                if frame_selected {
+                    Some(InputRole::ReferenceImage)
+                } else {
+                    Some(InputRole::ReferenceVideo)
+                }
             } else if media.media_type().is_audio() {
                 Some(InputRole::LipSyncAudio)
             } else if media.media_type().is_image() {
@@ -3560,8 +3634,11 @@ fn role_for_media(consumer: &Consumer, media: &ResolvedMedia) -> Option<InputRol
             MediaType::Audio => Some(InputRole::AudioReference),
             MediaType::Image | MediaType::Video | MediaType::Other => None,
         },
-        Consumer::TextPrompt(_) => {
-            if media.media_type().is_image() || media.media_type().is_video() {
+        Consumer::TextPrompt(policy) => {
+            if policy.vision()
+                && model.vision()
+                && (media.media_type().is_image() || media.media_type().is_video())
+            {
                 Some(InputRole::ReferenceImage)
             } else {
                 None
@@ -3840,7 +3917,7 @@ pub fn reference_effect(
                 return effect;
             }
             if let Some(media) = target.media() {
-                match role_for_media(&consumer, media) {
+                match role_for_media(&consumer, media, None, model) {
                     Some(role) => {
                         effect.push_slot(media_candidate(
                             role,
@@ -3869,7 +3946,7 @@ pub fn reference_effect(
         if selector == SelectorValue::Image || selector_is_frame(selector) {
             match target.media() {
                 Some(media) => {
-                    if let Some(role) = role_for_media(&consumer, media) {
+                    if let Some(role) = role_for_media(&consumer, media, Some(selector), model) {
                         effect.push_slot(media_candidate(
                             role,
                             media,
@@ -4000,7 +4077,7 @@ pub fn reference_effect(
                 Some(GenerationKind::Image) => {
                     if implicit_media_allowed(&consumer, model) {
                         match target.media() {
-                            Some(media) => match role_for_media(&consumer, media) {
+                            Some(media) => match role_for_media(&consumer, media, None, model) {
                                 Some(role) => effect.push_slot(media_candidate(
                                     role,
                                     media,
@@ -4047,7 +4124,9 @@ pub fn reference_effect(
                                         true,
                                         1,
                                     ));
-                                } else if let Some(role) = role_for_media(&consumer, media) {
+                                } else if let Some(role) =
+                                    role_for_media(&consumer, media, None, model)
+                                {
                                     candidates.push(media_candidate(
                                         role,
                                         &image_fallback,
@@ -4183,7 +4262,7 @@ pub fn reference_effect(
             if implicit_media_allowed(&consumer, model)
                 && let Some(media) = target.media()
             {
-                match role_for_media(&consumer, media) {
+                match role_for_media(&consumer, media, selector, model) {
                     Some(role) => {
                         let transform = media_transform(role, selector, media);
                         effect.push_slot(media_candidate(role, media, transform, false, true, 2));
@@ -4444,16 +4523,28 @@ fn assign_slots(
         .map(|(id, group)| (*id, group))
         .collect::<Vec<_>>();
     required_groups.sort_by_key(|(_, group)| group.sequence);
+    let already_assigned = |assigned: &[AssignedSlot], candidate: &CandidateSlot| {
+        let identity = candidate.source.identity();
+        assigned.iter().any(|existing| {
+            existing.candidate.role == candidate.role
+                && existing.candidate.source.identity() == identity
+                && existing.candidate.transform == candidate.transform
+        })
+    };
     for (group_id, group) in required_groups {
         let mut chosen = None;
         for candidate in &group.candidates {
+            if already_assigned(&assigned, candidate) {
+                chosen = Some((candidate.clone(), true));
+                break;
+            }
             if role_fits(&counts, model, candidate.role) {
-                chosen = Some(candidate.clone());
+                chosen = Some((candidate.clone(), false));
                 break;
             }
         }
         match chosen {
-            Some(candidate) => {
+            Some((candidate, reused)) => {
                 let identity = candidate.source.identity();
                 let conflicting = candidate.role.is_single_value()
                     && explicit_roles
@@ -4473,7 +4564,9 @@ fn assign_slots(
                     continue;
                 }
                 explicit_roles.insert(candidate.role, identity);
-                role_counts(&mut counts, candidate.role);
+                if !reused {
+                    role_counts(&mut counts, candidate.role);
+                }
                 assigned.push(AssignedSlot {
                     group: group_id,
                     candidate,
@@ -4524,21 +4617,27 @@ fn assign_slots(
         let mut chosen = None;
         for candidate in &group.candidates {
             let identity = candidate.source.identity();
+            if already_assigned(&assigned, candidate) {
+                chosen = Some((candidate.clone(), identity, true));
+                break;
+            }
             let taken = candidate.role.is_single_value()
                 && explicit_roles
                     .get(&candidate.role)
                     .is_some_and(|existing| existing != &identity);
             if !taken && role_fits(&counts, model, candidate.role) {
-                chosen = Some((candidate.clone(), identity));
+                chosen = Some((candidate.clone(), identity, false));
                 break;
             }
         }
         match chosen {
-            Some((candidate, identity)) => {
-                if candidate.role.is_single_value() {
-                    explicit_roles.insert(candidate.role, identity);
+            Some((candidate, identity, reused)) => {
+                if !reused {
+                    if candidate.role.is_single_value() {
+                        explicit_roles.insert(candidate.role, identity);
+                    }
+                    role_counts(&mut counts, candidate.role);
                 }
-                role_counts(&mut counts, candidate.role);
                 assigned.push(AssignedSlot {
                     group: group_id,
                     candidate,
@@ -4636,29 +4735,42 @@ fn compile_fingerprint(
     update_hash(&mut hasher, schema.provider());
     update_hash(&mut hasher, schema.model());
     update_hash(&mut hasher, schema.catalog_version());
-    if let Some(mode) = mode {
-        update_hash(&mut hasher, mode.as_str());
+    hasher.update(b"section:mode");
+    match mode {
+        Some(mode) => {
+            hasher.update(&[1]);
+            update_hash(&mut hasher, mode.as_str());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
     }
+    hasher.update(b"section:params");
+    hasher.update(&(params.iter().count() as u64).to_le_bytes());
     for (name, value) in params.iter() {
         update_hash(&mut hasher, name);
         update_hash(&mut hasher, value);
     }
+    hasher.update(b"section:parts");
+    hasher.update(&(parts.len() as u64).to_le_bytes());
     for part in parts {
         match part {
             PromptPart::Text(text) => {
-                hasher.update(b"text");
+                hasher.update(b"part:text");
                 update_hash(&mut hasher, text);
             }
             PromptPart::Language(language) => {
-                hasher.update(b"language");
+                hasher.update(b"part:language");
                 update_hash(&mut hasher, language);
             }
             PromptPart::Slot(index) => {
-                hasher.update(b"slot");
-                update_hash(&mut hasher, &index.to_string());
+                hasher.update(b"part:slot");
+                hasher.update(&(*index as u64).to_le_bytes());
             }
         }
     }
+    hasher.update(b"section:slots");
+    hasher.update(&(slots.len() as u64).to_le_bytes());
     for slot in slots {
         update_hash(&mut hasher, slot.role.as_str());
         update_hash(&mut hasher, SLOT_TRANSFORM_VERSION);
@@ -4674,7 +4786,7 @@ fn update_fingerprint_source(
     slot: &BoundSlot,
 ) {
     match &slot.source {
-        SlotSource::Media { selector, .. } => {
+        SlotSource::Media { path, selector } => {
             match &slot.digest {
                 Some(digest) => {
                     hasher.update(b"media-bytes");
@@ -4682,21 +4794,28 @@ fn update_fingerprint_source(
                 }
                 None => {
                     hasher.update(b"media-bytes-unavailable");
+                    update_hash(hasher, path);
                 }
             }
             hasher.update(b"media-selector");
             match selector {
-                Some(selector) => update_hash(hasher, &selector_text(*selector)),
-                None => update_hash(hasher, ""),
+                Some(selector) => {
+                    hasher.update(&[1]);
+                    update_hash(hasher, &selector_text(*selector));
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
             }
         }
         SlotSource::TextOutput { node } => {
             hasher.update(b"text-output");
             update_hash(hasher, node.as_str());
             if let Some(output) = snapshot.text_outputs.get(node) {
+                hasher.update(&[1]);
                 update_hash(hasher, output.body());
             } else {
-                update_hash(hasher, "");
+                hasher.update(&[0]);
             }
         }
         SlotSource::Marker { address } => {
@@ -4706,11 +4825,18 @@ fn update_fingerprint_source(
                 && let Ok(resolved) = resolve_internal(snapshot, &target)
                 && let Some(time) = resolved.marker_time()
             {
+                hasher.update(&[1]);
                 update_marker_fingerprint(hasher, time);
+            } else {
+                hasher.update(&[0]);
             }
             if let Some(digest) = &slot.digest {
                 hasher.update(b"marker-media-bytes");
+                hasher.update(&[1]);
                 update_hash(hasher, digest);
+            } else {
+                hasher.update(b"marker-media-bytes");
+                hasher.update(&[0]);
             }
         }
     }
@@ -4808,6 +4934,32 @@ fn numeric_character_reference(text: &str) -> Option<(char, &str)> {
     let value = u32::from_str_radix(value_text, radix).ok()?;
     let character = char::from_u32(value)?;
     Some((character, digits.get(end + 1..)?))
+}
+
+fn push_literal_prompt_ranges(
+    literal_text: &str,
+    prompt_ranges: &[Range<usize>],
+    cursor: &mut usize,
+    limit: usize,
+    fragments: &mut Vec<CompiledFragment>,
+) {
+    for range in prompt_ranges {
+        if range.end <= *cursor {
+            continue;
+        }
+        if range.start >= limit {
+            break;
+        }
+        let start = range.start.max(*cursor);
+        let end = range.end.min(limit);
+        if start < end {
+            fragments.push(CompiledFragment::Text(literal_prompt_text(
+                literal_text,
+                start..end,
+            )));
+            *cursor = end;
+        }
+    }
 }
 
 fn literal_prompt_text(text: &str, range: Range<usize>) -> String {
@@ -5338,19 +5490,19 @@ pub fn compile(
         .cloned()
         .collect::<Vec<_>>();
     prompt_usages.sort_by_key(|usage| usage.range.start);
-    let prompt_range = row.details.prompt_range.clone();
+    let prompt_ranges = row.details.prompt_ranges.clone();
     let literal_text = snapshot.text(&path).unwrap_or_default();
-    let mut literal_cursor = prompt_range.as_ref().map(|range| range.start).unwrap_or(0);
+    let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
     for (index, usage) in prompt_usages.iter().enumerate() {
-        if let Some(range) = &prompt_range {
-            let end = usage.range.start.max(range.start).min(range.end);
-            if literal_cursor < end {
-                fragments.push(CompiledFragment::Text(literal_prompt_text(
-                    literal_text,
-                    literal_cursor..end,
-                )));
-            }
-            literal_cursor = literal_cursor.max(usage.range.end.min(range.end));
+        if !prompt_ranges.is_empty() {
+            push_literal_prompt_ranges(
+                literal_text,
+                &prompt_ranges,
+                &mut literal_cursor,
+                usage.range.start,
+                &mut fragments,
+            );
+            literal_cursor = literal_cursor.max(usage.range.end);
         }
         let sequence = 1000u32.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
         let resolved = match resolve_internal(snapshot, &usage.target) {
@@ -5378,11 +5530,15 @@ pub fn compile(
             }
         }
         let selector = usage.target.selector();
-        let dedupe_key = match selector {
-            Some(selector) => format!("{}#{}", resolved.address(), selector_text(selector)),
-            None => resolved.address().to_owned(),
-        };
-        if !seen.insert(dedupe_key) {
+        let dedupe_bare_text = selector.is_none()
+            && matches!(
+                resolved.category(),
+                SymbolCategory::Entity
+                    | SymbolCategory::Variant
+                    | SymbolCategory::Document
+                    | SymbolCategory::Section
+            );
+        if dedupe_bare_text && !seen.insert(resolved.address().to_owned()) {
             fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
             continue;
         }
@@ -5409,14 +5565,14 @@ pub fn compile(
         let effect_fragments = expand_effect_fragments(snapshot, &effect, &mut glossary);
         collector.import(&effect, &effect_fragments, sequence, false, &mut fragments);
     }
-    if let Some(range) = &prompt_range {
-        let end = literal_cursor.min(range.end);
-        if end < range.end {
-            fragments.push(CompiledFragment::Text(literal_prompt_text(
-                literal_text,
-                end..range.end,
-            )));
-        }
+    if let Some(last_end) = prompt_ranges.last().map(|range| range.end) {
+        push_literal_prompt_ranges(
+            literal_text,
+            &prompt_ranges,
+            &mut literal_cursor,
+            last_end,
+            &mut fragments,
+        );
     }
     for effect in parameters {
         if source_params.is_some_and(|params| params.get(&effect.name).is_some()) {

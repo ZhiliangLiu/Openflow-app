@@ -205,6 +205,7 @@ pub(crate) struct SessionState {
     terminal: Mutex<Option<RunOutcome>>,
     pub(crate) streaming: Mutex<Option<StreamingMessage>>,
     project_epoch: Mutex<Option<String>>,
+    commit_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
 }
 
@@ -227,6 +228,7 @@ impl SessionState {
             terminal: Mutex::new(None),
             streaming: Mutex::new(None),
             project_epoch: Mutex::new(None),
+            commit_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
         }
     }
@@ -234,12 +236,15 @@ impl SessionState {
     pub(crate) fn project_epoch(&self) -> Option<String> {
         self.project_epoch
             .lock()
-            .expect("agent project epoch lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
     pub(crate) fn set_project_epoch(&self, epoch: String) {
-        *self.project_epoch.lock().expect("agent project epoch lock") = Some(epoch);
+        *self
+            .project_epoch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(epoch);
     }
 
     pub(crate) fn publish(&self, event: AgentEvent) {
@@ -255,7 +260,14 @@ impl SessionState {
     }
 
     fn clear_active(&self, run_id: &types::RunId) {
-        let mut active = self.active.lock().expect("agent active lock");
+        let _queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if active
             .as_ref()
             .is_some_and(|active| &active.run_id == run_id)
@@ -264,16 +276,50 @@ impl SessionState {
         }
     }
 
+    fn claim_completion(&self, run_id: &types::RunId) -> bool {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if queue.run_id.as_ref() == Some(run_id)
+            && (!queue.steering.is_empty() || !queue.follow_up.is_empty())
+        {
+            return false;
+        }
+        if active
+            .as_ref()
+            .is_some_and(|active| &active.run_id == run_id)
+        {
+            *active = None;
+        }
+        if queue.run_id.as_ref() == Some(run_id) {
+            queue.run_id = None;
+            queue.revision += 1;
+        }
+        let view = queue.view();
+        drop(active);
+        drop(queue);
+        self.publish(AgentEvent::Queue(view));
+        true
+    }
+
     pub(crate) fn active_run_id(&self) -> Option<types::RunId> {
         self.active
             .lock()
-            .expect("agent active lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .map(|active| active.run_id.clone())
     }
 
     pub(crate) fn is_running(&self) -> bool {
-        self.active.lock().expect("agent active lock").is_some()
+        self.active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
     }
 
     pub(crate) fn has_steering(&self, run_id: &types::RunId) -> bool {
@@ -355,7 +401,10 @@ impl RunControl {
             return;
         }
         if let Some(session) = self.session.as_ref().and_then(Weak::upgrade) {
-            *session.terminal.lock().expect("agent terminal lock") = Some(outcome.clone());
+            *session
+                .terminal
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcome.clone());
             if let RunOutcome::Failed(error)
             | RunOutcome::Limited(error)
             | RunOutcome::ResultUnknown(error) = &outcome
@@ -364,11 +413,11 @@ impl RunControl {
                     error: error.clone().into(),
                 });
             }
+            session.clear_active(&self.id);
             session.publish(AgentEvent::Done {
                 run_id: self.id.clone(),
                 outcome: outcome.clone(),
             });
-            session.clear_active(&self.id);
         }
         if let Some(observer) = self.observer.as_ref().and_then(Weak::upgrade) {
             observer.run_finished(&self.id, &outcome);
@@ -676,7 +725,7 @@ impl AgentRuntime {
         let started = Instant::now();
         let key = SessionKey::new(session);
         let state = {
-            let mut sessions = self
+            let sessions = self
                 .inner
                 .sessions
                 .lock()
@@ -686,10 +735,22 @@ impl AgentRuntime {
                 .cloned()
                 .ok_or(AgentError::SessionNotFound)?;
             state.close();
-            sessions.remove(&key);
             state
         };
         self.inner.wait_for_idle(&state).await;
+        {
+            let mut sessions = self
+                .inner
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if sessions
+                .get(&key)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &state))
+            {
+                sessions.remove(&key);
+            }
+        }
         let released = self.inner.release_runs(&state);
         logging::info!(
             session_id = %session.session_id(),
@@ -762,7 +823,10 @@ impl AgentRuntime {
                 return Err(AgentError::InvalidCommand("queued_message".to_owned()));
             }
             let message_id = uuid::Uuid::new_v4().to_string();
-            let mut queue = state.queue.lock().expect("agent queue lock");
+            let mut queue = state
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if state.active_run_id().as_ref() != Some(&active_run) {
                 return Err(AgentError::RunActive);
             }
@@ -851,7 +915,11 @@ impl AgentRuntime {
 
     pub async fn queue(&self, session: &SessionHandle) -> Result<AgentQueue, AgentError> {
         let state = self.session_state(session)?;
-        Ok(state.queue.lock().expect("agent queue lock").view())
+        Ok(state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .view())
     }
 
     pub async fn edit_queued(
@@ -891,14 +959,17 @@ impl AgentRuntime {
         } else if state
             .queue
             .lock()
-            .expect("agent queue lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .run_id
             .as_ref()
             != Some(&run_id)
         {
             return Err(AgentError::QueueConflict);
         }
-        let mut queue = state.queue.lock().expect("agent queue lock");
+        let mut queue = state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if queue.revision != revision {
             return Err(AgentError::QueueConflict);
         }
@@ -955,7 +1026,10 @@ impl AgentRuntime {
     ) -> Result<CommandOutcome, AgentError> {
         let state = self.session_state(session)?;
         {
-            let document = state.document.lock().expect("agent document lock");
+            let document = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if document.document.readonly() {
                 return Err(AgentError::SessionInvalid);
             }
@@ -986,7 +1060,10 @@ impl AgentRuntime {
                 let new_file = crate::contracts::SessionFile::new();
                 let new_id = uuid::Uuid::new_v4().to_string();
                 let bytes = {
-                    let document = state.document.lock().expect("agent document lock");
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let branch = document.document.branch_document(
                         entry_id.as_deref(),
                         reply_to.as_deref(),
@@ -1018,7 +1095,10 @@ impl AgentRuntime {
                     .ok_or(AgentError::ModelUnavailable)?;
                 selection.validate()?;
                 let (content, attachments, mentions, stored) = {
-                    let document = state.document.lock().expect("agent document lock");
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let entry = document
                         .document
                         .entry(&message_id)
@@ -1151,8 +1231,11 @@ impl AgentRuntime {
                     match &command {
                         crate::contracts::GoalCommand::Pause { .. }
                         | crate::contracts::GoalCommand::Clear { .. } => {
-                            if let Some(active) =
-                                state.active.lock().expect("agent active lock").as_ref()
+                            if let Some(active) = state
+                                .active
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .as_ref()
                             {
                                 active.control.cancel();
                             }
@@ -1182,7 +1265,10 @@ impl AgentRuntime {
                     .ok_or(AgentError::ModelUnavailable)?;
                 selection.validate()?;
                 let (content, goal_id) = {
-                    let document = state.document.lock().expect("agent document lock");
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let goal = modes::read_goal(&document.document, false)
                         .ok_or(AgentError::GoalConflict)?;
                     if goal.id != id
@@ -1334,14 +1420,18 @@ impl RuntimeInner {
                 file: String::new(),
             },
         };
-        if let Some(existing) = self
-            .sessions
-            .lock()
-            .expect("agent sessions lock")
-            .get(&key)
-            .cloned()
-        {
-            return Ok(existing.handle.clone());
+        let existing = {
+            let sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            sessions.get(&key).cloned()
+        };
+        if let Some(existing) = existing {
+            if !existing.is_closed() {
+                return Ok(existing.handle.clone());
+            }
+            self.wait_for_idle(&existing).await;
         }
         let (file, document, revision) = match file {
             Some(file) => {
@@ -1391,10 +1481,25 @@ impl RuntimeInner {
         let handle = SessionHandle::new(workspace, file.clone(), session_id);
         let state = Arc::new(SessionState::new(handle.clone(), document, revision));
         let key = SessionKey::new(&handle);
-        self.sessions
-            .lock()
-            .expect("agent sessions lock")
-            .insert(key, state);
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match sessions.entry(key) {
+                std::collections::hash_map::Entry::Occupied(existing)
+                    if !existing.get().is_closed() =>
+                {
+                    return Ok(existing.get().handle.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(mut existing) => {
+                    existing.insert(state);
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(state);
+                }
+            }
+        }
         logging::info!(
             session_id = %handle.session_id(),
             file = %handle.file(),
@@ -1408,7 +1513,7 @@ impl RuntimeInner {
         let key = SessionKey::new(handle);
         self.sessions
             .lock()
-            .expect("agent sessions lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&key)
             .filter(|state| !state.is_closed())
             .cloned()
@@ -1429,14 +1534,17 @@ impl RuntimeInner {
         if state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .readonly()
         {
             return Err(AgentError::SessionInvalid);
         }
         self.prune_runs();
-        let mut active = state.active.lock().expect("agent active lock");
+        let mut active = state
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if active.is_some() {
             return Err(AgentError::RunActive);
         }
@@ -1456,10 +1564,13 @@ impl RuntimeInner {
             context_window,
         });
         drop(active);
-        *state.terminal.lock().expect("agent terminal lock") = None;
+        *state
+            .terminal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.runs
             .lock()
-            .expect("agent runs lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(run_id.clone(), RunSlot::new(&control));
         let prepared = PreparedRun {
             state,
@@ -1525,6 +1636,17 @@ impl RuntimeInner {
             if !control.started.load(Ordering::SeqCst) {
                 control.cancel();
                 control.finish(RunOutcome::Cancelled);
+                let mut active = state
+                    .active
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if active
+                    .as_ref()
+                    .is_some_and(|slot| Arc::ptr_eq(&slot.control, &control))
+                {
+                    *active = None;
+                }
+                continue;
             }
             RunControl::completion(&control).await;
             tokio::task::yield_now().await;
@@ -1578,16 +1700,21 @@ impl RuntimeInner {
         expected_revision: Option<&crate::contracts::SessionRevision>,
         mutate: impl FnOnce(&mut SessionDocument) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
-        let (value, bytes, expected) = {
-            let mut loaded = state.document.lock().expect("agent document lock");
+        let _commit = state.commit_lock.lock().await;
+        let (value, candidate, bytes, expected) = {
+            let loaded = state
+                .document
+                .lock()
+                .map_err(|_| AgentError::SessionInvalid)?;
             if let Some(expected_revision) = expected_revision
                 && &loaded.revision != expected_revision
             {
                 return Err(AgentError::SessionWriteConflict);
             }
-            let value = mutate(&mut loaded.document)?;
-            let bytes = loaded.document.encode()?;
-            (value, bytes, loaded.revision.clone())
+            let mut candidate = loaded.document.clone();
+            let value = mutate(&mut candidate)?;
+            let bytes = candidate.encode()?;
+            (value, candidate, bytes, loaded.revision.clone())
         };
         let revision = self
             .dependencies
@@ -1599,7 +1726,12 @@ impl RuntimeInner {
                 bytes,
             )
             .await?;
-        state.document.lock().expect("agent document lock").revision = revision;
+        let mut loaded = state
+            .document
+            .lock()
+            .map_err(|_| AgentError::SessionInvalid)?;
+        loaded.document = candidate;
+        loaded.revision = revision;
         Ok(value)
     }
 }
@@ -1723,15 +1855,26 @@ impl RuntimeInner {
             run_id: run_id.clone(),
         });
         state.publish(AgentEvent::Plan(modes::read_plan(
-            &state.document.lock().expect("agent document lock").document,
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
         )));
         state.publish(AgentEvent::Goal(modes::read_goal(
-            &state.document.lock().expect("agent document lock").document,
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
             false,
         )));
         if let RunKind::Resend { original_id } = &kind {
             let parent = {
-                let document = state.document.lock().expect("agent document lock");
+                let document = state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let entry = document
                     .document
                     .entry(original_id)
@@ -1799,6 +1942,7 @@ impl RuntimeInner {
                     RunKind::delivery(&kind),
                     message.automation.clone(),
                     frozen,
+                    None,
                 )
                 .await
             {
@@ -1865,7 +2009,11 @@ impl RuntimeInner {
                 logging::warn!(error.code = error.code(), "goal finish commit failed");
             }
             state.publish(AgentEvent::Goal(modes::read_goal(
-                &state.document.lock().expect("agent document lock").document,
+                &state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .document,
                 false,
             )));
         }
@@ -1889,7 +2037,11 @@ impl RuntimeInner {
         let mut turn_index = 0usize;
         loop {
             if cancel.is_cancelled() {
-                state.streaming.lock().expect("agent streaming lock").take();
+                state
+                    .streaming
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
                 return RunOutcome::Cancelled;
             }
             if let Some(message_id) = self
@@ -1916,24 +2068,35 @@ impl RuntimeInner {
             {
                 Ok(turn) => turn,
                 Err(AgentError::Cancelled) => {
-                    state.streaming.lock().expect("agent streaming lock").take();
+                    state
+                        .streaming
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
                     return RunOutcome::Cancelled;
                 }
                 Err(error) => {
-                    state.streaming.lock().expect("agent streaming lock").take();
+                    state
+                        .streaming
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
                     return RunOutcome::Failed(error);
                 }
             };
             turn_index += 1;
             let timestamp = now_iso(self.dependencies.clock.as_ref());
-            let assistant_id = match self
+            if let Err(error) = self
                 .persist_assistant(state, selection, &turn, &timestamp, false, cancel)
                 .await
             {
-                Ok(assistant_id) => assistant_id,
-                Err(error) => return RunOutcome::Failed(error),
-            };
-            state.streaming.lock().expect("agent streaming lock").take();
+                return RunOutcome::Failed(error);
+            }
+            state
+                .streaming
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
             self.publish_stats(state, selection);
             if let Some(reason) = &turn.reason {
                 match reason {
@@ -1989,6 +2152,15 @@ impl RuntimeInner {
                 }
             }
             if let Some(next) = self
+                .drain_queue(state, run_id, DeliveryMode::Steer, logical)
+                .await
+            {
+                if let Err(error) = next {
+                    return RunOutcome::Failed(error);
+                }
+                continue;
+            }
+            if let Some(next) = self
                 .drain_queue(state, run_id, DeliveryMode::FollowUp, logical)
                 .await
             {
@@ -1997,10 +2169,9 @@ impl RuntimeInner {
                 }
                 continue;
             }
-            if assistant_id.is_some() {
+            if state.claim_completion(run_id) {
                 return RunOutcome::Completed;
             }
-            return RunOutcome::Completed;
         }
     }
 
@@ -2011,6 +2182,7 @@ impl RuntimeInner {
         delivery: Option<DeliveryMode>,
         automation: Option<crate::contracts::AutomationSource>,
         frozen: Option<FrozenProjectContext>,
+        queue_id: Option<String>,
     ) -> Result<(String, UserMessageView), AgentError> {
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         let content = message.content.clone();
@@ -2024,7 +2196,7 @@ impl RuntimeInner {
             mentions: mentions.clone(),
             delivery,
             automation: automation.clone(),
-            queue_id: None,
+            queue_id: queue_id.clone(),
         };
         let (entry_id, _) = self
             .commit(state, |document| {
@@ -2063,7 +2235,7 @@ impl RuntimeInner {
             .await?;
         let view = UserMessageView {
             id: entry_id.clone(),
-            queue_id: None,
+            queue_id,
             content,
             attachments,
             mentions,
@@ -2140,7 +2312,11 @@ impl RuntimeInner {
         logical.set(entry_id.clone());
         state.publish(AgentEvent::GoalRound { reply_to: entry_id });
         state.publish(AgentEvent::Goal(modes::read_goal(
-            &state.document.lock().expect("agent document lock").document,
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
             true,
         )));
         Ok(Some(GoalRoundState {
@@ -2206,27 +2382,41 @@ impl RuntimeInner {
                     self.execute_one_tool(state, run_id, tools, call, plan_active, cancel, task_id)
                 });
                 let results = futures::future::join_all(futures).await;
+                let mut stop_outcome = None;
                 for (call, execution) in calls.iter().zip(results) {
                     if let Some(outcome) = self
                         .finish_tool_execution(state, call, execution, cancel)
                         .await
+                        && stop_outcome.is_none()
                     {
-                        return Some(outcome);
+                        stop_outcome = Some(outcome);
                     }
                 }
                 index = end;
+                if let Some(outcome) = stop_outcome {
+                    return Some(outcome);
+                }
             } else {
                 let call = &turn.calls[index];
                 let execution = self
                     .execute_one_tool(state, run_id, tools, call, plan_active, cancel, task_id)
                     .await;
+                index += 1;
                 if let Some(outcome) = self
                     .finish_tool_execution(state, call, execution, cancel)
                     .await
                 {
+                    for remaining in &turn.calls[index..] {
+                        self.finish_tool_execution(
+                            state,
+                            remaining,
+                            ToolExecution::Cancelled,
+                            cancel,
+                        )
+                        .await;
+                    }
                     return Some(outcome);
                 }
-                index += 1;
             }
         }
         None
@@ -2433,7 +2623,10 @@ impl RuntimeInner {
         logical: &mut TurnState,
     ) -> Option<Result<(), AgentError>> {
         let items = {
-            let mut queue = state.queue.lock().expect("agent queue lock");
+            let mut queue = state
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if queue.run_id.as_ref() != Some(run_id) {
                 return None;
             }
@@ -2452,20 +2645,47 @@ impl RuntimeInner {
             queue.revision += 1;
             items
         };
-        let queue_view = state.queue.lock().expect("agent queue lock").view();
+        let queue_view = state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .view();
         state.publish(AgentEvent::Queue(queue_view));
-        for item in items {
+        let mut items = items.into_iter();
+        while let Some(item) = items.next() {
             logical.finish_active(self, state, run_id).await;
-            let message = UserMessage::new(item.content);
+            let message = UserMessage::new(item.content.clone());
             match self
-                .append_user(state, message, Some(mode), None, item.frozen)
+                .append_user(
+                    state,
+                    message,
+                    Some(mode),
+                    None,
+                    item.frozen.clone(),
+                    Some(item.id.clone()),
+                )
                 .await
             {
                 Ok((entry_id, view)) => {
                     logical.set(entry_id);
                     state.publish(AgentEvent::UserMessage(view));
                 }
-                Err(error) => return Some(Err(error)),
+                Err(error) => {
+                    let mut queue = state
+                        .queue
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let remaining = std::iter::once(item).chain(items);
+                    match mode {
+                        DeliveryMode::Steer => queue.steering.splice(0..0, remaining),
+                        DeliveryMode::FollowUp => queue.follow_up.splice(0..0, remaining),
+                    };
+                    queue.revision += 1;
+                    let view = queue.view();
+                    drop(queue);
+                    state.publish(AgentEvent::Queue(view));
+                    return Some(Err(error));
+                }
             }
         }
         Some(Ok(()))
@@ -2616,8 +2836,12 @@ fn builtin_tool(
             })
         }
         "view_image" if cfg!(target_os = "macos") => host.map(|host| {
-            Arc::new(ViewImageTool::new(host, state.handle.workspace().clone()))
-                as Arc<dyn crate::contracts::Tool>
+            Arc::new(ViewImageTool::new(
+                host,
+                state.handle.workspace().clone(),
+                run_id.clone(),
+                scope,
+            )) as Arc<dyn crate::contracts::Tool>
         }),
         "update_plan" => Some(Arc::new(UpdatePlanTool::new(
             Arc::downgrade(inner),
@@ -2626,7 +2850,6 @@ fn builtin_tool(
         "exit_plan_mode" => Some(Arc::new(PlanTool {
             inner: Arc::downgrade(inner),
             state: state.clone(),
-            run_id: run_id.clone(),
         })),
         "getGoal" => Some(Arc::new(GoalGetTool {
             state: state.clone(),
@@ -2783,15 +3006,18 @@ impl RuntimeInner {
         selection: &ModelSelection,
         cancel: &types::CancellationToken,
     ) -> Option<RunOutcome> {
-        let tokens = state
-            .document
-            .lock()
-            .expect("agent document lock")
-            .document
-            .branch()
-            .iter()
-            .map(|entry| estimate_entry_tokens(entry))
-            .sum::<u64>();
+        let tokens = {
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let branch = loaded.document.branch();
+            active_branch_slice(&branch)
+                .iter()
+                .copied()
+                .map(estimate_entry_tokens)
+                .sum::<u64>()
+        };
         if selection.context_window == 0 || tokens < selection.context_window.saturating_mul(4) / 5
         {
             return None;
@@ -2799,6 +3025,7 @@ impl RuntimeInner {
         match self.compact_run(state, selection, None, cancel).await {
             Ok(true) => None,
             Ok(false) => None,
+            Err(AgentError::Cancelled) => Some(RunOutcome::Cancelled),
             Err(error) => Some(RunOutcome::Failed(error)),
         }
     }
@@ -2810,37 +3037,68 @@ impl RuntimeInner {
         instructions: Option<&str>,
         cancel: &types::CancellationToken,
     ) -> Result<bool, AgentError> {
+        struct CompactionGuard<'a> {
+            state: &'a SessionState,
+            active: bool,
+        }
+        impl CompactionGuard<'_> {
+            fn finish(&mut self) {
+                if self.active {
+                    self.active = false;
+                    self.state.publish(AgentEvent::Compaction { active: false });
+                }
+            }
+        }
+        impl Drop for CompactionGuard<'_> {
+            fn drop(&mut self) {
+                self.finish();
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         let (transcript, first_kept, tokens_before) = {
-            let loaded = state.document.lock().expect("agent document lock");
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
-            let transcript = branch
+            let active = active_branch_slice(&branch);
+            let transcript = active
                 .iter()
                 .map(|entry| {
-                    format!(
-                        "{}: {}",
-                        entry.role().unwrap_or("custom"),
+                    let text = if entry.entry_type == "compaction" {
+                        entry
+                            .raw
+                            .get("summary")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned()
+                    } else {
                         entry.text_content()
-                    )
+                    };
+                    format!("{}: {}", entry.role().unwrap_or("custom"), text)
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let first_kept = branch
+            let first_kept = active
                 .iter()
                 .rev()
                 .take(4)
                 .next_back()
                 .map(|entry| entry.id.clone())
                 .unwrap_or_default();
-            let tokens = branch
-                .iter()
-                .map(|entry| estimate_entry_tokens(entry))
-                .sum();
+            let tokens = active.iter().copied().map(estimate_entry_tokens).sum();
             (transcript, first_kept, tokens)
         };
         if transcript.trim().is_empty() || first_kept.is_empty() {
             return Ok(false);
         }
         state.publish(AgentEvent::Compaction { active: true });
+        let mut compaction_guard = CompactionGuard {
+            state,
+            active: true,
+        };
         let prompt = instructions
             .map(str::to_owned)
             .unwrap_or_else(|| "请把以下对话压缩为简洁的上下文摘要，保留事实、决定、未完成事项和关键路径。只输出摘要正文。".to_owned());
@@ -2863,14 +3121,22 @@ impl RuntimeInner {
         {
             Ok(stream) => stream,
             Err(error) => {
-                state.publish(AgentEvent::Compaction { active: false });
+                if cancel.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
                 logging::warn!(error.code = error.code(), "agent compaction failed");
                 return Ok(false);
             }
         };
         let mut summary = String::new();
         let mut usage = providers::TokenUsage::default();
-        while let Some(item) = stream.next().await {
+        while let Some(item) = tokio::select! {
+            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+            item = stream.next() => item,
+        } {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
             match item {
                 Ok(providers::TextEvent::TextDelta { text, .. }) => summary.push_str(&text),
                 Ok(providers::TextEvent::Usage(value)) => {
@@ -2880,14 +3146,18 @@ impl RuntimeInner {
                 Ok(providers::TextEvent::Finished { .. }) => break,
                 Ok(_) => {}
                 Err(error) => {
-                    state.publish(AgentEvent::Compaction { active: false });
+                    if cancel.is_cancelled() {
+                        return Err(AgentError::Cancelled);
+                    }
                     logging::warn!(error.code = error.code(), "agent compaction failed");
                     return Ok(false);
                 }
             }
         }
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         if summary.trim().is_empty() {
-            state.publish(AgentEvent::Compaction { active: false });
             return Ok(false);
         }
         let timestamp = now_iso(self.dependencies.clock.as_ref());
@@ -2902,13 +3172,16 @@ impl RuntimeInner {
             Ok(())
         })
         .await?;
-        state.publish(AgentEvent::Compaction { active: false });
+        compaction_guard.finish();
         self.publish_stats(state, selection);
         Ok(true)
     }
 
     pub(crate) fn publish_stats(&self, state: &SessionState, selection: &ModelSelection) {
-        let loaded = state.document.lock().expect("agent document lock");
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stats = compute_stats(&loaded.document);
         let context = compute_context(&loaded.document, selection.context_window);
         drop(loaded);
@@ -2916,8 +3189,33 @@ impl RuntimeInner {
     }
 }
 
+fn active_branch_slice<'a>(branch: &'a [&'a SessionEntry]) -> &'a [&'a SessionEntry] {
+    let Some(position) = branch
+        .iter()
+        .rposition(|entry| entry.entry_type == "compaction")
+    else {
+        return branch;
+    };
+    let start = branch[position]
+        .raw
+        .get("firstKeptEntryId")
+        .and_then(Value::as_str)
+        .and_then(|id| branch.iter().position(|entry| entry.id == id))
+        .unwrap_or(position);
+    &branch[start..]
+}
+
 fn estimate_entry_tokens(entry: &SessionEntry) -> u64 {
-    let text = entry.text_content();
+    let text = if entry.entry_type == "compaction" {
+        entry
+            .raw
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        entry.text_content()
+    };
     let mut units = 0u64;
     for character in text.chars() {
         units += if is_cjk(character) { 4 } else { 1 };
@@ -2985,10 +3283,11 @@ fn compute_context(document: &SessionDocument, context_window: u64) -> Option<Co
     if context_window == 0 {
         return None;
     }
-    let tokens: u64 = document
-        .branch()
+    let branch = document.branch();
+    let tokens: u64 = active_branch_slice(&branch)
         .iter()
-        .map(|entry| estimate_entry_tokens(entry))
+        .copied()
+        .map(estimate_entry_tokens)
         .sum();
     Some(ContextUsage {
         tokens,
@@ -2998,13 +3297,16 @@ fn compute_context(document: &SessionDocument, context_window: u64) -> Option<Co
 }
 
 pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
-    let loaded = state.document.lock().expect("agent document lock");
+    let loaded = state
+        .document
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let document = &loaded.document;
     let mut messages = project_messages(document);
     if let Some(streaming) = state
         .streaming
         .lock()
-        .expect("agent streaming lock")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
     {
         messages.push(partial_message(streaming));
@@ -3012,7 +3314,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     let (running, run_id, scheduled, context_window) = state
         .active
         .lock()
-        .expect("agent active lock")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .map(|active| {
             (
@@ -3057,7 +3359,11 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         running,
         scheduled,
         run_id,
-        queue: state.queue.lock().expect("agent queue lock").view(),
+        queue: state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .view(),
         stats: compute_stats(document),
         context_usage: compute_context(document, context_window),
         checklist: document
@@ -3068,7 +3374,11 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
             .and_then(|entry| entry.data())
             .and_then(|data| serde_json::from_value(data.clone()).ok()),
         readonly: document.readonly(),
-        terminal: state.terminal.lock().expect("agent terminal lock").clone(),
+        terminal: state
+            .terminal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone(),
     }
 }
 

@@ -61,7 +61,7 @@ pub(crate) fn set_application_icon() {
 pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> PlatformPorts {
     PlatformPorts::default()
         .with_dialogs(Arc::new(DesktopDialogs {
-            bridge: Arc::clone(&bridge),
+            _bridge: Arc::clone(&bridge),
         }))
         .with_file_manager(Arc::new(DesktopFileManager))
         .with_url_opener(Arc::new(DesktopUrlOpener))
@@ -72,7 +72,7 @@ pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> PlatformPorts {
 }
 
 pub struct DesktopDialogs {
-    bridge: Arc<UiPortBridge>,
+    _bridge: Arc<UiPortBridge>,
 }
 
 #[expect(
@@ -113,7 +113,6 @@ impl Dialogs for DesktopDialogs {
     }
 
     fn confirm(&self, request: ConfirmationRequest) -> PortFuture<'_, bool> {
-        let _ = &self.bridge;
         Box::pin(async move {
             let title = crate::i18n::localize_code(request.code(), request.params());
             let result = AsyncMessageDialog::new()
@@ -146,63 +145,82 @@ pub struct DesktopFileManager;
 impl FileManager for DesktopFileManager {
     fn open(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
-            if !path.is_file() {
-                return Err(AppError::new(app::ErrorCode::from_static(
-                    "workspace.not_found",
-                )));
-            }
-            let result = if cfg!(target_os = "macos") {
-                Command::new("open").arg(&path).status()
-            } else if cfg!(target_os = "windows") {
-                Command::new("cmd")
-                    .args(["/C", "start", ""])
-                    .arg(&path)
-                    .status()
-            } else {
-                Command::new("xdg-open").arg(&path).status()
-            };
-            match result {
-                Ok(status) if status.success() => Ok(()),
-                Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
-                    "app.port_unavailable",
-                ))),
-                Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
-                    "app.port_unavailable",
-                ))
-                .source(error)
-                .build()),
-            }
+            tokio::task::spawn_blocking(move || {
+                if !path.is_file() {
+                    return Err(AppError::new(app::ErrorCode::from_static(
+                        "workspace.not_found",
+                    )));
+                }
+                let result = if cfg!(target_os = "macos") {
+                    Command::new("open").arg(&path).status()
+                } else if cfg!(target_os = "windows") {
+                    let target = url::Url::from_file_path(&path).map_err(|_| {
+                        AppError::new(app::ErrorCode::from_static("app.invalid_path"))
+                    })?;
+                    Command::new("rundll32.exe")
+                        .arg("url.dll,FileProtocolHandler")
+                        .arg(target.as_str())
+                        .status()
+                } else {
+                    Command::new("xdg-open").arg(&path).status()
+                };
+                match result {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
+                        "app.port_unavailable",
+                    ))),
+                    Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
+                        "app.port_unavailable",
+                    ))
+                    .source(error)
+                    .build()),
+                }
+            })
+            .await
+            .map_err(|error| {
+                AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                    .source(error)
+                    .build()
+            })?
         })
     }
 
     fn reveal(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
-            if !path.exists() {
-                return Err(AppError::new(app::ErrorCode::from_static(
-                    "workspace.not_found",
-                )));
-            }
-            let result = if cfg!(target_os = "macos") {
-                Command::new("open").arg("-R").arg(&path).status()
-            } else if cfg!(target_os = "windows") {
-                Command::new("explorer")
-                    .arg(format!("/select,{}", path.display()))
-                    .status()
-            } else {
-                let parent = path.parent().unwrap_or(path.as_path());
-                Command::new("xdg-open").arg(parent).status()
-            };
-            match result {
-                Ok(status) if status.success() => Ok(()),
-                Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
-                    "app.port_unavailable",
-                ))),
-                Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
-                    "app.port_unavailable",
-                ))
-                .source(error)
-                .build()),
-            }
+            tokio::task::spawn_blocking(move || {
+                if !path.exists() {
+                    return Err(AppError::new(app::ErrorCode::from_static(
+                        "workspace.not_found",
+                    )));
+                }
+                let result = if cfg!(target_os = "macos") {
+                    Command::new("open").arg("-R").arg(&path).status()
+                } else if cfg!(target_os = "windows") {
+                    Command::new("explorer.exe")
+                        .arg(format!("/select,{}", path.display()))
+                        .status()
+                } else {
+                    let parent = path.parent().unwrap_or(path.as_path());
+                    Command::new("xdg-open").arg(parent).status()
+                };
+                match result {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
+                        "app.port_unavailable",
+                    ))),
+                    Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
+                        "app.port_unavailable",
+                    ))
+                    .source(error)
+                    .build()),
+                }
+            })
+            .await
+            .map_err(|error| {
+                AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                    .source(error)
+                    .build()
+            })?
         })
     }
 }
@@ -212,29 +230,43 @@ pub struct DesktopUrlOpener;
 impl UrlOpener for DesktopUrlOpener {
     fn open(&self, url: String) -> PortFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
+            let parsed = url::Url::parse(&url)
+                .map_err(|_| AppError::new(app::ErrorCode::from_static("app.invalid_url")))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(AppError::new(app::ErrorCode::from_static(
                     "app.invalid_url",
                 )));
             }
-            let result = if cfg!(target_os = "macos") {
-                Command::new("open").arg(&url).status()
-            } else if cfg!(target_os = "windows") {
-                Command::new("cmd").args(["/C", "start", "", &url]).status()
-            } else {
-                Command::new("xdg-open").arg(&url).status()
-            };
-            match result {
-                Ok(status) if status.success() => Ok(()),
-                Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
-                    "app.port_unavailable",
-                ))),
-                Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
-                    "app.port_unavailable",
-                ))
-                .source(error)
-                .build()),
-            }
+            let normalized = parsed.to_string();
+            tokio::task::spawn_blocking(move || {
+                let result = if cfg!(target_os = "macos") {
+                    Command::new("open").arg(&normalized).status()
+                } else if cfg!(target_os = "windows") {
+                    Command::new("rundll32.exe")
+                        .arg("url.dll,FileProtocolHandler")
+                        .arg(&normalized)
+                        .status()
+                } else {
+                    Command::new("xdg-open").arg(&normalized).status()
+                };
+                match result {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
+                        "app.port_unavailable",
+                    ))),
+                    Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
+                        "app.port_unavailable",
+                    ))
+                    .source(error)
+                    .build()),
+                }
+            })
+            .await
+            .map_err(|error| {
+                AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                    .source(error)
+                    .build()
+            })?
         })
     }
 }
@@ -265,64 +297,87 @@ pub struct DesktopClipboard;
 impl ClipboardAccess for DesktopClipboard {
     fn read_text(&self) -> PortFuture<'_, Result<Option<String>, AppError>> {
         Box::pin(async {
-            let output = if cfg!(target_os = "macos") {
-                Command::new("pbpaste").output()
-            } else if cfg!(target_os = "windows") {
-                Command::new("powershell")
-                    .args(["-NoProfile", "-Command", "Get-Clipboard"])
-                    .output()
-            } else {
-                Command::new("xclip")
-                    .args(["-selection", "clipboard", "-o"])
-                    .output()
-            };
+            let output = tokio::task::spawn_blocking(|| {
+                if cfg!(target_os = "macos") {
+                    Command::new("pbpaste").output()
+                } else if cfg!(target_os = "windows") {
+                    Command::new("powershell")
+                        .args(["-NoProfile", "-Command", "Get-Clipboard"])
+                        .output()
+                } else {
+                    Command::new("xclip")
+                        .args(["-selection", "clipboard", "-o"])
+                        .output()
+                }
+            })
+            .await;
             match output {
-                Ok(output) if output.status.success() => Ok(String::from_utf8(output.stdout).ok()),
-                Ok(_) => Ok(None),
-                Err(_) => Ok(None),
+                Ok(Ok(output)) if output.status.success() => {
+                    Ok(String::from_utf8(output.stdout).ok())
+                }
+                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => Ok(None),
             }
         })
     }
 
     fn write_text(&self, text: String) -> PortFuture<'_, Result<(), AppError>> {
         Box::pin(async move {
-            let mut command = if cfg!(target_os = "macos") {
-                Command::new("pbcopy")
-            } else if cfg!(target_os = "windows") {
-                let mut command = Command::new("powershell");
-                command.args([
-                    "-NoProfile",
-                    "-Command",
-                    "Set-Clipboard -Value ([Console]::In.ReadToEnd())",
-                ]);
-                command
-            } else {
-                let mut command = Command::new("xclip");
-                command.args(["-selection", "clipboard"]);
-                command
-            };
-            use std::io::Write;
-            let mut child = command
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|error| {
+            tokio::task::spawn_blocking(move || {
+                let mut command = if cfg!(target_os = "macos") {
+                    Command::new("pbcopy")
+                } else if cfg!(target_os = "windows") {
+                    let mut command = Command::new("powershell");
+                    command.args([
+                        "-NoProfile",
+                        "-Command",
+                        "Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+                    ]);
+                    command
+                } else {
+                    let mut command = Command::new("xclip");
+                    command.args(["-selection", "clipboard"]);
+                    command
+                };
+                use std::io::Write;
+                let mut child = command
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .map_err(|error| {
+                        AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                            .source(error)
+                            .build()
+                    })?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(text.as_bytes()).map_err(|error| {
+                        AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                            .source(error)
+                            .build()
+                    })?;
+                    stdin.flush().map_err(|error| {
+                        AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                            .source(error)
+                            .build()
+                    })?;
+                    drop(stdin);
+                }
+                let status = child.wait().map_err(|error| {
                     AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
                         .source(error)
                         .build()
                 })?;
-            if let Some(stdin) = child.stdin.as_mut() {
-                stdin.write_all(text.as_bytes()).map_err(|error| {
-                    AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
-                        .source(error)
-                        .build()
-                })?;
-            }
-            child.wait().map_err(|error| {
+                if !status.success() {
+                    return Err(AppError::new(app::ErrorCode::from_static(
+                        "app.port_unavailable",
+                    )));
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| {
                 AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
                     .source(error)
                     .build()
-            })?;
-            Ok(())
+            })?
         })
     }
 }
@@ -331,12 +386,28 @@ pub fn reveal_path(path: &Path) {
     let command = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {
-        "explorer"
+        "explorer.exe"
     } else {
         "xdg-open"
     };
-    if let Err(error) = std::process::Command::new(command).arg(path).status() {
-        logging::warn!(kind = "reveal", reason = ?error.kind(), "failed to open file manager");
+    let path = path.to_path_buf();
+    if let Err(error) = std::thread::Builder::new()
+        .name("openflow-reveal-path".to_owned())
+        .spawn(move || {
+            if let Err(error) = std::process::Command::new(command).arg(&path).status() {
+                logging::warn!(
+                    kind = "reveal",
+                    reason = ?error.kind(),
+                    "failed to open file manager"
+                );
+            }
+        })
+    {
+        logging::warn!(
+            kind = "reveal",
+            reason = ?error.kind(),
+            "failed to spawn file manager thread"
+        );
     }
 }
 

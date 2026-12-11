@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::stream::BoxStream;
@@ -104,6 +105,10 @@ pub(crate) fn generate(
             yield failed_event(&task_id, ProviderError::NotSubmitted);
             return;
         }
+        if cancel.is_cancelled() {
+            yield cancelled(&task_id);
+            return;
+        }
         yield stage_progress(&task_id, PROGRESS_SUBMITTING);
         let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
         let generated = tokio::time::timeout(
@@ -113,7 +118,7 @@ pub(crate) fn generate(
         let submission = match generated {
             Ok(Ok(submission)) => submission,
             Ok(Err(error)) => {
-                yield generate_error(&task_id, error);
+                yield generate_error(&task_id, error, cancel.is_cancelled());
                 return;
             }
             Err(_) => {
@@ -160,6 +165,7 @@ pub(crate) fn generate(
                 }
             }
             MediaSubmission::Accepted(data) => {
+                let remote = remote_id(&data);
                 if let Err(error) = validate_task_data(&data) {
                     let cancel_context = PluginContext::new(Some(task_id.clone()), cancel.clone());
                     match adapter.cancel(data.clone(), cancel_context).await {
@@ -168,12 +174,11 @@ pub(crate) fn generate(
                             return;
                         }
                         Ok(MediaCancel::NotCancellable) | Err(_) => {
-                            yield result_unknown(&task_id, error);
+                            yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: remote });
                             return;
                         }
                     }
                 }
-                let remote = remote_id(&data);
                 checkpoint.stage = Some(SubmissionStage::Accepted);
                 checkpoint.provider_data = Some(data.clone());
                 if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
@@ -183,7 +188,9 @@ pub(crate) fn generate(
                 let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
                 loop {
                     if cancel.is_cancelled() {
-                        yield result_unknown(&task_id, ProviderError::Cancelled);
+                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                            remote_id: remote.clone(),
+                        });
                         return;
                     }
                     if stage.expired() {
@@ -197,13 +204,15 @@ pub(crate) fn generate(
                         Ok(MediaPoll::Pending(fraction)) => {
                             yield polling_progress(&task_id, fraction);
                             if stage.sleep_next().await == PollWait::Cancelled {
-                                yield result_unknown(&task_id, ProviderError::Cancelled);
+                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                    remote_id: remote.clone(),
+                                });
                                 return;
                             }
                         }
                         Ok(MediaPoll::Complete(assets)) => {
                             if let Err(error) = validate_assets(&assets, media_type) {
-                                yield failed(&task_id, error);
+                                yield accepted_result_unknown(&task_id, error, remote.clone());
                                 return;
                             }
                             checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
@@ -242,7 +251,7 @@ pub(crate) fn generate(
                             return;
                         }
                         Ok(MediaPoll::Failed(error)) => {
-                            yield poll_failed(&task_id, error);
+                            yield poll_failed(&task_id, error, remote.clone());
                             return;
                         }
                         Ok(MediaPoll::Cancelled) => {
@@ -251,7 +260,9 @@ pub(crate) fn generate(
                         }
                         Err(ProviderError::Cancelled) => {
                             if cancel.is_cancelled() {
-                                yield result_unknown(&task_id, ProviderError::Cancelled);
+                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                    remote_id: remote.clone(),
+                                });
                             } else {
                                 yield cancelled(&task_id);
                             }
@@ -259,15 +270,17 @@ pub(crate) fn generate(
                         }
                         Err(error) if error.retryable() => {
                             if stage.sleep_next().await == PollWait::Cancelled {
-                                yield result_unknown(&task_id, ProviderError::Cancelled);
+                                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                                    remote_id: remote.clone(),
+                                });
                                 return;
                             }
                         }
                         Err(error) => {
-                            if error.is_local() {
+                            if matches!(error, ProviderError::TaskFailed { .. }) {
                                 yield failed(&task_id, error);
                             } else {
-                                yield result_unknown(&task_id, error);
+                                yield accepted_result_unknown(&task_id, error, remote.clone());
                             }
                             return;
                         }
@@ -382,7 +395,9 @@ pub(crate) fn resume(
         let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
         loop {
             if cancel.is_cancelled() {
-                yield result_unknown(&task_id, ProviderError::Cancelled);
+                yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                    remote_id: remote.clone(),
+                });
                 return;
             }
             if stage.expired() {
@@ -396,7 +411,9 @@ pub(crate) fn resume(
                 Ok(MediaPoll::Pending(fraction)) => {
                     yield polling_progress(&task_id, fraction);
                     if stage.sleep_next().await == PollWait::Cancelled {
-                        yield result_unknown(&task_id, ProviderError::Cancelled);
+                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                            remote_id: remote.clone(),
+                        });
                         return;
                     }
                 }
@@ -408,7 +425,7 @@ pub(crate) fn resume(
                         return;
                     };
                     if let Err(error) = validate_assets(&assets, kind) {
-                        yield failed(&task_id, error);
+                        yield accepted_result_unknown(&task_id, error, remote.clone());
                         return;
                     }
                     let count_changed = checkpoint
@@ -464,7 +481,7 @@ pub(crate) fn resume(
                     return;
                 }
                 Ok(MediaPoll::Failed(error)) => {
-                    yield poll_failed(&task_id, error);
+                    yield poll_failed(&task_id, error, remote.clone());
                     return;
                 }
                 Ok(MediaPoll::Cancelled) => {
@@ -473,7 +490,9 @@ pub(crate) fn resume(
                 }
                 Err(ProviderError::Cancelled) => {
                     if cancel.is_cancelled() {
-                        yield result_unknown(&task_id, ProviderError::Cancelled);
+                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                            remote_id: remote.clone(),
+                        });
                     } else {
                         yield cancelled(&task_id);
                     }
@@ -481,15 +500,17 @@ pub(crate) fn resume(
                 }
                 Err(error) if error.retryable() => {
                     if stage.sleep_next().await == PollWait::Cancelled {
-                        yield result_unknown(&task_id, ProviderError::Cancelled);
+                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                            remote_id: remote.clone(),
+                        });
                         return;
                     }
                 }
                 Err(error) => {
-                    if error.is_local() {
+                    if matches!(error, ProviderError::TaskFailed { .. }) {
                         yield failed(&task_id, error);
                     } else {
-                        yield result_unknown(&task_id, error);
+                        yield accepted_result_unknown(&task_id, error, remote.clone());
                     }
                     return;
                 }
@@ -562,11 +583,31 @@ fn validate_assets(assets: &[GeneratedMedia], media_type: MediaType) -> Result<(
     Ok(())
 }
 
+const MAX_PROMPT_CHARS: usize = 100_000;
+const MAX_MEDIA_INPUTS_PER_TYPE: usize = 64;
+const MAX_VIDEO_DURATION_SECONDS: f64 = 3600.0;
+const MAX_REFERENCE_ORDER_ENTRIES: usize = 256;
+const MAX_REFERENCE_MODE_COUNT: u16 = 256;
+const MAX_MODEL_ID_CHARS: usize = 256;
+const MAX_PROVIDER_ID_CHARS: usize = 96;
+
 fn validate_request(
     descriptor: &ProviderDescriptor,
     request: &MediaRequest,
 ) -> Result<(), ProviderError> {
     let selection = request.selection();
+    if selection.provider_id.is_empty()
+        || selection.provider_id.chars().count() > MAX_PROVIDER_ID_CHARS
+    {
+        return Err(ProviderError::invalid_config(
+            "media provider id exceeds its length limit",
+        ));
+    }
+    if selection.model.is_empty() || selection.model.chars().count() > MAX_MODEL_ID_CHARS {
+        return Err(ProviderError::invalid_config(
+            "media model id exceeds 256 characters",
+        ));
+    }
     let media_type = request.media_type();
     let Some(model) = descriptor
         .models
@@ -584,6 +625,96 @@ fn validate_request(
     }
     if request.prompt().trim().is_empty() && media_type != MediaType::Audio {
         return Err(ProviderError::invalid_config("media prompt is empty"));
+    }
+    if request.prompt().chars().count() > MAX_PROMPT_CHARS {
+        return Err(ProviderError::invalid_config(
+            "media prompt exceeds 100000 characters",
+        ));
+    }
+    match request {
+        MediaRequest::Image(image) => {
+            if image
+                .negative_prompt
+                .as_deref()
+                .is_some_and(|text| text.chars().count() > MAX_PROMPT_CHARS)
+            {
+                return Err(ProviderError::invalid_config(
+                    "image negative prompt exceeds 100000 characters",
+                ));
+            }
+            if image.images.len() > MAX_MEDIA_INPUTS_PER_TYPE {
+                return Err(ProviderError::invalid_config(
+                    "image request exceeds 64 images",
+                ));
+            }
+        }
+        MediaRequest::Video(video) => {
+            if video
+                .negative_prompt
+                .as_deref()
+                .is_some_and(|text| text.chars().count() > MAX_PROMPT_CHARS)
+            {
+                return Err(ProviderError::invalid_config(
+                    "video negative prompt exceeds 100000 characters",
+                ));
+            }
+            if video.images.len() > MAX_MEDIA_INPUTS_PER_TYPE
+                || video.videos.len() > MAX_MEDIA_INPUTS_PER_TYPE
+                || video.audios.len() > MAX_MEDIA_INPUTS_PER_TYPE
+            {
+                return Err(ProviderError::invalid_config(
+                    "video request exceeds 64 media inputs per type",
+                ));
+            }
+            if video.duration.is_some_and(|seconds| {
+                !seconds.is_finite() || seconds <= 0.0 || seconds > MAX_VIDEO_DURATION_SECONDS
+            }) {
+                return Err(ProviderError::invalid_config(
+                    "video duration must be finite and at most 3600 seconds",
+                ));
+            }
+            if video.reference_order.len() > MAX_REFERENCE_ORDER_ENTRIES {
+                return Err(ProviderError::invalid_config(
+                    "video reference_order exceeds 256 entries",
+                ));
+            }
+            if let Some(VideoMode::References(modes)) = &video.mode
+                && modes
+                    .iter()
+                    .any(|mode| mode.count == 0 || mode.count > MAX_REFERENCE_MODE_COUNT)
+            {
+                return Err(ProviderError::invalid_config(
+                    "video reference mode count must be between 1 and 256",
+                ));
+            }
+        }
+        MediaRequest::Audio(audio) => {
+            if audio
+                .text
+                .as_deref()
+                .is_some_and(|text| text.chars().count() > MAX_PROMPT_CHARS)
+            {
+                return Err(ProviderError::invalid_config(
+                    "audio text exceeds 100000 characters",
+                ));
+            }
+            if audio
+                .prompt
+                .as_deref()
+                .is_some_and(|text| text.chars().count() > MAX_PROMPT_CHARS)
+            {
+                return Err(ProviderError::invalid_config(
+                    "audio prompt exceeds 100000 characters",
+                ));
+            }
+            if audio.images.len() > MAX_MEDIA_INPUTS_PER_TYPE
+                || audio.audios.len() > MAX_MEDIA_INPUTS_PER_TYPE
+            {
+                return Err(ProviderError::invalid_config(
+                    "audio request exceeds 64 media inputs per type",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -907,8 +1038,8 @@ async fn download_once(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<(Vec<u8>, String), DownloadFailure> {
-    let original_loopback = is_loopback_host(url);
-    validate_download_url(url, original_loopback).map_err(DownloadFailure::Fatal)?;
+    let allow_loopback = client.allow_loopback_downloads && is_loopback_host(url);
+    validate_download_url(url, allow_loopback).map_err(DownloadFailure::Fatal)?;
     let mut current = url.clone();
     let mut redirects = 0;
     let mut headers = reqwest::header::HeaderMap::new();
@@ -917,12 +1048,16 @@ async fn download_once(
         if remaining.is_zero() {
             return Err(DownloadFailure::Retryable(download_timeout()));
         }
+        let hop_http = resolve_and_pin_client(&current, allow_loopback, remaining, cancel).await?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DownloadFailure::Retryable(download_timeout()));
+        }
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(DownloadFailure::Fatal(ProviderError::Cancelled)),
             result = tokio::time::timeout(
                 remaining,
-                client
-                    .http
+                hop_http
                     .get(current.clone())
                     .headers(headers.clone())
                     .send(),
@@ -957,7 +1092,7 @@ async fn download_once(
                     "media download redirect is not a valid url",
                 ))
             })?;
-            validate_download_url(&next, original_loopback).map_err(DownloadFailure::Fatal)?;
+            validate_download_url(&next, allow_loopback).map_err(DownloadFailure::Fatal)?;
             apply_download_headers(&mut headers, &current, &next);
             redirects += 1;
             current = next;
@@ -1079,7 +1214,89 @@ fn apply_download_headers(headers: &mut reqwest::header::HeaderMap, previous: &U
     }
 }
 
-fn validate_download_url(url: &Url, original_loopback: bool) -> Result<(), ProviderError> {
+async fn resolve_and_pin_client(
+    url: &Url,
+    allow_loopback: bool,
+    remaining: Duration,
+    cancel: &CancellationToken,
+) -> Result<reqwest::Client, DownloadFailure> {
+    let domain = match url.host() {
+        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => {
+            return reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(30))
+                .no_proxy()
+                .build()
+                .map_err(|error| {
+                    DownloadFailure::Fatal(ProviderError::Network {
+                        message: crate::redact::sanitize(&error.to_string(), ""),
+                    })
+                });
+        }
+        Some(url::Host::Domain(domain)) => domain.to_owned(),
+        None => {
+            return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+                "media download url is missing its host",
+            )));
+        }
+    };
+    let port = url.port_or_known_default().ok_or_else(|| {
+        DownloadFailure::Fatal(ProviderError::bad_response(
+            "media download url has an unsupported scheme",
+        ))
+    })?;
+    let host_for_lookup = domain.clone();
+    let resolved: Vec<SocketAddr> = tokio::select! {
+        _ = cancel.cancelled() => return Err(DownloadFailure::Fatal(ProviderError::Cancelled)),
+        result = tokio::time::timeout(
+            remaining,
+            tokio::task::spawn_blocking(move || {
+                (host_for_lookup.as_str(), port)
+                    .to_socket_addrs()
+                    .map(|addrs| addrs.collect::<Vec<_>>())
+            }),
+        ) => match result {
+            Ok(Ok(Ok(addrs))) => addrs,
+            Ok(Ok(Err(error))) => {
+                return Err(DownloadFailure::Retryable(ProviderError::Network {
+                    message: crate::redact::sanitize(&error.to_string(), ""),
+                }));
+            }
+            Ok(Err(error)) => {
+                return Err(DownloadFailure::Retryable(ProviderError::Network {
+                    message: crate::redact::sanitize(&error.to_string(), ""),
+                }));
+            }
+            Err(_) => return Err(DownloadFailure::Retryable(download_timeout())),
+        },
+    };
+    if resolved.is_empty() {
+        return Err(DownloadFailure::Retryable(ProviderError::Network {
+            message: "media download host resolved to no addresses".to_owned(),
+        }));
+    }
+    if resolved
+        .iter()
+        .any(|addr| forbidden_ip(addr.ip(), allow_loopback))
+    {
+        return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+            "media download url resolved to a private, link-local or loopback address",
+        )));
+    }
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(30))
+        .no_proxy()
+        .resolve_to_addrs(&domain, &resolved)
+        .build()
+        .map_err(|error| {
+            DownloadFailure::Fatal(ProviderError::Network {
+                message: crate::redact::sanitize(&error.to_string(), ""),
+            })
+        })
+}
+
+fn validate_download_url(url: &Url, allow_loopback: bool) -> Result<(), ProviderError> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(ProviderError::bad_response(
             "media download url contains credentials",
@@ -1092,7 +1309,7 @@ fn validate_download_url(url: &Url, original_loopback: bool) -> Result<(), Provi
     }
     let scheme_supported = match url.scheme() {
         "https" => true,
-        "http" => is_loopback_host(url),
+        "http" => allow_loopback && is_loopback_host(url),
         _ => false,
     };
     if !scheme_supported {
@@ -1105,7 +1322,7 @@ fn validate_download_url(url: &Url, original_loopback: bool) -> Result<(), Provi
             "media download url is missing its host",
         ));
     }
-    if is_forbidden_host(url) && !(original_loopback && is_loopback_host(url)) {
+    if is_forbidden_host(url, allow_loopback) {
         return Err(ProviderError::bad_response(
             "media download url targets a private, link-local or loopback address",
         ));
@@ -1121,41 +1338,107 @@ fn is_localhost_domain(domain: &str) -> bool {
             .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("localhost"))
 }
 
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(address) => address.is_loopback(),
+        IpAddr::V6(address) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|ipv4| ipv4.is_loopback())
+        }
+    }
+}
+
 fn is_loopback_host(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => is_loopback_ip(IpAddr::V6(address)),
         Some(url::Host::Domain(domain)) => is_localhost_domain(domain),
         None => false,
     }
 }
 
-fn is_forbidden_host(url: &Url) -> bool {
+fn is_forbidden_host(url: &Url, allow_loopback: bool) -> bool {
     match url.host() {
-        Some(url::Host::Ipv4(address)) => forbidden_ipv4(address),
-        Some(url::Host::Ipv6(address)) => {
-            if let Some(address) = address.to_ipv4_mapped() {
-                return forbidden_ipv4(address);
-            }
-            let segments = address.segments();
-            address.is_loopback()
-                || address.is_unspecified()
-                || (segments[0] & 0xfe00) == 0xfc00
-                || (segments[0] & 0xffc0) == 0xfe80
-        }
-        Some(url::Host::Domain(domain)) => is_localhost_domain(domain),
+        Some(url::Host::Ipv4(address)) => forbidden_ip(IpAddr::V4(address), allow_loopback),
+        Some(url::Host::Ipv6(address)) => forbidden_ip(IpAddr::V6(address), allow_loopback),
+        Some(url::Host::Domain(domain)) => !allow_loopback && is_localhost_domain(domain),
         None => true,
     }
 }
 
-fn forbidden_ipv4(address: std::net::Ipv4Addr) -> bool {
+fn forbidden_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    if allow_loopback && is_loopback_ip(ip) {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(address) => forbidden_ipv4(address),
+        IpAddr::V6(address) => forbidden_ipv6(address),
+    }
+}
+
+fn forbidden_ipv4(address: Ipv4Addr) -> bool {
     let octets = address.octets();
+    !(!address.is_private()
+        && !address.is_loopback()
+        && !address.is_link_local()
+        && !address.is_broadcast()
+        && !address.is_documentation()
+        && !address.is_multicast()
+        && octets[0] != 0
+        && !(octets[0] == 100 && (octets[1] & 0xc0) == 64)
+        && !(octets[0] == 198 && (octets[1] & 0xfe) == 18)
+        && !(octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        && !(octets[0] == 192 && octets[1] == 88 && octets[2] == 99)
+        && octets[0] < 240)
+}
+
+fn forbidden_ipv6(address: Ipv6Addr) -> bool {
+    if let Some(ipv4) = address.to_ipv4_mapped() {
+        return forbidden_ipv4(ipv4);
+    }
+    let segments = address.segments();
+    if segments[0] == 0x0064 && segments[1] == 0xff9b {
+        if segments[2] == 0x0001 {
+            return true;
+        }
+        if segments[2] == 0 && segments[3] == 0 && segments[4] == 0 && segments[5] == 0 {
+            let embedded = Ipv4Addr::new(
+                (segments[6] >> 8) as u8,
+                segments[6] as u8,
+                (segments[7] >> 8) as u8,
+                segments[7] as u8,
+            );
+            return forbidden_ipv4(embedded);
+        }
+    }
+    if segments[0] == 0x2002 {
+        let embedded = Ipv4Addr::new(
+            (segments[1] >> 8) as u8,
+            segments[1] as u8,
+            (segments[2] >> 8) as u8,
+            segments[2] as u8,
+        );
+        return forbidden_ipv4(embedded);
+    }
+    if (segments[0] & 0xe000) != 0x2000 {
+        return true;
+    }
+    if segments[0] == 0x2001 && (segments[1] == 0x0db8 || segments[1] <= 0x01ff) {
+        return true;
+    }
+    if segments[0] == 0x3fff && (segments[1] & 0xf000) == 0 {
+        return true;
+    }
+    if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
+        return true;
+    }
     address.is_loopback()
-        || address.is_private()
-        || address.is_link_local()
         || address.is_unspecified()
-        || address.is_broadcast()
-        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+        || address.is_multicast()
+        || address.is_unique_local()
+        || address.is_unicast_link_local()
 }
 
 fn is_expired_status(status: u16) -> bool {
@@ -1327,11 +1610,19 @@ fn cancelled(task_id: &TaskId) -> TaskEvent<Vec<GeneratedMedia>> {
     }
 }
 
-fn generate_error(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
+fn generate_error(
+    task_id: &TaskId,
+    error: ProviderError,
+    locally_cancelled: bool,
+) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
-        ProviderError::Cancelled => TaskEvent::Cancelled {
-            task_id: task_id.clone(),
-        },
+        ProviderError::Cancelled => {
+            if locally_cancelled {
+                result_unknown(task_id, ProviderError::ResultUnknown { remote_id: None })
+            } else {
+                cancelled(task_id)
+            }
+        }
         ProviderError::TaskFailed { .. } => failed(task_id, error),
         error if error.is_local() => failed(task_id, error),
         error => result_unknown(task_id, error),
@@ -1344,9 +1635,17 @@ fn download_error(
     remote_id: Option<String>,
 ) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
-        ProviderError::Cancelled | ProviderError::ResultUnknown { .. } => {
-            result_unknown(task_id, error)
+        ProviderError::Cancelled => {
+            result_unknown(task_id, ProviderError::ResultUnknown { remote_id })
         }
+        ProviderError::ResultUnknown {
+            remote_id: existing,
+        } => result_unknown(
+            task_id,
+            ProviderError::ResultUnknown {
+                remote_id: existing.or(remote_id),
+            },
+        ),
         ProviderError::Network { .. }
         | ProviderError::Server { .. }
         | ProviderError::RateLimited { .. } => {
@@ -1356,11 +1655,29 @@ fn download_error(
     }
 }
 
-fn poll_failed(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
+fn poll_failed(
+    task_id: &TaskId,
+    error: ProviderError,
+    remote_id: Option<String>,
+) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
-        ProviderError::ResultUnknown { .. } => result_unknown(task_id, error),
-        error => failed(task_id, error),
+        ProviderError::TaskFailed { .. } => failed(task_id, error),
+        error => accepted_result_unknown(task_id, error, remote_id),
     }
+}
+
+fn accepted_result_unknown(
+    task_id: &TaskId,
+    error: ProviderError,
+    remote_id: Option<String>,
+) -> TaskEvent<Vec<GeneratedMedia>> {
+    let remote_id = match error {
+        ProviderError::ResultUnknown {
+            remote_id: existing,
+        } => existing.or(remote_id),
+        _ => remote_id,
+    };
+    result_unknown(task_id, ProviderError::ResultUnknown { remote_id })
 }
 
 fn validate_task_data(data: &ProviderTaskData) -> Result<(), ProviderError> {
@@ -1525,6 +1842,33 @@ mod tests {
                 validate_download_url(&parse(value), false).is_err(),
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn transition_and_reserved_addresses_are_forbidden() {
+        for value in [
+            "198.18.0.1",
+            "192.0.0.1",
+            "192.88.99.1",
+            "240.0.0.1",
+            "2001::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:db8::1",
+            "2002:7f00:1::",
+            "2002:c0a8:101::",
+            "100::1",
+            "3fff::1",
+            "::ffff:0:127.0.0.1",
+        ] {
+            let address = value.parse::<IpAddr>().expect("address");
+            assert!(forbidden_ip(address, false), "{value}");
+        }
+        for value in ["8.8.8.8", "2606:4700:4700::1111", "64:ff9b::808:808"] {
+            let address = value.parse::<IpAddr>().expect("address");
+            assert!(!forbidden_ip(address, false), "{value}");
         }
     }
 

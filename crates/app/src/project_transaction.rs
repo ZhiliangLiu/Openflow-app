@@ -2370,16 +2370,17 @@ impl AppHandle {
             }
         }
         let mutations = working.mutations();
-        if mutations.is_empty() {
-            return Ok(None);
-        }
-        let published = self
-            .publish_mutations(&working, &mutations, &CancellationToken::new())
-            .await
-            .map_err(|failure| {
-                self.failure_error(semantic.epoch().project(), &transaction, failure)
-            })?;
-        let files = working.step_files(&published);
+        let files = if mutations.is_empty() {
+            Vec::new()
+        } else {
+            let published = self
+                .publish_mutations(&working, &mutations, &CancellationToken::new())
+                .await
+                .map_err(|failure| {
+                    self.failure_error(semantic.epoch().project(), &transaction, failure)
+                })?;
+            working.step_files(&published)
+        };
         let outcome = if redo {
             HistoryOutcome::Redo
         } else {
