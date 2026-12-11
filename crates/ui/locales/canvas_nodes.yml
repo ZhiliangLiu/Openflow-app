@@ -191,3 +191,345 @@ canvas.node.text:
 canvas.node.video_generation:
   en: 'Video generation'
   zh-CN: '视频生成'
+node.generation.type.text:
+  en: 'Text generation'
+  zh-CN: '文本生成'
+node.generation.type.image:
+  en: 'Image generation'
+  zh-CN: '图像生成'
+node.generation.type.video:
+  en: 'Video generation'
+  zh-CN: '视频生成'
+node.generation.type.audio:
+  en: 'Audio generation'
+  zh-CN: '音频生成'
+node.generation.state.empty:
+  en: 'No result'
+  zh-CN: '暂无结果'
+node.generation.state.preparing:
+  en: 'Preparing'
+  zh-CN: '正在准备'
+node.generation.state.invalid:
+  en: 'Needs a fix'
+  zh-CN: '需要修正'
+node.generation.state.unverified:
+  en: 'Unverified'
+  zh-CN: '未验证'
+node.generation.state.ready:
+  en: 'Up to date'
+  zh-CN: '已是最新'
+node.generation.state.stale:
+  en: 'Stale'
+  zh-CN: '过时'
+node.generation.state.locked:
+  en: 'Locked'
+  zh-CN: '已锁定'
+node.generation.state.running:
+  en: 'Running'
+  zh-CN: '运行中'
+node.generation.state.awaiting_choice:
+  en: 'Choose a take'
+  zh-CN: '等待选择'
+node.generation.state.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+node.generation.state.cancelled:
+  en: 'Cancelled'
+  zh-CN: '已取消'
+node.generation.placeholder:
+  en: 'Run this node to generate a result'
+  zh-CN: '运行此节点以生成结果'
+node.generation.run:
+  en: 'Run'
+  zh-CN: '运行'
+node.generation.rerun:
+  en: 'Run again'
+  zh-CN: '重新运行'
+node.generation.locked_hint:
+  en: 'Locked: cascades skip it'
+  zh-CN: '已锁定：级联会跳过'
+node.generation.stale_hint:
+  en: 'The recipe changed; the old result can still be previewed'
+  zh-CN: '配方已更改，旧结果仍可预览'
+node.generation.unlock_hint:
+  en: 'Unlock before adopting a result'
+  zh-CN: '采纳结果前需要先解锁'
+node.generation.invalid_hint:
+  en: 'Fix the recipe before running'
+  zh-CN: '修复配方后再运行'
+node.candidate.state.idle:
+  en: 'No candidate takes'
+  zh-CN: '暂无候选结果'
+node.candidate.state.running:
+  en: 'Running'
+  zh-CN: '正在运行'
+node.candidate.state.verifying:
+  en: 'Awaiting verification'
+  zh-CN: '等待核对'
+node.candidate.state.choosing:
+  en: 'Awaiting your choice'
+  zh-CN: '等待选择'
+node.candidate.state.failed_retryable:
+  en: 'Failed; retry is available'
+  zh-CN: '失败，可以重试'
+node.candidate.state.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+node.candidate.media.image:
+  en: 'Image'
+  zh-CN: '图像'
+node.candidate.media.video:
+  en: 'Video'
+  zh-CN: '视频'
+node.candidate.media.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+node.candidate.media.other:
+  en: 'Output'
+  zh-CN: '输出'
+node.candidate.dimensions:
+  en: '%{size}'
+  zh-CN: '%{size}'
+node.candidate.duration:
+  en: '%{length}'
+  zh-CN: '%{length}'
+node.candidate.preview:
+  en: '%{kind} · %{details}'
+  zh-CN: '%{kind} · %{details}'
+node.candidate.title:
+  en: 'Candidate takes'
+  zh-CN: '候选结果'
+node.candidate.loading:
+  en: 'Loading candidate takes…'
+  zh-CN: '正在读取候选结果…'
+node.candidate.trash_days:
+  en: '%{days} days left in trash'
+  zh-CN: '回收站中剩余 %{days} 天'
+node.candidate.adopt:
+  en: 'Adopt'
+  zh-CN: '采纳'
+node.candidate.adopted:
+  en: 'Candidate take adopted'
+  zh-CN: '已采纳候选结果'
+node.candidate.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+node.candidate.stale:
+  en: 'The recipe or upstream output changed after this take was generated. Adopting marks the result stale.'
+  zh-CN: '生成此候选后配方或上游输出已更改，采纳后结果会标记为过时。'
+node.candidate.adopt_stale:
+  en: 'Adopt anyway'
+  zh-CN: '仍然采纳'
+node.candidate.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+node.candidate.project_unavailable:
+  en: 'The project is not available'
+  zh-CN: '项目当前不可用'
+node.run_bar.state.idle:
+  en: 'Ready to plan'
+  zh-CN: '可以开始计划'
+node.run_bar.state.planning:
+  en: 'Planning'
+  zh-CN: '正在计划'
+node.run_bar.state.planned:
+  en: 'Planned'
+  zh-CN: '已完成计划'
+node.run_bar.state.running:
+  en: 'Running'
+  zh-CN: '运行中'
+node.run_bar.state.gate:
+  en: 'Waiting after this layer'
+  zh-CN: '等待本层确认'
+node.run_bar.state.requote:
+  en: 'Price changed'
+  zh-CN: '报价已变更'
+node.run_bar.state.finished:
+  en: 'Finished'
+  zh-CN: '已完成'
+node.run_bar.state.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+node.run_bar.reason.scheduled:
+  en: 'Will run'
+  zh-CN: '将运行'
+node.run_bar.reason.prerequisite:
+  en: 'Will run; upstream of the target'
+  zh-CN: '将运行；目标的必需上游'
+node.run_bar.reason.reused:
+  en: 'Skipped: reuse the current output'
+  zh-CN: '已跳过：复用当前结果'
+node.run_bar.reason.locked:
+  en: 'Skipped: locked'
+  zh-CN: '已跳过：已锁定'
+node.run_bar.reason.fresh:
+  en: 'Skipped: output is up to date'
+  zh-CN: '已跳过：结果已是最新'
+node.run_bar.reason.skipped:
+  en: 'Skipped'
+  zh-CN: '已跳过'
+node.run_bar.title:
+  en: 'Generation run'
+  zh-CN: '生成运行'
+node.run_bar.targets:
+  en: '%{count} target nodes'
+  zh-CN: '%{count} 个目标节点'
+node.run_bar.plan:
+  en: 'Plan run'
+  zh-CN: '计划运行'
+node.run_bar.planning:
+  en: 'Collecting nodes and prices…'
+  zh-CN: '正在收集节点与报价…'
+node.run_bar.automatic:
+  en: 'Automatic cascade'
+  zh-CN: '自动级联'
+node.run_bar.step:
+  en: 'Step with gate'
+  zh-CN: '逐层审批'
+node.run_bar.layer:
+  en: 'Layer %{layer} · %{count} nodes'
+  zh-CN: '第 %{layer} 层 · %{count} 个节点'
+node.run_bar.skipped:
+  en: 'Skipped · %{count}'
+  zh-CN: '已跳过 · %{count}'
+node.run_bar.cost.summary:
+  en: '%{quoted} quoted · %{unknown} unknown'
+  zh-CN: '%{quoted} 项已报价 · %{unknown} 项未知'
+node.run_bar.cost.pending:
+  en: 'Waiting for upstream'
+  zh-CN: '等待上游'
+node.run_bar.diagnostics:
+  en: '%{count} issues'
+  zh-CN: '%{count} 个问题'
+node.run_bar.unavailable:
+  en: '%{count} unavailable'
+  zh-CN: '%{count} 项不可用'
+node.run_bar.progress:
+  en: '%{percent} complete'
+  zh-CN: '已完成 %{percent}'
+node.run_bar.cancel:
+  en: 'Cancel run'
+  zh-CN: '取消运行'
+node.run_bar.gate:
+  en: 'Layer %{layer} finished. Choose takes, then continue.'
+  zh-CN: '第 %{layer} 层已完成。选择结果后继续。'
+node.run_bar.continue:
+  en: 'Continue'
+  zh-CN: '继续'
+node.run_bar.requote_title:
+  en: 'The actual price differs from the plan'
+  zh-CN: '实际报价与计划不同'
+node.run_bar.requote_detail:
+  en: 'Confirm to run %{count} nodes with the new price'
+  zh-CN: '确认以新报价运行 %{count} 个节点'
+node.run_bar.requote_confirm:
+  en: 'Accept new price'
+  zh-CN: '接受新报价'
+node.run_bar.finished:
+  en: 'Run finished · %{count} nodes'
+  zh-CN: '运行结束 · %{count} 个节点'
+node.run_bar.outcome.reused:
+  en: 'Reused'
+  zh-CN: '已复用'
+node.run_bar.outcome.locked:
+  en: 'Locked'
+  zh-CN: '已锁定'
+node.run_bar.outcome.blocked:
+  en: 'Blocked'
+  zh-CN: '受阻'
+node.run_bar.outcome.ready:
+  en: 'Result ready'
+  zh-CN: '结果已就绪'
+node.run_bar.outcome.adopted:
+  en: 'Adopted'
+  zh-CN: '已采纳'
+node.run_bar.outcome.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+node.run_bar.outcome.cancelled:
+  en: 'Cancelled'
+  zh-CN: '已取消'
+node.run_bar.outcome.unknown:
+  en: 'Needs checking'
+  zh-CN: '需要核对'
+node.run_bar.task.queued:
+  en: 'Queued'
+  zh-CN: '排队中'
+node.run_bar.task.running:
+  en: 'Generating'
+  zh-CN: '正在生成'
+node.run_bar.task.settling:
+  en: 'Finishing'
+  zh-CN: '正在收尾'
+node.run_bar.no_targets:
+  en: 'Select a generation node first'
+  zh-CN: '请先选择生成节点'
+node.run_bar.no_quote:
+  en: 'Plan the run first'
+  zh-CN: '请先计划运行'
+workspace.inspector.generation.title:
+  en: 'Generation recipe'
+  zh-CN: '生成配方'
+workspace.inspector.generation.provider:
+  en: 'Provider'
+  zh-CN: '供应商'
+workspace.inspector.generation.model:
+  en: 'Model'
+  zh-CN: '模型'
+workspace.inspector.generation.model_hint:
+  en: 'Changing the model rechecks parameters and marks the ones the new model no longer accepts.'
+  zh-CN: '更换模型后会重新校验参数，并标出新模型不再接受的参数。'
+workspace.inspector.generation.params:
+  en: 'Parameters'
+  zh-CN: '参数'
+workspace.inspector.generation.params_hint:
+  en: 'One name=value pair per line; provider and model are set above.'
+  zh-CN: '每行一个 name=value 参数；供应商与模型在上方设置。'
+workspace.inspector.generation.params_placeholder:
+  en: 'size=1024x1024'
+  zh-CN: 'size=1024x1024'
+workspace.inspector.generation.incompatible:
+  en: 'Not accepted by this model: %{fields}'
+  zh-CN: '此模型不接受：%{fields}'
+workspace.inspector.generation.fix:
+  en: 'Remove incompatible parameters'
+  zh-CN: '移除不兼容参数'
+workspace.inspector.generation.prompt:
+  en: 'Prompt'
+  zh-CN: '提示词'
+workspace.inspector.generation.prompt_hint:
+  en: 'Type @ to reference a symbol. Ctrl/Cmd+Enter applies the recipe.'
+  zh-CN: '输入 @ 引用对象。Ctrl/Cmd+Enter 应用配方。'
+workspace.inspector.generation.apply_hint:
+  en: 'Applying writes the recipe file atomically.'
+  zh-CN: '应用后会以事务方式写入配方文件。'
+workspace.inspector.generation.apply:
+  en: 'Apply recipe'
+  zh-CN: '应用配方'
+workspace.inspector.generation.preview:
+  en: 'Preview compiled result'
+  zh-CN: '预览编译结果'
+workspace.inspector.generation.preview_pending:
+  en: 'Waiting for media facts · %{count} requests'
+  zh-CN: '正在等待媒体信息 · %{count} 个请求'
+workspace.inspector.generation.preview_invalid:
+  en: 'The recipe does not compile'
+  zh-CN: '配方无法编译'
+workspace.inspector.generation.preview_ready:
+  en: 'Fingerprint %{fingerprint} · %{parts} prompt parts · %{slots} bound slots · %{bound}'
+  zh-CN: '指纹 %{fingerprint} · %{parts} 个提示片段 · %{slots} 个已绑定槽位 · %{bound}'
+workspace.inspector.generation.bound:
+  en: 'content bound'
+  zh-CN: '已绑定内容'
+workspace.inspector.generation.unbound:
+  en: 'content not yet bound'
+  zh-CN: '内容尚未绑定'
+workspace.inspector.generation.saving:
+  en: 'Saving recipe…'
+  zh-CN: '正在保存配方…'
+workspace.inspector.generation.parse_failed:
+  en: 'The generation node is missing params or a prompt'
+  zh-CN: '生成节点缺少参数或提示词'
+workspace.inspector.generation.project_unavailable:
+  en: 'The project is not available'
+  zh-CN: '项目当前不可用'
