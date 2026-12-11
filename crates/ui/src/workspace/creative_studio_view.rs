@@ -134,10 +134,22 @@ impl CreativeStudioPanel {
         };
         self.state.inline_prompt.draft_instruction =
             self.inline_prompt_input.read(cx).value().to_string();
-        let Some(compiled) = self.state.inline_prompt.compile(snapshot) else {
-            self.state.inline_prompt.error = Some(t!("studio.inline_prompt.invalid").to_string());
-            cx.notify();
-            return;
+        let compiled = match self.state.inline_prompt.compile_checked(snapshot) {
+            Ok(compiled) => compiled,
+            Err(diagnostic) => {
+                let message = match diagnostic.code().as_str() {
+                    "project_model.canvas_prompt.all_locked" => {
+                        t!("studio.inline_prompt.all_locked").to_string()
+                    }
+                    "project_model.canvas_prompt.empty_selection" => {
+                        t!("studio.inline_prompt.empty_selection").to_string()
+                    }
+                    _ => t!("studio.inline_prompt.invalid").to_string(),
+                };
+                self.state.inline_prompt.error = Some(message);
+                cx.notify();
+                return;
+            }
         };
         self.state.inline_prompt.close();
         self.inline_prompt_snapshot = None;
@@ -1008,10 +1020,26 @@ impl CreativeStudioPanel {
         {
             return;
         }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.platform || modifiers.alt {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         if !matches!(
             key,
-            "1" | "2" | "3" | "4" | "s" | "S" | "x" | "X" | "enter" | "space" | " " | "," | "."
+            "1" | "2"
+                | "3"
+                | "4"
+                | "s"
+                | "S"
+                | "x"
+                | "X"
+                | "enter"
+                | "Enter"
+                | "space"
+                | " "
+                | ","
+                | "."
         ) {
             return;
         }
@@ -1021,7 +1049,7 @@ impl CreativeStudioPanel {
             .as_ref()
             .map(|timeline| timeline.fps)
             .unwrap_or(24);
-        let adopted = if key == "enter" {
+        let adopted = if matches!(key, "enter" | "Enter") {
             self.state.lightbox.as_ref().and_then(|session| {
                 let take = session.active_take()?;
                 if take.decision == TakeDecision::Adopted {

@@ -2373,7 +2373,9 @@ impl WorkspaceShell {
                     .update(cx, |agent, cx| agent.submit_external_prompt(prompt, cx));
                 self.right_tab = WorkspaceRightTab::Assistant;
                 self.layout.right_collapsed = false;
-                self.compact_right_open = true;
+                if self.is_compact() {
+                    self.compact_right_open = true;
+                }
                 self.reset_columns(cx);
                 cx.notify();
             }

@@ -45,13 +45,20 @@ impl CanvasInlinePromptState {
         self.error = None;
     }
 
-    pub fn compile(&self, snapshot: &SemanticSnapshot) -> Option<String> {
+    pub fn compile_checked(
+        &self,
+        snapshot: &SemanticSnapshot,
+    ) -> Result<String, project_model::Diagnostic> {
         let prompt = CanvasSelectionPrompt {
             selected_nodes: self.selected_nodes.clone(),
             instruction: self.draft_instruction.clone(),
             respect_locked_nodes: self.respect_locked_nodes,
         };
-        CreativeWorkflowService::compile_canvas_inline_prompt(&prompt, snapshot).ok()
+        CreativeWorkflowService::compile_canvas_inline_prompt(&prompt, snapshot)
+    }
+
+    pub fn compile(&self, snapshot: &SemanticSnapshot) -> Option<String> {
+        self.compile_checked(snapshot).ok()
     }
 }
 
