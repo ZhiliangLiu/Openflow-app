@@ -718,7 +718,7 @@ where
             }
         };
         for entry in entries {
-            if entry.is_directory() && is_internal_directory(entry.path().as_str()) {
+            if is_internal_entry(entry.path().as_str()) {
                 continue;
             }
             visited += 1;
@@ -743,7 +743,7 @@ where
     })
 }
 
-fn is_internal_directory(path: &str) -> bool {
+fn is_internal_entry(path: &str) -> bool {
     path.rsplit('/').next().is_some_and(|name| {
         name.eq_ignore_ascii_case(".agent")
             || name.eq_ignore_ascii_case(".git")
@@ -1420,6 +1420,131 @@ mod tests {
             })
             .await
             .expect("limited scan");
+            assert_eq!(partial.entries.len(), 1);
+            assert!(partial.truncated);
+            harness.shutdown().await.expect("shut down test app");
+        });
+    }
+
+    #[test]
+    fn file_scan_skips_machine_entries() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let harness = TestAppHarness::start().await.expect("test app");
+            let handle = harness.handle();
+            let project = tempfile::tempdir().expect("test project");
+            handle
+                .create_semantic_project(NewSemanticProject::new(
+                    project.path().to_path_buf(),
+                    "Palette Machine Directories",
+                ))
+                .await
+                .expect("create project");
+            let sentinels = [
+                ".git/objects/quick-open-git",
+                ".openflow/tasks/quick-open-task",
+                ".agent/sessions/quick-open-session",
+            ];
+            for sentinel in sentinels {
+                let path = project.path().join(sentinel);
+                std::fs::create_dir_all(path.parent().expect("sentinel parent"))
+                    .expect("sentinel directory");
+                std::fs::write(&path, b"{}").expect("sentinel file");
+            }
+            let notes = WorkspacePath::parse("notes.md").expect("valid workspace path");
+            handle
+                .write_project_file(&notes, "notes", None)
+                .await
+                .expect("write notes");
+
+            let files = list_project_files(&Arc::from(project.path()), 10_000, |directory| {
+                let handle = &handle;
+                async move { handle.list_project_entries(&directory).await }
+            })
+            .await
+            .expect("full scan");
+            let labels = files
+                .entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"notes.md"));
+            for sentinel in ["quick-open-git", "quick-open-task", "quick-open-session"] {
+                assert!(
+                    !labels.contains(&sentinel),
+                    "quick open must skip machine entries: {sentinel}"
+                );
+            }
+            assert!(!files.truncated);
+            harness.shutdown().await.expect("shut down test app");
+        });
+    }
+
+    #[test]
+    fn file_scan_truncates_only_after_visible_entries_exceed_the_limit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        runtime.block_on(async {
+            let harness = TestAppHarness::start().await.expect("test app");
+            let handle = harness.handle();
+            let project = tempfile::tempdir().expect("test project");
+            handle
+                .create_semantic_project(NewSemanticProject::new(
+                    project.path().to_path_buf(),
+                    "Palette Scan Limit",
+                ))
+                .await
+                .expect("create project");
+            let docs = WorkspacePath::parse("docs").expect("valid workspace path");
+            for path in ["docs/alpha.md", "docs/beta.md"] {
+                handle
+                    .write_project_file(
+                        &WorkspacePath::parse(path).expect("valid path"),
+                        path,
+                        None,
+                    )
+                    .await
+                    .expect("write document");
+            }
+            let project_root = Arc::from(project.path());
+            let complete_docs = docs.clone();
+            let complete = list_project_files(&project_root, 2, |directory| {
+                let handle = &handle;
+                let docs = complete_docs.clone();
+                async move {
+                    let directory = if directory.as_str().is_empty() {
+                        docs
+                    } else {
+                        directory
+                    };
+                    handle.list_project_entries(&directory).await
+                }
+            })
+            .await
+            .expect("complete scan");
+            assert_eq!(complete.entries.len(), 2);
+            assert!(!complete.truncated);
+
+            let partial_docs = docs.clone();
+            let partial = list_project_files(&project_root, 1, |directory| {
+                let handle = &handle;
+                let docs = partial_docs.clone();
+                async move {
+                    let directory = if directory.as_str().is_empty() {
+                        docs
+                    } else {
+                        directory
+                    };
+                    handle.list_project_entries(&directory).await
+                }
+            })
+            .await
+            .expect("partial scan");
             assert_eq!(partial.entries.len(), 1);
             assert!(partial.truncated);
             harness.shutdown().await.expect("shut down test app");
