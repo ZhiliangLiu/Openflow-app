@@ -16,12 +16,12 @@ use crate::platform::EntryIdentity;
 use crate::platform::WorkspaceRoot;
 
 pub struct ProjectEditLease {
-    _file: std::fs::File,
+    file: std::fs::File,
 }
 
 impl Drop for ProjectEditLease {
     fn drop(&mut self) {
-        if let Err(error) = self._file.unlock() {
+        if let Err(error) = self.file.unlock() {
             logging::warn!(?error, "project lock release failed");
         }
     }
@@ -70,7 +70,7 @@ impl WorkspaceRoot {
             Ok(()) => {
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 logging::debug!(state = "success", duration_ms, "project lock acquired");
-                Ok(ProjectEditLease { _file: file })
+                Ok(ProjectEditLease { file })
             }
             Err(std::fs::TryLockError::WouldBlock) => Err(WorkspaceError::ProjectInUse),
             Err(std::fs::TryLockError::Error(error)) => {
