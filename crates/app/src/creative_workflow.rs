@@ -614,6 +614,23 @@ impl AppHandle {
         }
 
         let epoch = self.project_epoch()?;
+        let snapshot = self.semantic_snapshot()?;
+        let target_row = snapshot
+            .core()
+            .row(&spec.target_node)
+            .filter(|row| row.category() == SymbolCategory::GenerationNode)
+            .ok_or_else(|| app_error("project_model.matrix.invalid"))?;
+        let default_provider = target_row
+            .generation_params()
+            .and_then(|params| params.provider())
+            .map(str::to_owned);
+        let default_model = target_row
+            .generation_params()
+            .and_then(|params| params.model())
+            .map(str::to_owned);
+        let target_kind = target_row
+            .generation_kind()
+            .unwrap_or(GenerationKind::Image);
         let mut transaction = ProjectTransaction::new(epoch);
         let mut created_nodes = Vec::with_capacity(budgeted.plan.cells.len());
         let mut paths = BTreeSet::new();
@@ -628,35 +645,39 @@ impl AppHandle {
             }
 
             let mut xml = String::new();
+            let kind = target_kind.tag_name();
             xml.push_str(&format!(
-                "<image-gen id=\"{}\" name=\"{}\">\n",
+                "<{} id=\"{}\" name=\"{}\">\n",
+                kind,
                 escape_xml_attribute(&node_id),
                 escape_xml_attribute(&cell.label)
             ));
             xml.push_str("  <params");
-            if let Some(provider) = cell.provider.as_deref() {
-                xml.push_str(&format!(" provider=\"{}\"", escape_xml_attribute(provider)));
+            let mut attributes = BTreeMap::new();
+            if let Some(provider) = cell.provider.as_deref().or(default_provider.as_deref()) {
+                attributes.insert("provider", provider.to_owned());
             }
-            if let Some(model) = cell.model.as_deref() {
-                xml.push_str(&format!(" model=\"{}\"", escape_xml_attribute(model)));
+            if let Some(model) = cell.model.as_deref().or(default_model.as_deref()) {
+                attributes.insert("model", model.to_owned());
             }
             if let Some(seed) = cell.seed {
-                xml.push_str(&format!(" seed=\"{seed}\""));
+                attributes.insert("seed", seed.to_string());
             }
             for (key, value) in &cell.parameters {
-                if key == "seed" {
+                if key == "seed" || !is_generation_parameter_name(key) {
                     continue;
                 }
-                if is_generation_parameter_name(key) {
-                    xml.push_str(&format!(" {}=\"{}\"", key, escape_xml_attribute(value)));
-                }
+                attributes.insert(key.as_str(), value.clone());
+            }
+            for (key, value) in attributes {
+                xml.push_str(&format!(" {}=\"{}\"", key, escape_xml_attribute(&value)));
             }
             xml.push_str(" />\n");
             xml.push_str(&format!(
                 "  <prompt>{}</prompt>\n",
                 escape_xml_text(&cell.prompt)
             ));
-            xml.push_str("</image-gen>\n");
+            xml.push_str(&format!("</{}>\n", kind));
 
             transaction =
                 transaction.with_patch(ProjectPatch::write(ws_path, xml.into_bytes(), None));
@@ -671,7 +692,7 @@ impl AppHandle {
             self.record_budget_spend(SpendEntry {
                 node_id: node_id.clone(),
                 take_id: format!("matrix-cell-{}", cell.index + 1),
-                category: SpendCategory::Image,
+                category: spend_category(target_kind),
                 cost_cents: cell.estimated_cost_cents,
                 adopted: false,
             })

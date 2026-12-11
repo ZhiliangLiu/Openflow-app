@@ -216,6 +216,23 @@ async fn matrix_shoot_enforces_budget_cap_and_commits_atomically_with_single_und
         .await
         .expect("create semantic project");
 
+    let target_path = WorkspacePath::parse("nodes/shot_01.xml").expect("target path");
+    let target_xml = r#"<image-gen id="shot_01" name="Matrix Target"><params provider="studio" model="image-preview" /><prompt>Rainy neon alley</prompt></image-gen>"#;
+    let epoch = handle.project_epoch().expect("epoch");
+    let tx = app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
+        target_path,
+        target_xml.as_bytes().to_vec(),
+        None,
+    ));
+    handle
+        .commit_project_edit(tx, types::CancellationToken::new())
+        .await
+        .expect("create target node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
     let expensive_spec = MatrixShootSpec {
         target_node: "shot_01".into(),
         base_prompt: "Rainy neon alley".into(),
@@ -261,6 +278,8 @@ async fn matrix_shoot_enforces_budget_cap_and_commits_atomically_with_single_und
         parsed.diagnostics()
     );
     assert!(matrix_xml.contains("seed=\"101\""));
+    assert!(matrix_xml.contains("provider=\"studio\""));
+    assert!(matrix_xml.contains("model=\"image-preview\""));
     assert_eq!(matrix_xml.matches("seed=").count(), 1);
     assert_eq!(
         handle
