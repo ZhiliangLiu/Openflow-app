@@ -40,8 +40,10 @@ use crate::workspace::file_tree::{DeleteEntry, FileTreeEvent, LeftSidebarPanel, 
 use crate::workspace::project_history::ProjectHistoryPanel;
 use crate::workspace::project_trash::ProjectTrashPanel;
 use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
-use crate::workspace::semantic_inspector::SemanticInspector;
-use crate::workspace::semantic_library::{SemanticLibrary, SemanticLibraryEvent};
+use crate::workspace::semantic_inspector::{SemanticInspector, SemanticInspectorEvent};
+use crate::workspace::semantic_library::{
+    BeginEntityCreation, SemanticLibrary, SemanticLibraryEvent,
+};
 use crate::workspace::tabs::{
     CenterMode, TabStripModel, WorkspaceTabTarget, tab_file_name, tab_labels,
 };
@@ -338,10 +340,34 @@ impl WorkspaceShell {
                 SemanticLibraryEvent::Open { address } => {
                     this.open_inspector(address.clone(), window, cx);
                 }
+                SemanticLibraryEvent::Created { address } => {
+                    this.open_inspector(address.clone(), window, cx);
+                    this.inspector
+                        .update(cx, |inspector, cx| inspector.focus_name(window, cx));
+                }
                 SemanticLibraryEvent::DragStarted { .. } => this.begin_library_drag(cx),
             },
         );
         shell._subscriptions.push(library_subscription);
+        let inspector_subscription = cx.subscribe_in(
+            &shell.inspector,
+            window,
+            |this, _, event: &SemanticInspectorEvent, window, cx| match event {
+                SemanticInspectorEvent::SendToAssistant { reference } => {
+                    let reference = reference.clone();
+                    this.agent.update(cx, |agent, cx| {
+                        agent.insert_reference_text(&reference, window, cx);
+                    });
+                    this.right_tab = WorkspaceRightTab::Assistant;
+                    this.layout.right_collapsed = false;
+                    this.library_overlay = false;
+                    this.compact_open = None;
+                    this.reset_columns(cx);
+                    cx.notify();
+                }
+            },
+        );
+        shell._subscriptions.push(inspector_subscription);
         let search_subscription = cx.subscribe_in(
             &search_for_subscription,
             window,
@@ -844,6 +870,24 @@ impl WorkspaceShell {
         if self.is_compact() || self.needs_left_collapse(cx) {
             self.left_auto_collapsed = true;
         }
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
+    pub fn close_inspector(&mut self, cx: &mut Context<Self>) {
+        if self.right_tab != WorkspaceRightTab::Inspector {
+            return;
+        }
+        if self.is_compact() {
+            self.layout.right_collapsed = true;
+        } else {
+            self.right_tab = WorkspaceRightTab::Assistant;
+            self.layout.right_collapsed = false;
+        }
+        self.library_overlay = false;
+        self.compact_open = None;
+        self.left_auto_collapsed = false;
         self.persist_local_state(cx);
         self.reset_columns(cx);
         cx.notify();
@@ -2498,6 +2542,11 @@ impl Render for WorkspaceShell {
             }))
             .on_action(cx.listener(|this, _: &OpenLibrary, window, cx| {
                 this.open_library(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &BeginEntityCreation, window, cx| {
+                this.open_library(window, cx);
+                this.library
+                    .update(cx, |library, cx| library.begin_create(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenInspector, _, cx| {
                 this.show_inspector(cx);

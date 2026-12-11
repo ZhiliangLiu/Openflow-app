@@ -1,38 +1,97 @@
+use std::path::PathBuf;
 use std::rc::Rc;
 
+use gpui_kit::base::Selectable as _;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Icon, Selectable, Sizable, Size};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::{
-    EmptyState, EmptyStateVariant, Row, SearchField, SegmentedControl, SegmentedItem, typography,
+    DropZone, EmptyState, EmptyStateVariant, SearchField, Surface, SurfaceVariant, action_button,
+    check_menu_item, icon_button, input_style, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
+actions!(openflow_semantic_library, [BeginEntityCreation]);
+
 const SEARCH_RESULT_LIMIT: usize = 50;
+const GRID_COLUMNS: usize = 2;
+const THUMBNAIL_BUDGET: usize = 33_554_432;
+const THUMBNAIL_WIDTH: f32 = 132.;
+const THUMBNAIL_ASPECT: f32 = 1.6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LibraryFilter {
     #[default]
     All,
-    Entities,
+    Characters,
+    Locations,
+    Props,
+    Styles,
+    Voices,
+    OtherEntities,
     GenerationNodes,
     Documents,
 }
 
 impl LibraryFilter {
-    fn accepts(self, entry: &LibraryEntry) -> bool {
+    fn label(self) -> SharedString {
+        match self {
+            LibraryFilter::All => t!("workspace.library.filter.all"),
+            LibraryFilter::Characters => t!("workspace.library.filter.characters"),
+            LibraryFilter::Locations => t!("workspace.library.filter.locations"),
+            LibraryFilter::Props => t!("workspace.library.filter.props"),
+            LibraryFilter::Styles => t!("workspace.library.filter.styles"),
+            LibraryFilter::Voices => t!("workspace.library.filter.voices"),
+            LibraryFilter::OtherEntities => t!("workspace.library.filter.other_entities"),
+            LibraryFilter::GenerationNodes => t!("workspace.library.filter.generation_nodes"),
+            LibraryFilter::Documents => t!("workspace.library.filter.documents"),
+        }
+        .into_owned()
+        .into()
+    }
+
+    pub fn accepts(self, entry: &LibraryEntry) -> bool {
         match self {
             LibraryFilter::All => true,
-            LibraryFilter::Entities => entry.group == LibraryEntryGroup::Entity,
+            LibraryFilter::Characters => entry.matches_entity_kind("character"),
+            LibraryFilter::Locations => entry.matches_entity_kind("location"),
+            LibraryFilter::Props => entry.matches_entity_kind("prop"),
+            LibraryFilter::Styles => entry.matches_entity_kind("style"),
+            LibraryFilter::Voices => entry.matches_entity_kind("voice"),
+            LibraryFilter::OtherEntities => {
+                entry.group == LibraryEntryGroup::Entity
+                    && !matches!(
+                        entry.entity_kind.as_deref(),
+                        Some("character" | "location" | "prop" | "style" | "voice")
+                    )
+            }
             LibraryFilter::GenerationNodes => entry.group == LibraryEntryGroup::GenerationNode,
             LibraryFilter::Documents => entry.group == LibraryEntryGroup::Document,
         }
+    }
+
+    fn all() -> [LibraryFilter; 9] {
+        [
+            LibraryFilter::All,
+            LibraryFilter::Characters,
+            LibraryFilter::Locations,
+            LibraryFilter::Props,
+            LibraryFilter::Styles,
+            LibraryFilter::Voices,
+            LibraryFilter::OtherEntities,
+            LibraryFilter::GenerationNodes,
+            LibraryFilter::Documents,
+        ]
     }
 }
 
@@ -53,13 +112,75 @@ impl LibraryEntryGroup {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EntityCategory {
+    #[default]
+    Character,
+    Location,
+    Prop,
+    Style,
+    Voice,
+    Other,
+}
+
+impl EntityCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EntityCategory::Character => "character",
+            EntityCategory::Location => "location",
+            EntityCategory::Prop => "prop",
+            EntityCategory::Style => "style",
+            EntityCategory::Voice => "voice",
+            EntityCategory::Other => "other",
+        }
+    }
+
+    pub(crate) fn label(self) -> SharedString {
+        match self {
+            EntityCategory::Character => t!("workspace.inspector.kind.character"),
+            EntityCategory::Location => t!("workspace.inspector.kind.location"),
+            EntityCategory::Prop => t!("workspace.inspector.kind.prop"),
+            EntityCategory::Style => t!("workspace.inspector.kind.style"),
+            EntityCategory::Voice => t!("workspace.inspector.kind.voice"),
+            EntityCategory::Other => t!("workspace.inspector.kind.other"),
+        }
+        .into_owned()
+        .into()
+    }
+
+    pub(crate) fn all() -> [EntityCategory; 6] {
+        [
+            EntityCategory::Character,
+            EntityCategory::Location,
+            EntityCategory::Prop,
+            EntityCategory::Style,
+            EntityCategory::Voice,
+            EntityCategory::Other,
+        ]
+    }
+
+    pub(crate) fn from_kind(value: Option<&str>) -> Self {
+        match value {
+            Some("character") => EntityCategory::Character,
+            Some("location") => EntityCategory::Location,
+            Some("prop") => EntityCategory::Prop,
+            Some("style") => EntityCategory::Style,
+            Some("voice") => EntityCategory::Voice,
+            Some("other") | None => EntityCategory::Other,
+            Some(_) => EntityCategory::Other,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryEntry {
     address: String,
     name: String,
     id: String,
     group: LibraryEntryGroup,
+    entity_kind: Option<String>,
     file: Option<String>,
+    thumbnail: Option<String>,
     normalized_name: String,
     normalized_aliases: Vec<String>,
     pinyin: String,
@@ -85,7 +206,9 @@ impl LibraryEntry {
             name,
             id,
             group,
+            entity_kind: None,
             file: None,
+            thumbnail: None,
             normalized_name,
             normalized_aliases: Vec::new(),
             pinyin,
@@ -97,7 +220,7 @@ impl LibraryEntry {
         }
     }
 
-    fn from_symbol(row: &app::SymbolRow) -> Option<Self> {
+    fn from_symbol(row: &app::SymbolRow, thumbnail: Option<String>) -> Option<Self> {
         let group = match row.category() {
             app::SymbolCategory::Entity => LibraryEntryGroup::Entity,
             app::SymbolCategory::GenerationNode => LibraryEntryGroup::GenerationNode,
@@ -115,7 +238,9 @@ impl LibraryEntry {
             name: row.display_name().to_owned(),
             id: row.root().as_str().to_owned(),
             group,
+            entity_kind: row.entity_kind().map(|kind| kind.as_str().to_owned()),
             file: Some(row.file().to_owned()),
+            thumbnail,
             normalized_name: search.normalized_name().to_owned(),
             normalized_aliases: search.aliases().to_vec(),
             pinyin: normalize_query(search.pinyin()),
@@ -139,8 +264,16 @@ impl LibraryEntry {
         self.group
     }
 
+    pub fn entity_kind(&self) -> Option<&str> {
+        self.entity_kind.as_deref()
+    }
+
     pub fn file(&self) -> Option<&str> {
         self.file.as_deref()
+    }
+
+    pub fn thumbnail(&self) -> Option<&str> {
+        self.thumbnail.as_deref()
     }
 
     pub fn aliases(&self) -> &[String] {
@@ -158,16 +291,54 @@ impl LibraryEntry {
     pub fn initials(&self) -> &str {
         &self.initials
     }
+
+    fn matches_entity_kind(&self, kind: &str) -> bool {
+        self.group == LibraryEntryGroup::Entity && self.entity_kind.as_deref() == Some(kind)
+    }
+
+    pub fn category_label(&self) -> SharedString {
+        match self.group {
+            LibraryEntryGroup::Entity => {
+                EntityCategory::from_kind(self.entity_kind.as_deref()).label()
+            }
+            LibraryEntryGroup::GenerationNode => {
+                t!("workspace.library.kind.generation_node").into()
+            }
+            LibraryEntryGroup::Document => t!("workspace.library.kind.document").into(),
+        }
+    }
 }
 
 pub fn entries_from_snapshot(snapshot: &app::SemanticSnapshot) -> Vec<LibraryEntry> {
     let mut entries = snapshot
         .core()
         .root_symbols()
-        .filter_map(LibraryEntry::from_symbol)
+        .filter_map(|row| {
+            let thumbnail = primary_media_source(snapshot, row);
+            LibraryEntry::from_symbol(row, thumbnail)
+        })
         .collect::<Vec<_>>();
     sort_entries(&mut entries);
     entries
+}
+
+fn primary_media_source(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow) -> Option<String> {
+    if row.category() != app::SymbolCategory::Entity {
+        return None;
+    }
+    snapshot
+        .core()
+        .symbols()
+        .filter(|candidate| {
+            candidate.category() == app::SymbolCategory::Media
+                && candidate.root() == row.root()
+                && candidate
+                    .members()
+                    .first()
+                    .is_some_and(|variant| variant.is_base_variant())
+        })
+        .min_by_key(|candidate| candidate.definition().start)
+        .and_then(|candidate| candidate.media_source().map(str::to_owned))
 }
 
 fn sort_entries(entries: &mut [LibraryEntry]) {
@@ -226,23 +397,26 @@ fn entry_score(entry: &LibraryEntry, query: &str) -> Option<u8> {
     if entry.pinyin.starts_with(query) {
         return Some(4);
     }
-    if entry.initials.starts_with(query) {
+    if entry.pinyin.contains(query) {
         return Some(5);
     }
-    if normalize_query(&entry.id).starts_with(query) {
+    if entry.initials.starts_with(query) {
         return Some(6);
     }
-    if normalize_query(&entry.id).contains(query) {
+    if normalize_query(&entry.id).starts_with(query) {
         return Some(7);
     }
-    if is_subsequence(&entry.normalized_name, query) {
+    if normalize_query(&entry.id).contains(query) {
         return Some(8);
     }
-    if is_subsequence(&entry.pinyin, query) || is_subsequence(&entry.initials, query) {
+    if is_subsequence(&entry.normalized_name, query) {
         return Some(9);
     }
-    if is_subsequence(&normalize_query(&entry.id), query) {
+    if is_subsequence(&entry.pinyin, query) || is_subsequence(&entry.initials, query) {
         return Some(10);
+    }
+    if is_subsequence(&normalize_query(&entry.id), query) {
+        return Some(11);
     }
     None
 }
@@ -263,6 +437,52 @@ fn initials(value: &str) -> String {
         .split(|character: char| !character.is_alphanumeric())
         .filter_map(|word| word.chars().next())
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchImageStatus {
+    Queued,
+    Importing,
+    Created,
+    Conflict,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchImage {
+    path: PathBuf,
+    name: String,
+    status: BatchImageStatus,
+    detail: Option<SharedString>,
+}
+
+impl BatchImage {
+    fn new(path: PathBuf) -> Self {
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or("image")
+            .to_owned();
+        Self {
+            path,
+            name,
+            status: BatchImageStatus::Queued,
+            detail: None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn status(&self) -> BatchImageStatus {
+        self.status
+    }
+
+    pub fn detail(&self) -> Option<&SharedString> {
+        self.detail.as_ref()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -289,17 +509,29 @@ impl SemanticLibraryDrag {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SemanticLibraryEvent {
     Open { address: String },
+    Created { address: String },
     DragStarted { address: String },
 }
 
 pub struct SemanticLibrary {
     app_state: Entity<AppState>,
     search: Entity<InputState>,
+    create_name: Entity<InputState>,
+    thumbnails: Entity<ThumbnailCache>,
     filter: LibraryFilter,
     entries: Vec<LibraryEntry>,
     selected: Option<String>,
+    pending_selection: Option<String>,
     snapshot_version: Option<u64>,
+    creating: bool,
+    create_kind: EntityCategory,
+    create_error: Option<SharedString>,
+    create_image: Option<PathBuf>,
+    saving: bool,
+    batch: Vec<BatchImage>,
+    batch_importing: bool,
     focus_handle: FocusHandle,
+    create_focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -310,6 +542,10 @@ impl SemanticLibrary {
             InputState::new(window, cx)
                 .placeholder(t!("workspace.library.search_placeholder").into_owned())
         });
+        let create_name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.library.create_name_placeholder").into_owned())
+        });
         let search_subscription = cx.subscribe_in(&search, window, |this, _, event, _, cx| {
             if matches!(
                 event,
@@ -319,7 +555,22 @@ impl SemanticLibrary {
                 cx.notify();
             }
         });
+        let create_subscription = cx.subscribe_in(
+            &create_name,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_create(window, cx),
+                InputEvent::Change => {
+                    this.create_error = None;
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let create_focus = cx.focus_handle().tab_stop(true);
+        let handle = app_state.read(cx).handle().clone();
+        let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_BUDGET));
         let app_subscription = cx.observe(&app_state, |this, _, cx| {
             let version = this.app_state.read(cx).semantic_snapshot_version();
             if version != this.snapshot_version {
@@ -337,13 +588,29 @@ impl SemanticLibrary {
         let mut library = Self {
             app_state,
             search,
+            create_name,
+            thumbnails,
             filter: LibraryFilter::All,
             entries: Vec::new(),
             selected: None,
+            pending_selection: None,
             snapshot_version: None,
+            creating: false,
+            create_kind: EntityCategory::default(),
+            create_error: None,
+            create_image: None,
+            saving: false,
+            batch: Vec::new(),
+            batch_importing: false,
             focus_handle,
+            create_focus,
             scroll: UniformListScrollHandle::new(),
-            _subscriptions: vec![search_subscription, app_subscription, state_subscription],
+            _subscriptions: vec![
+                search_subscription,
+                create_subscription,
+                app_subscription,
+                state_subscription,
+            ],
         };
         library.refresh(cx);
         library
@@ -361,10 +628,15 @@ impl SemanticLibrary {
             .as_ref()
             .map(|snapshot| entries_from_snapshot(snapshot))
             .unwrap_or_default();
-        if let Some(selected) = self.selected.as_deref()
-            && !self.entries.iter().any(|entry| entry.address == selected)
-        {
-            self.selected = None;
+        if let Some(selected) = self.selected.as_deref() {
+            let present = self.entries.iter().any(|entry| entry.address == selected);
+            let pending = self.pending_selection.as_deref() == Some(selected);
+            if !present && !pending {
+                self.selected = None;
+            }
+            if present && pending {
+                self.pending_selection = None;
+            }
         }
         cx.notify();
     }
@@ -384,6 +656,16 @@ impl SemanticLibrary {
             self.selected = None;
             cx.notify();
         }
+    }
+
+    pub fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            cx.emit(InputEvent::Change);
+        });
+        self.filter = LibraryFilter::All;
+        self.selected = None;
+        cx.notify();
     }
 
     pub fn selected_address(&self) -> Option<&str> {
@@ -427,7 +709,41 @@ impl SemanticLibrary {
         };
         if let Some(entry) = visible.get(index) {
             self.selected = Some(entry.address.clone());
-            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+            self.scroll
+                .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
+            cx.notify();
+        }
+    }
+
+    fn move_selection_grid(&mut self, horizontal: isize, vertical: isize, cx: &mut Context<Self>) {
+        let visible = self.visible_entries(cx);
+        if visible.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|selected| visible.iter().position(|entry| entry.address == selected));
+        let index = match current {
+            Some(index) => {
+                if horizontal < 0 {
+                    index.saturating_sub(1)
+                } else if horizontal > 0 {
+                    (index + 1).min(visible.len() - 1)
+                } else if vertical < 0 {
+                    index.saturating_sub(GRID_COLUMNS)
+                } else if vertical > 0 {
+                    (index + GRID_COLUMNS).min(visible.len() - 1)
+                } else {
+                    index
+                }
+            }
+            None => 0,
+        };
+        if let Some(entry) = visible.get(index) {
+            self.selected = Some(entry.address.clone());
+            self.scroll
+                .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
             cx.notify();
         }
     }
@@ -446,6 +762,248 @@ impl SemanticLibrary {
         }
     }
 
+    pub fn begin_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating {
+            self.create_focus.focus(window, cx);
+            return;
+        }
+        self.creating = true;
+        self.create_error = None;
+        self.create_image = None;
+        self.create_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        cx.notify();
+        self.create_focus.focus(window, cx);
+        self.create_name
+            .update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
+    }
+
+    pub fn cancel_create(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.creating || self.saving {
+            return;
+        }
+        self.creating = false;
+        self.create_error = None;
+        self.create_image = None;
+        cx.notify();
+        self.focus_handle.focus(_window, cx);
+    }
+
+    pub fn set_create_name(
+        &mut self,
+        name: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_name.update(cx, |input, cx| {
+            input.set_value(name.into(), window, cx);
+        });
+        self.create_error = None;
+        cx.notify();
+    }
+
+    pub fn set_create_kind(&mut self, kind: EntityCategory, cx: &mut Context<Self>) {
+        if self.create_kind != kind {
+            self.create_kind = kind;
+            cx.notify();
+        }
+    }
+
+    pub fn set_create_image(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.create_image = Some(path);
+        self.create_error = None;
+        cx.notify();
+    }
+
+    pub fn clear_create_image(&mut self, cx: &mut Context<Self>) {
+        if self.create_image.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn choose_create_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.select_semantic_image_files().await;
+            if let Err(error) = this.update_in(cx, |library, _window, cx| match result {
+                Ok(Some(paths)) => match paths.len() {
+                    0 => {}
+                    1 => {
+                        if let Some(path) = paths.into_iter().next() {
+                            library.creating = true;
+                            library.set_create_image(path, cx);
+                        }
+                    }
+                    _ => library.queue_images(&paths, cx),
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    library.create_error = Some(crate::i18n::localize_error(&error).message.into());
+                    cx.notify();
+                }
+            }) {
+                logging::warn!(reason = ?error, "library image picker update failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn submit_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let name = self.create_name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.create_error = Some(t!("workspace.library.create_name_required").into());
+            cx.notify();
+            return;
+        }
+        if name.chars().any(char::is_control) {
+            self.create_error = Some(t!("workspace.inspector.invalid_text").into());
+            cx.notify();
+            return;
+        }
+        let kind = self.create_kind;
+        let image = self.create_image.clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        let mut request = app::SemanticEntityRequest::new(name, kind.as_str());
+        if let Some(image) = image {
+            request = request.with_image(image);
+        }
+        self.saving = true;
+        self.create_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .create_semantic_entity(request, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |library, window, cx| {
+                library.saving = false;
+                match result {
+                    Ok(created) => {
+                        let address = created.id().as_str().to_owned();
+                        library.creating = false;
+                        library.create_image = None;
+                        library.create_error = None;
+                        library.selected = Some(address.clone());
+                        library.pending_selection = Some(address.clone());
+                        library.create_name.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                        library.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
+                        cx.emit(SemanticLibraryEvent::Created { address });
+                    }
+                    Err(error) => {
+                        library.pending_selection = None;
+                        library.create_error =
+                            Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "library create update failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn retry_batch_item(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.batch_importing {
+            return;
+        }
+        let Some(item) = self.batch.get(index).cloned() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let kind = self.create_kind;
+        let suggested = handle.suggest_semantic_id(&item.name, kind.as_str()).ok();
+        self.batch_importing = true;
+        if let Some(target) = self.batch.get_mut(index) {
+            target.status = BatchImageStatus::Importing;
+            target.detail = None;
+        }
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let request = app::SemanticEntityRequest::new(item.name.clone(), kind.as_str())
+                .with_image(item.path.clone());
+            let result = handle
+                .create_semantic_entity(request, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |library, window, cx| {
+                library.batch_importing = false;
+                if let Some(target) = library.batch.get_mut(index) {
+                    match result {
+                        Ok(created) => {
+                            let address = created.id().as_str().to_owned();
+                            let conflicted = suggested
+                                .as_ref()
+                                .is_some_and(|suggested| suggested.as_str() != address);
+                            target.status = if conflicted {
+                                BatchImageStatus::Conflict
+                            } else {
+                                BatchImageStatus::Created
+                            };
+                            target.detail = Some(SharedString::from(address.clone()));
+                            library.pending_selection = Some(address.clone());
+                            library.selected = Some(address);
+                        }
+                        Err(error) => {
+                            target.status = BatchImageStatus::Failed;
+                            target.detail =
+                                Some(crate::i18n::localize_error(&error).message.into());
+                        }
+                    }
+                }
+                if library
+                    .batch
+                    .iter()
+                    .any(|item| item.status == BatchImageStatus::Queued)
+                {
+                    library.import_batch(window, cx);
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "library batch update failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.batch_importing {
+            return;
+        }
+        let Some(index) = self
+            .batch
+            .iter()
+            .position(|item| item.status == BatchImageStatus::Queued)
+        else {
+            return;
+        };
+        self.retry_batch_item(index, window, cx);
+    }
+
+    pub fn queue_images(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.batch
+            .extend(paths.iter().cloned().map(BatchImage::new));
+        self.creating = true;
+        cx.notify();
+    }
+
+    pub fn clear_batch(&mut self, cx: &mut Context<Self>) {
+        if self.batch_importing {
+            return;
+        }
+        self.batch.clear();
+        cx.notify();
+    }
+
     fn open_entry(&mut self, address: &str, cx: &mut Context<Self>) {
         self.selected = Some(address.to_owned());
         cx.emit(SemanticLibraryEvent::Open {
@@ -460,15 +1018,39 @@ impl SemanticLibrary {
             address: entry.address.clone(),
         });
     }
+
+    fn thumbnail_request(&self, entry: &LibraryEntry, window: &Window) -> Option<ThumbnailRequest> {
+        let source = entry.thumbnail()?;
+        let path = app::WorkspacePath::parse(source).ok()?;
+        let item = MediaItem::new(
+            SharedString::from(format!("semantic-library-thumbnail-{}", entry.address)),
+            entry.name.clone(),
+            app::AssetType::Image,
+            MediaSource::ProjectFile(path),
+        );
+        Some(ThumbnailRequest::new(
+            item,
+            gpui_kit::Size {
+                width: px(THUMBNAIL_WIDTH),
+                height: px(THUMBNAIL_WIDTH / THUMBNAIL_ASPECT),
+            },
+            window.scale_factor(),
+            MediaFit::Cover,
+            DecodeTier::Thumbnail,
+        ))
+    }
 }
 
-fn library_entry_row(
+fn library_card(
     entry: &LibraryEntry,
     selected: bool,
+    thumbnails: &Entity<ThumbnailCache>,
     panel: Entity<SemanticLibrary>,
+    window: &Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
+    let size = theme.style.default_size;
     let payload = SemanticLibraryDrag {
         address: entry.address.clone(),
         name: entry.name.clone(),
@@ -489,42 +1071,109 @@ fn library_entry_row(
         let name = value.name.clone();
         cx.new(|_| LibraryDragPreview { name })
     };
+    let thumbnail_source = entry
+        .thumbnail()
+        .and_then(|source| app::WorkspacePath::parse(source).ok());
+    let preview = match thumbnail_source {
+        Some(path) => {
+            let request = ThumbnailRequest::new(
+                MediaItem::new(
+                    SharedString::from(format!("semantic-library-thumbnail-{}", entry.address)),
+                    entry.name.clone(),
+                    app::AssetType::Image,
+                    MediaSource::ProjectFile(path.clone()),
+                ),
+                gpui_kit::Size {
+                    width: px(THUMBNAIL_WIDTH),
+                    height: px(THUMBNAIL_WIDTH / THUMBNAIL_ASPECT),
+                },
+                window.scale_factor(),
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            );
+            let presentation = thumbnails.read(cx).presentation(&request);
+            MediaFrame::new(
+                SharedString::from(format!("semantic-library-frame-{}", entry.address)),
+                MediaSource::ProjectFile(path),
+            )
+            .asset_type(app::AssetType::Image)
+            .fit(MediaFit::Cover)
+            .aspect(Some(THUMBNAIL_ASPECT))
+            .presentation(presentation)
+            .into_any_element()
+        }
+        None => div()
+            .w_full()
+            .aspect_ratio(THUMBNAIL_ASPECT)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.style.radius.md)
+            .bg(theme.colors.surface.sunken)
+            .child(
+                entry
+                    .group
+                    .icon()
+                    .with_size(theme.style.size_metrics(Size::Large).icon)
+                    .text_color(theme.colors.text.muted),
+            )
+            .into_any_element(),
+    };
     let click_panel = panel.clone();
     let click_entry = entry.clone();
-    let row = Row::new(SharedString::from(format!(
-        "semantic-library-entry-{}",
-        entry.address
-    )))
-    .with_size(Size::Small)
-    .label(entry.name.clone())
-    .leading(
-        h_flex().items_center().gap_2().child(
-            entry
-                .group
-                .icon()
-                .small()
-                .text_color(theme.colors.text.muted),
-        ),
-    )
-    .trailing(
-        h_flex().max_w(px(96.)).min_w_0().child(
-            typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                .text_color(theme.colors.text.muted)
-                .child(entry.id.clone()),
-        ),
-    )
-    .selected(selected)
-    .on_click(move |_, _, cx| {
-        let address = click_entry.address.clone();
-        click_panel.update(cx, |library, cx| library.open_entry(&address, cx));
-    });
+    let card = Surface::new()
+        .variant(SurfaceVariant::Card)
+        .padding(theme.style.space.control_gap)
+        .interactive(SharedString::from(format!(
+            "semantic-library-card-{}",
+            entry.address
+        )))
+        .selected(selected)
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .child(preview)
+        .child(
+            typography(div().truncate(), TypographyRole::Body, size, cx)
+                .text_color(theme.colors.text.primary)
+                .child(entry.name.clone()),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(entry.id.clone()),
+                )
+                .child(
+                    typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(entry.category_label()),
+                ),
+        )
+        .on_click(move |event, _, cx| {
+            let address = click_entry.address.clone();
+            let open = event.click_count() >= 2;
+            click_panel.update(cx, |library, cx| {
+                library.select(&address, cx);
+                if open {
+                    library.open_entry(&address, cx);
+                }
+            });
+        });
     div()
         .id(SharedString::from(format!(
             "semantic-library-drag-{}",
             entry.address
         )))
         .w_full()
-        .child(row)
+        .min_w_0()
+        .child(card)
         .on_drag(payload, drag_handler)
         .into_any_element()
 }
@@ -553,55 +1202,438 @@ impl Render for LibraryDragPreview {
 impl gpui_kit::EventEmitter<SemanticLibraryEvent> for SemanticLibrary {}
 
 impl Render for SemanticLibrary {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
         let entries = Rc::new(self.visible_entries(cx));
-        let row_count = entries.len();
+        let row_count = entries.len().div_ceil(GRID_COLUMNS);
         let scroll = self.scroll.clone();
         let panel = cx.entity();
         let selected = self.selected.clone();
         let filter = self.filter;
         let has_entries = !self.entries.is_empty();
-        let filters = [
-            (LibraryFilter::All, t!("workspace.library.filter.all")),
-            (
-                LibraryFilter::Entities,
-                t!("workspace.library.filter.entities"),
-            ),
-            (
-                LibraryFilter::GenerationNodes,
-                t!("workspace.library.filter.generation_nodes"),
-            ),
-            (
-                LibraryFilter::Documents,
-                t!("workspace.library.filter.documents"),
-            ),
-        ];
-        let mut segmented = SegmentedControl::new("semantic-library-filter", filter).small();
-        for (value, label) in filters {
-            segmented = segmented.item(SegmentedItem::text(value, label));
-        }
-        segmented = segmented.on_change(cx.listener(|this, filter, _, cx| {
-            this.set_filter(*filter, cx);
-        }));
+        let thumbnails = self.thumbnails.clone();
+        let filter_buttons = LibraryFilter::all()
+            .into_iter()
+            .map(|value| {
+                let active = value == filter;
+                let mut button = action_button(
+                    SharedString::from(format!("semantic-library-filter-{}", filter_key(value))),
+                    true,
+                    cx,
+                )
+                .xsmall()
+                .label(value.label());
+                button = if active {
+                    button.secondary()
+                } else {
+                    button.ghost()
+                };
+                button
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_filter(value, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let create_category = self.create_kind;
+        let category_menu = action_button("semantic-library-create-category", true, cx)
+            .outline()
+            .xsmall()
+            .min_w_0()
+            .dropdown_caret(true)
+            .label(create_category.label())
+            .dropdown_menu({
+                let panel = cx.entity().downgrade();
+                move |menu, _, cx| {
+                    EntityCategory::all().into_iter().fold(menu, |menu, kind| {
+                        let panel = panel.clone();
+                        menu.item(
+                            check_menu_item(kind.label(), kind == create_category, None, cx)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(panel) = panel.upgrade() {
+                                        panel.update(cx, |library, cx| {
+                                            library.set_create_kind(kind, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                }
+            })
+            .into_any_element();
+        let create_image = self.create_image.clone();
+        let image_label = create_image
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .map(ToOwned::to_owned);
+        let image_drop = {
+            let panel = cx.entity();
+            let mut zone = DropZone::new("semantic-library-create-drop")
+                .accepts(vec![app::AssetType::Image])
+                .label(
+                    image_label
+                        .clone()
+                        .unwrap_or_else(|| t!("workspace.library.create_drop_image").into_owned()),
+                )
+                .on_drop_paths(move |paths, _, cx| {
+                    if let Some(path) = paths.first().cloned() {
+                        panel.update(cx, |library, cx| library.set_create_image(path, cx));
+                    }
+                });
+            if image_label.is_some() {
+                zone = zone.child(
+                    icon_button(
+                        "semantic-library-create-drop-clear",
+                        Icon::new(concept(Concept::Close)),
+                        t!("workspace.library.create_remove_image"),
+                        true,
+                        cx,
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_create_image(cx))),
+                );
+            }
+            let drop_focus = self.create_focus.clone();
+            div()
+                .id("semantic-library-create-image")
+                .track_focus(&drop_focus)
+                .role(Role::Button)
+                .aria_label(t!("workspace.library.create_choose_image").into_owned())
+                .tab_index(0)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "space" {
+                        this.choose_create_image(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(zone)
+                .into_any_element()
+        };
+        let can_submit = !self.saving && !self.create_name.read(cx).value().trim().is_empty();
+        let create_row = self.creating.then(|| {
+            v_flex()
+                .id("semantic-library-create")
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .p(theme.style.space.control_gap)
+                .rounded(theme.style.radius.md)
+                .bg(theme.colors.surface.sunken)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.cancel_create(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(input_style(
+                                Input::new(&self.create_name)
+                                    .w_full()
+                                    .aria_label(t!("workspace.library.create_name").into_owned()),
+                                size,
+                                !self.saving,
+                                self.create_name
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .is_focused(window),
+                                false,
+                                cx,
+                            )),
+                        )
+                        .child(category_menu)
+                        .child(
+                            action_button("semantic-library-create-submit", can_submit, cx)
+                                .xsmall()
+                                .label(t!("workspace.library.create_submit"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_create(window, cx);
+                                })),
+                        )
+                        .child(
+                            icon_button(
+                                "semantic-library-create-cancel",
+                                Icon::new(concept(Concept::Close)),
+                                t!("workspace.library.create_cancel"),
+                                !self.saving,
+                                cx,
+                            )
+                            .xsmall()
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.cancel_create(window, cx);
+                                },
+                            )),
+                        ),
+                )
+                .child(image_drop)
+                .when_some(self.create_error.clone(), |row, error| {
+                    row.child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.status.danger)
+                            .child(error),
+                    )
+                })
+                .when(self.saving, |row| {
+                    row.child(
+                        div()
+                            .id("semantic-library-saving")
+                            .role(Role::Status)
+                            .child(
+                                typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("workspace.library.saving")),
+                            ),
+                    )
+                })
+        });
+        let batch_rows = self
+            .batch
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let status = match item.status {
+                    BatchImageStatus::Queued => t!("workspace.library.batch_queued"),
+                    BatchImageStatus::Importing => t!("workspace.library.batch_importing"),
+                    BatchImageStatus::Created => t!("workspace.library.batch_created"),
+                    BatchImageStatus::Conflict => t!("workspace.library.batch_conflict"),
+                    BatchImageStatus::Failed => t!("workspace.library.batch_failed"),
+                };
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "semantic-library-batch-{index}"
+                    )))
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::Control,
+                            Size::Small,
+                            cx,
+                        )
+                        .child(item.name.clone()),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(match item.status {
+                                BatchImageStatus::Failed => theme.colors.status.danger,
+                                BatchImageStatus::Conflict => theme.colors.status.warning,
+                                BatchImageStatus::Created => theme.colors.status.success,
+                                BatchImageStatus::Queued | BatchImageStatus::Importing => {
+                                    theme.colors.text.muted
+                                }
+                            })
+                            .child(status),
+                    )
+                    .when_some(item.detail.clone(), |row, detail| {
+                        row.child(
+                            typography(
+                                div().max_w(px(120.)).truncate(),
+                                TypographyRole::Caption,
+                                Size::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(detail),
+                        )
+                    })
+                    .when(item.status == BatchImageStatus::Failed, |row| {
+                        row.child(
+                            action_button(
+                                SharedString::from(format!("semantic-library-retry-{index}")),
+                                !self.batch_importing,
+                                cx,
+                            )
+                            .xsmall()
+                            .label(t!("workspace.library.batch_retry"))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.retry_batch_item(index, window, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        let batch_panel = (!self.batch.is_empty()).then(|| {
+            v_flex()
+                .id("semantic-library-batch")
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .p(theme.style.space.control_gap)
+                .rounded(theme.style.radius.md)
+                .bg(theme.colors.surface.sunken)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            typography(div(), TypographyRole::Control, size, cx).child(t!(
+                                "workspace.library.batch_title",
+                                count = self.batch.len()
+                            )),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    action_button("semantic-library-batch-import", true, cx)
+                                        .xsmall()
+                                        .label(t!("workspace.library.batch_import"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.import_batch(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    icon_button(
+                                        "semantic-library-batch-dismiss",
+                                        Icon::new(concept(Concept::Close)),
+                                        t!("workspace.library.batch_dismiss"),
+                                        !self.batch_importing,
+                                        cx,
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_batch(cx))),
+                                ),
+                        ),
+                )
+                .children(batch_rows)
+                .into_any_element()
+        });
+        let empty_state = if has_entries {
+            EmptyState::new(
+                "semantic-library-no-results",
+                Icon::new(concept(Concept::Search)),
+                t!("workspace.library.no_results"),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .description(t!("workspace.library.no_results_body"))
+            .action(
+                action_button("semantic-library-clear-filters", true, cx)
+                    .small()
+                    .label(t!("workspace.library.clear_filters_action"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.clear_filters(window, cx);
+                    })),
+            )
+            .into_any_element()
+        } else {
+            EmptyState::new(
+                "semantic-library-empty",
+                Icon::new(concept(Concept::AssetLibrary)),
+                t!("workspace.library.empty_title"),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .description(t!("workspace.library.empty_body"))
+            .action(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        action_button("semantic-library-empty-create", true, cx)
+                            .small()
+                            .label(t!("workspace.library.new_entity"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.begin_create(window, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("semantic-library-empty-import", true, cx)
+                            .small()
+                            .outline()
+                            .label(t!("workspace.library.import_image"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_create_image(window, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+        };
+        let interest = entries
+            .iter()
+            .filter_map(|entry| self.thumbnail_request(entry, window))
+            .collect::<Vec<_>>();
+        let interest_cache = self.thumbnails.clone();
+        let drop_panel = cx.entity().downgrade();
+        let grid_drop = move |paths: &ExternalPaths, _: &mut Window, cx: &mut App| {
+            let images = paths
+                .paths()
+                .iter()
+                .filter(|path| is_image_path(path))
+                .cloned()
+                .collect::<Vec<_>>();
+            if let Some(panel) = drop_panel.upgrade() {
+                panel.update(cx, |library, cx| library.queue_images(&images, cx));
+            }
+        };
         v_flex()
             .id("semantic-library")
             .test_support()
             .size_full()
             .min_h_0()
             .gap_2()
-            .child(SearchField::new(&self.search).with_size(Size::XSmall))
-            .child(segmented)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SearchField::new(&self.search).with_size(Size::XSmall)),
+                    )
+                    .child(
+                        action_button("semantic-library-new", true, cx)
+                            .xsmall()
+                            .label(t!("workspace.library.new_entity"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.begin_create(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(filter_buttons),
+            )
+            .when_some(create_row, |library, row| library.child(row))
+            .when_some(batch_panel, |library, panel| library.child(panel))
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .track_focus(&self.focus_handle)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    .on_children_prepainted(move |_, window, cx| {
+                        interest_cache.update(cx, |cache, cx| {
+                            cache.replace_interest(interest.clone(), Vec::new(), window, cx);
+                        });
+                    })
+                    .id("semantic-library-grid")
+                    .on_drop(grid_drop)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         match event.keystroke.key.as_str() {
-                            "up" => this.move_selection(-1, cx),
-                            "down" => this.move_selection(1, cx),
+                            "up" => this.move_selection_grid(0, -1, cx),
+                            "down" => this.move_selection_grid(0, 1, cx),
+                            "left" => this.move_selection_grid(-1, 0, cx),
+                            "right" => this.move_selection_grid(1, 0, cx),
                             "enter" => this.activate_selected(cx),
+                            "escape" => this.cancel_create(window, cx),
                             _ => {}
                         }
                     }))
@@ -609,43 +1641,49 @@ impl Render for SemanticLibrary {
                         list.size_full()
                             .items_center()
                             .justify_center()
-                            .child(if has_entries {
-                                EmptyState::new(
-                                    "semantic-library-no-results",
-                                    Icon::new(concept(Concept::Search)),
-                                    t!("workspace.library.no_results"),
-                                )
-                                .variant(EmptyStateVariant::Inline)
-                                .description(t!("workspace.library.clear_filters"))
-                            } else {
-                                EmptyState::new(
-                                    "semantic-library-empty",
-                                    Icon::new(concept(Concept::AssetLibrary)),
-                                    t!("workspace.library.empty_title"),
-                                )
-                                .variant(EmptyStateVariant::Inline)
-                                .description(t!("workspace.library.empty_body"))
-                            })
+                            .child(empty_state)
                     })
                     .when(row_count > 0, |list| {
                         list.child(
                             uniform_list("semantic-library-rows", row_count, {
+                                let entries = entries.clone();
                                 let panel = panel.clone();
                                 let selected = selected.clone();
-                                move |range, _window, cx| {
+                                let thumbnails = thumbnails.clone();
+                                move |range, window, cx| {
                                     range
-                                        .filter_map(|index| {
-                                            entries.get(index).map(|entry| {
-                                                library_entry_row(
-                                                    entry,
-                                                    selected.as_deref()
-                                                        == Some(entry.address.as_str()),
-                                                    panel.clone(),
-                                                    cx,
-                                                )
-                                            })
+                                        .map(|row| {
+                                            let start = row * GRID_COLUMNS;
+                                            let cards = (0..GRID_COLUMNS)
+                                                .filter_map(|column| {
+                                                    let index = start + column;
+                                                    entries.get(index).map(|entry| {
+                                                        let is_selected = selected.as_deref()
+                                                            == Some(entry.address.as_str());
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .child(library_card(
+                                                                entry,
+                                                                is_selected,
+                                                                &thumbnails,
+                                                                panel.clone(),
+                                                                window,
+                                                                cx,
+                                                            ))
+                                                            .into_any_element()
+                                                    })
+                                                })
+                                                .collect::<Vec<_>>();
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .items_start()
+                                                .gap_2()
+                                                .children(cards)
+                                                .into_any_element()
                                         })
-                                        .collect::<Vec<AnyElement>>()
+                                        .collect::<Vec<_>>()
                                 }
                             })
                             .track_scroll(&scroll)
@@ -661,5 +1699,31 @@ impl Render for SemanticLibrary {
                         .child(address),
                 )
             })
+    }
+}
+
+fn is_image_path(path: &std::path::Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tif" | "tiff"
+    )
+}
+
+fn filter_key(filter: LibraryFilter) -> &'static str {
+    match filter {
+        LibraryFilter::All => "all",
+        LibraryFilter::Characters => "characters",
+        LibraryFilter::Locations => "locations",
+        LibraryFilter::Props => "props",
+        LibraryFilter::Styles => "styles",
+        LibraryFilter::Voices => "voices",
+        LibraryFilter::OtherEntities => "other-entities",
+        LibraryFilter::GenerationNodes => "generation-nodes",
+        LibraryFilter::Documents => "documents",
     }
 }

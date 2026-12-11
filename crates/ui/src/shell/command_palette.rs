@@ -28,6 +28,7 @@ use crate::shell::menu_and_window::{
 use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::file_tree::{is_canvas_path, is_document_path};
+use crate::workspace::semantic_library::BeginEntityCreation;
 use crate::workspace::tabs::WorkspaceTabTarget;
 use crate::workspace::workspace::{OpenInspector, OpenLibrary, ToggleLeftPanel, ToggleRightPanel};
 
@@ -88,6 +89,7 @@ enum PaletteCommand {
     ToggleLeftPanel,
     ToggleRightPanel,
     OpenLibrary,
+    NewEntity,
     OpenInspector,
     CycleRegionForward,
     CycleRegionBackward,
@@ -105,6 +107,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleLeftPanel => Some(Box::new(ToggleLeftPanel)),
             PaletteCommand::ToggleRightPanel => Some(Box::new(ToggleRightPanel)),
             PaletteCommand::OpenLibrary => Some(Box::new(OpenLibrary)),
+            PaletteCommand::NewEntity => Some(Box::new(BeginEntityCreation)),
             PaletteCommand::OpenInspector => Some(Box::new(OpenInspector)),
             PaletteCommand::CycleRegionForward => Some(Box::new(CycleRegionForward)),
             PaletteCommand::CycleRegionBackward => Some(Box::new(CycleRegionBackward)),
@@ -126,6 +129,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleSidebar => Some(Box::new(ToggleSidebar)),
             PaletteCommand::OpenLibrary => Some(Box::new(OpenLibrary)),
             PaletteCommand::OpenInspector => Some(Box::new(OpenInspector)),
+            PaletteCommand::NewEntity => None,
         }
     }
 }
@@ -134,6 +138,7 @@ fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<Share
     match command {
         PaletteCommand::SearchProjectFiles
         | PaletteCommand::OpenLibrary
+        | PaletteCommand::NewEntity
         | PaletteCommand::OpenInspector
             if !project_open =>
         {
@@ -147,6 +152,7 @@ fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<Share
         | PaletteCommand::ToggleLeftPanel
         | PaletteCommand::ToggleRightPanel
         | PaletteCommand::OpenLibrary
+        | PaletteCommand::NewEntity
         | PaletteCommand::OpenInspector
         | PaletteCommand::CycleRegionForward
         | PaletteCommand::CycleRegionBackward
@@ -634,6 +640,11 @@ impl CommandPalette {
                 self.close(window, cx);
                 window.dispatch_action(Box::new(OpenLibrary), cx);
             }
+            PaletteCommand::NewEntity => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(OpenLibrary), cx);
+                window.dispatch_action(Box::new(BeginEntityCreation), cx);
+            }
             PaletteCommand::OpenInspector => {
                 self.close(window, cx);
                 window.dispatch_action(Box::new(OpenInspector), cx);
@@ -834,6 +845,13 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
             PaletteCommand::OpenLibrary,
         )
         .aliases(["library", "entities", "inspector", "库", "实体", "对象"]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("workspace.library.new_entity_command").into_owned(),
+            concept(Concept::Add),
+            PaletteCommand::NewEntity,
+        )
+        .aliases(["new entity", "create", "新建实体", "创建", "实体"]),
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("workspace.inspector.open_command").into_owned(),
