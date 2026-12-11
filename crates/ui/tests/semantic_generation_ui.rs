@@ -768,12 +768,19 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
         has_input_line,
         "the workspace tab draws the structured input line"
     );
-    let node = SymbolId::parse("line").expect("node");
     window.update(|_, cx| {
-        bar.update(cx, |bar, cx| {
-            bar.set_targets(vec![node.clone()], cx);
-            bar.plan(cx);
+        let panel = shell
+            .read(cx)
+            .semantic_canvas_panel()
+            .cloned()
+            .expect("semantic canvas panel");
+        panel.update(cx, |panel, cx| {
+            panel.focus_node(
+                &NodeId::parse("mounted-line").expect("mounted line node"),
+                cx,
+            );
         });
+        bar.update(cx, |bar, cx| bar.plan(cx));
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Planned);
     window.update(|_, cx| {
