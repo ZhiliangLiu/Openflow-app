@@ -300,30 +300,36 @@ impl PoseRenderer {
         let scene_clone = scene.clone();
         let cancel_clone = cancel.clone();
         let rgba8 = tokio::task::spawn_blocking(move || {
-            if let Some(backend) = wgpu_backend
-                && let Ok(mut gpu_rgba) = backend.render_rgba8(
+            if let Some(backend) = wgpu_backend {
+                match backend.render_rgba8(
                     &scene_clone,
                     camera,
                     effective_size,
                     channel,
                     &cancel_clone,
-                )
-            {
-                if channel == PoseRenderChannel::Mannequin {
-                    let badge_projection = CameraProjection::new(
-                        camera,
-                        effective_size.width(),
-                        effective_size.height(),
-                    );
-                    overlay_identity_badges(
-                        &mut gpu_rgba,
-                        effective_size.width(),
-                        effective_size.height(),
-                        &scene_clone,
-                        &badge_projection,
-                    );
+                ) {
+                    Ok(mut gpu_rgba) => {
+                        if channel == PoseRenderChannel::Mannequin {
+                            let badge_projection = CameraProjection::new(
+                                camera,
+                                effective_size.width(),
+                                effective_size.height(),
+                            );
+                            overlay_identity_badges(
+                                &mut gpu_rgba,
+                                effective_size.width(),
+                                effective_size.height(),
+                                &scene_clone,
+                                &badge_projection,
+                            );
+                        }
+                        return Ok(gpu_rgba);
+                    }
+                    Err(error) if error.code() == SceneErrorCode::Cancelled => {
+                        return Err(error);
+                    }
+                    Err(_) => {}
                 }
-                return Ok(gpu_rgba);
             }
             rasterize_pose_scene(&scene_clone, camera, effective_size, channel, &cancel_clone)
         })
@@ -821,6 +827,12 @@ fn rasterize_pose_scene(
     channel: PoseRenderChannel,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, SceneError> {
+    if cancel.is_cancelled() {
+        return Err(SceneError::new(
+            SceneErrorCode::Cancelled,
+            "pose render cancelled",
+        ));
+    }
     let width = size.width();
     let height = size.height();
     let pixel_count = (width as usize) * (height as usize);

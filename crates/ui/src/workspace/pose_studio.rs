@@ -207,6 +207,10 @@ impl PoseStudioState {
         let partner_index = (selected_index + 1) % self.scene.subjects.len();
         let partner_id = self.scene.subjects[partner_index].subject_id.clone();
         let target_joint = mirrored_partner_joint(self.selected_joint);
+        let selected_pos = self.scene.subjects[selected_index].joint_position(self.selected_joint);
+        let partner_pos = self.scene.subjects[partner_index].joint_position(target_joint);
+        let separation =
+            (selected_pos - partner_pos).normalize_or(SceneVec3::new(-1.0, 0.0, 0.0)) * 0.06;
         let Some(subject) = self.scene.subjects.get_mut(selected_index) else {
             return false;
         };
@@ -216,7 +220,7 @@ impl PoseStudioState {
             ContactPinTarget::SubjectJoint {
                 target_subject_id: partner_id,
                 target_joint,
-                offset: SceneVec3::ZERO,
+                offset: separation,
             },
             0.92,
         ));
@@ -519,6 +523,7 @@ pub struct PoseStudioPanel {
     target_node: SymbolId,
     state: PoseStudioState,
     load_task: Option<Task<()>>,
+    load_sequence: u64,
     preview_task: Option<Task<()>>,
     preview_in_flight: bool,
     queued_preview: Option<PreviewQuality>,
@@ -541,6 +546,7 @@ impl PoseStudioPanel {
             target_node,
             state: PoseStudioState::default(),
             load_task: None,
+            load_sequence: 0,
             preview_task: None,
             preview_in_flight: false,
             queued_preview: None,
@@ -559,6 +565,8 @@ impl PoseStudioPanel {
     }
 
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.cancel_load();
+        let sequence = self.load_sequence;
         let handle = self.app.clone();
         let target_node = self.target_node.clone();
         self.load_task = Some(cx.spawn(async move |this, cx| {
@@ -566,6 +574,9 @@ impl PoseStudioPanel {
                 .pose_load_for_image_node(target_node, CancellationToken::new())
                 .await;
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.load_sequence != sequence {
+                    return;
+                }
                 panel.load_task = None;
                 match result {
                     Ok(Some(loaded)) => {
@@ -578,6 +589,7 @@ impl PoseStudioPanel {
                     Err(error) if error.code().as_str() == "scene.cancelled" => {}
                     Err(error) => {
                         logging::warn!(reason = %error.code(), "pose studio reload failed");
+                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
                     }
                 }
                 panel.request_preview(PreviewQuality::Final, cx);
@@ -586,6 +598,11 @@ impl PoseStudioPanel {
                 logging::warn!(reason = ?error, "pose studio load update failed");
             }
         }));
+    }
+
+    fn cancel_load(&mut self) {
+        self.load_sequence = self.load_sequence.saturating_add(1);
+        self.load_task = None;
     }
 
     pub fn target_node(&self) -> &SymbolId {
@@ -616,7 +633,7 @@ impl PoseStudioPanel {
     }
 
     fn invalidate_drag_tasks(&mut self) {
-        self.load_task = None;
+        self.cancel_load();
         self.drag_sequence = self.drag_sequence.saturating_add(1);
         self.pending_drag_delta = (0.0, 0.0);
         self.drag_task = None;
@@ -630,7 +647,12 @@ impl PoseStudioPanel {
             .scene()
             .subjects
             .iter()
-            .filter_map(|subject| subject.entity_reference.clone())
+            .filter_map(|subject| {
+                subject
+                    .entity_reference
+                    .as_deref()
+                    .map(|reference| normalize_character_reference(reference).to_owned())
+            })
             .collect::<Vec<_>>();
         let unbound = self
             .state
@@ -679,7 +701,7 @@ impl PoseStudioPanel {
     }
 
     fn select_channel(&mut self, channel: PoseRenderChannel, cx: &mut Context<Self>) {
-        self.load_task = None;
+        self.cancel_load();
         self.state.set_channel(channel);
         self.request_preview(PreviewQuality::Final, cx);
         cx.notify();
@@ -700,7 +722,7 @@ impl PoseStudioPanel {
     }
 
     fn toggle_composite_sheet(&mut self, cx: &mut Context<Self>) {
-        self.load_task = None;
+        self.cancel_load();
         self.state.toggle_composite_sheet();
         self.request_preview(PreviewQuality::Final, cx);
         cx.notify();
@@ -738,6 +760,11 @@ impl PoseStudioPanel {
                             panel.error = Some(crate::i18n::localize_error(&error).message.into());
                         }
                     }
+                }
+                if panel.pending_drag_delta.0.abs() > f32::EPSILON
+                    || panel.pending_drag_delta.1.abs() > f32::EPSILON
+                {
+                    panel.flush_joint_drag(cx);
                 }
                 cx.notify();
             }) {
@@ -940,7 +967,7 @@ impl PoseStudioPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_task = None;
+        self.cancel_load();
         self.state.select_joint(subject_id, joint);
         self.state.begin_drag(event.position, false);
         self.pending_drag_delta = (0.0, 0.0);
@@ -954,7 +981,7 @@ impl PoseStudioPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_task = None;
+        self.cancel_load();
         self.state.begin_drag(event.position, true);
         cx.notify();
     }
@@ -1002,7 +1029,7 @@ impl PoseStudioPanel {
         if delta.abs() <= f32::EPSILON {
             return;
         }
-        self.load_task = None;
+        self.cancel_load();
         self.state.zoom_camera_by(delta / 32.0);
         self.request_preview(PreviewQuality::Interactive, cx);
         self.settle_task = Some(cx.spawn(async move |this, cx| {
@@ -1017,16 +1044,23 @@ impl PoseStudioPanel {
         cx.notify();
     }
 
+    fn resolved_adoption_pose_id(&self) -> Result<SymbolId, SharedString> {
+        if let Some(existing) = &self.adopted_pose {
+            return Ok(existing.clone());
+        }
+        let pose_id_text = format!("{}_pose", self.target_node.as_str());
+        SymbolId::parse(&pose_id_text).map_err(|error| error.code().as_str().into())
+    }
+
     fn adopt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
-        self.load_task = None;
-        let pose_id_text = format!("{}_pose", self.target_node.as_str());
-        let pose_id = match SymbolId::parse(&pose_id_text) {
+        self.cancel_load();
+        let pose_id = match self.resolved_adoption_pose_id() {
             Ok(pose_id) => pose_id,
             Err(error) => {
-                self.error = Some(error.code().as_str().into());
+                self.error = Some(error);
                 cx.notify();
                 return;
             }
@@ -1035,7 +1069,6 @@ impl PoseStudioPanel {
             t!("pose.studio.display_name", node = self.target_node.as_str()).into_owned();
         self.saving = true;
         self.error = None;
-        self.adopted_pose = None;
         cx.notify();
         let handle = self.app.clone();
         let scene = self.state.scene().clone();
@@ -1460,7 +1493,8 @@ impl PoseStudioPanel {
                         menu.item(
                             check_menu_item(
                                 name.clone(),
-                                menu_current.as_deref() == Some(reference.as_str()),
+                                menu_current.as_deref().map(normalize_character_reference)
+                                    == Some(reference.as_str()),
                                 None,
                                 cx,
                             )
@@ -1583,7 +1617,7 @@ impl Render for PoseStudioPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let can_adopt = !self.saving && self.state.all_subjects_bound();
+        let can_adopt = !self.saving && self.load_task.is_none() && self.state.all_subjects_bound();
         let adopt_button = action_button("pose-studio-adopt", can_adopt, cx)
             .xsmall()
             .label(t!("pose.studio.adopt_to_node"))
@@ -1625,6 +1659,13 @@ impl Render for PoseStudioPanel {
             .child(adopt_button)
             .into_any_element()
     }
+}
+
+fn normalize_character_reference(reference: &str) -> &str {
+    reference
+        .trim()
+        .trim_start_matches("@{")
+        .trim_end_matches('}')
 }
 
 fn mirrored_partner_joint(joint: SkeletonJoint) -> SkeletonJoint {
@@ -1884,6 +1925,15 @@ mod tests {
         assert!(state.pin_selected_joint_to_partner());
         assert!(state.is_joint_pinned("subject_1", SkeletonJoint::HandRight));
         assert_eq!(state.active_pin_count(), baseline + 2);
+        let partner_pin = state.scene().subjects[0]
+            .pins
+            .iter()
+            .find(|pin| pin.joint == SkeletonJoint::HandRight)
+            .expect("partner pin");
+        assert!(matches!(
+            partner_pin.target,
+            app::ContactPinTarget::SubjectJoint { offset, .. } if offset.length() > 0.04
+        ));
 
         assert!(state.clear_selected_joint_pin());
         assert!(!state.is_joint_pinned("subject_1", SkeletonJoint::HandRight));

@@ -872,5 +872,22 @@ mod tests {
             .expect("wgpu mannequin render");
         assert_eq!(rgba.len(), 160 * 120 * 4);
         assert!(rgba.chunks(4).any(|pixel| pixel != [236, 239, 244, 255]));
+
+        let depth_rgba = backend
+            .render_rgba8(
+                &scene,
+                OrbitCamera::default(),
+                size,
+                PoseRenderChannel::Depth,
+                &CancellationToken::new(),
+            )
+            .expect("wgpu depth render");
+        assert_eq!(depth_rgba.len(), 160 * 120 * 4);
+        assert!(depth_rgba.chunks(4).any(|pixel| pixel[0] > 0));
+        assert!(
+            depth_rgba
+                .chunks(4)
+                .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2] && pixel[3] == 255)
+        );
     }
 }
