@@ -439,7 +439,7 @@ async fn image_drop_as_entities_is_one_undo_step() {
     let canvas = create_project(&handle, &temp).await;
     refresh(&handle).await;
     let before = read(&handle, "canvases/main.json").await;
-    let first = temp.path().join("hero.png");
+    let first = temp.path().join("林霄.png");
     let second = temp.path().join("shadow.png");
     std::fs::write(&first, b"hero-image").expect("hero image");
     std::fs::write(&second, b"shadow-image").expect("shadow image");
@@ -457,9 +457,10 @@ async fn image_drop_as_entities_is_one_undo_step() {
         .expect("drop entities");
     assert_eq!(dropped.canvas().node_ids().len(), 2);
     assert_eq!(dropped.entities().len(), 2);
-    for entity in dropped.entities() {
+    for (entity, expected_name) in dropped.entities().iter().zip(["林霄", "shadow"]) {
         let text = read(&handle, entity.path().as_str()).await;
         assert!(text.contains("kind=\"character\""));
+        assert!(text.contains(&format!("name=\"{expected_name}\"")));
         assert!(text.contains(&format!(
             "media/imports/{}-primary.png",
             entity.id().as_str()
@@ -482,6 +483,12 @@ async fn image_drop_as_entities_is_one_undo_step() {
                 .iter()
                 .any(|entity| entity.id().as_str() == view.target())
     )));
+    let positions = document
+        .nodes()
+        .iter()
+        .map(|node| (node.position().x(), node.position().y()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, vec![(40.0, 60.0), (40.0 + 288.0, 60.0)]);
 
     handle
         .undo_project()
@@ -555,6 +562,44 @@ async fn image_drop_refuses_unsupported_files_without_writing() {
     };
     assert_eq!(error.code().as_str(), "agent.attachment_read_failed");
     assert_eq!(read(&handle, "canvases/main.json").await, before);
+}
+
+#[tokio::test]
+async fn cancelled_image_drop_writes_nothing() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let source = temp.path().join("cancel.png");
+    std::fs::write(&source, b"cancelled-image").expect("image file");
+
+    for placement in [
+        SemanticImagePlacement::MediaNode,
+        SemanticImagePlacement::Entity,
+    ] {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let request = SemanticImageDrop::new(
+            canvas.clone(),
+            Point::new(10.0, 20.0).expect("point"),
+            vec![source.clone()],
+            placement,
+        );
+        let result = handle
+            .place_semantic_images_on_canvas(request, cancel)
+            .await;
+        assert!(result.is_err(), "a cancelled drop must fail");
+        assert_eq!(read(&handle, "canvases/main.json").await, before);
+    }
+    let imports = temp
+        .path()
+        .join("semantic-canvas")
+        .join("media")
+        .join("imports");
+    if let Ok(entries) = std::fs::read_dir(&imports) {
+        assert_eq!(entries.count(), 0);
+    }
 }
 
 #[tokio::test]

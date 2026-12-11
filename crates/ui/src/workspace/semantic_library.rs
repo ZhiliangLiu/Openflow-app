@@ -1747,8 +1747,12 @@ impl Render for SemanticLibrary {
                             "left" => this.move_selection_grid(-1, 0, cx),
                             "right" => this.move_selection_grid(1, 0, cx),
                             "enter" => this.activate_selected(cx),
-                            "escape" if !cx.stop_active_drag(window) => {
-                                this.cancel_create(window, cx);
+                            "escape" => {
+                                if cx.stop_active_drag(window) {
+                                    cx.stop_propagation();
+                                } else {
+                                    this.cancel_create(window, cx);
+                                }
                             }
                             _ => {}
                         }

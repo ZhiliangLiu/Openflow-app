@@ -31,6 +31,7 @@ use crate::canvas::run_bar::RunBar;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::ViewerOpenResult;
+use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, StatusDot, StatusTone, Surface,
     SurfaceVariant, action_button, typography,
@@ -2015,6 +2016,7 @@ impl SemanticCanvasPanel {
             image_drop_menu(panel.clone())
                 .build_in(menu, window, cx)
                 .min_w(px(220.0))
+                .accessibility_label(t!("canvas.semantic.image_drop.menu"))
         });
         let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
             this.pending_image = None;
@@ -2693,8 +2695,8 @@ impl SemanticCanvasPanel {
                 payload: DropPayload::Files(paths),
             } => {
                 let Some(paths) = accepted_image_paths(paths) else {
-                    self.notice = Some(t!("canvas.semantic.image_drop.unsupported").into());
-                    cx.notify();
+                    Toast::error(t!("canvas.semantic.image_drop.unsupported").into_owned())
+                        .push(window, cx);
                     return;
                 };
                 let Ok(at) = Point::new(f64::from(position.x), f64::from(position.y)) else {
@@ -2847,6 +2849,7 @@ impl SemanticCanvasPanel {
                 }
             })
             .id("semantic-canvas-surface")
+            .test_support()
             .key_context("SemanticCanvas")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &SemanticCanvasAddNode, window, cx| {

@@ -182,6 +182,9 @@ canvas.semantic.image_drop.media:
 canvas.semantic.image_drop.entity:
   en: 'New entity from image'
   zh-CN: '从图像新建实体'
+canvas.semantic.image_drop.menu:
+  en: 'Image drop actions'
+  zh-CN: '图片拖放操作'
 canvas.semantic.image_drop.unsupported:
   en: 'Only image files can be dropped on the canvas. Nothing was written.'
   zh-CN: '只能把图片文件拖到画布上，未写入任何内容。'

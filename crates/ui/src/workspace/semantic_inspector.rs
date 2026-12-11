@@ -2804,6 +2804,7 @@ impl Render for SemanticInspector {
             .child(
                 h_flex()
                     .id("semantic-inspector-title")
+                    .test_support()
                     .w_full()
                     .items_center()
                     .justify_between()
