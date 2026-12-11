@@ -1,0 +1,627 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use app::FinishReason;
+use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
+use app::{
+    AppHandle, CreativeDefaults, ModelConfig, NewSemanticProject, Protocol, ProviderConfig,
+    SymbolId, TextProviderChange, WorkspacePath,
+};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use theme::{ThemePreference, ThemeRegistry};
+
+use ui::canvas::candidate_strip::{
+    CandidateStrip, CandidateStripPhase, candidate_cost, remaining_days,
+};
+use ui::canvas::nodes::generation::{GenerationCardState, GenerationOutput, semantic_card_state};
+use ui::canvas::run_bar::{RunBar, RunBarPhase};
+use ui::state::AppState;
+use ui::workspace::semantic_inspector::SemanticInspector;
+
+const IMAGE_NODE: &str = r#"<image-gen id="shot01" name="Shot 01">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#;
+
+const LOCKED_NODE: &str = r#"<image-gen id="shot02" name="Shot 02" locked="true">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a window</prompt>
+</image-gen>
+"#;
+
+fn install_test_theme(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    });
+}
+
+fn start_runtime() -> tokio::runtime::Runtime {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    ui::state::runtime::install(runtime.handle().clone());
+    runtime
+}
+
+fn pump(runtime: &tokio::runtime::Runtime) {
+    runtime.block_on(async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    });
+}
+
+fn create_project(
+    handle: &AppHandle,
+    runtime: &tokio::runtime::Runtime,
+    directory: &Path,
+) -> PathBuf {
+    let request = NewSemanticProject::new(directory.to_path_buf(), "Generation")
+        .with_creative_defaults(
+            CreativeDefaults::new("16:9", "1080p", 24, "zh-CN").expect("creative defaults"),
+        );
+    runtime
+        .block_on(handle.create_semantic_project(request))
+        .expect("project created");
+    directory.to_path_buf()
+}
+
+fn write_file(handle: &AppHandle, runtime: &tokio::runtime::Runtime, path: &str, body: &str) {
+    let path = WorkspacePath::parse(path).expect("workspace path");
+    runtime
+        .block_on(handle.write_project_file(&path, body, None))
+        .expect("file written");
+}
+
+fn refresh(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+}
+
+fn app_state(handle: &AppHandle, cx: &mut TestAppContext) -> Entity<AppState> {
+    cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)))
+}
+
+fn wait_until(
+    runtime: &tokio::runtime::Runtime,
+    window: &mut gpui_kit::VisualTestContext,
+    mut ready: impl FnMut(&mut gpui_kit::VisualTestContext) -> bool,
+) {
+    for _ in 0..400 {
+        window.run_until_parked();
+        if ready(window) {
+            return;
+        }
+        pump(runtime);
+    }
+    panic!("condition never became true");
+}
+
+fn advance_to(
+    runtime: &tokio::runtime::Runtime,
+    window: &mut gpui_kit::VisualTestContext,
+    bar: &Entity<RunBar>,
+    phase: RunBarPhase,
+) {
+    for _ in 0..600 {
+        window.run_until_parked();
+        let current = window.update(|_, cx| bar.read(cx).phase());
+        if current == phase {
+            return;
+        }
+        if current == RunBarPhase::Requote {
+            window.update(|_, cx| bar.update(cx, |bar, cx| bar.confirm_requote(cx)));
+        }
+        if current == RunBarPhase::Failed {
+            let error = window.update(|_, cx| bar.read(cx).last_error().cloned());
+            panic!("run failed before {phase:?}: {error:?}");
+        }
+        pump(runtime);
+    }
+    let (actual, error) = window.update(|_, cx| {
+        let bar = bar.read(cx);
+        (bar.phase(), bar.last_error().cloned())
+    });
+    panic!("phase never became {phase:?}: {actual:?} {error:?}");
+}
+
+fn install_text_provider(
+    harness: &TestAppHarness,
+    runtime: &tokio::runtime::Runtime,
+    steps: usize,
+) -> Arc<ScriptedTextProvider> {
+    let provider = Arc::new(ScriptedTextProvider::new());
+    for _ in 0..steps {
+        provider.push_step(ScriptedTextStep::events(vec![
+            TextEvent::TextDelta {
+                block_id: "block-1".to_owned(),
+                text: "the written line".to_owned(),
+            },
+            TextEvent::Finished {
+                reason: FinishReason::Stop,
+            },
+        ]));
+    }
+    harness.install_text_provider(provider.clone());
+    let handle = harness.handle();
+    let config = ProviderConfig::new(
+        "local-test",
+        "https://example.com/v1".parse().expect("url"),
+        Protocol::OpenAiCompletions,
+    )
+    .with_label("Local Test")
+    .with_models(vec![ModelConfig::new("test-model", "Test Model")]);
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    runtime
+        .block_on(handle.apply_text_provider_settings(
+            settings.revision().clone(),
+            TextProviderChange::Upsert {
+                config,
+                api_key: Some("test-key".to_owned()),
+            },
+        ))
+        .expect("text provider settings");
+    provider
+}
+
+fn write_text_node(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
+    write_file(
+        handle,
+        runtime,
+        "nodes/line.xml",
+        r#"<text-gen id="line" name="Line">
+  <params provider="local-test" model="test-model" />
+  <prompt>write a line</prompt>
+</text-gen>
+"#,
+    );
+}
+
+#[test]
+fn card_states_cover_missing_fresh_stale_unverified_and_locked() {
+    let state =
+        |freshness: Option<&app::Freshness>, locked: bool| semantic_card_state(freshness, locked);
+    assert_eq!(state(None, false), GenerationCardState::MissingOutput);
+    assert_eq!(
+        state(Some(&app::Freshness::MissingOutput), false),
+        GenerationCardState::MissingOutput
+    );
+    assert_eq!(
+        state(Some(&app::Freshness::Fresh), false),
+        GenerationCardState::Ready
+    );
+    assert_eq!(
+        state(Some(&app::Freshness::Stale), false),
+        GenerationCardState::Stale
+    );
+    assert_eq!(
+        state(Some(&app::Freshness::UnverifiedOutput), false),
+        GenerationCardState::Unverified
+    );
+    assert_eq!(
+        state(Some(&app::Freshness::Fresh), true),
+        GenerationCardState::Locked
+    );
+    assert!(GenerationCardState::MissingOutput.shows_placeholder());
+    assert!(!GenerationCardState::Ready.shows_placeholder());
+    assert!(GenerationCardState::Running.run_disabled());
+    assert!(GenerationCardState::Locked.run_disabled());
+    assert!(GenerationCardState::Stale.reruns());
+    assert_eq!(
+        GenerationOutput::from_tag_name("video-gen"),
+        GenerationOutput::Video
+    );
+}
+
+#[gpui_kit::test]
+fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
+    write_file(&handle, &runtime, "nodes/shot02.xml", LOCKED_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let snapshot = state
+        .read_with(cx, |state, _| state.semantic_snapshot().cloned())
+        .expect("snapshot");
+    let missing = SymbolId::parse("shot01").expect("node");
+    let locked = SymbolId::parse("shot02").expect("node");
+    assert_eq!(
+        semantic_card_state(snapshot.freshness(&missing).as_ref(), false),
+        GenerationCardState::MissingOutput
+    );
+    assert_eq!(
+        semantic_card_state(snapshot.freshness(&locked).as_ref(), true),
+        GenerationCardState::Locked
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn the_inspector_builds_schema_fields_with_defaults(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_text_provider(&harness, &runtime, 0);
+    write_text_node(&handle, &runtime);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("line", window, cx);
+        });
+    });
+    for _ in 0..200 {
+        window.run_until_parked();
+        if window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .generation_schema()
+                .is_some_and(|schema| schema.parameters().len() >= 2)
+        }) {
+            break;
+        }
+        pump(&runtime);
+    }
+    window.update(|_, cx| {
+        let inspector = inspector.read(cx);
+        let schema = inspector.generation_schema().expect("schema loaded");
+        assert_eq!(schema.provider(), "local-test");
+        assert_eq!(schema.model(), "test-model");
+        assert!(
+            schema
+                .parameters()
+                .iter()
+                .any(|parameter| parameter.key() == "doc-glossary")
+        );
+        assert!(inspector.generation_incompatible_params().is_empty());
+        let glossary = schema
+            .parameters()
+            .iter()
+            .find(|parameter| parameter.key() == "doc-glossary")
+            .expect("doc-glossary");
+        assert_eq!(glossary.default_value(), Some("false"));
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_text_provider(&harness, &runtime, 0);
+    write_file(
+        &handle,
+        &runtime,
+        "nodes/first.xml",
+        r#"<text-gen id="first" name="First">
+  <params provider="local-test" model="test-model" vision="false" />
+  <prompt>first</prompt>
+</text-gen>
+"#,
+    );
+    write_file(
+        &handle,
+        &runtime,
+        "nodes/second.xml",
+        r#"<text-gen id="second" name="Second">
+  <params provider="local-test" model="test-model" vision="true" />
+  <prompt>second</prompt>
+</text-gen>
+"#,
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("first", window, cx));
+    });
+    for _ in 0..200 {
+        window.run_until_parked();
+        if window.update(|_, cx| inspector.read(cx).generation_schema().is_some()) {
+            break;
+        }
+        pump(&runtime);
+    }
+    window.update(|_, cx| {
+        assert_eq!(
+            inspector.read(cx).generation_parameter_value("vision", cx),
+            Some("false".to_owned())
+        );
+    });
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("second", window, cx));
+    });
+    window.update(|_, cx| {
+        assert_eq!(
+            inspector.read(cx).generation_parameter_value("vision", cx),
+            Some("true".to_owned())
+        );
+        assert_eq!(
+            inspector
+                .read(cx)
+                .generation_parameter_value("doc-glossary", cx),
+            Some("false".to_owned())
+        );
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn the_inspector_builds_the_generation_form_from_the_node_recipe(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("shot01", window, cx);
+        });
+    });
+    let recipe = window.update(|window, cx| {
+        let _ = window;
+        inspector
+            .read(cx)
+            .generation_recipe()
+            .cloned()
+            .expect("generation recipe")
+    });
+    assert_eq!(recipe.provider(), "studio");
+    assert_eq!(recipe.model(), "image-preview");
+    assert_eq!(recipe.prompt(), "paint a doorway");
+    assert!(recipe.params().is_empty());
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    install_text_provider(&harness, &runtime, 1);
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_text_node(&handle, &runtime);
+    refresh(&handle, &runtime);
+    let node = SymbolId::parse("line").expect("node");
+    let takes = runtime
+        .block_on(handle.semantic_generation_execute_text_for_test(
+            node.clone(),
+            app::TaskId::new(),
+            "write a line".to_owned(),
+            "local-test".to_owned(),
+            "test-model".to_owned(),
+        ))
+        .expect("candidate takes");
+    assert_eq!(takes.len(), 1);
+    let expiry = takes[0]
+        .trash_expires_at_milliseconds()
+        .expect("trash expiry");
+    assert!(remaining_days(expiry, takes[0].created_at_milliseconds() as i64) >= 6);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (strip, window) = cx.add_window_view(|_, cx| CandidateStrip::new(state, node.clone(), cx));
+    wait_until(&runtime, window, |window| {
+        window.update(|_, cx| {
+            let strip = strip.read(cx);
+            !strip.is_loading() && strip.candidates().len() == 1
+        })
+    });
+    window.update(|_, cx| {
+        strip.update(cx, |strip, cx| {
+            assert_eq!(strip.phase(), CandidateStripPhase::AwaitingChoice);
+            assert_eq!(strip.selected_index(), 0);
+            assert!(!strip.candidates().is_empty());
+            assert!(candidate_cost(strip.selected_candidate().expect("selected")).is_none());
+            strip.select_next(cx);
+        })
+    });
+    window.update(|window, cx| {
+        strip.update(cx, |strip, cx| strip.adopt_selected(window, cx));
+    });
+    wait_until(&runtime, window, |window| {
+        window.update(|_, cx| strip.read(cx).last_adopted().is_some())
+    });
+    let result = WorkspacePath::parse("results/line.md").expect("result path");
+    assert!(
+        runtime.block_on(handle.read_project_file(&result)).is_ok(),
+        "adoption writes the output record"
+    );
+    runtime
+        .block_on(handle.undo_project())
+        .expect("undo")
+        .expect("undo step");
+    assert!(
+        runtime.block_on(handle.read_project_file(&result)).is_err(),
+        "undo removes the adopted record"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let provider = install_text_provider(&harness, &runtime, 1);
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_text_node(&handle, &runtime);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state, cx));
+    let node = SymbolId::parse("line").expect("node");
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            bar.set_targets(vec![node.clone()], cx);
+            bar.plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            let plan = bar.plan_view().expect("plan");
+            assert_eq!(plan.scheduled_count(), 1);
+            assert_eq!(plan.layers.len(), 1);
+            assert_eq!(plan.layers[0][0].name.as_ref(), "Line");
+            bar.start_automatic(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Finished);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, _| {
+            assert_eq!(bar.last_mode(), app::CascadeMode::Automatic);
+            let outcomes = bar.outcomes();
+            assert_eq!(outcomes.len(), 1);
+            assert!(matches!(
+                outcomes[0].disposition,
+                app::RunDisposition::Adopted | app::RunDisposition::Ready
+            ));
+        })
+    });
+    let result = WorkspacePath::parse("results/line.md").expect("result path");
+    assert!(
+        runtime.block_on(handle.read_project_file(&result)).is_ok(),
+        "the cascade adopts the generated text"
+    );
+    assert_eq!(
+        provider.recorded_requests().len(),
+        1,
+        "the fake provider receives exactly one request"
+    );
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.plan(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, _| {
+            let plan = bar.plan_view().expect("replanned view");
+            assert_eq!(plan.scheduled_count(), 0);
+            assert!(
+                plan.skipped
+                    .iter()
+                    .any(|entry| entry.name.as_ref() == "Line"),
+                "a reusable node is listed as skipped"
+            );
+            assert_eq!(plan.quoted, 0);
+            assert_eq!(plan.unknown, 0);
+        })
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let provider = install_text_provider(&harness, &runtime, 1);
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_text_node(&handle, &runtime);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state, cx));
+    let node = SymbolId::parse("line").expect("node");
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            bar.set_targets(vec![node], cx);
+            bar.plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.start_step_gate(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Gate);
+    let gate_strip = window.update(|_, cx| {
+        let bar = bar.read(cx);
+        let gate = bar.gate().expect("gate");
+        assert_eq!(gate.layer(), 0);
+        assert_eq!(gate.strips().len(), 1);
+        gate.strips()[0].clone()
+    });
+    window.update(|_, cx| assert!(!gate_strip.read(cx).candidates().is_empty()));
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.continue_gate(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Finished);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, _| {
+            assert_eq!(bar.last_mode(), app::CascadeMode::StepWithGate);
+            assert_eq!(bar.outcomes().len(), 1);
+        })
+    });
+    assert_eq!(provider.recorded_requests().len(), 1);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn run_bar_marks_locked_nodes_as_skipped_without_submitting(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(&handle, &runtime, "nodes/shot01.xml", IMAGE_NODE);
+    write_file(&handle, &runtime, "nodes/shot02.xml", LOCKED_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state, cx));
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            bar.set_targets(
+                vec![
+                    SymbolId::parse("shot01").expect("node"),
+                    SymbolId::parse("shot02").expect("node"),
+                ],
+                cx,
+            );
+            bar.plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, _| {
+            let plan = bar.plan_view().expect("plan");
+            assert!(
+                plan.skipped
+                    .iter()
+                    .any(|entry| entry.name.as_ref() == "Shot 02")
+            );
+            assert!(
+                plan.layers
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.name.as_ref() == "Shot 01")
+            );
+        })
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}

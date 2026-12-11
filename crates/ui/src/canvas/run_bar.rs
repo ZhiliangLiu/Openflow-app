@@ -1,0 +1,1093 @@
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{Sizable as _, Size as ComponentSize};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
+
+use crate::canvas::candidate_strip::CandidateStrip;
+use crate::design::{
+    InlineAlert, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
+    diagnostic_message, typography,
+};
+use crate::state::{AppState, AppStateEvent};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunBarPhase {
+    #[default]
+    Idle,
+    Planning,
+    Planned,
+    Running,
+    Gate,
+    Requote,
+    Finished,
+    Failed,
+}
+
+impl RunBarPhase {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Idle => "node.run_bar.state.idle",
+            Self::Planning => "node.run_bar.state.planning",
+            Self::Planned => "node.run_bar.state.planned",
+            Self::Running => "node.run_bar.state.running",
+            Self::Gate => "node.run_bar.state.gate",
+            Self::Requote => "node.run_bar.state.requote",
+            Self::Finished => "node.run_bar.state.finished",
+            Self::Failed => "node.run_bar.state.failed",
+        }
+    }
+
+    pub fn tone(self) -> StatusTone {
+        match self {
+            Self::Idle | Self::Planning | Self::Planned => StatusTone::Neutral,
+            Self::Running => StatusTone::Running,
+            Self::Gate | Self::Requote => StatusTone::Warning,
+            Self::Finished => StatusTone::Success,
+            Self::Failed => StatusTone::Danger,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunBarReason {
+    Scheduled { prerequisite: bool },
+    Reused,
+    Locked,
+    FreshOutput,
+    Skipped,
+}
+
+impl RunBarReason {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Scheduled {
+                prerequisite: false,
+            } => "node.run_bar.reason.scheduled",
+            Self::Scheduled { prerequisite: true } => "node.run_bar.reason.prerequisite",
+            Self::Reused => "node.run_bar.reason.reused",
+            Self::Locked => "node.run_bar.reason.locked",
+            Self::FreshOutput => "node.run_bar.reason.fresh",
+            Self::Skipped => "node.run_bar.reason.skipped",
+        }
+    }
+
+    pub fn tone(self) -> StatusTone {
+        match self {
+            Self::Scheduled { .. } => StatusTone::Info,
+            Self::Reused | Self::FreshOutput => StatusTone::Neutral,
+            Self::Locked | Self::Skipped => StatusTone::Warning,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunBarEntry {
+    pub node: app::SymbolId,
+    pub name: SharedString,
+    pub reason: RunBarReason,
+    pub price: Option<SharedString>,
+    pub waiting_for_upstream: bool,
+    pub detail: Option<SharedString>,
+    pub diagnostics: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunBarPlan {
+    pub layers: Vec<Vec<RunBarEntry>>,
+    pub skipped: Vec<RunBarEntry>,
+    pub quoted: usize,
+    pub unknown: usize,
+    pub unavailable: usize,
+}
+
+impl RunBarPlan {
+    pub fn scheduled_count(&self) -> usize {
+        self.layers.iter().map(Vec::len).sum()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunBarOutcome {
+    pub node: app::SymbolId,
+    pub name: SharedString,
+    pub disposition: app::RunDisposition,
+    pub candidates: usize,
+    pub adopted: bool,
+}
+
+pub fn reason_label(reason: app::RunQuoteReason) -> RunBarReason {
+    match reason {
+        app::RunQuoteReason::Scheduled { prerequisite } => RunBarReason::Scheduled { prerequisite },
+        app::RunQuoteReason::Reused { locked: true } => RunBarReason::Locked,
+        app::RunQuoteReason::Reused { locked: false } => RunBarReason::Reused,
+        app::RunQuoteReason::Skipped { reason } => match reason {
+            app::SkipReason::Locked => RunBarReason::Locked,
+            app::SkipReason::FreshOutput => RunBarReason::FreshOutput,
+            _ => RunBarReason::Skipped,
+        },
+        _ => RunBarReason::Skipped,
+    }
+}
+
+pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
+    let snapshot = app_state.semantic_snapshot();
+    let name = |node: &app::SymbolId| {
+        snapshot
+            .and_then(|snapshot| snapshot.row(node.as_str()))
+            .map(|row| SharedString::from(row.display_name().to_owned()))
+            .unwrap_or_else(|| SharedString::from(node.as_str().to_owned()))
+    };
+    let mut scheduled: BTreeMap<app::SymbolId, RunBarEntry> = BTreeMap::new();
+    let mut plan = RunBarPlan::default();
+    for entry in quote.entries() {
+        let reason = reason_label(entry.reason());
+        let price = entry
+            .quote()
+            .price()
+            .map(|price| SharedString::from(price.price.clone()));
+        let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
+        let detail = entry
+            .diagnostics()
+            .first()
+            .map(|diagnostic| diagnostic_message(diagnostic.code().as_str()));
+        let row = RunBarEntry {
+            node: entry.node().clone(),
+            name: name(entry.node()),
+            reason,
+            price,
+            waiting_for_upstream,
+            detail: detail.map(SharedString::from),
+            diagnostics: entry.diagnostics().len(),
+        };
+        match reason {
+            RunBarReason::Scheduled { .. } => {
+                scheduled.insert(entry.node().clone(), row);
+            }
+            RunBarReason::Locked
+            | RunBarReason::Reused
+            | RunBarReason::FreshOutput
+            | RunBarReason::Skipped => {
+                if !entry.diagnostics().is_empty() {
+                    plan.unavailable = plan.unavailable.saturating_add(1);
+                }
+                plan.skipped.push(row);
+            }
+        }
+    }
+    for layer in quote.layers() {
+        let mut rows = Vec::new();
+        for node in layer {
+            if let Some(entry) = scheduled.remove(node) {
+                if entry.price.is_some() {
+                    plan.quoted = plan.quoted.saturating_add(1);
+                } else {
+                    plan.unknown = plan.unknown.saturating_add(1);
+                }
+                if entry.diagnostics > 0 {
+                    plan.unavailable = plan.unavailable.saturating_add(1);
+                }
+                rows.push(entry);
+            }
+        }
+        plan.layers.push(rows);
+    }
+    plan
+}
+
+pub struct RunBarGate {
+    approval: app::ApprovalId,
+    layer: usize,
+    strips: Vec<Entity<CandidateStrip>>,
+}
+
+impl RunBarGate {
+    pub fn layer(&self) -> usize {
+        self.layer
+    }
+
+    pub fn approval(&self) -> &app::ApprovalId {
+        &self.approval
+    }
+
+    pub fn strips(&self) -> &[Entity<CandidateStrip>] {
+        &self.strips
+    }
+}
+
+pub struct RunBarRequote {
+    approval: app::ApprovalId,
+    quote: app::RunQuote,
+}
+
+impl RunBarRequote {
+    pub fn approval(&self) -> &app::ApprovalId {
+        &self.approval
+    }
+
+    pub fn quote(&self) -> &app::RunQuote {
+        &self.quote
+    }
+}
+
+type LocateHandler = Rc<dyn Fn(&app::SymbolId, &mut Window, &mut App)>;
+
+pub struct RunBar {
+    app_state: Entity<AppState>,
+    targets: Vec<app::SymbolId>,
+    phase: RunBarPhase,
+    quote: Option<app::RunQuote>,
+    plan: Option<RunBarPlan>,
+    task: Option<app::TaskId>,
+    gate: Option<RunBarGate>,
+    requote: Option<RunBarRequote>,
+    outcomes: Vec<RunBarOutcome>,
+    error: Option<SharedString>,
+    last_mode: app::CascadeMode,
+    locate: Option<LocateHandler>,
+    focus_handle: FocusHandle,
+    _subscription: Subscription,
+    _observed: Subscription,
+}
+
+impl RunBar {
+    pub fn new(app_state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
+            if matches!(
+                event,
+                AppStateEvent::TasksUpdated | AppStateEvent::PendingInteractionsUpdated
+            ) {
+                this.sync_pending(cx);
+                cx.notify();
+            }
+        });
+        let observed = cx.observe(&app_state, |this, _, cx| {
+            this.sync_pending(cx);
+            cx.notify();
+        });
+        Self {
+            app_state,
+            targets: Vec::new(),
+            phase: RunBarPhase::Idle,
+            quote: None,
+            plan: None,
+            task: None,
+            gate: None,
+            requote: None,
+            outcomes: Vec::new(),
+            error: None,
+            last_mode: app::CascadeMode::Automatic,
+            locate: None,
+            focus_handle: cx.focus_handle().tab_stop(true),
+            _subscription: subscription,
+            _observed: observed,
+        }
+    }
+
+    pub fn phase(&self) -> RunBarPhase {
+        self.phase
+    }
+
+    pub fn plan_view(&self) -> Option<&RunBarPlan> {
+        self.plan.as_ref()
+    }
+
+    pub fn quote(&self) -> Option<&app::RunQuote> {
+        self.quote.as_ref()
+    }
+
+    pub fn task_id(&self) -> Option<&app::TaskId> {
+        self.task.as_ref()
+    }
+
+    pub fn gate(&self) -> Option<&RunBarGate> {
+        self.gate.as_ref()
+    }
+
+    pub fn requote(&self) -> Option<&RunBarRequote> {
+        self.requote.as_ref()
+    }
+
+    pub fn outcomes(&self) -> &[RunBarOutcome] {
+        &self.outcomes
+    }
+
+    pub fn last_error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    pub fn last_mode(&self) -> app::CascadeMode {
+        self.last_mode
+    }
+
+    pub fn set_locate_handler(
+        &mut self,
+        handler: impl Fn(&app::SymbolId, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.locate = Some(Rc::new(handler));
+        cx.notify();
+    }
+
+    pub fn set_targets(&mut self, targets: Vec<app::SymbolId>, cx: &mut Context<Self>) {
+        if self.targets != targets {
+            self.targets = targets;
+            self.quote = None;
+            self.plan = None;
+            self.outcomes.clear();
+            self.gate = None;
+            self.requote = None;
+            self.task = None;
+            self.phase = RunBarPhase::Idle;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    pub fn plan(&mut self, cx: &mut Context<Self>) {
+        if self.targets.is_empty() {
+            self.error = Some(t!("node.run_bar.no_targets").into_owned().into());
+            cx.notify();
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let targets = self.targets.clone();
+        self.phase = RunBarPhase::Planning;
+        self.error = None;
+        self.quote = None;
+        self.plan = None;
+        self.gate = None;
+        self.requote = None;
+        self.outcomes.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let receiver = crate::state::runtime::run_task(handle.plan_semantic_run(targets));
+            let result = receiver
+                .await
+                .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            if let Err(error) = this.update(cx, |bar, cx| {
+                match result {
+                    Ok(quote) => {
+                        let plan = plan_view(&quote, bar.app_state.read(cx));
+                        bar.quote = Some(quote);
+                        bar.plan = Some(plan);
+                        bar.phase = RunBarPhase::Planned;
+                    }
+                    Err(error) => bar.fail(error, cx),
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "run bar planning update failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_automatic(&mut self, cx: &mut Context<Self>) {
+        self.start(app::CascadeMode::Automatic, cx);
+    }
+
+    pub fn start_step_gate(&mut self, cx: &mut Context<Self>) {
+        self.start(app::CascadeMode::StepWithGate, cx);
+    }
+
+    pub fn start(&mut self, mode: app::CascadeMode, cx: &mut Context<Self>) {
+        let Some(quote) = self.quote.clone() else {
+            self.error = Some(t!("node.run_bar.no_quote").into_owned().into());
+            cx.notify();
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        match handle.run_semantic_plan(quote, mode) {
+            Ok(task) => {
+                self.task = Some(task.id().clone());
+                self.last_mode = mode;
+                self.phase = RunBarPhase::Running;
+                self.outcomes.clear();
+                self.gate = None;
+                self.requote = None;
+                self.error = None;
+                cx.notify();
+                let task_id = task.id().clone();
+                let receiver = crate::state::runtime::run_task(Ok(task));
+                cx.spawn(async move |this, cx| {
+                    let result = receiver
+                        .await
+                        .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+                    if let Err(error) = this.update(cx, |bar, cx| {
+                        match result {
+                            Ok(summary) => bar.finish(summary, cx),
+                            Err(error) => {
+                                let cancelled = error.code().as_str() == "app.cancelled";
+                                bar.fail(error, cx);
+                                if cancelled {
+                                    bar.phase = RunBarPhase::Idle;
+                                }
+                            }
+                        }
+                        if bar.task.as_ref() == Some(&task_id) {
+                            bar.task = None;
+                        }
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?error, "run bar execution update failed");
+                    }
+                })
+                .detach();
+            }
+            Err(error) => self.fail(error, cx),
+        }
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.task.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.cancel(&task) {
+            self.error = Some(crate::i18n::localize_error(&error).message.into());
+        }
+        cx.notify();
+    }
+
+    fn finish(&mut self, summary: app::RunSummary, cx: &mut Context<Self>) {
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        self.outcomes = summary
+            .outcomes()
+            .iter()
+            .map(|outcome| {
+                let name = snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.row(outcome.node().as_str()))
+                    .map(|row| SharedString::from(row.display_name().to_owned()))
+                    .unwrap_or_else(|| SharedString::from(outcome.node().as_str().to_owned()));
+                RunBarOutcome {
+                    node: outcome.node().clone(),
+                    name,
+                    disposition: outcome.disposition(),
+                    candidates: outcome.candidates().len(),
+                    adopted: outcome.adopted().is_some(),
+                }
+            })
+            .collect();
+        self.phase = RunBarPhase::Finished;
+        self.gate = None;
+        self.requote = None;
+    }
+
+    fn fail(&mut self, error: app::AppError, cx: &mut Context<Self>) {
+        self.error = Some(crate::i18n::localize_error(&error).message.into());
+        self.phase = RunBarPhase::Failed;
+        self.gate = None;
+        self.requote = None;
+        cx.notify();
+    }
+
+    pub fn continue_gate(&mut self, cx: &mut Context<Self>) {
+        let Some(gate) = self.gate.take() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.answer_approval(gate.approval, app::ApprovalDecision::Approve) {
+            self.fail(error, cx);
+            return;
+        }
+        self.phase = RunBarPhase::Running;
+        cx.notify();
+    }
+
+    pub fn cancel_gate(&mut self, cx: &mut Context<Self>) {
+        let Some(gate) = self.gate.take() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.answer_approval(gate.approval, app::ApprovalDecision::Abort) {
+            self.fail(error, cx);
+            return;
+        }
+        self.phase = RunBarPhase::Running;
+        cx.notify();
+    }
+
+    pub fn confirm_requote(&mut self, cx: &mut Context<Self>) {
+        let Some(requote) = self.requote.take() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.answer_approval(requote.approval, app::ApprovalDecision::Approve)
+        {
+            self.fail(error, cx);
+            return;
+        }
+        self.phase = RunBarPhase::Running;
+        cx.notify();
+    }
+
+    pub fn cancel_requote(&mut self, cx: &mut Context<Self>) {
+        let Some(requote) = self.requote.take() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.answer_approval(requote.approval, app::ApprovalDecision::Abort) {
+            self.fail(error, cx);
+            return;
+        }
+        self.phase = RunBarPhase::Running;
+        cx.notify();
+    }
+
+    fn sync_pending(&mut self, cx: &mut Context<Self>) {
+        let quote = self.quote.as_ref().map(|quote| quote.id().clone());
+        let Some(quote_id) = quote else {
+            return;
+        };
+        let approvals = self.app_state.read(cx).approvals().to_vec();
+        let gate = approvals
+            .iter()
+            .find_map(|pending| match pending.request() {
+                app::ApprovalRequest::SemanticGenerationGate {
+                    quote,
+                    layer,
+                    candidates,
+                } if quote == &quote_id => Some((pending.id().clone(), *layer, candidates.clone())),
+                _ => None,
+            });
+        let requote = approvals
+            .iter()
+            .find_map(|pending| match pending.request() {
+                app::ApprovalRequest::SemanticGenerationRequote { quote }
+                    if quote.id() == &quote_id =>
+                {
+                    Some((pending.id().clone(), quote.clone()))
+                }
+                _ => None,
+            });
+        if let Some((approval, layer, candidates)) = gate {
+            if self
+                .gate
+                .as_ref()
+                .is_none_or(|gate| gate.approval != approval)
+            {
+                let strips = self.gate_strips(&candidates, cx);
+                self.gate = Some(RunBarGate {
+                    approval,
+                    layer,
+                    strips,
+                });
+                self.phase = RunBarPhase::Gate;
+                cx.notify();
+            }
+        } else if self.gate.is_some() && requote.is_none() {
+            self.gate = None;
+            if self.phase == RunBarPhase::Gate {
+                self.phase = RunBarPhase::Running;
+            }
+            cx.notify();
+        }
+        if let Some((approval, quote)) = requote {
+            if self
+                .requote
+                .as_ref()
+                .is_none_or(|requote| requote.approval != approval)
+            {
+                self.requote = Some(RunBarRequote { approval, quote });
+                self.phase = RunBarPhase::Requote;
+                cx.notify();
+            }
+        } else if self.requote.is_some() {
+            self.requote = None;
+            if self.phase == RunBarPhase::Requote {
+                self.phase = RunBarPhase::Running;
+            }
+            cx.notify();
+        }
+    }
+
+    fn gate_strips(
+        &self,
+        candidates: &[app::CandidateTake],
+        cx: &mut Context<Self>,
+    ) -> Vec<Entity<CandidateStrip>> {
+        let mut grouped: BTreeMap<app::SymbolId, Vec<app::CandidateTake>> = BTreeMap::new();
+        for take in candidates {
+            grouped
+                .entry(take.node().clone())
+                .or_default()
+                .push(take.clone());
+        }
+        grouped
+            .into_iter()
+            .map(|(node, takes)| {
+                let strip = cx.new(|cx| CandidateStrip::new(self.app_state.clone(), node, cx));
+                strip.update(cx, |strip, cx| strip.ingest(takes, cx));
+                strip
+            })
+            .collect()
+    }
+
+    fn task_progress(&self, cx: &App) -> Option<(SharedString, Option<f32>)> {
+        let task = self.task.as_ref()?;
+        let snapshot = self
+            .app_state
+            .read(cx)
+            .tasks()
+            .iter()
+            .find(|snapshot| snapshot.id() == task)?;
+        let progress = snapshot.progress().and_then(|progress| {
+            let completed = progress.completed()?;
+            let total = progress.total()?;
+            (total > 0).then(|| (completed as f32 / total as f32).clamp(0.0, 1.0))
+        });
+        let label = match snapshot.state() {
+            app::TaskState::Queued => t!("node.run_bar.task.queued").into_owned(),
+            app::TaskState::Running => t!("node.run_bar.task.running").into_owned(),
+            _ => t!("node.run_bar.task.settling").into_owned(),
+        };
+        Some((SharedString::from(label), progress))
+    }
+}
+
+impl RunBar {
+    fn entry_row(&self, entry: &RunBarEntry, cx: &App) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let reason = t!(entry.reason.label_key()).into_owned();
+        let locate = self.locate.clone();
+        let node = entry.node.clone();
+        h_flex()
+            .id(ElementId::Name(
+                format!("run-bar-entry-{}", entry.node.as_str()).into(),
+            ))
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(theme.style.space.control_gap)
+            .when_some(locate, |row, locate| {
+                row.on_click(move |_, window, cx| locate(&node, window, cx))
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        typography(
+                            div().truncate(),
+                            TypographyRole::Body,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .child(entry.name.clone()),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(reason),
+                    )
+                    .when_some(entry.detail.clone(), |column, detail| {
+                        column.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(detail),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .when_some(entry.price.clone(), |row, price| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(price),
+                        )
+                    })
+                    .when(entry.waiting_for_upstream, |row| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("node.run_bar.cost.pending")),
+                        )
+                    })
+                    .when(entry.diagnostics > 0, |row| {
+                        row.child(StatusBadge::new(
+                            StatusTone::Danger,
+                            t!(
+                                "node.run_bar.diagnostics",
+                                count = crate::format::integer(entry.diagnostics as i64)
+                            ),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn plan_body(&self, plan: &RunBarPlan, cx: &App) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .children(plan.layers.iter().enumerate().map(|(index, layer)| {
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                typography(
+                                    div(),
+                                    TypographyRole::Caption,
+                                    ComponentSize::Small,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(t!(
+                                    "node.run_bar.layer",
+                                    layer = crate::format::integer(index as i64 + 1),
+                                    count = crate::format::integer(layer.len() as i64)
+                                )),
+                            )
+                            .children(layer.iter().map(|entry| self.entry_row(entry, cx))),
+                    )
+                    .into_any_element()
+            }))
+            .when(!plan.skipped.is_empty(), |body| {
+                body.child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(t!(
+                                        "node.run_bar.skipped",
+                                        count = crate::format::integer(plan.skipped.len() as i64)
+                                    )),
+                                )
+                                .children(
+                                    plan.skipped.iter().map(|entry| self.entry_row(entry, cx)),
+                                ),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!(
+                                "node.run_bar.cost.summary",
+                                quoted = crate::format::integer(plan.quoted as i64),
+                                unknown = crate::format::integer(plan.unknown as i64)
+                            )),
+                    )
+                    .when(plan.unavailable > 0, |row| {
+                        row.child(StatusBadge::new(
+                            StatusTone::Danger,
+                            t!(
+                                "node.run_bar.unavailable",
+                                count = crate::format::integer(plan.unavailable as i64)
+                            ),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for RunBar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let planned_body = self
+            .phase
+            .eq(&RunBarPhase::Planned)
+            .then(|| self.plan.as_ref().map(|plan| self.plan_body(plan, cx)))
+            .flatten();
+        let progress = self.task_progress(cx);
+        let outcomes = self
+            .outcomes
+            .iter()
+            .map(|outcome| {
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(
+                            div().truncate(),
+                            TypographyRole::Body,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .child(outcome.name.clone()),
+                    )
+                    .child(StatusBadge::new(
+                        disposition_tone(outcome.disposition),
+                        disposition_label(outcome.disposition),
+                    ))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .id("semantic-run-bar")
+            .test_support()
+            .track_focus(&self.focus_handle)
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(div(), TypographyRole::SectionTitle, size, cx)
+                            .child(t!("node.run_bar.title")),
+                    )
+                    .child(StatusBadge::new(
+                        self.phase.tone(),
+                        t!(self.phase.label_key()),
+                    )),
+            )
+            .when(self.phase == RunBarPhase::Idle, |bar| {
+                bar.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!(
+                            "node.run_bar.targets",
+                            count = crate::format::integer(self.targets.len() as i64)
+                        )),
+                )
+                .child(
+                    action_button("run-bar-plan", !self.targets.is_empty(), cx)
+                        .xsmall()
+                        .label(t!("node.run_bar.plan"))
+                        .on_click(cx.listener(|this, _, _, cx| this.plan(cx))),
+                )
+            })
+            .when(self.phase == RunBarPhase::Planning, |bar| {
+                bar.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("node.run_bar.planning")),
+                )
+            })
+            .when_some(planned_body, |bar, body| bar.child(body))
+            .when(self.phase == RunBarPhase::Planned, |bar| {
+                bar.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            action_button("run-bar-automatic", true, cx)
+                                .xsmall()
+                                .label(t!("node.run_bar.automatic"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_automatic(cx);
+                                })),
+                        )
+                        .child(
+                            action_button("run-bar-step", true, cx)
+                                .xsmall()
+                                .outline()
+                                .label(t!("node.run_bar.step"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_step_gate(cx);
+                                })),
+                        ),
+                )
+            })
+            .when(self.phase == RunBarPhase::Running, |bar| {
+                bar.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .when_some(progress, |panel, (label, progress)| {
+                            panel
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(label),
+                                )
+                                .when_some(progress, |panel, progress| {
+                                    panel.child(
+                                        typography(
+                                            div(),
+                                            TypographyRole::Caption,
+                                            ComponentSize::Small,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.muted)
+                                        .child(t!(
+                                            "node.run_bar.progress",
+                                            percent = crate::format::percentage(
+                                                (progress * 100.0).round() as u32
+                                            )
+                                        )),
+                                    )
+                                })
+                        })
+                        .child(
+                            action_button("run-bar-cancel", true, cx)
+                                .xsmall()
+                                .danger()
+                                .label(t!("node.run_bar.cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel(cx);
+                                })),
+                        ),
+                )
+            })
+            .when(self.phase == RunBarPhase::Gate, |bar| {
+                bar.when_some(self.gate.as_ref(), |bar, gate| {
+                    bar.child(
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!(
+                                "node.run_bar.gate",
+                                layer = crate::format::integer(gate.layer as i64 + 1)
+                            )),
+                    )
+                    .children(
+                        gate.strips
+                            .iter()
+                            .map(|strip| strip.clone().into_any_element()),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                action_button("run-bar-gate-continue", true, cx)
+                                    .xsmall()
+                                    .label(t!("node.run_bar.continue"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.continue_gate(cx);
+                                    })),
+                            )
+                            .child(
+                                action_button("run-bar-gate-cancel", true, cx)
+                                    .xsmall()
+                                    .outline()
+                                    .label(t!("node.run_bar.cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_gate(cx);
+                                    })),
+                            ),
+                    )
+                })
+            })
+            .when(self.phase == RunBarPhase::Requote, |bar| {
+                bar.when_some(self.requote.as_ref(), |bar, requote| {
+                    let requoted = plan_view(&requote.quote, self.app_state.read(cx));
+                    bar.child(
+                        InlineAlert::new("run-bar-requote", t!("node.run_bar.requote_title"))
+                            .tone(StatusTone::Warning)
+                            .detail(t!(
+                                "node.run_bar.requote_detail",
+                                count = crate::format::integer(requoted.scheduled_count() as i64)
+                            )),
+                    )
+                    .child(self.plan_body(&requoted, cx))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                action_button("run-bar-requote-confirm", true, cx)
+                                    .xsmall()
+                                    .label(t!("node.run_bar.requote_confirm"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_requote(cx);
+                                    })),
+                            )
+                            .child(
+                                action_button("run-bar-requote-cancel", true, cx)
+                                    .xsmall()
+                                    .outline()
+                                    .label(t!("node.run_bar.cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_requote(cx);
+                                    })),
+                            ),
+                    )
+                })
+            })
+            .when(self.phase == RunBarPhase::Finished, |bar| {
+                bar.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(t!(
+                            "node.run_bar.finished",
+                            count = crate::format::integer(outcomes.len() as i64)
+                        )),
+                )
+                .children(outcomes)
+            })
+            .when_some(self.error.clone(), |bar, error| {
+                bar.child(InlineAlert::new("run-bar-error", error).tone(StatusTone::Danger))
+            })
+    }
+}
+
+fn disposition_label(disposition: app::RunDisposition) -> SharedString {
+    let key = match disposition {
+        app::RunDisposition::Reused => "node.run_bar.outcome.reused",
+        app::RunDisposition::Locked => "node.run_bar.outcome.locked",
+        app::RunDisposition::Blocked => "node.run_bar.outcome.blocked",
+        app::RunDisposition::Ready => "node.run_bar.outcome.ready",
+        app::RunDisposition::Adopted => "node.run_bar.outcome.adopted",
+        app::RunDisposition::Failed => "node.run_bar.outcome.failed",
+        app::RunDisposition::Cancelled => "node.run_bar.outcome.cancelled",
+        app::RunDisposition::ResultUnknown => "node.run_bar.outcome.unknown",
+        _ => "node.run_bar.outcome.unknown",
+    };
+    t!(key).into_owned().into()
+}
+
+fn disposition_tone(disposition: app::RunDisposition) -> StatusTone {
+    match disposition {
+        app::RunDisposition::Reused | app::RunDisposition::Locked => StatusTone::Neutral,
+        app::RunDisposition::Blocked => StatusTone::Warning,
+        app::RunDisposition::Ready => StatusTone::Info,
+        app::RunDisposition::Adopted => StatusTone::Success,
+        app::RunDisposition::Failed => StatusTone::Danger,
+        app::RunDisposition::Cancelled | app::RunDisposition::ResultUnknown => StatusTone::Warning,
+        _ => StatusTone::Neutral,
+    }
+}

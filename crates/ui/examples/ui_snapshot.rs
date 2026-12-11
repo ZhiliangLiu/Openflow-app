@@ -85,6 +85,11 @@ const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" na
   </variant>
 </entity>
 "#;
+const SEMANTIC_SAMPLE_GENERATION: &str = r#"<text-gen id="shot01" name="雨夜推门">
+  <params provider="snapshot-provider" model="snapshot-model" vision="false" />
+  <prompt>@{linxiao} 推开 @{inn} 的木门，雨丝斜落，灯笼反光。</prompt>
+</text-gen>
+"#;
 const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name="客栈">
   <summary>雨夜客栈</summary>
   <variant id="default" name="夜景">
@@ -332,6 +337,7 @@ enum FixtureState {
     ReferenceDocument,
     SemanticLibrary,
     SemanticInspector,
+    SemanticGeneration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -477,6 +483,12 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-inspector",
         aliases: &[],
         fixture: FixtureState::SemanticInspector,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-generation",
+        aliases: &[],
+        fixture: FixtureState::SemanticGeneration,
     },
 ];
 
@@ -1125,6 +1137,13 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
             None,
         )
         .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("nodes/shot01.xml")?,
+            SEMANTIC_SAMPLE_GENERATION,
+            None,
+        )
+        .await?;
     std::fs::create_dir_all(directory.join("media/imports")).map_err(|error| {
         AppError::builder(app::ErrorCode::from_static("app.io"))
             .source(error)
@@ -1654,7 +1673,9 @@ fn capture_route_inner(
     reset_overlays(window_handle, cx)?;
     let semantic = matches!(
         spec.fixture,
-        FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+        FixtureState::SemanticLibrary
+            | FixtureState::SemanticInspector
+            | FixtureState::SemanticGeneration
     );
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
@@ -1690,6 +1711,11 @@ fn capture_route_inner(
                     FixtureState::SemanticInspector => {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_inspector("linxiao", window, cx);
+                        });
+                    }
+                    FixtureState::SemanticGeneration => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("shot01", window, cx);
                         });
                     }
                     FixtureState::Plain
@@ -2567,13 +2593,17 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     let semantic_routes = options.routes.iter().any(|route| {
         matches!(
             route.fixture,
-            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+            FixtureState::SemanticLibrary
+                | FixtureState::SemanticInspector
+                | FixtureState::SemanticGeneration
         )
     });
     let legacy_routes = options.routes.iter().any(|route| {
         !matches!(
             route.fixture,
-            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+            FixtureState::SemanticLibrary
+                | FixtureState::SemanticInspector
+                | FixtureState::SemanticGeneration
         )
     });
     if semantic_routes && legacy_routes {

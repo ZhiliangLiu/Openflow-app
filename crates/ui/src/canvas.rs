@@ -1,7 +1,9 @@
+pub mod candidate_strip;
 pub mod node_card;
 pub mod nodes;
 pub mod panel;
 pub mod projection;
+pub mod run_bar;
 pub mod save_status;
 
 pub use node_card::{NodeCardAction, NodeCardRenderer};
