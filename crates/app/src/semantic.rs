@@ -859,6 +859,7 @@ pub(crate) fn snapshot_symbols(snapshot: &SemanticSnapshot) -> Vec<SymbolId> {
 pub(crate) struct SemanticOpen {
     pub(crate) project: Arc<SemanticProject>,
     pub(crate) warnings: Vec<AppError>,
+    pub(crate) recovered_tasks: Vec<TaskSnapshot>,
 }
 
 pub(crate) struct SemanticRecovery {
@@ -953,6 +954,7 @@ impl SemanticProject {
                 history: crate::project_history::ProjectHistory::default(),
             }),
             warnings,
+            recovered_tasks: Vec::new(),
         })
     }
 
@@ -2194,7 +2196,8 @@ impl AppHandle {
         if current_revision != plan.revision {
             return Err(app_error("project_model.revision_conflict"));
         }
-        let opened = if plan.skip_recovery {
+        let runtime_session = epoch.session();
+        let mut opened = if plan.skip_recovery {
             let (manifest, _) = read_manifest(workspace).await?;
             SemanticProject::open(workspace, manifest, epoch).await?
         } else {
@@ -2202,6 +2205,14 @@ impl AppHandle {
                 .recover()
                 .await?
         };
+        let (recovered_project_id, recovered_project_name) = opened.project.manifest_summary();
+        opened.recovered_tasks = crate::media_generation::recover_semantic_generation_snapshots(
+            workspace,
+            recovered_project_id.as_str(),
+            &recovered_project_name,
+            runtime_session,
+        )
+        .await;
         if let Some(registry) = &self.0.registry {
             let result = registry
                 .register_with_id(

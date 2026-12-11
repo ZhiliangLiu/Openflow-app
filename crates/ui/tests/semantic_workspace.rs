@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use app::test_support::TestAppHarness;
-use app::{AppHandle, CreativeDefaults, ModelTask, NewSemanticProject, Viewport, WorkspacePath};
+use app::{
+    AppHandle, CreativeDefaults, ModelTask, NewSemanticProject, SemanticCanvasCreation, Viewport,
+    WorkspacePath,
+};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
@@ -450,6 +453,76 @@ fn opening_a_project_falls_back_when_the_last_canvas_is_invalid(cx: &mut TestApp
         window.update(|_, cx| shell.read(cx).last_canvas().map(str::to_owned)),
         Some("canvases/main.json".to_owned())
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let story = WorkspacePath::parse("canvases/story.json").expect("story path");
+    runtime
+        .block_on(handle.create_semantic_canvas(
+            SemanticCanvasCreation::new(story.clone(), "story", "Story"),
+            Default::default(),
+        ))
+        .expect("story canvas");
+    let mut local = handle.local_project_state().expect("local state");
+    local.set_last_canvas(Some("canvases/main.json"));
+    runtime
+        .block_on(handle.save_local_project_state(local))
+        .expect("local state saved");
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state.clone(), prefs, window, cx));
+    let mut restored = false;
+    for _ in 0..600 {
+        window.run_until_parked();
+        let path = window.update(|_, cx| {
+            shell
+                .read(cx)
+                .semantic_canvas_panel()
+                .map(|panel| panel.read(cx).path().as_str().to_owned())
+        });
+        if path.as_deref() == Some("canvases/main.json") {
+            restored = true;
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert!(restored, "the remembered main canvas opens first");
+    window.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_target(WorkspaceTabTarget::Canvas(story.clone()), true, window, cx);
+        });
+    });
+    let mut opened = false;
+    for _ in 0..600 {
+        window.run_until_parked();
+        let path = window.update(|_, cx| {
+            shell
+                .read(cx)
+                .semantic_canvas_panel()
+                .map(|panel| panel.read(cx).path().as_str().to_owned())
+        });
+        if path.as_deref() == Some("canvases/story.json") {
+            opened = true;
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert!(opened, "the story canvas opens");
+    let active = window.update(|_, cx| state.read(cx).active_canvas());
+    assert_eq!(active, Some(story));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

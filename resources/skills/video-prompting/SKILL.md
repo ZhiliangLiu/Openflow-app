@@ -18,15 +18,15 @@ metadata:
 ## Seedance Rules
 
 - Write blocks in order and omit unused blocks completely (no empty headings):
-  1. `【场景背景】` — two sentences: event and delivery goal.
-  2. `【激活参考】` — list active references and each reference's exact responsibility.
-  3. `【拍摄模式】` — shot count, cut timestamps, total duration.
-  4. `【空间地理】` — camera position, facing, foreground/midground/background, landmarks, paths, light direction.
-  5. `【开场状态】` — per-shot subject positions, facing, held objects, center of gravity, in-position lock.
-  6. `【光学镜头】` — viewing angle, distance, focal characteristics, lens lock.
-  7. `【风格】` — clip-specific color/texture overrides only (omit when carried by reference images).
-  8. `【运镜】` — one primary camera axis per shot or fixed camera.
-  9. `【动作时间轴】` — per-shot timed micro-events and explicit cut lines.
+  1. `【场景背景】` (Scene background) — two sentences: event and delivery goal.
+  2. `【激活参考】` (Active references) — list active references and each reference's exact responsibility.
+  3. `【拍摄模式】` (Shooting mode) — shot count, cut timestamps, total duration.
+  4. `【空间地理】` (Spatial geography) — camera position, facing, foreground/midground/background, landmarks, paths, light direction.
+  5. `【开场状态】` (Opening state) — per-shot subject positions, facing, held objects, center of gravity, in-position lock.
+  6. `【光学镜头】` (Optical lens) — viewing angle, distance, focal characteristics, lens lock.
+  7. `【风格】` (Style) — clip-specific color/texture overrides only (omit when carried by reference images).
+  8. `【运镜】` (Camera movement) — one primary camera axis per shot or fixed camera.
+  9. `【动作时间轴】` (Action timeline) — per-shot timed micro-events and explicit cut lines.
 - Keep dialogue, lyrics, and on-screen text in their original language. Do not embed platform-managed parameters (resolution, model ID) in the prompt body.
 
 ## MiniMax H3 Rules

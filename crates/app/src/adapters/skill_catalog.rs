@@ -180,7 +180,12 @@ pub(crate) async fn read_skill_content(
     }
     let relative_target = match reference.map(str::trim).filter(|value| !value.is_empty()) {
         Some(path) => {
-            let clean = path.split('#').next().unwrap_or(path).trim_matches('/');
+            let clean = path
+                .split('#')
+                .next()
+                .unwrap_or(path)
+                .trim_start_matches("./")
+                .trim_matches('/');
             let Ok(parsed) = WorkspacePath::parse(clean) else {
                 return Ok(None);
             };
@@ -301,7 +306,10 @@ async fn read_skill_from_workspace(
         let Ok(skill_file) = entry.path().join("SKILL.md") else {
             continue;
         };
-        let skill_text = match workspace.read(&skill_file, cancel).await {
+        let skill_text = match workspace
+            .read_limited(&skill_file, MAX_SKILL_BYTES, cancel)
+            .await
+        {
             Ok(content) => match String::from_utf8(content.into_parts().0) {
                 Ok(text) => text,
                 Err(_) => continue,
@@ -443,7 +451,10 @@ async fn collect_skills(
         let Ok(skill_file) = entry.path().join("SKILL.md") else {
             continue;
         };
-        let bytes = match workspace.read(&skill_file, cancel).await {
+        let bytes = match workspace
+            .read_limited(&skill_file, MAX_SKILL_BYTES, cancel)
+            .await
+        {
             Ok(content) => content.into_parts().0,
             Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
             Err(error) => {

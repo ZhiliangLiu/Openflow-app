@@ -86,6 +86,7 @@ impl AppHandle {
         let case_insensitive_root = super::project_checks::case_insensitive_root(root.path());
         let watcher = workspace.watch().await;
         let warnings = semantic_open.warnings;
+        let recovered_tasks = semantic_open.recovered_tasks;
         let semantic = semantic_open.project;
         let previous = {
             let mut state = self.state();
@@ -116,8 +117,12 @@ impl AppHandle {
                 _lease: lease,
             });
             state.closing = false;
+            let recovered_tasks = state.tasks.seed_recovered_tasks(id, recovered_tasks);
             state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
             state.emit(AppEvent::ProjectsChanged);
+            for task in recovered_tasks {
+                state.emit(AppEvent::TaskChanged { task });
+            }
             {
                 let semantic = &semantic;
                 let snapshot = semantic.snapshot();

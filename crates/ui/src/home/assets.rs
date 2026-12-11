@@ -867,6 +867,7 @@ pub struct AssetLibraryView {
     metadata_failed: HashSet<AssetPath>,
     loading: bool,
     appending: bool,
+    no_project: bool,
     load_error: Option<AppError>,
     append_error: Option<AppError>,
     folder_error: Option<AppError>,
@@ -973,6 +974,7 @@ impl AssetLibraryView {
             metadata_failed: HashSet::new(),
             loading: false,
             appending: false,
+            no_project: false,
             load_error: None,
             append_error: None,
             folder_error: None,
@@ -1055,6 +1057,7 @@ impl AssetLibraryView {
         if directory == self.project_directory {
             return;
         }
+        self.no_project = directory.is_none();
         self.project_directory = directory;
         self.current = AssetPath::root();
         self.entries.clear();
@@ -1092,6 +1095,23 @@ impl AssetLibraryView {
         let generation = self.page.begin();
         let handle = self.app_state.read(cx).handle().clone();
         let directory = self.current.clone();
+        self.no_project = self.app_state.read(cx).project().is_none();
+        if self.no_project {
+            self.loading = false;
+            self.metadata_loading = false;
+            self.metadata_failed.clear();
+            self.entries.clear();
+            self.child_entries.clear();
+            self.view_model = Arc::from(Vec::<MediaItem>::new());
+            self.matched_count = 0;
+            self.counts = AssetTypeCounts::default();
+            self.selected.clear();
+            self.load_error = None;
+            self.append_error = None;
+            self.folder_error = None;
+            cx.notify();
+            return;
+        }
         self.loading = true;
         self.metadata_loading = false;
         self.metadata_failed.clear();
@@ -2948,6 +2968,24 @@ impl AssetLibraryView {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
+        if self.no_project {
+            return v_flex()
+                .size_full()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .bg(theme.colors.surface.panel)
+                .child(
+                    EmptyState::new(
+                        "assets-empty-no-project",
+                        Icon::new(concept(Concept::AssetLibrary)),
+                        t!("assets.empty.no_project"),
+                    )
+                    .variant(EmptyStateVariant::Page)
+                    .description(t!("assets.empty.no_project_description")),
+                )
+                .into_any_element();
+        }
         let filtered = self.has_query_or_filter(cx);
         let empty = if filtered {
             EmptyState::new(
@@ -3925,6 +3963,53 @@ mod tests {
             retained_notice(2).as_deref(),
             Some(rust_i18n::t!("assets.notice.retained", count = 2).as_ref())
         );
+    }
+
+    #[gpui_kit::test]
+    fn assets_page_without_a_project_shows_the_empty_state(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
+        let captured = asset_view.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let preferences = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
+            *captured.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = asset_view
+            .borrow()
+            .clone()
+            .expect("asset library view attached");
+        for _ in 0..40 {
+            window.run_until_parked();
+            if !window.update(|_, cx| view.read(cx).loading) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        window.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(view.no_project);
+            assert!(view.load_error.is_none());
+            assert!(view.entries.is_empty());
+            assert!(view.view_model.is_empty());
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[test]

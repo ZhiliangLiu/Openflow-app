@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
-use types::CancellationToken;
 
 pub use agent::{
     AgentCommand, AgentEvent, Attachment, CommandApproval, EventStream, PatchApproval,
@@ -51,9 +50,19 @@ pub use providers::{
     ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, ProviderPrice,
     ReasoningEfforts, ReferenceMode, ReferenceSlot, ThinkingLevel, VideoMode, VideoRequest,
 };
+pub use scene::{
+    BodyProportions, CompiledPosePrompt, ContactPin, ContactPinTarget, DepthPlacement,
+    HorizontalPlacement, JointDragTarget, MANNEQUIN_PALETTE, MAX_POSE_SUBJECTS,
+    MannequinPaletteEntry, OrbitCamera, PhysicsSolveReport, PoseExportBundle,
+    PoseInteractionProjection, PosePreset, PoseRenderChannel, PoseScene, PoseSubject,
+    PoseSubjectMapping, PreviewFrame, PreviewQuality, PreviewSize, ProjectedGizmoAxes,
+    ProjectedJoint, SceneConfig, SceneContext, SceneError, SceneErrorCode, SceneProp,
+    SkeletonJoint, Vec2 as SceneVec2, Vec3 as SceneVec3, build_pose_prompt,
+    compose_color_coded_reference_sheet, palette_entry_for_index, solve_pose_scene,
+};
 pub use types::{
-    AppError, ErrorCode, ErrorId, ExternalMessage, ParamValue, RunId, SessionId, StageCode, TaskId,
-    TaskProgress,
+    AppError, CancellationToken, ErrorCode, ErrorId, ExternalMessage, ParamValue, RunId, SessionId,
+    StageCode, TaskId, TaskProgress,
 };
 pub use workspace::{
     BlobId, CheckpointSummary as CommitSummary, CommitId, EntryType, ExportSummary, FileRevision,
