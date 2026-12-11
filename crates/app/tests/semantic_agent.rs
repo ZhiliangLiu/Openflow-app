@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::{
-    AgentMessage, AgentTurnKey, AppHandle, CreativeDefaults, FileRevision, ModelSelection,
-    NewSemanticProject, ProjectLocation, ProjectPatch, ProjectTransaction, RunOptions, RunOutcome,
-    SessionDelivery, SessionMessageRole, UserMessage, WorkspacePath,
+    AgentCommand, AgentCommandResult, AgentMessage, AgentTurnKey, AppHandle, CreativeDefaults,
+    FileRevision, ModelSelection, NewSemanticProject, ProjectLocation, ProjectPatch,
+    ProjectTransaction, RunOptions, RunOutcome, SessionDelivery, SessionMessageRole, UserMessage,
+    WorkspacePath,
 };
 #[cfg(target_os = "macos")]
 use app::{ApprovalDecision, TaskState};
@@ -1009,6 +1010,122 @@ async fn frozen_context_epoch_tracks_the_verified_project_session() {
         .expect("freeze")
         .expect("semantic context");
     assert_ne!(first_epoch, second.epoch());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn retry_after_reopen_uses_a_fresh_frozen_context() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_text_response("First answer about @{hero}."),
+        sse_text_response("Retried answer about @{hero}."),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "Reopen Frozen").await;
+    let epoch = handle.project_epoch().expect("epoch");
+    let hero = entity("hero", "Frozen Hero");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                workspace_path("entities/hero.xml"),
+                hero.into_bytes(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("seed entity");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("Tell me about @{hero}"),
+            RunOptions::new(selection.clone()),
+        ))
+        .await
+        .expect("send message");
+    let output = task.result().await.expect("first run");
+    assert_eq!(output.outcome(), &RunOutcome::Completed);
+    assert!(server.recorded_requests()[0].contains("Frozen Hero"));
+    let manifest_path = directory.join("openflow.toml");
+    let manifest = std::fs::read(&manifest_path).expect("manifest");
+    let manifest_revision = FileRevision::from_bytes(&manifest);
+    let renamed_manifest = String::from_utf8(manifest)
+        .expect("utf8")
+        .replace("Reopen Frozen", "Changed Project");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(handle.project_epoch().expect("epoch")).with_patch(
+                ProjectPatch::write(
+                    workspace_path("openflow.toml"),
+                    renamed_manifest.into_bytes(),
+                    Some(manifest_revision),
+                ),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("rename project");
+    let entity_bytes = std::fs::read(directory.join("entities/hero.xml")).expect("entity");
+    let renamed_entity = String::from_utf8(entity_bytes.clone())
+        .expect("utf8")
+        .replace("Frozen Hero", "Changed Hero");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(handle.project_epoch().expect("epoch")).with_patch(
+                ProjectPatch::write(
+                    workspace_path("entities/hero.xml"),
+                    renamed_entity.into_bytes(),
+                    Some(FileRevision::from_bytes(&entity_bytes)),
+                ),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("rename entity");
+    handle.close_project().await.expect("close project");
+    handle
+        .open_semantic_project(ProjectLocation::new(directory))
+        .await
+        .expect("reopen project");
+    let reopened = handle
+        .open_agent_session(Some(session.file().clone()))
+        .await
+        .expect("reopen session");
+    let (snapshot, _events) = handle
+        .subscribe_agent_session(&reopened)
+        .await
+        .expect("session snapshot");
+    let message_id = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    let retried = handle
+        .apply_agent_command(
+            &reopened,
+            AgentCommand::Resend {
+                message_id,
+                options: RunOptions::new(selection),
+            },
+        )
+        .await
+        .expect("retry");
+    assert!(matches!(retried, AgentCommandResult::Started(_)));
+    let AgentCommandResult::Started(task) = retried else {
+        return;
+    };
+    let retried = task.result().await.expect("retry run");
+    assert_eq!(retried.outcome(), &RunOutcome::Completed);
+    let requests = server.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].contains("Changed Project"));
+    assert!(requests[1].contains("Changed Hero"));
+    assert!(!requests[1].contains("Frozen Project"));
+    assert!(!requests[1].contains("Frozen Hero"));
     app.shutdown().await.expect("shutdown");
 }
 
