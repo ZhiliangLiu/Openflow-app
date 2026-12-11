@@ -1,5 +1,10 @@
+use std::rc::Rc;
+
 use app::AppHandle;
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::Size as ComponentSize;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -13,7 +18,10 @@ use crate::design::media::frame::{MediaFrame, MediaItem, MediaSource};
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::toast::Toast;
-use crate::design::{Celebration, CelebrationGate, FIRST_GENERATION};
+use crate::design::{
+    Celebration, CelebrationGate, FIRST_GENERATION, StatusBadge, StatusTone, Surface,
+    SurfaceVariant, action_button, typography,
+};
 use crate::state::ErrorCenter;
 
 pub(crate) struct GenerationCanvasContext {
@@ -207,6 +215,328 @@ fn retry_handler(
         });
         handler
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenerationOutput {
+    Text,
+    Image,
+    Video,
+    Audio,
+}
+
+impl GenerationOutput {
+    pub fn from_tag_name(tag_name: &str) -> Self {
+        match tag_name {
+            "text-gen" => Self::Text,
+            "image-gen" => Self::Image,
+            "video-gen" => Self::Video,
+            "audio-gen" => Self::Audio,
+            _ => Self::Text,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Text => "node.generation.type.text",
+            Self::Image => "node.generation.type.image",
+            Self::Video => "node.generation.type.video",
+            Self::Audio => "node.generation.type.audio",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenerationCardState {
+    MissingOutput,
+    Preparing,
+    Invalid,
+    Unverified,
+    Ready,
+    Stale,
+    Locked,
+    Running,
+    AwaitingChoice,
+    Failed,
+    Cancelled,
+}
+
+impl GenerationCardState {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::MissingOutput => "node.generation.state.empty",
+            Self::Preparing => "node.generation.state.preparing",
+            Self::Invalid => "node.generation.state.invalid",
+            Self::Unverified => "node.generation.state.unverified",
+            Self::Ready => "node.generation.state.ready",
+            Self::Stale => "node.generation.state.stale",
+            Self::Locked => "node.generation.state.locked",
+            Self::Running => "node.generation.state.running",
+            Self::AwaitingChoice => "node.generation.state.awaiting_choice",
+            Self::Failed => "node.generation.state.failed",
+            Self::Cancelled => "node.generation.state.cancelled",
+        }
+    }
+
+    pub fn tone(self) -> StatusTone {
+        match self {
+            Self::MissingOutput | Self::Cancelled => StatusTone::Neutral,
+            Self::Preparing | Self::Running => StatusTone::Running,
+            Self::Invalid | Self::Failed => StatusTone::Danger,
+            Self::Unverified | Self::Stale | Self::Locked | Self::AwaitingChoice => {
+                StatusTone::Warning
+            }
+            Self::Ready => StatusTone::Success,
+        }
+    }
+
+    pub fn shows_placeholder(self) -> bool {
+        match self {
+            Self::MissingOutput
+            | Self::Preparing
+            | Self::Invalid
+            | Self::Failed
+            | Self::Cancelled => true,
+            Self::Unverified
+            | Self::Ready
+            | Self::Stale
+            | Self::Locked
+            | Self::Running
+            | Self::AwaitingChoice => false,
+        }
+    }
+
+    pub fn run_disabled(self) -> bool {
+        match self {
+            Self::Running | Self::Preparing | Self::Locked | Self::Invalid => true,
+            Self::MissingOutput
+            | Self::Unverified
+            | Self::Ready
+            | Self::Stale
+            | Self::AwaitingChoice
+            | Self::Failed
+            | Self::Cancelled => false,
+        }
+    }
+
+    pub fn reruns(self) -> bool {
+        match self {
+            Self::MissingOutput => false,
+            Self::Preparing
+            | Self::Invalid
+            | Self::Unverified
+            | Self::Ready
+            | Self::Stale
+            | Self::Locked
+            | Self::Running
+            | Self::AwaitingChoice
+            | Self::Failed
+            | Self::Cancelled => true,
+        }
+    }
+}
+
+pub fn semantic_card_state(
+    freshness: Option<&app::Freshness>,
+    locked: bool,
+) -> GenerationCardState {
+    if locked {
+        return GenerationCardState::Locked;
+    }
+    match freshness {
+        Some(app::Freshness::MissingOutput) | None => GenerationCardState::MissingOutput,
+        Some(app::Freshness::PendingFacts) => GenerationCardState::Preparing,
+        Some(app::Freshness::Invalid) => GenerationCardState::Invalid,
+        Some(app::Freshness::UnverifiedOutput) => GenerationCardState::Unverified,
+        Some(app::Freshness::Fresh) => GenerationCardState::Ready,
+        Some(app::Freshness::Stale) => GenerationCardState::Stale,
+        Some(_) => GenerationCardState::MissingOutput,
+    }
+}
+
+type CardRunHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub struct GenerationCard {
+    node: app::SymbolId,
+    name: SharedString,
+    output: GenerationOutput,
+    state: GenerationCardState,
+    result: Option<AnyElement>,
+    excerpt: Option<SharedString>,
+    on_run: Option<CardRunHandler>,
+}
+
+impl GenerationCard {
+    pub fn new(
+        node: app::SymbolId,
+        name: impl Into<SharedString>,
+        output: GenerationOutput,
+        state: GenerationCardState,
+    ) -> Self {
+        Self {
+            node,
+            name: name.into(),
+            output,
+            state,
+            result: None,
+            excerpt: None,
+            on_run: None,
+        }
+    }
+
+    pub fn result(mut self, result: AnyElement) -> Self {
+        self.result = Some(result);
+        self
+    }
+
+    pub fn excerpt(mut self, excerpt: impl Into<SharedString>) -> Self {
+        self.excerpt = Some(excerpt.into());
+        self
+    }
+
+    pub fn on_run(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_run = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for GenerationCard {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let GenerationCard {
+            node,
+            name,
+            output,
+            state,
+            result,
+            excerpt,
+            on_run,
+        } = self;
+        let state_label = t!(state.label_key()).into_owned();
+        let locked = state == GenerationCardState::Locked;
+        let run_label = if state.reruns() {
+            t!("node.generation.rerun")
+        } else {
+            t!("node.generation.run")
+        };
+        v_flex()
+            .id(ElementId::Name(
+                format!("semantic-generation-card-{}", node.as_str()).into(),
+            ))
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::Body,
+                            size,
+                            cx,
+                        )
+                        .child(name.clone()),
+                    )
+                    .child(StatusBadge::new(state.tone(), state_label)),
+            )
+            .child(
+                typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!(output.label_key())),
+            )
+            .when_some(result, |card, result| card.child(result))
+            .when_none(&excerpt, |card| {
+                card.when(state.shows_placeholder(), |card| {
+                    card.child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Inset)
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("node.generation.placeholder")),
+                            ),
+                    )
+                })
+            })
+            .when_some(excerpt, |card, excerpt| {
+                card.child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            typography(div(), TypographyRole::Body, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(excerpt),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.style.space.control_gap)
+                    .when(locked, |row| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.status.warning)
+                                .child(t!("node.generation.locked_hint")),
+                        )
+                    })
+                    .child(
+                        action_button(
+                            SharedString::from(format!(
+                                "semantic-generation-run-{}",
+                                node.as_str()
+                            )),
+                            !state.run_disabled(),
+                            cx,
+                        )
+                        .xsmall()
+                        .label(run_label)
+                        .when_some(on_run, |button, handler| {
+                            button.on_click(move |_, window, cx| handler(window, cx))
+                        }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .when(matches!(state, GenerationCardState::Stale), |row| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.status.warning)
+                                .child(t!("node.generation.stale_hint")),
+                        )
+                    })
+                    .when(locked, |row| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("node.generation.unlock_hint")),
+                        )
+                    })
+                    .when(matches!(state, GenerationCardState::Invalid), |row| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.status.danger)
+                                .child(t!("node.generation.invalid_hint")),
+                        )
+                    }),
+            )
+    }
 }
 
 #[cfg(test)]

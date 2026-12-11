@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -7,20 +7,25 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::component::{Icon, Sizable, Size, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
+use crate::canvas::nodes::generation::{
+    GenerationCardState, GenerationOutput, semantic_card_state,
+};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::toast::Toast;
 use crate::design::{
-    EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, ScrollRegion,
-    SearchField, StatusTone, Surface, SurfaceVariant, action_button, check_menu_item, icon_button,
-    input_style, tab_style, textarea_style, typography,
+    EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, MentionAcceptance,
+    MentionPicker, MentionState, ScrollRegion, SearchField, StatusBadge, StatusTone, Surface,
+    SurfaceVariant, action_button, apply_mention, check_menu_item, diagnostic_message, icon_button,
+    input_style, reference_addresses, reference_catalog_for, tab_style, textarea_style, typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::semantic_library::{
@@ -128,6 +133,22 @@ pub struct SemanticInspector {
     description_input: Entity<TextareaState>,
     rename_input: Entity<InputState>,
     relink_search: Entity<InputState>,
+    provider_input: Entity<InputState>,
+    model_input: Entity<InputState>,
+    params_input: Entity<TextareaState>,
+    prompt_mention: MentionState,
+    prompt_editor: Option<Entity<RichTextEditor>>,
+    prompt_subscription: Option<Subscription>,
+    generation_node: Option<String>,
+    generation_recipe: Option<GenerationRecipe>,
+    generation_preview: Option<GenerationPreview>,
+    generation_schema: Option<app::SemanticModelSchema>,
+    generation_param_inputs: BTreeMap<String, Entity<InputState>>,
+    generation_schema_loading: bool,
+    generation_schema_error: Option<SharedString>,
+    generation_busy: bool,
+    generation_error: Option<SharedString>,
+    incompatible_params: BTreeSet<String>,
     thumbnails: Entity<ThumbnailCache>,
     last_saved_name: String,
     last_saved_aliases: Vec<String>,
@@ -177,6 +198,19 @@ impl SemanticInspector {
         let relink_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("workspace.inspector.relink_search").into_owned())
+        });
+        let provider_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.inspector.generation.provider").into_owned())
+        });
+        let model_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.inspector.generation.model").into_owned())
+        });
+        let params_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(t!("workspace.inspector.generation.params_placeholder").into_owned())
+                .auto_grow(3, 8)
         });
         let name_subscription = cx.subscribe_in(
             &name_input,
@@ -237,6 +271,27 @@ impl SemanticInspector {
                 InputEvent::PressEnter { .. } => cx.notify(),
             },
         );
+        let provider_subscription = cx.subscribe_in(
+            &provider_input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.commit_generation_model(window, cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
+        let model_subscription = cx.subscribe_in(
+            &model_input,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.commit_generation_model(window, cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
+        let params_subscription = cx.subscribe_in(
+            &params_input,
+            window,
+            |_this, _, _event: &InputEvent, _window, cx| cx.notify(),
+        );
         let state_subscription = cx.subscribe_in(
             &app_state,
             window,
@@ -282,6 +337,22 @@ impl SemanticInspector {
             description_input,
             rename_input,
             relink_search,
+            provider_input,
+            model_input,
+            params_input,
+            prompt_mention: MentionState::default(),
+            prompt_editor: None,
+            prompt_subscription: None,
+            generation_node: None,
+            generation_recipe: None,
+            generation_preview: None,
+            generation_schema: None,
+            generation_param_inputs: BTreeMap::new(),
+            generation_schema_loading: false,
+            generation_schema_error: None,
+            generation_busy: false,
+            generation_error: None,
+            incompatible_params: BTreeSet::new(),
             thumbnails,
             last_saved_name: String::new(),
             last_saved_aliases: Vec::new(),
@@ -310,6 +381,9 @@ impl SemanticInspector {
                 description_subscription,
                 rename_subscription,
                 relink_subscription,
+                provider_subscription,
+                model_subscription,
+                params_subscription,
                 state_subscription,
                 observed,
             ],
@@ -382,6 +456,7 @@ impl SemanticInspector {
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
         self.last_saved_variant_name.clear();
+        self.reset_generation_form();
         self.error = None;
         self.renaming = false;
         self.rename_error = None;
@@ -396,6 +471,22 @@ impl SemanticInspector {
         });
         self.set_description("", window, cx);
         cx.notify();
+    }
+
+    fn reset_generation_form(&mut self) {
+        self.generation_node = None;
+        self.generation_recipe = None;
+        self.generation_preview = None;
+        self.generation_schema = None;
+        self.generation_param_inputs.clear();
+        self.generation_schema_loading = false;
+        self.generation_schema_error = None;
+        self.generation_busy = false;
+        self.generation_error = None;
+        self.incompatible_params.clear();
+        self.prompt_mention.clear();
+        self.prompt_editor = None;
+        self.prompt_subscription = None;
     }
 
     pub fn selected_address(&self) -> Option<&str> {
@@ -493,6 +584,28 @@ impl SemanticInspector {
 
     pub fn last_error(&self) -> Option<&SharedString> {
         self.error.as_ref().or(self.rename_error.as_ref())
+    }
+
+    pub fn generation_recipe(&self) -> Option<&GenerationRecipe> {
+        self.generation_recipe.as_ref()
+    }
+
+    pub fn generation_incompatible_params(&self) -> &BTreeSet<String> {
+        &self.incompatible_params
+    }
+
+    pub fn generation_preview(&self) -> Option<&GenerationPreview> {
+        self.generation_preview.as_ref()
+    }
+
+    pub fn generation_schema(&self) -> Option<&app::SemanticModelSchema> {
+        self.generation_schema.as_ref()
+    }
+
+    pub fn generation_parameter_value(&self, key: &str, cx: &App) -> Option<String> {
+        self.generation_param_inputs
+            .get(key)
+            .map(|input| input.read(cx).value().to_string())
     }
 
     pub fn reference_count_for_selected(&self, cx: &App) -> usize {
@@ -979,6 +1092,7 @@ impl SemanticInspector {
             self.relink_target = None;
         }
         self.sync_variant_inputs(&snapshot, &address, variant.as_deref(), window, cx);
+        self.sync_generation_inputs(&snapshot, &address, window, cx);
         cx.notify();
     }
 
@@ -1974,7 +2088,12 @@ impl Render for SemanticInspector {
                 }))
                 .into_any_element()
         };
-        let category = entity_kind_label(&row);
+        let is_generation = row.category() == app::SymbolCategory::GenerationNode;
+        let category = if is_generation {
+            SharedString::from(t!(generation_output_key(&row)).into_owned())
+        } else {
+            entity_kind_label(&row)
+        };
         let is_entity = row.category() == app::SymbolCategory::Entity;
         let category_editor = if is_entity {
             let category_value =
@@ -2662,6 +2781,9 @@ impl Render for SemanticInspector {
                     ),
             )
             .child(Field::new(t!("workspace.inspector.category")).child(category_editor))
+            .when(is_generation, |panel| {
+                panel.child(self.generation_form(&row, &snapshot, window, cx))
+            })
             .child(
                 Field::new(t!("workspace.inspector.aliases"))
                     .description(t!("workspace.inspector.aliases_hint"))
@@ -2745,7 +2867,9 @@ impl Render for SemanticInspector {
                         )),
                     )
             })
-            .child(Field::new(t!("workspace.inspector.media")).child(media_list))
+            .when(!is_generation, |panel| {
+                panel.child(Field::new(t!("workspace.inspector.media")).child(media_list))
+            })
             .when_some(broken_links, |panel, links| {
                 panel.child(Field::new(t!("workspace.inspector.broken_links")).child(links))
             })
@@ -2821,6 +2945,1090 @@ impl Render for SemanticInspector {
                     .p(theme.style.space.panel_padding)
                     .child(inspector),
             )
+            .into_any_element()
+    }
+}
+
+impl SemanticInspector {
+    fn sync_generation_inputs(
+        &mut self,
+        snapshot: &app::SemanticSnapshot,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = snapshot.row(address) else {
+            return;
+        };
+        if row.category() != app::SymbolCategory::GenerationNode {
+            self.reset_generation_form();
+            return;
+        }
+        let Some(source) = snapshot.text(row.file()) else {
+            self.reset_generation_form();
+            self.generation_node = Some(address.to_owned());
+            self.generation_error = Some(
+                t!("workspace.inspector.diagnostic_source_unavailable")
+                    .into_owned()
+                    .into(),
+            );
+            return;
+        };
+        let Some(recipe) = parse_generation_recipe(source) else {
+            self.reset_generation_form();
+            self.generation_node = Some(address.to_owned());
+            self.generation_error = Some(
+                t!("workspace.inspector.generation.parse_failed")
+                    .into_owned()
+                    .into(),
+            );
+            return;
+        };
+        let node_changed = self.generation_node.as_deref() != Some(address);
+        if node_changed {
+            self.prompt_mention.clear();
+            self.generation_preview = None;
+            self.incompatible_params.clear();
+            self.generation_error = None;
+            self.generation_node = Some(address.to_owned());
+            let editor = match RichTextEditor::open(&recipe.prompt, window, cx) {
+                Ok(editor) => editor,
+                Err(error) => {
+                    logging::warn!(reason = ?error, "generation prompt editor refused");
+                    self.prompt_editor = None;
+                    self.prompt_subscription = None;
+                    self.generation_recipe = Some(recipe);
+                    self.sync_generation_fields(window, cx);
+                    return;
+                }
+            };
+            let panel = cx.weak_entity();
+            self.prompt_subscription =
+                Some(cx.subscribe(&editor, move |_, _, event: &EditorEvent, cx| {
+                    if matches!(event, EditorEvent::Changed)
+                        && let Some(panel) = panel.upgrade()
+                    {
+                        panel.update(cx, |inspector, cx| {
+                            inspector.refresh_prompt_mention(cx);
+                            cx.notify();
+                        });
+                    }
+                }));
+            self.prompt_editor = Some(editor);
+        } else if let Some(editor) = self.prompt_editor.clone() {
+            let focused = editor.read(cx).focus_handle(cx).is_focused(window);
+            if !focused
+                && editor.read(cx).source_text() != recipe.prompt
+                && let Err(error) = editor.update(cx, |editor, cx| {
+                    editor.set_source_text(&recipe.prompt, window, cx)
+                })
+            {
+                logging::warn!(reason = ?error, "generation prompt reset refused");
+            }
+        }
+        self.generation_recipe = Some(recipe);
+        self.sync_generation_fields(window, cx);
+        self.refresh_generation_references(cx);
+        if node_changed
+            && self.generation_schema.as_ref().is_some_and(|schema| {
+                self.generation_recipe.as_ref().is_some_and(|recipe| {
+                    schema.provider() == recipe.provider && schema.model() == recipe.model
+                })
+            })
+        {
+            self.rebuild_schema_inputs(window, cx);
+        }
+        self.refresh_generation_schema(window, cx);
+    }
+
+    fn refresh_generation_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let Some(recipe) = self.generation_recipe.as_ref() else {
+            return;
+        };
+        if self.generation_schema_loading {
+            return;
+        }
+        if self.generation_schema.as_ref().is_some_and(|schema| {
+            schema.provider() == recipe.provider && schema.model() == recipe.model
+        }) {
+            return;
+        }
+        let node_address = self.generation_node.clone();
+        let provider = recipe.provider.clone();
+        let model = recipe.model.clone();
+        if self.generation_schema.is_some() {
+            self.generation_schema = None;
+            self.generation_param_inputs.clear();
+            self.incompatible_params.clear();
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        self.generation_schema_loading = true;
+        self.generation_schema_error = None;
+        cx.notify();
+        let receiver =
+            crate::state::runtime::spawn(async move { handle.semantic_model_schema(node).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(crate::state::runtime::runtime_unavailable()),
+            };
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.generation_schema_loading = false;
+                let still_current = inspector.generation_node == node_address
+                    && inspector
+                        .generation_recipe
+                        .as_ref()
+                        .is_some_and(|recipe| recipe.provider == provider && recipe.model == model);
+                if !still_current {
+                    inspector.refresh_generation_schema(window, cx);
+                    return;
+                }
+                match result {
+                    Ok(schema) => {
+                        inspector.generation_schema = Some(schema);
+                        inspector.generation_schema_error = None;
+                        inspector.rebuild_schema_inputs(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.generation_schema = None;
+                        inspector.generation_param_inputs.clear();
+                        inspector.generation_schema_error = Some(generation_error_text(&error));
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "generation schema update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn rebuild_schema_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(schema) = self.generation_schema.clone() else {
+            return;
+        };
+        let recipe = self.generation_recipe.clone().unwrap_or(GenerationRecipe {
+            provider: schema.provider().to_owned(),
+            model: schema.model().to_owned(),
+            params: Vec::new(),
+            prompt: String::new(),
+            params_range: 0..0,
+            prompt_range: 0..0,
+            prompt_self_closing: false,
+        });
+        let mut inputs = BTreeMap::new();
+        let mut incompatible = BTreeSet::new();
+        for field in schema.parameters() {
+            let current = recipe
+                .params
+                .iter()
+                .find(|(name, _)| name == field.key())
+                .map(|(_, value)| value.clone())
+                .or_else(|| field.default_value().map(str::to_owned))
+                .unwrap_or_default();
+            if !parameter_value_compatible(field, &current) {
+                incompatible.insert(field.key().to_owned());
+            }
+            let placeholder = schema_placeholder(field);
+            let input = cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder(placeholder);
+                input.set_value(current.clone(), window, cx);
+                input
+            });
+            inputs.insert(field.key().to_owned(), input);
+        }
+        for (name, _) in &recipe.params {
+            if schema.parameters().iter().any(|field| field.key() == name) {
+                continue;
+            }
+            if !schema.allow_unknown_parameters() {
+                incompatible.insert(name.clone());
+            }
+        }
+        self.generation_param_inputs = inputs;
+        self.incompatible_params = incompatible;
+    }
+
+    fn schema_params(&self, cx: &App) -> Vec<(String, String)> {
+        let Some(schema) = self.generation_schema.as_ref() else {
+            return self
+                .generation_recipe
+                .as_ref()
+                .map(GenerationRecipe::params)
+                .map(<[(String, String)]>::to_vec)
+                .unwrap_or_default();
+        };
+        let mut params = schema
+            .parameters()
+            .iter()
+            .filter_map(|field| {
+                let input = self.generation_param_inputs.get(field.key())?;
+                let value = input.read(cx).value().trim().to_owned();
+                (!value.is_empty()).then(|| (field.key().to_owned(), value))
+            })
+            .collect::<Vec<_>>();
+        if let Some(recipe) = self.generation_recipe.as_ref() {
+            for (name, value) in &recipe.params {
+                if !schema.parameters().iter().any(|field| field.key() == name) {
+                    params.push((name.clone(), value.clone()));
+                }
+            }
+        }
+        params.retain(|(name, _)| !matches!(name.as_str(), "provider" | "model"));
+        params
+    }
+
+    fn sync_generation_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(recipe) = self.generation_recipe.clone() else {
+            return;
+        };
+        let provider_focused = self
+            .provider_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !provider_focused && self.provider_input.read(cx).value() != recipe.provider {
+            self.provider_input.update(cx, |input, cx| {
+                input.set_value(recipe.provider.clone(), window, cx);
+            });
+        }
+        let model_focused = self
+            .model_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !model_focused && self.model_input.read(cx).value() != recipe.model {
+            self.model_input.update(cx, |input, cx| {
+                input.set_value(recipe.model.clone(), window, cx);
+            });
+        }
+        let params_focused = self
+            .params_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !params_focused {
+            self.params_input.update(cx, |input, cx| {
+                input.set_value(recipe.params_text(), window, cx);
+            });
+        }
+    }
+
+    fn refresh_generation_references(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.prompt_editor.clone() else {
+            return;
+        };
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let project_id = self
+            .app_state
+            .read(cx)
+            .project()
+            .and_then(|project| project.project_id().map(str::to_owned));
+        let sources = reference_addresses(editor.read(cx).source_text());
+        let catalog = reference_catalog_for(snapshot.core(), &sources);
+        editor.update(cx, |editor, cx| {
+            editor.set_reference_project(project_id);
+            editor.set_references(catalog, cx);
+        });
+    }
+
+    fn generation_node_id(&self) -> Option<app::SymbolId> {
+        self.generation_node
+            .as_deref()
+            .and_then(|node| app::SymbolId::parse(node).ok())
+    }
+
+    fn commit_generation_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(recipe) = self.generation_recipe.clone() else {
+            return;
+        };
+        let provider = self.provider_input.read(cx).value().to_string();
+        let model = self.model_input.read(cx).value().to_string();
+        if provider.trim() == recipe.provider && model.trim() == recipe.model {
+            return;
+        }
+        self.generation_schema = None;
+        self.generation_param_inputs.clear();
+        self.incompatible_params.clear();
+        self.commit_generation_recipe(recipe.with_model(&provider, &model), window, cx);
+    }
+
+    fn apply_generation_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.generation_busy {
+            return;
+        }
+        let Some(recipe) = self.generation_recipe.clone() else {
+            return;
+        };
+        let provider = self.provider_input.read(cx).value().to_string();
+        let model = self.model_input.read(cx).value().to_string();
+        let params = self.schema_params(cx);
+        let mut next = recipe.with_model(&provider, &model).with_params(params);
+        if let Some(editor) = self.prompt_editor.as_ref() {
+            next = next.with_prompt(editor.read(cx).source_text());
+        }
+        if next == recipe {
+            return;
+        }
+        if next.provider != recipe.provider || next.model != recipe.model {
+            self.generation_schema = None;
+            self.generation_param_inputs.clear();
+            self.incompatible_params.clear();
+        }
+        self.prompt_mention.clear();
+        self.commit_generation_recipe(next, window, cx);
+    }
+
+    fn fix_incompatible_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(recipe) = self.generation_recipe.clone() else {
+            return;
+        };
+        if self.incompatible_params.is_empty() {
+            return;
+        }
+        if let Some(schema) = self.generation_schema.clone() {
+            for field in schema.parameters() {
+                if !self.incompatible_params.contains(field.key()) {
+                    continue;
+                }
+                let Some(input) = self.generation_param_inputs.get(field.key()).cloned() else {
+                    continue;
+                };
+                let value = field.default_value().unwrap_or_default().to_owned();
+                input.update(cx, |input, cx| {
+                    input.set_value(value, window, cx);
+                });
+            }
+            let params = self
+                .schema_params(cx)
+                .into_iter()
+                .filter(|(name, _)| {
+                    !self.incompatible_params.contains(name)
+                        || schema.parameters().iter().any(|field| field.key() == name)
+                })
+                .collect::<Vec<_>>();
+            self.incompatible_params.clear();
+            self.commit_generation_recipe(recipe.with_params(params), window, cx);
+            return;
+        }
+        let next = recipe.without_params(&self.incompatible_params);
+        self.incompatible_params.clear();
+        self.commit_generation_recipe(next, window, cx);
+    }
+
+    fn commit_generation_recipe(
+        &mut self,
+        recipe: GenerationRecipe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        let Some(snapshot) = snapshot else {
+            self.generation_error = Some(
+                t!("workspace.inspector.generation.project_unavailable")
+                    .into_owned()
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let Some(row) = snapshot.row(node.as_str()) else {
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()) else {
+            return;
+        };
+        let Some(updated) = render_generation_recipe(source, &recipe) else {
+            self.generation_error = Some(
+                t!("workspace.inspector.generation.parse_failed")
+                    .into_owned()
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        if updated == source {
+            return;
+        }
+        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        let Ok(path) = app::WorkspacePath::parse(row.file()) else {
+            return;
+        };
+        let Ok(epoch) = handle.project_epoch() else {
+            self.generation_error = Some(
+                t!("workspace.inspector.generation.project_unavailable")
+                    .into_owned()
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let transaction = app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
+            path,
+            updated.into_bytes(),
+            Some(revision),
+        ));
+        self.generation_busy = true;
+        self.generation_error = None;
+        self.saving = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .commit_project_edit(transaction, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.generation_busy = false;
+                inspector.saving = false;
+                match result {
+                    Ok(_) => {
+                        inspector.sync_from_snapshot(window, cx);
+                        inspector.preview_generation(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.generation_error = Some(generation_error_text(&error));
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "generation recipe update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn preview_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        self.generation_preview = Some(GenerationPreview::Pending(0));
+        self.generation_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let receiver = crate::state::runtime::run_task(handle.preview_compilation(node));
+            let result = receiver
+                .await
+                .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                match result {
+                    Ok(app::CompileResult::Pending(requests)) => {
+                        inspector.generation_preview =
+                            Some(GenerationPreview::Pending(requests.len()));
+                        inspector.incompatible_params.clear();
+                    }
+                    Ok(app::CompileResult::Invalid(diagnostics)) => {
+                        inspector.apply_generation_diagnostics(&diagnostics);
+                        inspector.generation_preview =
+                            Some(GenerationPreview::Invalid(diagnostics));
+                    }
+                    Ok(app::CompileResult::Ready(plan)) => {
+                        inspector.incompatible_params.clear();
+                        let compiled = app::compiled_prompt(&plan);
+                        inspector.generation_preview = Some(GenerationPreview::Ready {
+                            fingerprint: plan.fingerprint().to_owned(),
+                            content_bound: plan.content_bound(),
+                            prompt_text: compiled.text().to_owned(),
+                            slots: plan
+                                .slots()
+                                .iter()
+                                .map(|slot| {
+                                    (slot.role().as_str().to_owned(), slot.source().identity())
+                                })
+                                .collect(),
+                            diagnostics: plan.diagnostics().to_vec(),
+                        });
+                    }
+                    Err(error) => {
+                        inspector.generation_preview = None;
+                        inspector.generation_error = Some(generation_error_text(&error));
+                    }
+                    Ok(_) => {
+                        inspector.generation_preview = None;
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "generation preview update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn apply_generation_diagnostics(&mut self, diagnostics: &[app::Diagnostic]) {
+        self.incompatible_params.clear();
+        for diagnostic in diagnostics {
+            if let Some(field) = diagnostic.field()
+                && self
+                    .generation_recipe
+                    .as_ref()
+                    .is_some_and(|recipe| recipe.params.iter().any(|(name, _)| name == field))
+            {
+                self.incompatible_params.insert(field.to_owned());
+            }
+        }
+    }
+
+    fn refresh_prompt_mention(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.prompt_editor.clone() else {
+            self.prompt_mention.clear();
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.prompt_mention.clear();
+            return;
+        };
+        let Some(caret) = editor.read(cx).caret_source() else {
+            self.prompt_mention.clear();
+            return;
+        };
+        if caret.in_code() {
+            self.prompt_mention.clear();
+            return;
+        }
+        let result = crate::design::completion(snapshot.core(), caret.text(), caret.offset());
+        if result.candidates().is_empty() {
+            self.prompt_mention.clear();
+        } else {
+            self.prompt_mention
+                .refresh(result.candidates().to_vec(), result.range().clone());
+        }
+    }
+
+    fn apply_prompt_mention(
+        &mut self,
+        acceptance: MentionAcceptance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.prompt_editor.clone() else {
+            return;
+        };
+        if let Err(error) = apply_mention(&editor, &acceptance, window, cx) {
+            logging::warn!(reason = ?error, "generation reference insertion refused");
+        }
+        self.prompt_mention.clear();
+        cx.notify();
+    }
+
+    fn handle_prompt_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.prompt_mention.is_active() {
+            match event.keystroke.key.as_str() {
+                "up" => {
+                    self.prompt_mention.move_up();
+                    cx.notify();
+                    return true;
+                }
+                "down" => {
+                    self.prompt_mention.move_down();
+                    cx.notify();
+                    return true;
+                }
+                "enter" => {
+                    if let Some(acceptance) = self.prompt_mention.acceptance() {
+                        self.apply_prompt_mention(acceptance, window, cx);
+                    }
+                    return true;
+                }
+                "escape" => {
+                    self.prompt_mention.clear();
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let command = if cfg!(target_os = "macos") {
+            event.keystroke.modifiers.platform
+        } else {
+            event.keystroke.modifiers.control
+        };
+        if command && event.keystroke.key == "enter" && !event.keystroke.modifiers.shift {
+            self.apply_generation_edits(window, cx);
+            return true;
+        }
+        false
+    }
+}
+
+fn generation_output_key(row: &app::SymbolRow) -> &'static str {
+    match row.generation_kind() {
+        Some(kind) => GenerationOutput::from_tag_name(kind.tag_name()).label_key(),
+        None => "node.generation.type.text",
+    }
+}
+
+fn generation_error_text(error: &app::AppError) -> SharedString {
+    let code = error.code().as_str();
+    if code.starts_with("project_model.") {
+        SharedString::from(diagnostic_message(code))
+    } else {
+        SharedString::from(crate::i18n::localize_error(error).message)
+    }
+}
+
+impl SemanticInspector {
+    fn generation_form(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let state = semantic_card_state(
+            snapshot.freshness(row.root()).as_ref(),
+            row.generation_locked(),
+        );
+        let picker = self.prompt_mention.is_active().then(|| {
+            let panel = cx.weak_entity();
+            MentionPicker::new("generation-prompt-mention", &self.prompt_mention).on_pick(
+                move |index, window, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        let acceptance = panel.update(cx, |inspector, _cx| {
+                            inspector.prompt_mention.select(index);
+                            inspector.prompt_mention.acceptance()
+                        });
+                        if let Some(acceptance) = acceptance {
+                            panel.update(cx, |inspector, cx| {
+                                inspector.apply_prompt_mention(acceptance, window, cx);
+                            });
+                        }
+                    }
+                },
+            )
+        });
+        let editor = self.prompt_editor.clone().map(|editor| {
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 5.)
+                .rounded(theme.style.radius.md)
+                .border(theme.style.border.width)
+                .border_color(theme.colors.border.default)
+                .overflow_hidden()
+                .child(editor)
+                .into_any_element()
+        });
+        let incompatible = self.incompatible_params.iter().cloned().collect::<Vec<_>>();
+        let preview = self.generation_preview.as_ref().map(|preview| {
+            let diagnostics = preview.diagnostics().to_vec();
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(match preview {
+                            GenerationPreview::Pending(count) => t!(
+                                "workspace.inspector.generation.preview_pending",
+                                count = crate::format::integer(*count as i64)
+                            )
+                            .into_owned(),
+                            GenerationPreview::Invalid(_) => {
+                                t!("workspace.inspector.generation.preview_invalid").into_owned()
+                            }
+                            GenerationPreview::Ready {
+                                fingerprint,
+                                content_bound,
+                                slots,
+                                ..
+                            } => t!(
+                                "workspace.inspector.generation.preview_ready",
+                                fingerprint = fingerprint.clone(),
+                                slots = crate::format::integer(slots.len() as i64),
+                                bound = if *content_bound {
+                                    t!("workspace.inspector.generation.bound").into_owned()
+                                } else {
+                                    t!("workspace.inspector.generation.unbound").into_owned()
+                                }
+                            )
+                            .into_owned(),
+                        }),
+                )
+                .when_some(
+                    match preview {
+                        GenerationPreview::Ready { prompt_text, .. } => Some(prompt_text.clone()),
+                        GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) => None,
+                    },
+                    |panel, prompt_text| {
+                        panel.child(
+                            Surface::new()
+                                .variant(SurfaceVariant::Inset)
+                                .w_full()
+                                .min_w_0()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Code,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(SharedString::from(prompt_text)),
+                                ),
+                        )
+                    },
+                )
+                .children(diagnostics.iter().map(|diagnostic| {
+                    let detail = diagnostic
+                        .expected()
+                        .map(str::to_owned)
+                        .or_else(|| diagnostic.field().map(str::to_owned));
+                    InlineAlert::new(
+                        SharedString::from(format!(
+                            "generation-preview-{}-{}",
+                            diagnostic.code().as_str(),
+                            diagnostic.range().start
+                        )),
+                        diagnostic_message(diagnostic.code().as_str()),
+                    )
+                    .tone(if diagnostic.has_error() {
+                        StatusTone::Danger
+                    } else {
+                        StatusTone::Warning
+                    })
+                    .when_some(detail, |alert, detail| alert.detail(detail))
+                    .into_any_element()
+                }))
+                .when_some(
+                    match preview {
+                        GenerationPreview::Ready { slots, .. } => {
+                            (!slots.is_empty()).then(|| slots.clone())
+                        }
+                        GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) => None,
+                    },
+                    |panel, slots| {
+                        panel.child(v_flex().w_full().min_w_0().gap_1().children(
+                            slots.into_iter().map(|(role, source)| {
+                                typography(
+                                    div().truncate(),
+                                    TypographyRole::Code,
+                                    ComponentSize::Small,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .child(SharedString::from(format!("{role} · {source}")))
+                                .into_any_element()
+                            }),
+                        ))
+                    },
+                )
+                .into_any_element()
+        });
+        let schema_rows = self.generation_schema.as_ref().map(|schema| {
+            schema
+                .parameters()
+                .iter()
+                .map(|field| {
+                    let input = self.generation_param_inputs.get(field.key()).cloned();
+                    let incompatible = self.incompatible_params.contains(field.key());
+                    let details = schema_details(field);
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(SharedString::from(field.key().to_owned())),
+                                )
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(if incompatible {
+                                        theme.colors.status.warning
+                                    } else {
+                                        theme.colors.text.muted
+                                    })
+                                    .child(SharedString::from(details)),
+                                ),
+                        )
+                        .when_some(input, |row, input| {
+                            row.child(input_style(
+                                Input::new(&input)
+                                    .w_full()
+                                    .aria_label(SharedString::from(field.key().to_owned())),
+                                size,
+                                !self.saving,
+                                input.read(cx).focus_handle(cx).is_focused(window),
+                                false,
+                                cx,
+                            ))
+                        })
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        });
+        v_flex()
+            .id("semantic-generation-form")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::SectionTitle,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .child(t!("workspace.inspector.generation.title")),
+                    )
+                    .child(StatusBadge::new(state.tone(), t!(state.label_key()))),
+            )
+            .child(
+                Field::new(t!("workspace.inspector.generation.model"))
+                    .description(t!("workspace.inspector.generation.model_hint"))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                div().flex_1().min_w_0().child(input_style(
+                                    Input::new(&self.provider_input).w_full().aria_label(
+                                        t!("workspace.inspector.generation.provider").into_owned(),
+                                    ),
+                                    size,
+                                    !self.saving,
+                                    self.provider_input
+                                        .read(cx)
+                                        .focus_handle(cx)
+                                        .is_focused(window),
+                                    false,
+                                    cx,
+                                )),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(input_style(
+                                    Input::new(&self.model_input).w_full().aria_label(
+                                        t!("workspace.inspector.generation.model").into_owned(),
+                                    ),
+                                    size,
+                                    !self.saving,
+                                    self.model_input
+                                        .read(cx)
+                                        .focus_handle(cx)
+                                        .is_focused(window),
+                                    false,
+                                    cx,
+                                )),
+                            ),
+                    ),
+            )
+            .child(
+                Field::new(t!("workspace.inspector.generation.params"))
+                    .description(t!("workspace.inspector.generation.params_hint"))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .when(self.generation_schema_loading, |panel| {
+                                panel.child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("workspace.inspector.generation.schema_loading")),
+                                )
+                            })
+                            .when_some(self.generation_schema_error.clone(), |panel, error| {
+                                panel.child(
+                                    InlineAlert::new("generation-schema-error", error)
+                                        .tone(StatusTone::Warning),
+                                )
+                            })
+                            .when(self.generation_schema.is_none(), |panel| {
+                                panel.child(textarea_style(
+                                    Textarea::new(&self.params_input).w_full(),
+                                    !self.saving,
+                                    self.params_input
+                                        .read(cx)
+                                        .focus_handle(cx)
+                                        .is_focused(window),
+                                    false,
+                                    cx,
+                                ))
+                            })
+                            .when_some(schema_rows, |panel, rows| panel.children(rows))
+                            .when(!incompatible.is_empty(), |panel| {
+                                panel.child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            typography(
+                                                div().flex_1().min_w_0(),
+                                                TypographyRole::Caption,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.status.warning)
+                                            .child(t!(
+                                                "workspace.inspector.generation.incompatible",
+                                                fields = incompatible.join(", ")
+                                            )),
+                                        )
+                                        .child(
+                                            action_button(
+                                                "generation-fix-params",
+                                                !self.saving,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .label(t!("workspace.inspector.generation.fix"))
+                                            .on_click(
+                                                cx.listener(|inspector, _, window, cx| {
+                                                    inspector.fix_incompatible_params(window, cx);
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                Field::new(t!("workspace.inspector.generation.prompt"))
+                    .description(t!("workspace.inspector.generation.prompt_hint"))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .capture_key_down(cx.listener(
+                                |inspector, event: &KeyDownEvent, window, cx| {
+                                    if inspector.handle_prompt_key(event, window, cx) {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .when_some(editor, |panel, editor| panel.child(editor))
+                            .when_some(picker, |panel, picker| panel.child(picker))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(theme.style.space.control_gap)
+                                    .child(
+                                        typography(
+                                            div(),
+                                            TypographyRole::Caption,
+                                            ComponentSize::Small,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.muted)
+                                        .child(
+                                            t!("workspace.inspector.generation.apply_hint")
+                                                .into_owned(),
+                                        ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(theme.style.space.control_gap)
+                                            .child(
+                                                action_button(
+                                                    "generation-apply-recipe",
+                                                    !self.saving && !self.generation_busy,
+                                                    cx,
+                                                )
+                                                .xsmall()
+                                                .outline()
+                                                .label(t!("workspace.inspector.generation.apply"))
+                                                .on_click(cx.listener(
+                                                    |inspector, _, window, cx| {
+                                                        inspector
+                                                            .apply_generation_edits(window, cx);
+                                                    },
+                                                )),
+                                            )
+                                            .child(
+                                                action_button(
+                                                    "generation-preview",
+                                                    !self.saving && !self.generation_busy,
+                                                    cx,
+                                                )
+                                                .xsmall()
+                                                .label(t!("workspace.inspector.generation.preview"))
+                                                .on_click(cx.listener(
+                                                    |inspector, _, window, cx| {
+                                                        inspector.preview_generation(window, cx);
+                                                    },
+                                                )),
+                                            ),
+                                    ),
+                            )
+                            .when_some(preview, |panel, preview| panel.child(preview)),
+                    ),
+            )
+            .when(state == GenerationCardState::Stale, |panel| {
+                panel.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.status.warning)
+                        .child(t!("node.generation.stale_hint")),
+                )
+            })
+            .when(self.generation_busy, |panel| {
+                panel.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("workspace.inspector.generation.saving")),
+                )
+            })
+            .when_some(self.generation_error.clone(), |panel, error| {
+                panel.child(
+                    InlineAlert::new("generation-recipe-error", error).tone(StatusTone::Danger),
+                )
+            })
             .into_any_element()
     }
 }
@@ -3601,12 +4809,455 @@ fn escape_xml_attribute(value: &str) -> String {
     escape_xml_text(value).replace('"', "&quot;")
 }
 
+fn schema_details(field: &app::SemanticModelParameter) -> String {
+    let mut details = Vec::new();
+    if field.required() {
+        details.push(t!("workspace.inspector.generation.required").into_owned());
+    }
+    if let Some(default) = field.default_value() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.default_value",
+                value = default.to_owned()
+            )
+            .into_owned(),
+        );
+    }
+    if !field.allowed_values().is_empty() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.allowed_values",
+                values = field.allowed_values().join(" | ")
+            )
+            .into_owned(),
+        );
+    }
+    if field.minimum().is_some() || field.maximum().is_some() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.range",
+                minimum = field
+                    .minimum()
+                    .map(|value| crate::format::integer(value.round() as i64))
+                    .unwrap_or_else(|| "—".to_owned()),
+                maximum = field
+                    .maximum()
+                    .map(|value| crate::format::integer(value.round() as i64))
+                    .unwrap_or_else(|| "—".to_owned())
+            )
+            .into_owned(),
+        );
+    }
+    if let Some(maximum) = field.maximum_characters() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.max_characters",
+                count = crate::format::integer(maximum as i64)
+            )
+            .into_owned(),
+        );
+    }
+    details.join(" · ")
+}
+
+fn parameter_value_compatible(field: &app::SemanticModelParameter, value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return !field.required();
+    }
+    match field.value_type() {
+        app::SemanticModelParameterType::Integer => value.parse::<i64>().is_ok_and(|number| {
+            field
+                .minimum()
+                .is_none_or(|minimum| number as f64 >= minimum)
+                && field
+                    .maximum()
+                    .is_none_or(|maximum| number as f64 <= maximum)
+        }),
+        app::SemanticModelParameterType::Number => value.parse::<f64>().is_ok_and(|number| {
+            number.is_finite()
+                && field.minimum().is_none_or(|minimum| number >= minimum)
+                && field.maximum().is_none_or(|maximum| number <= maximum)
+        }),
+        app::SemanticModelParameterType::Boolean => matches!(value, "true" | "false"),
+        app::SemanticModelParameterType::Text => field
+            .maximum_characters()
+            .is_none_or(|maximum| value.chars().count() <= maximum),
+        app::SemanticModelParameterType::Enumeration => field
+            .allowed_values()
+            .iter()
+            .any(|allowed| allowed == value),
+        _ => true,
+    }
+}
+
+fn schema_placeholder(field: &app::SemanticModelParameter) -> String {
+    if !field.allowed_values().is_empty() {
+        return field.allowed_values().join(" | ");
+    }
+    if let Some(default) = field.default_value() {
+        return default.to_owned();
+    }
+    match field.value_type() {
+        app::SemanticModelParameterType::Integer | app::SemanticModelParameterType::Number => {
+            match (field.minimum(), field.maximum()) {
+                (Some(minimum), Some(maximum)) => format!("{minimum} – {maximum}"),
+                (Some(minimum), None) => format!("≥ {minimum}"),
+                (None, Some(maximum)) => format!("≤ {maximum}"),
+                (None, None) => String::new(),
+            }
+        }
+        app::SemanticModelParameterType::Boolean => "true | false".to_owned(),
+        app::SemanticModelParameterType::Text
+        | app::SemanticModelParameterType::Enumeration
+        | _ => String::new(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenerationRecipe {
+    provider: String,
+    model: String,
+    params: Vec<(String, String)>,
+    prompt: String,
+    params_range: Range<usize>,
+    prompt_range: Range<usize>,
+    prompt_self_closing: bool,
+}
+
+impl GenerationRecipe {
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn params(&self) -> &[(String, String)] {
+        &self.params
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
+    pub fn params_text(&self) -> String {
+        self.params
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn with_model(&self, provider: &str, model: &str) -> Self {
+        let mut next = self.clone();
+        next.provider = provider.trim().to_owned();
+        next.model = model.trim().to_owned();
+        next
+    }
+
+    pub fn with_prompt(&self, prompt: &str) -> Self {
+        let mut next = self.clone();
+        next.prompt = prompt.to_owned();
+        next
+    }
+
+    pub fn with_params_text(&self, text: &str) -> Self {
+        let mut next = self.clone();
+        next.params = parse_parameter_lines(text);
+        next
+    }
+
+    pub fn with_params(&self, params: Vec<(String, String)>) -> Self {
+        let mut next = self.clone();
+        next.params = params;
+        next
+    }
+
+    pub fn without_params(&self, names: &BTreeSet<String>) -> Self {
+        let mut next = self.clone();
+        next.params.retain(|(name, _)| !names.contains(name));
+        next
+    }
+}
+
+pub fn parse_parameter_lines(text: &str) -> Vec<(String, String)> {
+    let mut params: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty()
+            || matches!(name, "provider" | "model")
+            || !name.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+            })
+        {
+            continue;
+        }
+        let value = value.trim();
+        if let Some(existing) = params.iter_mut().find(|(existing, _)| existing == name) {
+            existing.1 = value.to_owned();
+        } else {
+            params.push((name.to_owned(), value.to_owned()));
+        }
+    }
+    params
+}
+
+fn parameter_attributes(text: &str) -> Vec<(String, String)> {
+    let mut attributes = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let name_start = index;
+        while index < bytes.len() && !matches!(bytes[index], b'=' | b'/' | b'>') {
+            index += 1;
+        }
+        let name = text[name_start..index].trim();
+        if name.is_empty() {
+            break;
+        }
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            continue;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let quote = bytes[index];
+        if quote != b'"' && quote != b'\'' {
+            continue;
+        }
+        index += 1;
+        let value_start = index;
+        while index < bytes.len() && bytes[index] != quote {
+            index += 1;
+        }
+        let value = text[value_start..index].to_owned();
+        index = (index + 1).min(bytes.len());
+        attributes.push((name.to_owned(), xml_unescape(&value)));
+    }
+    attributes
+}
+
+fn xml_unescape(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(index) = rest.find('&') {
+        result.push_str(&rest[..index]);
+        let after = &rest[index + 1..];
+        let Some(end) = after.find(';') else {
+            result.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        match decoded {
+            Some(character) => {
+                result.push(character);
+                rest = &after[end + 1..];
+            }
+            None => {
+                result.push('&');
+                rest = after;
+            }
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+fn tag_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut index = start;
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(open) => {
+                if byte == open {
+                    quote = None;
+                }
+            }
+            None => match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'>' => return Some(index + 1),
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    None
+}
+
+pub fn parse_generation_recipe(source: &str) -> Option<GenerationRecipe> {
+    let params_tag = source.find("<params")?;
+    let params_end = tag_end(source, params_tag)?;
+    let params_range = params_tag..params_end;
+    let attributes = parameter_attributes(&source[params_tag + "<params".len()..params_end - 1]);
+    let provider = attributes
+        .iter()
+        .find(|(name, _)| name == "provider")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    let model = attributes
+        .iter()
+        .find(|(name, _)| name == "model")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    let mut params = attributes
+        .into_iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "provider" | "model"))
+        .collect::<Vec<_>>();
+    params.sort_by(|left, right| left.0.cmp(&right.0));
+    let prompt_open = source.find("<prompt")?;
+    let open_end = source[prompt_open..].find('>')? + prompt_open + 1;
+    let self_closing = source[prompt_open..open_end]
+        .trim_end_matches('>')
+        .ends_with('/');
+    let prompt_range = if self_closing {
+        prompt_open..open_end
+    } else {
+        let close = source[open_end..].find("</prompt>")? + open_end;
+        open_end..close
+    };
+    let prompt = if self_closing {
+        String::new()
+    } else {
+        xml_unescape(&source[prompt_range.clone()])
+    };
+    Some(GenerationRecipe {
+        provider,
+        model,
+        params,
+        prompt,
+        params_range,
+        prompt_range,
+        prompt_self_closing: self_closing,
+    })
+}
+
+fn render_params_element(provider: &str, model: &str, params: &[(String, String)]) -> String {
+    let mut entries = Vec::new();
+    if !provider.is_empty() {
+        entries.push(("provider".to_owned(), provider.to_owned()));
+    }
+    if !model.is_empty() {
+        entries.push(("model".to_owned(), model.to_owned()));
+    }
+    entries.extend(params.iter().cloned());
+    entries.sort_by(|left, right| {
+        let rank = |name: &str| match name {
+            "provider" => 0,
+            "model" => 1,
+            _ => 2,
+        };
+        rank(&left.0)
+            .cmp(&rank(&right.0))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    let attributes = entries
+        .into_iter()
+        .map(|(name, value)| format!("{name}=\"{}\"", escape_xml_attribute(&value)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if attributes.is_empty() {
+        "<params />".to_owned()
+    } else {
+        format!("<params {attributes} />")
+    }
+}
+
+pub fn render_generation_recipe(source: &str, recipe: &GenerationRecipe) -> Option<String> {
+    let prompt = escape_xml_text(&recipe.prompt);
+    let prompt_replacement = if recipe.prompt_self_closing {
+        format!("<prompt>{prompt}</prompt>")
+    } else {
+        prompt
+    };
+    let mut edits = vec![
+        (
+            recipe.params_range.clone(),
+            render_params_element(&recipe.provider, &recipe.model, &recipe.params),
+        ),
+        (recipe.prompt_range.clone(), prompt_replacement),
+    ];
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0.start));
+    let mut updated = source.to_owned();
+    for (range, replacement) in edits {
+        if range.end > updated.len() || range.start > range.end {
+            return None;
+        }
+        updated.replace_range(range, &replacement);
+    }
+    Some(updated)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GenerationPreview {
+    Pending(usize),
+    Invalid(Vec<app::Diagnostic>),
+    Ready {
+        fingerprint: String,
+        content_bound: bool,
+        prompt_text: String,
+        slots: Vec<(String, String)>,
+        diagnostics: Vec<app::Diagnostic>,
+    },
+}
+
+impl GenerationPreview {
+    fn diagnostics(&self) -> &[app::Diagnostic] {
+        match self {
+            Self::Pending(_) => &[],
+            Self::Invalid(diagnostics) => diagnostics,
+            Self::Ready { diagnostics, .. } => diagnostics,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         DiffLine, PendingEdit, alias_replacement, description_replacement, entity_name_value_range,
-        escape_xml_attribute, line_diff, media_reorder_replacement, pending_replacement,
-        variant_element_range, variant_name_attribute,
+        escape_xml_attribute, line_diff, media_reorder_replacement, parse_generation_recipe,
+        parse_parameter_lines, pending_replacement, render_generation_recipe,
+        variant_element_range, variant_name_attribute, xml_unescape,
     };
 
     #[test]
@@ -3716,6 +5367,109 @@ mod tests {
         assert!(matches!(lines.first(), Some(DiffLine::Context(line)) if line.as_str() == "one"));
         assert!(matches!(lines.get(1), Some(DiffLine::Removed(line)) if line.as_str() == "two"));
         assert!(matches!(lines.get(2), Some(DiffLine::Added(line)) if line.as_str() == "three"));
+    }
+
+    #[test]
+    fn generation_recipe_parses_params_prompt_and_renders_changes() {
+        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"image-preview\" size=\"1024x1024\" />\n  <prompt>paint @{hero} &amp; more</prompt>\n</image-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        assert_eq!(recipe.provider(), "studio");
+        assert_eq!(recipe.model(), "image-preview");
+        assert_eq!(
+            recipe.params(),
+            &[("size".to_owned(), "1024x1024".to_owned())]
+        );
+        assert_eq!(recipe.prompt(), "paint @{hero} & more");
+        let updated = render_generation_recipe(
+            source,
+            &recipe
+                .with_model("studio", "image-next")
+                .with_prompt("paint @{hero}")
+                .with_params_text("size=2048x2048\nquality=high"),
+        )
+        .expect("rendered");
+        assert!(updated.contains("model=\"image-next\""));
+        assert!(updated.contains("quality=\"high\""));
+        assert!(updated.contains("size=\"2048x2048\""));
+        assert!(updated.contains("<prompt>paint @{hero}</prompt>"));
+    }
+
+    #[test]
+    fn generation_recipe_escapes_attribute_and_prompt_values() {
+        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"m\" />\n  <prompt>old</prompt>\n</image-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        let updated = render_generation_recipe(
+            source,
+            &recipe
+                .with_params_text("note=say \"hi\" & <bye>")
+                .with_prompt("a < b & c"),
+        )
+        .expect("rendered");
+        assert!(updated.contains("note=\"say &quot;hi&quot; &amp; &lt;bye&gt;\""));
+        assert!(updated.contains("<prompt>a &lt; b &amp; c</prompt>"));
+        let reparsed = parse_generation_recipe(&updated).expect("reparsed");
+        assert_eq!(reparsed.prompt(), "a < b & c");
+        assert_eq!(
+            reparsed.params(),
+            &[("note".to_owned(), "say \"hi\" & <bye>".to_owned())]
+        );
+        assert_eq!(xml_unescape("&amp;lt; &#x4E2D; &apos;"), "&lt; 中 '");
+    }
+
+    #[test]
+    fn generation_recipe_keeps_an_inherited_model_pair_unwritten() {
+        let source =
+            "<text-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt>old</prompt>\n</text-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        assert_eq!(recipe.provider(), "");
+        assert_eq!(recipe.model(), "");
+        let updated =
+            render_generation_recipe(source, &recipe.with_prompt("new")).expect("rendered");
+        assert!(updated.contains("<params />"));
+        assert!(!updated.contains("provider="));
+        assert!(!updated.contains("model="));
+    }
+
+    #[test]
+    fn generation_recipe_reads_a_greater_than_inside_an_attribute() {
+        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"p\" model=\"m\" note=\"a > b\" />\n  <prompt>old</prompt>\n</image-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        assert_eq!(recipe.params(), &[("note".to_owned(), "a > b".to_owned())]);
+        let updated =
+            render_generation_recipe(source, &recipe.with_prompt("new")).expect("rendered");
+        assert!(updated.contains("note=\"a &gt; b\""));
+        assert!(updated.contains("<prompt>new</prompt>"));
+    }
+
+    #[test]
+    fn generation_recipe_expands_a_self_closing_prompt() {
+        let source = "<text-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" model=\"m\" />\n  <prompt />\n</text-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        assert_eq!(recipe.prompt(), "");
+        let updated =
+            render_generation_recipe(source, &recipe.with_prompt("hello")).expect("rendered");
+        assert!(updated.contains("<prompt>hello</prompt>"));
+        assert!(!updated.contains("<prompt />"));
+        assert_eq!(
+            parse_generation_recipe(&updated)
+                .expect("reparsed")
+                .prompt(),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn parameter_lines_ignore_empty_and_reserved_names() {
+        let params = parse_parameter_lines(
+            "size=1024\n\nquality = high\nprovider=nope\nmodel=no\nsize=2048\nbad name=x",
+        );
+        assert_eq!(
+            params,
+            vec![
+                ("size".to_owned(), "2048".to_owned()),
+                ("quality".to_owned(), "high".to_owned())
+            ]
+        );
     }
 
     #[test]

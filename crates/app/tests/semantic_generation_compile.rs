@@ -644,6 +644,175 @@ async fn fake_provider_uses_preview_slots_and_quote_parameters() {
 }
 
 #[tokio::test]
+async fn semantic_model_schema_exposes_parameters_defaults_ranges_and_enums() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(FakeFacts::new());
+    let provider = Arc::new(FakeProvider::image(
+        "fake",
+        "image-model",
+        image_schema("fake", "image-model"),
+    ));
+    let ports = PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let (node, _) = create_project(&handle, &temp, "fake", "image-model").await;
+    let schema = handle
+        .semantic_model_schema(node.clone())
+        .await
+        .expect("model schema");
+    assert_eq!(schema.provider(), "fake");
+    assert_eq!(schema.model(), "image-model");
+    assert_eq!(schema.media_type(), Some("image"));
+    assert!(schema.requires_prompt());
+    let keys = schema
+        .parameters()
+        .iter()
+        .map(app::SemanticModelParameter::key)
+        .collect::<Vec<_>>();
+    assert_eq!(keys, vec!["aspect-ratio", "resolution", "quality"]);
+    let resolution = schema
+        .parameters()
+        .iter()
+        .find(|parameter| parameter.key() == "resolution")
+        .expect("resolution");
+    assert_eq!(
+        resolution.value_type(),
+        app::SemanticModelParameterType::Enumeration
+    );
+    assert_eq!(resolution.default_value(), Some("1080p"));
+    assert_eq!(resolution.allowed_values(), &["1080p", "720p"]);
+    assert!(resolution.minimum().is_none());
+    let quality = schema
+        .parameters()
+        .iter()
+        .find(|parameter| parameter.key() == "quality")
+        .expect("quality");
+    assert_eq!(quality.default_value(), Some("high"));
+    let missing = SymbolId::parse("missing").expect("missing symbol");
+    let error = handle
+        .semantic_model_schema(missing)
+        .await
+        .expect_err("unknown nodes have no schema");
+    assert_eq!(error.code().as_str(), "project_model.ref.root_missing");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn semantic_model_schema_exposes_numeric_ranges_text_limits_and_required_fields() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(FakeFacts::new());
+    let schema =
+        ModelParameterSchema::new("range", "range-model", "fake", providers::MediaType::Image)
+            .with_parameter(
+                ParameterSpec::new(
+                    "steps",
+                    ParameterValueType::Integer {
+                        minimum: Some(1),
+                        maximum: Some(8),
+                    },
+                )
+                .with_required(),
+            )
+            .with_parameter(
+                ParameterSpec::new(
+                    "cfg",
+                    ParameterValueType::Number {
+                        minimum: Some(0.1),
+                        maximum: Some(2.0),
+                    },
+                )
+                .with_default(Value::from(0.5)),
+            )
+            .with_parameter(ParameterSpec::new(
+                "note",
+                ParameterValueType::Text {
+                    maximum_characters: Some(20),
+                },
+            ));
+    let provider = Arc::new(FakeProvider::image("range", "range-model", schema));
+    let ports = PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let (node, _) = create_project(&handle, &temp, "range", "range-model").await;
+    let schema = handle
+        .semantic_model_schema(node)
+        .await
+        .expect("model schema");
+    let steps = schema
+        .parameters()
+        .iter()
+        .find(|parameter| parameter.key() == "steps")
+        .expect("steps");
+    assert_eq!(steps.value_type(), app::SemanticModelParameterType::Integer);
+    assert!(steps.required());
+    assert_eq!(steps.minimum(), Some(1.0));
+    assert_eq!(steps.maximum(), Some(8.0));
+    let cfg = schema
+        .parameters()
+        .iter()
+        .find(|parameter| parameter.key() == "cfg")
+        .expect("cfg");
+    assert_eq!(cfg.default_value(), Some("0.5"));
+    assert_eq!(cfg.minimum(), Some(0.1));
+    assert_eq!(cfg.maximum(), Some(2.0));
+    let note = schema
+        .parameters()
+        .iter()
+        .find(|parameter| parameter.key() == "note")
+        .expect("note");
+    assert_eq!(note.value_type(), app::SemanticModelParameterType::Text);
+    assert_eq!(note.maximum_characters(), Some(20));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn compiled_preview_exposes_text_slot_markers_and_resolved_sources() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(FakeFacts::new());
+    facts.insert("pic.png", image_facts(16));
+    let provider = Arc::new(FakeProvider::image(
+        "fake",
+        "image-model",
+        image_schema("fake", "image-model"),
+    ));
+    let ports = PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let (node, _) = create_project(&handle, &temp, "fake", "image-model").await;
+    let preview = handle
+        .preview_compilation(node)
+        .expect("preview handle")
+        .result()
+        .await
+        .expect("preview");
+    let plan = match preview {
+        app::CompileResult::Ready(plan) => plan,
+        app::CompileResult::Pending(_) | app::CompileResult::Invalid(_) => {
+            panic!("preview should be ready")
+        }
+        _ => panic!("preview should be ready"),
+    };
+    let compiled = app::compiled_prompt(&plan);
+    assert!(compiled.text().starts_with("Draw "));
+    assert!(compiled.text().contains(" and "));
+    assert!(compiled.text().contains("{{slot:"));
+    let slots = compiled
+        .parts()
+        .iter()
+        .filter_map(|part| match part {
+            app::CompiledPromptPart::Slot { source, .. } => Some(source.clone()),
+            app::CompiledPromptPart::Text(_) | app::CompiledPromptPart::Language(_) | _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!slots.is_empty());
+    assert!(slots.iter().all(|source| source.contains("pic")));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn bad_defaults_and_undeclared_schemas_are_rejected() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(FakeFacts::new());
