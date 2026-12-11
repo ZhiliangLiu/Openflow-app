@@ -9,7 +9,8 @@ use theme::{ThemePreference, ThemeRegistry};
 use ui::state::AppState;
 use ui::workspace::semantic_inspector::SemanticInspector;
 use ui::workspace::semantic_library::{
-    EntityCategory, LibraryFilter, SemanticLibrary, entries_from_snapshot, search_entries,
+    EntityCategory, LibraryEntryGroup, LibraryFilter, SemanticLibrary, SemanticLibraryEvent,
+    entries_from_snapshot, search_entries,
 };
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="客栈">
@@ -155,6 +156,88 @@ fn dropped_images_import_into_media_and_create_entities(cx: &mut TestAppContext)
         &runtime,
         "media/imports/portrait-primary.png"
     ));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn selected_library_cards_add_to_canvas_in_library_order(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(
+        &handle,
+        &runtime,
+        "entities/inn.xml",
+        "<entity id=\"inn\" kind=\"location\" name=\"Inn\"><variant id=\"default\" name=\"Night\"><desc /></variant></entity>",
+    );
+    write_entity(
+        &handle,
+        &runtime,
+        "entities/alpha.xml",
+        "<entity id=\"alpha\" kind=\"character\" name=\"Alpha\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>",
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (library, window) =
+        cx.add_window_view(|window, cx| SemanticLibrary::new(state, window, cx));
+    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let subscription = {
+        let captured = captured.clone();
+        window.update(|_, cx| {
+            cx.subscribe(&library, move |_, event: &SemanticLibraryEvent, _| {
+                if let SemanticLibraryEvent::AddToCanvas { addresses } = event {
+                    *captured.borrow_mut() = addresses.clone();
+                }
+            })
+        })
+    };
+    window.update(|window, cx| {
+        library.update(cx, |library, cx| {
+            library.select_with_modifiers("inn", true, false, cx);
+            library.select_with_modifiers("alpha", true, true, cx);
+            assert_eq!(
+                library.drag_addresses("inn"),
+                vec!["alpha".to_owned(), "inn".to_owned()]
+            );
+            library.add_selection_to_canvas(cx);
+        });
+        window.refresh();
+    });
+    assert_eq!(
+        *captured.borrow(),
+        vec!["alpha".to_owned(), "inn".to_owned()]
+    );
+    drop(subscription);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn inspector_title_drag_uses_the_single_selected_address(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("linxiao", window, cx);
+        });
+    });
+    let drag =
+        window.update(|_, cx| inspector.read_with(cx, |inspector, cx| inspector.selected_drag(cx)));
+    let drag = drag.expect("selected drag");
+    assert_eq!(drag.addresses(), ["linxiao"]);
+    assert_eq!(drag.name(), "客栈");
+    assert_eq!(drag.group(), LibraryEntryGroup::Entity);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

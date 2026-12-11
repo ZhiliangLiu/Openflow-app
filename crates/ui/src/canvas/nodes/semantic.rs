@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,9 +18,9 @@ use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
-    EdgePresentation, EdgeStyle, GraphConfig, GraphController, GraphData, GraphEdge, GraphEvent,
-    GraphNode, GraphPort, GraphTarget, NodeGraph, PortDirection, PortId, PortRef, PortSide,
-    Selection, Viewport,
+    DropPayload, EdgePresentation, EdgeStyle, GraphConfig, GraphController, GraphData, GraphEdge,
+    GraphEvent, GraphNode, GraphPort, GraphTarget, NodeGraph, PortDirection, PortId, PortRef,
+    PortSide, Selection, Viewport,
 };
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
@@ -35,9 +36,9 @@ use crate::design::{
     SurfaceVariant, action_button, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
-use crate::workspace::semantic_library::SemanticLibraryDrag;
+use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
 
-pub const MOUNT_STEP_X: f64 = 288.0;
+pub const MOUNT_STEP_X: f64 = app::MOUNT_ROW_STEP;
 const GROUP_PADDING: f64 = 40.0;
 const GROUP_MIN_WIDTH: f64 = 320.0;
 const GROUP_MIN_HEIGHT: f64 = 240.0;
@@ -1203,6 +1204,18 @@ impl SemanticCanvasActions {
             .await
     }
 
+    pub async fn place_images(
+        &self,
+        sources: Vec<PathBuf>,
+        drop: Point,
+        placement: app::SemanticImagePlacement,
+    ) -> Result<app::SemanticImageDropReceipt, AppError> {
+        let request = app::SemanticImageDrop::new(self.path.clone(), drop, sources, placement);
+        self.handle
+            .place_semantic_images_on_canvas(request, Default::default())
+            .await
+    }
+
     pub async fn mount(
         &self,
         entries: &[MountEntry],
@@ -1366,6 +1379,18 @@ struct PendingRoleDrop {
     target: String,
 }
 
+struct PendingImageDrop {
+    paths: Vec<PathBuf>,
+    at: Point,
+}
+
+pub fn accepted_image_paths(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    if paths.is_empty() || !paths.iter().all(|path| is_image_path(path)) {
+        return None;
+    }
+    Some(paths.to_vec())
+}
+
 pub struct SemanticCanvasPanel {
     app_state: Entity<AppState>,
     path: WorkspacePath,
@@ -1386,6 +1411,7 @@ pub struct SemanticCanvasPanel {
     menu: Option<SemanticOverlayMenu>,
     pending_prompt: Option<PendingPromptDrop>,
     pending_role: Option<PendingRoleDrop>,
+    pending_image: Option<PendingImageDrop>,
     notice: Option<SharedString>,
     loading: bool,
     add_at: Option<Point>,
@@ -1456,6 +1482,7 @@ impl SemanticCanvasPanel {
             menu: None,
             pending_prompt: None,
             pending_role: None,
+            pending_image: None,
             notice: None,
             loading: false,
             add_at: None,
@@ -1580,6 +1607,7 @@ impl SemanticCanvasPanel {
             menu: None,
             pending_prompt: None,
             pending_role: None,
+            pending_image: None,
             notice: None,
             loading: false,
             add_at: None,
@@ -1963,6 +1991,71 @@ impl SemanticCanvasPanel {
 
     pub fn mount_at_center(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
         self.mount_at(addresses, None, cx);
+    }
+
+    pub fn image_drop_pending(&self) -> bool {
+        self.pending_image.is_some()
+    }
+
+    pub fn begin_image_drop(
+        &mut self,
+        paths: Vec<PathBuf>,
+        at: Point,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        self.pending_image = Some(PendingImageDrop { paths, at });
+        self.pending_prompt = None;
+        self.pending_role = None;
+        let panel = cx.weak_entity();
+        let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
+            image_drop_menu(panel.clone())
+                .build_in(menu, window, cx)
+                .min_w(px(220.0))
+        });
+        let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
+            this.pending_image = None;
+            this.menu = None;
+            cx.notify();
+        });
+        menu_entity.read(cx).focus_handle(cx).focus(window, cx);
+        let position = self.screen_position(at);
+        self.menu = Some(SemanticOverlayMenu {
+            position,
+            menu: menu_entity,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_image_drop(
+        &mut self,
+        placement: app::SemanticImagePlacement,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending_image.take() else {
+            return;
+        };
+        self.menu = None;
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions
+                .place_images(pending.paths, pending.at, placement)
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(_) => panel.reload(cx),
+                    Err(error) => {
+                        ErrorCenter::report("canvas.semantic.image_drop", error, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn open_media_preview(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2595,11 +2688,24 @@ impl SemanticCanvasPanel {
                 }
             }
             GraphEvent::EdgeRemoveRequested(edges) => self.delete_lines(edges, cx),
+            GraphEvent::Drop {
+                position,
+                payload: DropPayload::Files(paths),
+            } => {
+                let Some(paths) = accepted_image_paths(paths) else {
+                    self.notice = Some(t!("canvas.semantic.image_drop.unsupported").into());
+                    cx.notify();
+                    return;
+                };
+                let Ok(at) = Point::new(f64::from(position.x), f64::from(position.y)) else {
+                    return;
+                };
+                self.begin_image_drop(paths, at, window, cx);
+            }
             GraphEvent::NodeResized(_, _)
             | GraphEvent::ConnectionDropped { .. }
             | GraphEvent::EdgeActivated(_)
             | GraphEvent::NodeHovered(_)
-            | GraphEvent::Drop { .. }
             | GraphEvent::MiniMapNodeClicked(_)
             | GraphEvent::MiniMapNodeActivated(_)
             | GraphEvent::MiniMapNodeHovered(_) => {}
@@ -2676,22 +2782,8 @@ impl SemanticCanvasPanel {
                 .child(Label::new(t!("canvas.semantic.loading")))
                 .into_any_element();
         }
-        if self.projection.cards().is_empty() {
-            return v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(
-                    EmptyState::new(
-                        "semantic-canvas-empty",
-                        Icon::new(concept(Concept::Canvas)),
-                        t!("canvas.semantic.empty.title"),
-                    )
-                    .variant(EmptyStateVariant::Inline)
-                    .description(t!("canvas.semantic.empty.description")),
-                )
-                .into_any_element();
-        }
+        let empty = self.projection.cards().is_empty();
+        let theme = cx.global::<AppTheme>().clone();
         let panel = cx.weak_entity();
         let drop_panel = panel.clone();
         let surface_origin = Rc::clone(&self.surface_origin);
@@ -2737,6 +2829,11 @@ impl SemanticCanvasPanel {
             .flex_1()
             .min_h_0()
             .relative()
+            .rounded(theme.style.radius.md)
+            .border(theme.style.focus_ring_width())
+            .border_dashed()
+            .border_color(theme.colors.surface.canvas)
+            .p(theme.style.focus_ring_width())
             .on_children_prepainted(move |bounds, _, _| {
                 if let Some(bounds) = bounds.first() {
                     surface_size.set(Some((
@@ -2770,6 +2867,14 @@ impl SemanticCanvasPanel {
             .on_action(cx.listener(|this, _: &SemanticCanvasDelete, _, cx| {
                 this.delete_selection(cx);
             }))
+            .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
+            .drag_over::<ExternalPaths>(|style, paths, _, cx| {
+                if paths.paths().iter().all(|path| is_image_path(path)) {
+                    drop_highlight(style, cx)
+                } else {
+                    style
+                }
+            })
             .on_drop(
                 cx.listener(|this, value: &SemanticLibraryDrag, window, cx| {
                     let at = this.world_under_pointer(window);
@@ -2777,6 +2882,25 @@ impl SemanticCanvasPanel {
                 }),
             )
             .child(element)
+            .when(empty, |surface| {
+                surface.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            EmptyState::new(
+                                "semantic-canvas-empty",
+                                Icon::new(concept(Concept::Canvas)),
+                                t!("canvas.semantic.empty.title"),
+                            )
+                            .variant(EmptyStateVariant::Inline)
+                            .description(t!("canvas.semantic.empty.description")),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -3145,6 +3269,38 @@ fn card_concept(card: &SemanticCard) -> Concept {
         SemanticCardType::Group => Concept::Group,
         SemanticCardType::TrumanMap => Concept::Scene,
     }
+}
+
+fn drop_highlight(style: StyleRefinement, cx: &App) -> StyleRefinement {
+    let theme = cx.global::<AppTheme>();
+    style
+        .border(theme.style.focus_ring_width())
+        .border_color(theme.colors.accent.default)
+        .rounded(theme.style.radius.md)
+        .bg(theme.colors.accent.subtle)
+}
+
+fn image_drop_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
+    let media_panel = panel.clone();
+    AppMenu::new()
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.image_drop.media")).on_select(move |_, _, cx| {
+                if let Some(panel) = media_panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.confirm_image_drop(app::SemanticImagePlacement::MediaNode, cx);
+                    });
+                }
+            }),
+        )
+        .item(
+            AppMenuItem::new(t!("canvas.semantic.image_drop.entity")).on_select(move |_, _, cx| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.confirm_image_drop(app::SemanticImagePlacement::Entity, cx);
+                    });
+                }
+            }),
+        )
 }
 
 fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {

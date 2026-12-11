@@ -2994,8 +2994,12 @@ impl Render for WorkspaceShell {
             .on_action(cx.listener(|this, _: &ShowTrash, window, cx| {
                 this.open_trash(window, cx);
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key != "escape" {
+                    return;
+                }
+                if cx.stop_active_drag(window) {
+                    cx.stop_propagation();
                     return;
                 }
                 if this.history_open {

@@ -176,6 +176,15 @@ canvas.semantic.add_to_canvas:
 canvas.semantic.selection.count:
   en: '%{count} selected'
   zh-CN: '已选 %{count} 项'
+canvas.semantic.image_drop.media:
+  en: 'Media node'
+  zh-CN: '媒体节点'
+canvas.semantic.image_drop.entity:
+  en: 'New entity from image'
+  zh-CN: '从图像新建实体'
+canvas.semantic.image_drop.unsupported:
+  en: 'Only image files can be dropped on the canvas. Nothing was written.'
+  zh-CN: '只能把图片文件拖到画布上，未写入任何内容。'
 canvas.semantic.node_menu.delete:
   en: 'Remove from canvas'
   zh-CN: '从画布移除'

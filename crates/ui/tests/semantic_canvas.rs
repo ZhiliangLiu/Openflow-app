@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Duration;
 
 use app::test_support::TestAppHarness;
 use app::{
@@ -6,14 +7,15 @@ use app::{
     CreativeDefaults, Freshness, MediaContent, NewSemanticProject, NodeId, Point, ReferenceView,
     SemanticEntityRequest, SemanticSnapshot, Target, ViewPatch, WorkspacePath,
 };
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, ExternalPaths, FileDropEvent, TestAppContext, point, px};
 use node_graph::{PortId, PortRef};
+use theme::{ThemePreference, ThemeRegistry};
 
 use ui::canvas::nodes::semantic::{
     DropRefusal, MountEntry, ProjectionPurpose, ReferenceMedia, ReferenceTransfer, SceneTool,
     SemanticCanvasActions, SemanticCanvasPanel, SemanticCardStatus, SemanticGenerationCategory,
-    SemanticRole, connection_target, existing_input_roles, generation_prompt, line_for_edge,
-    plan_mounts, plan_reference_transfer, plan_unmount, preview_prompt_drop,
+    SemanticRole, accepted_image_paths, connection_target, existing_input_roles, generation_prompt,
+    line_for_edge, plan_mounts, plan_reference_transfer, plan_unmount, preview_prompt_drop,
     project_semantic_canvas, projection_edge_id, role_options, scene_tools,
 };
 use ui::state::AppState;
@@ -54,6 +56,16 @@ fn start_runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .expect("test runtime")
+}
+
+fn install_test_theme(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    });
 }
 
 fn create_project(handle: &AppHandle, runtime: &tokio::runtime::Runtime, directory: &Path) {
@@ -657,6 +669,169 @@ fn the_semantic_panel_hosts_the_run_bar_and_candidate_strip(cx: &mut TestAppCont
         assert!(panel.candidate_strip().is_some());
         let _run_bar: Entity<ui::canvas::run_bar::RunBar> = panel.run_bar().clone();
     });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn image_paths_are_refused_when_any_file_is_not_an_image() {
+    let temp = tempfile::tempdir().expect("temp");
+    let image = temp.path().join("photo.png");
+    let notes = temp.path().join("notes.txt");
+    assert_eq!(
+        accepted_image_paths(std::slice::from_ref(&image)),
+        Some(vec![image.clone()])
+    );
+    assert_eq!(accepted_image_paths(&[image, notes]), None);
+    assert_eq!(accepted_image_paths(&[]), None);
+}
+
+#[gpui_kit::test]
+fn dropping_images_on_the_empty_canvas_places_media_nodes(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_test_theme(cx);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let (panel, window) =
+        cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    let source = directory.path().join("drop.png");
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([120, 180, 200, 255]))
+        .save(&source)
+        .expect("image fixture");
+    let mut paths = ExternalPaths::default();
+    paths.0.push(source);
+    let position = point(px(360.), px(280.));
+    window.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: paths.clone(),
+    });
+    window.simulate_event(FileDropEvent::Submit { position });
+    window.run_until_parked();
+    assert!(
+        window.update(|_, cx| panel.read(cx).image_drop_pending()),
+        "the image drop menu did not open"
+    );
+    window.update(|_, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.confirm_image_drop(app::SemanticImagePlacement::MediaNode, cx);
+        });
+    });
+    let mut mounted = false;
+    for _ in 0..400 {
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+        let bytes = runtime
+            .block_on(handle.read_project_file(&path))
+            .expect("canvas read");
+        if String::from_utf8_lossy(&bytes).contains("media/imports/") {
+            mounted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(mounted, "the dropped image was not mounted");
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn dropping_unsupported_files_on_the_canvas_writes_nothing(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_test_theme(cx);
+    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let before = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let (panel, window) =
+        cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    let source = directory.path().join("notes.txt");
+    std::fs::write(&source, b"not an image").expect("text fixture");
+    let mut paths = ExternalPaths::default();
+    paths.0.push(source);
+    let position = point(px(360.), px(280.));
+    window.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: paths.clone(),
+    });
+    window.simulate_event(FileDropEvent::Submit { position });
+    window.run_until_parked();
+    let notice = window.update(|_, cx| panel.read(cx).notice().map(ToString::to_string));
+    assert_eq!(
+        notice.as_deref(),
+        Some("Only image files can be dropped on the canvas. Nothing was written.")
+    );
+    let after = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    assert_eq!(after, before);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn escape_closes_the_image_drop_menu_without_writing(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_test_theme(cx);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let before = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let (panel, window) =
+        cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+    window.update(|window, cx| window.draw(cx).clear(cx));
+    let source = directory.path().join("escape.png");
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 120, 160, 255]))
+        .save(&source)
+        .expect("image fixture");
+    window.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.begin_image_drop(
+                vec![source],
+                Point::new(60.0, 80.0).expect("point"),
+                window,
+                cx,
+            );
+        });
+    });
+    window.run_until_parked();
+    assert!(window.update(|_, cx| panel.read(cx).image_drop_pending()));
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert!(!window.update(|_, cx| panel.read(cx).image_drop_pending()));
+    let after = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    assert_eq!(after, before);
+    let imports = directory.path().join("media").join("imports");
+    if let Ok(entries) = std::fs::read_dir(&imports) {
+        assert_eq!(entries.count(), 0);
+    }
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

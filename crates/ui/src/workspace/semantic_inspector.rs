@@ -31,7 +31,8 @@ use crate::design::{
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
 use crate::workspace::semantic_library::{
-    EntityCategory, LibraryEntry, LibraryEntryGroup, entries_from_snapshot, search_entries,
+    EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag,
+    SemanticLibraryDragPreview, entries_from_snapshot, search_entries,
 };
 
 const DESCRIPTION_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -638,6 +639,28 @@ impl SemanticInspector {
         cx.emit(SemanticInspectorEvent::SendToAssistant {
             reference: format!("@{{{address}}}"),
         });
+    }
+
+    pub fn selected_drag(&self, cx: &App) -> Option<SemanticLibraryDrag> {
+        let address = self.selected.as_deref()?;
+        let snapshot = self.app_state.read(cx).semantic_snapshot()?;
+        let row = snapshot.row(address)?;
+        let group = match row.category() {
+            app::SymbolCategory::Entity => LibraryEntryGroup::Entity,
+            app::SymbolCategory::GenerationNode => LibraryEntryGroup::GenerationNode,
+            app::SymbolCategory::Document => LibraryEntryGroup::Document,
+            app::SymbolCategory::Project
+            | app::SymbolCategory::Variant
+            | app::SymbolCategory::Media
+            | app::SymbolCategory::Section
+            | app::SymbolCategory::TimeMarker => return None,
+            _ => return None,
+        };
+        Some(SemanticLibraryDrag::single(
+            row.address(),
+            row.display_name(),
+            group,
+        ))
     }
 
     pub fn begin_relink(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2768,6 +2791,7 @@ impl Render for SemanticInspector {
                 .when_some(comparison, |panel, comparison| panel.child(comparison))
                 .into_any_element()
         });
+        let title_drag = self.selected_drag(cx);
         let inspector = v_flex()
             .on_children_prepainted(move |_, window, cx| {
                 interest_cache.update(cx, |cache, cx| {
@@ -2779,6 +2803,7 @@ impl Render for SemanticInspector {
             .gap(theme.style.space.section_gap)
             .child(
                 h_flex()
+                    .id("semantic-inspector-title")
                     .w_full()
                     .items_center()
                     .justify_between()
@@ -2787,6 +2812,11 @@ impl Render for SemanticInspector {
                         typography(div().truncate(), TypographyRole::SectionTitle, size, cx)
                             .child(row.display_name().to_owned()),
                     )
+                    .when_some(title_drag, |title, payload| {
+                        title.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
+                            cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                        })
+                    })
                     .child(
                         typography(div(), TypographyRole::Caption, Size::Small, cx)
                             .text_color(save_state.1)
