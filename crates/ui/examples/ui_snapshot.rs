@@ -63,9 +63,9 @@ const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
 const CANVAS_EMPTY_POINT: (f32, f32) = (340.0, 190.0);
 const CANVAS_NODE_POINT: (f32, f32) = (450.0, 250.0);
 const CANVAS_ADD_NODE_POINT: (f32, f32) = (340.0, 190.0);
-const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (720.0, 300.0);
-const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (175.0, 445.0);
-const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (720.0, 300.0);
+const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (840.0, 520.0);
+const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (340.0, 240.0);
+const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (840.0, 520.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
 const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
@@ -1560,6 +1560,18 @@ fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) 
     });
 }
 
+fn show_snapshot_inspector(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
+    cx.update(|cx| {
+        let Some(workspace) = shell.read(cx).workspace().cloned() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_inspector(cx);
+        });
+        cx.refresh_windows();
+    });
+}
+
 fn open_snapshot_canvas(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
@@ -1748,6 +1760,9 @@ fn capture_route_inner(
     if reference {
         open_reference_document(window_handle, shell, cx)?;
         settle(cx, ROUTE_SETTLE_DELAY * 2);
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        show_snapshot_inspector(shell, cx);
+        settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         open_reference_completion(window_handle, cx)?;
     }
@@ -2648,11 +2663,19 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     runtime
         .block_on(prepare_semantic_sample(&handle, &project_directory))
         .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
-    if options
+    let semantic_canvas_fixture = options
         .routes
         .iter()
         .any(|route| route.fixture == FixtureState::SemanticCanvas)
-    {
+        || options.overlays.iter().any(|overlay| {
+            matches!(
+                overlay,
+                SnapshotOverlay::CanvasContextMenu
+                    | SnapshotOverlay::CanvasNodeContextMenu
+                    | SnapshotOverlay::CanvasAddNodeMenu
+            )
+        });
+    if semantic_canvas_fixture {
         runtime
             .block_on(prepare_semantic_canvas_sample(&handle))
             .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
@@ -2730,8 +2753,7 @@ fn usage() -> &'static str {
     "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
      \n\
      The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
-     Semantic routes and legacy routes cannot be captured in one run; run the example once per set.\n\
-     The semantic capture generates a separate sample project and does not include overlays."
+     Workspace routes and overlays use the semantic sample project; the document route uses a separate reference project."
 }
 
 fn main() -> ExitCode {
