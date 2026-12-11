@@ -604,6 +604,12 @@ impl SemanticInspector {
         self.generation_schema.as_ref()
     }
 
+    pub fn generation_parameter_value(&self, key: &str, cx: &App) -> Option<String> {
+        self.generation_param_inputs
+            .get(key)
+            .map(|input| input.read(cx).value().to_string())
+    }
+
     pub fn reference_count_for_selected(&self, cx: &App) -> usize {
         let Some(address) = self.selected.as_deref() else {
             return 0;
@@ -3023,6 +3029,15 @@ impl SemanticInspector {
         self.generation_recipe = Some(recipe);
         self.sync_generation_fields(window, cx);
         self.refresh_generation_references(cx);
+        if node_changed
+            && self.generation_schema.as_ref().is_some_and(|schema| {
+                self.generation_recipe.as_ref().is_some_and(|recipe| {
+                    schema.provider() == recipe.provider && schema.model() == recipe.model
+                })
+            })
+        {
+            self.rebuild_schema_inputs(window, cx);
+        }
         self.refresh_generation_schema(window, cx);
     }
 

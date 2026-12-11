@@ -301,6 +301,75 @@ fn the_inspector_builds_schema_fields_with_defaults(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_text_provider(&harness, &runtime, 0);
+    write_file(
+        &handle,
+        &runtime,
+        "nodes/first.xml",
+        r#"<text-gen id="first" name="First">
+  <params provider="local-test" model="test-model" vision="false" />
+  <prompt>first</prompt>
+</text-gen>
+"#,
+    );
+    write_file(
+        &handle,
+        &runtime,
+        "nodes/second.xml",
+        r#"<text-gen id="second" name="Second">
+  <params provider="local-test" model="test-model" vision="true" />
+  <prompt>second</prompt>
+</text-gen>
+"#,
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("first", window, cx));
+    });
+    for _ in 0..200 {
+        window.run_until_parked();
+        if window.update(|_, cx| inspector.read(cx).generation_schema().is_some()) {
+            break;
+        }
+        pump(&runtime);
+    }
+    window.update(|_, cx| {
+        assert_eq!(
+            inspector.read(cx).generation_parameter_value("vision", cx),
+            Some("false".to_owned())
+        );
+    });
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("second", window, cx));
+    });
+    window.update(|_, cx| {
+        assert_eq!(
+            inspector.read(cx).generation_parameter_value("vision", cx),
+            Some("true".to_owned())
+        );
+        assert_eq!(
+            inspector
+                .read(cx)
+                .generation_parameter_value("doc-glossary", cx),
+            Some("false".to_owned())
+        );
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn the_inspector_builds_the_generation_form_from_the_node_recipe(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
