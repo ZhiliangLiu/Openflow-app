@@ -219,6 +219,7 @@ pub struct WorkspaceShell {
     library_width: f32,
     right_tab: WorkspaceRightTab,
     local_state: Option<app::ProjectLocalState>,
+    active_project_key: Option<String>,
     region: WorkspaceRegion,
     left_focus: FocusHandle,
     main_focus: FocusHandle,
@@ -289,6 +290,7 @@ impl WorkspaceShell {
             library_width: LIBRARY_WIDTH_DEFAULT,
             right_tab: WorkspaceRightTab::Assistant,
             local_state: None,
+            active_project_key: None,
             region: WorkspaceRegion::Main,
             left_focus: cx.focus_handle(),
             main_focus: cx.focus_handle(),
@@ -426,6 +428,16 @@ impl WorkspaceShell {
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        let project_key = self.project_key(cx);
+        if project_key != self.active_project_key {
+            self.active_project_key = project_key;
+            self.canvas = None;
+            self.canvas_path = None;
+            self.pending_canvas_focus = None;
+            self.document = None;
+            self.tabs = TabStripModel::new();
+            self.mode = CenterMode::Canvas;
+        }
         self.local_state = self.app_state.read(cx).local_project_state();
         self.load_layout(cx);
         if self.app_state.read(cx).project().is_none() {
