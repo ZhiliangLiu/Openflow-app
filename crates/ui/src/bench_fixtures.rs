@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use app::{AgentEvent, AssetType, CanvasDocument, MessagePart, SessionMessage, SessionMessageRole};
+use app::{
+    AgentEvent, AssetType, CanvasDocumentV2, CanvasNode, CanvasNodeData, MessagePart, NodeId,
+    Point, ReferenceView, SessionMessage, SessionMessageRole,
+};
 use serde_json::json;
 
 use crate::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
@@ -100,66 +103,81 @@ pub fn snapshot_media_items(count: usize) -> Vec<MediaItem> {
         .collect()
 }
 
-pub fn build_dense_canvas_fixture(
-    node_count: usize,
-    edge_count: usize,
-    image_ratio: f64,
-) -> CanvasDocument {
+pub const DENSE_GRID_COLUMNS: usize = 40;
+pub const DENSE_COLUMN_SPACING: f64 = 160.0;
+pub const DENSE_ROW_SPACING: f64 = 120.0;
+
+pub struct DenseSemanticFixture {
+    pub canvas: CanvasDocumentV2,
+    pub files: Vec<(String, String)>,
+    pub generation_nodes: usize,
+    pub lines: usize,
+}
+
+pub fn build_dense_semantic_fixture(node_count: usize, edge_count: usize) -> DenseSemanticFixture {
+    let node_count = node_count.max(1);
+    let generation_nodes = (node_count / 20).max(usize::from(edge_count > 0));
+    let entity_count = node_count.saturating_sub(generation_nodes);
+    let references_per_node = if generation_nodes == 0 || entity_count == 0 {
+        0
+    } else {
+        edge_count.div_ceil(generation_nodes).min(entity_count)
+    };
+    let mut files = Vec::new();
     let mut nodes = Vec::with_capacity(node_count);
-    let mut rng = Deterministic::new(0x5eed);
     for index in 0..node_count {
-        let id = format!("node-{index}");
-        let x = rng.range(-4000.0, 4000.0);
-        let y = rng.range(-4000.0, 4000.0);
-        let image = (index as f64 / node_count.max(1) as f64) < image_ratio;
-        let data = if image {
-            json!({
-                "label": format!("Image {index}"),
-                "outputs": {
-                    "image": {
-                        "dataType": "IMAGE",
-                        "value": {
-                            "url": format!("assets/{id}/image.png"),
-                            "mimeType": "image/png"
-                        }
-                    }
-                }
-            })
+        let entity_index = generation_nodes.saturating_add(index);
+        let target = if index < generation_nodes {
+            let targets = (0..references_per_node)
+                .map(|offset| {
+                    let entity = generation_nodes
+                        + (index
+                            .saturating_mul(references_per_node)
+                            .saturating_add(offset))
+                            % entity_count.max(1);
+                    format!("e{entity}")
+                })
+                .collect::<Vec<_>>();
+            let references = targets
+                .iter()
+                .map(|target| format!("    <ref role=\"reference-image\" target=\"{target}\" />\n"))
+                .collect::<String>();
+            let xml = format!(
+                "<image-gen id=\"g{index}\" name=\"Shot {index}\">\n  <params model=\"poster-preview\" provider=\"studio\" />\n  <inputs>\n{references}  </inputs>\n  <prompt>benchmark shot {index}</prompt>\n</image-gen>\n"
+            );
+            files.push((format!("nodes/g{index}.xml"), xml));
+            format!("g{index}")
         } else {
-            json!({
-                "label": format!("Node {index}"),
-                "textSnapshot": format!("summary for node {index}")
-            })
+            let xml = format!(
+                "<entity id=\"e{entity_index}\" kind=\"character\" name=\"Entity {entity_index}\">\n  <summary>benchmark entity {entity_index}</summary>\n  <variant id=\"default\" name=\"Default\">\n    <desc>benchmark</desc>\n  </variant>\n</entity>\n"
+            );
+            files.push((format!("entities/e{entity_index}.xml"), xml));
+            format!("e{entity_index}")
         };
-        nodes.push(json!({
-            "id": id,
-            "type": if image { "remote-imageNode" } else { "remote-textNode" },
-            "position": { "x": x, "y": y },
-            "data": data
-        }));
+        let column = index % DENSE_GRID_COLUMNS;
+        let row = index / DENSE_GRID_COLUMNS;
+        let position = Point::new(
+            column as f64 * DENSE_COLUMN_SPACING,
+            row as f64 * DENSE_ROW_SPACING,
+        )
+        .expect("fixture position");
+        let reference = ReferenceView::new(target).expect("fixture reference");
+        nodes.push(CanvasNode::new(
+            NodeId::parse(&format!("mounted-{index}")).expect("fixture node id"),
+            CanvasNodeData::Reference(reference),
+            position,
+        ));
     }
-    let mut edges = Vec::with_capacity(edge_count);
-    for index in 0..edge_count {
-        let source = index % node_count.max(1);
-        let target = rng.index(node_count.max(1));
-        if source == target {
-            continue;
-        }
-        edges.push(json!({
-            "id": format!("edge-{index}"),
-            "source": format!("node-{source}"),
-            "target": format!("node-{target}"),
-            "sourceHandle": "output",
-            "targetHandle": "input"
-        }));
+    let canvas = CanvasDocumentV2::new("main".to_owned(), "Benchmark".to_owned())
+        .expect("fixture canvas")
+        .with_nodes(nodes)
+        .expect("fixture nodes");
+    DenseSemanticFixture {
+        canvas,
+        files,
+        generation_nodes,
+        lines: generation_nodes.saturating_mul(references_per_node),
     }
-    let document = json!({
-        "openflowCanvas": true,
-        "nodes": nodes,
-        "edges": edges,
-        "viewport": { "x": 0.0, "y": 0.0, "zoom": 1.0 }
-    });
-    CanvasDocument::parse(document.to_string().as_bytes()).expect("fixture canvas")
 }
 
 pub struct MillionCharFixture {
@@ -286,52 +304,17 @@ pub fn fixture_counters() -> Arc<crate::perf::WorkloadCounters> {
     Arc::new(crate::perf::WorkloadCounters::new())
 }
 
-struct Deterministic {
-    state: u64,
-}
-
-impl Deterministic {
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
-    fn next(&mut self) -> u64 {
-        self.state = self
-            .state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        self.state
-    }
-
-    fn range(&mut self, minimum: f64, maximum: f64) -> f64 {
-        let unit = (self.next() >> 11) as f64 / ((1u64 << 53) as f64);
-        minimum + (maximum - minimum) * unit
-    }
-
-    fn index(&mut self, length: usize) -> usize {
-        if length == 0 {
-            0
-        } else {
-            (self.next() as usize) % length
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{build_dense_canvas_fixture, build_million_char_session_fixture, generated_png};
+    use super::{build_dense_semantic_fixture, build_million_char_session_fixture, generated_png};
 
     #[test]
     fn dense_canvas_has_expected_size() {
-        let document = build_dense_canvas_fixture(1000, 3000, 0.10);
-        assert_eq!(document.nodes().len(), 1000);
-        assert!(document.edges().len() <= 3000);
-        let images = document
-            .nodes()
-            .iter()
-            .filter(|node| node.node_type() == Some("remote-imageNode"))
-            .count();
-        assert!(images > 50);
+        let fixture = build_dense_semantic_fixture(1000, 3000);
+        assert_eq!(fixture.canvas.nodes().len(), 1000);
+        assert!(fixture.generation_nodes > 0);
+        assert!(fixture.lines > 0);
+        assert!(fixture.files.len() >= 1000);
     }
 
     #[test]

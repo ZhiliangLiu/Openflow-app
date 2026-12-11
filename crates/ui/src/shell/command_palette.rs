@@ -434,10 +434,7 @@ impl CommandPalette {
                         this.reset_file_scan(cx);
                     }
                 }
-                AppStateEvent::CanvasChanged { .. }
-                | AppStateEvent::CanvasSaveStateChanged { .. }
-                | AppStateEvent::DocumentChanged
-                | AppStateEvent::NodeRunBatchUpdated { .. }
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged

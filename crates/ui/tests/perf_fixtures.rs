@@ -1,11 +1,13 @@
-use ui::bench_fixtures::{build_dense_canvas_fixture, build_million_char_session_fixture};
+use ui::bench_fixtures::{build_dense_semantic_fixture, build_million_char_session_fixture};
 use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
 
 #[test]
-fn dense_canvas_fixture_has_nodes_and_edges() {
-    let document = build_dense_canvas_fixture(1000, 3000, 0.10);
-    assert_eq!(document.nodes().len(), 1000);
-    assert!(!document.edges().is_empty());
+fn dense_semantic_fixture_has_cards_and_projected_lines() {
+    let fixture = build_dense_semantic_fixture(1000, 3000);
+    assert_eq!(fixture.canvas.nodes().len(), 1000);
+    assert!(fixture.generation_nodes > 0);
+    assert!(fixture.lines >= 3000);
+    assert_eq!(fixture.files.len(), 1000);
 }
 
 #[test]

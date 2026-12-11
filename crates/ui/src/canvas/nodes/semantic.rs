@@ -1318,16 +1318,27 @@ impl SemanticCanvasPanel {
 
     fn subscribe(&mut self, cx: &mut Context<Self>) {
         let app_state = self.app_state.clone();
-        let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(
-                event,
+        let subscription = cx.subscribe(
+            &app_state,
+            |this, _, event: &AppStateEvent, cx| match event {
                 AppStateEvent::SnapshotReplaced
-                    | AppStateEvent::ProjectChanged
-                    | AppStateEvent::DocumentChanged
-            ) {
-                this.reload(cx);
-            }
-        });
+                | AppStateEvent::ProjectChanged
+                | AppStateEvent::DocumentChanged => this.reload(cx),
+                AppStateEvent::ExternalChange { path, .. } if path == &this.path => {
+                    this.reload(cx);
+                }
+                AppStateEvent::ProjectsListChanged
+                | AppStateEvent::TasksUpdated
+                | AppStateEvent::PendingInteractionsUpdated
+                | AppStateEvent::ExternalChange { .. }
+                | AppStateEvent::CapabilitiesChanged
+                | AppStateEvent::LocalModelsChanged
+                | AppStateEvent::SettingsChanged
+                | AppStateEvent::RepositoryChanged
+                | AppStateEvent::TrashChanged
+                | AppStateEvent::UpdateChanged => {}
+            },
+        );
         self._subscriptions.push(subscription);
         let snapshot = cx.observe(&app_state, |this, _, cx| {
             let version = this.app_state.read(cx).semantic_snapshot_version();
@@ -1407,6 +1418,14 @@ impl SemanticCanvasPanel {
 
     pub fn path(&self) -> &WorkspacePath {
         &self.path
+    }
+
+    pub fn apply_viewport(&mut self, viewport: app::Viewport, cx: &mut Context<Self>) {
+        let mut applied = Viewport::default();
+        applied.offset = node_graph::Point::new(viewport.x() as f32, viewport.y() as f32);
+        applied.zoom = viewport.zoom().clamp(0.2, 8.0) as f32;
+        self.viewport = applied;
+        cx.notify();
     }
 
     pub fn projection(&self) -> &SemanticProjection {

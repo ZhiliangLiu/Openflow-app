@@ -1,32 +1,29 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CanvasCommand, CanvasId, NewConnection, NewProject, Point, Viewport,
+    AppError, AppHandle, CreativeDefaults, NewSemanticProject, SemanticCanvasView, Viewport,
     WorkspacePath,
 };
 use gpui_kit::*;
-use ui::bench_fixtures::build_dense_canvas_fixture;
-use ui::canvas::panel::CanvasPanel;
-use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
-use ui::state::{AppState, UiPreferences};
+use ui::bench_fixtures::{
+    DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, build_dense_semantic_fixture,
+};
+use ui::canvas::nodes::semantic::SemanticCanvasPanel;
+use ui::perf::{BudgetResult, FrameTimer};
+use ui::state::AppState;
 
 const WINDOW_WIDTH: f32 = 1280.0;
 const WINDOW_HEIGHT: f32 = 800.0;
-const GRID_COLUMNS: usize = 40;
-const COLUMN_SPACING: f64 = 160.0;
-const ROW_SPACING: f64 = 120.0;
-const IMAGE_RATIO: f64 = 0.10;
 const FIRST_FRAME_BUDGET_MS: f64 = 500.0;
 const FRAME_P95_BUDGET_MS: f64 = 16.7;
 const FRAME_P99_BUDGET_MS: f64 = 33.0;
 
 struct BenchView {
-    canvas: Entity<CanvasPanel>,
+    canvas: Entity<SemanticCanvasPanel>,
 }
 
 impl Render for BenchView {
@@ -50,7 +47,7 @@ fn schedule_frame(
     window: &mut Window,
     _cx: &mut App,
     state: Rc<RefCell<BenchState>>,
-    canvas: Entity<CanvasPanel>,
+    canvas: Entity<SemanticCanvasPanel>,
 ) {
     window.on_next_frame(move |window, cx| {
         let now = Instant::now();
@@ -81,10 +78,11 @@ fn schedule_frame(
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
             let success = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
+            let projection = canvas.read(cx).projection();
             println!(
                 "canvas-real-window frames={recorded} nodes={} edges={} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={}",
-                canvas.read(cx).node_count(),
-                canvas.read(cx).edge_count(),
+                projection.cards().len(),
+                projection.lines().len(),
                 percentiles.p50_ms,
                 percentiles.p95_ms,
                 percentiles.p99_ms,
@@ -98,46 +96,6 @@ fn schedule_frame(
     });
 }
 
-fn build_canvas_commands(nodes: usize, edges: usize) -> (Vec<CanvasCommand>, f64) {
-    let document = build_dense_canvas_fixture(nodes, edges, IMAGE_RATIO);
-    let mut commands = Vec::new();
-    for (index, node) in document.nodes().iter().enumerate() {
-        let x = (index % GRID_COLUMNS) as f64 * COLUMN_SPACING;
-        let y = (index / GRID_COLUMNS) as f64 * ROW_SPACING;
-        let Ok(position) = Point::new(x, y) else {
-            continue;
-        };
-        commands.push(CanvasCommand::AddNode {
-            id: Some(node.id().clone()),
-            node_type: node.node_type().unwrap_or("remote-textNode").to_owned(),
-            position,
-            data: node.data().cloned().unwrap_or_default(),
-            parent: None,
-        });
-    }
-    let mut connections = Vec::new();
-    for edge in document.edges() {
-        let Ok(connection) = NewConnection::new(
-            edge.source().clone(),
-            "output".to_owned(),
-            edge.target().clone(),
-            "input".to_owned(),
-        ) else {
-            continue;
-        };
-        connections.push(connection);
-    }
-    let rows = nodes.div_ceil(GRID_COLUMNS).max(1);
-    let width = GRID_COLUMNS as f64 * COLUMN_SPACING;
-    let height = rows as f64 * ROW_SPACING;
-    let zoom = fit_zoom(width, height);
-    commands.push(CanvasCommand::Connect { connections });
-    if let Ok(viewport) = Viewport::new(0.0, 0.0, zoom) {
-        commands.push(CanvasCommand::SetViewport { viewport });
-    }
-    (commands, zoom)
-}
-
 fn fit_zoom(width: f64, height: f64) -> f64 {
     if width <= 0.0 || height <= 0.0 {
         return 1.0;
@@ -147,23 +105,56 @@ fn fit_zoom(width: f64, height: f64) -> f64 {
         .clamp(0.2, 1.0)
 }
 
+fn write_fixture_file(directory: &Path, path: &str, bytes: &[u8]) -> Result<(), AppError> {
+    let target = directory.join(path);
+    if let Some(parent) = target.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build());
+    }
+    std::fs::write(&target, bytes).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })
+}
+
 async fn prepare_project(
     handle: &AppHandle,
     directory: &Path,
     nodes: usize,
     edges: usize,
-) -> Result<(CanvasId, f64), AppError> {
+) -> Result<(SemanticCanvasView, f64), AppError> {
     handle
-        .create_project(NewProject::new(directory.to_path_buf()))
+        .create_semantic_project(
+            NewSemanticProject::new(directory.to_path_buf(), "Canvas Bench")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
         .await?;
-    let canvas_path = WorkspacePath::parse("画布1.json")?;
-    let view = handle.open_canvas(&canvas_path).await?;
-    let canvas_id = *view.id();
-    let (commands, zoom) = build_canvas_commands(nodes, edges);
+    let fixture = build_dense_semantic_fixture(nodes, edges);
+    for (path, text) in &fixture.files {
+        write_fixture_file(directory, path, text.as_bytes())?;
+    }
+    let canvas_bytes = fixture.canvas.to_bytes().map_err(AppError::from)?;
+    write_fixture_file(directory, "canvases/main.json", &canvas_bytes)?;
+    handle.refresh_semantic_snapshot().await?;
+    let path = WorkspacePath::parse("canvases/main.json")?;
+    let viewport = Viewport::new(0.0, 0.0, grid_zoom(nodes))?;
     handle
-        .apply_canvas(&canvas_id, CanvasCommand::Batch { commands })
+        .set_semantic_canvas_viewport(path.clone(), viewport)
         .await?;
-    Ok((canvas_id, zoom))
+    let view = handle.open_semantic_canvas(&path).await?;
+    Ok((view, grid_zoom(nodes)))
+}
+
+fn grid_zoom(nodes: usize) -> f64 {
+    let rows = nodes.div_ceil(DENSE_GRID_COLUMNS).max(1);
+    fit_zoom(
+        DENSE_GRID_COLUMNS as f64 * DENSE_COLUMN_SPACING,
+        rows as f64 * DENSE_ROW_SPACING,
+    )
 }
 
 fn main() {
@@ -225,16 +216,13 @@ fn main() {
         eprintln!("canvas-bench project directory unavailable: {error}");
         std::process::exit(1);
     }
-    let (canvas_id, zoom) =
-        match runtime.block_on(prepare_project(&handle, &directory, nodes, edges)) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                eprintln!("canvas-bench project preparation failed: {error:?}");
-                std::process::exit(1);
-            }
-        };
-    let settings = runtime.block_on(handle.settings()).ok();
-    let counters = Arc::new(WorkloadCounters::new());
+    let (view, zoom) = match runtime.block_on(prepare_project(&handle, &directory, nodes, edges)) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            eprintln!("canvas-bench project preparation failed: {error:?}");
+            std::process::exit(1);
+        }
+    };
     let handle_for_window = handle.clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -249,30 +237,19 @@ fn main() {
             gpui_kit::init(cx);
             cx.activate(true);
             let app_state = cx.new(|cx| AppState::new(handle_for_window.clone(), cx));
-            let prefs =
-                cx.new(|cx| UiPreferences::new(handle_for_window.clone(), settings.clone(), cx));
-            let counters = counters.clone();
             let started = Instant::now();
             let opened = gpui_kit::open_window(options, cx, move |_, cx| {
-                let canvas = cx.new(|cx| {
-                    CanvasPanel::new(
-                        canvas_id,
-                        app_state.clone(),
-                        prefs.clone(),
-                        counters.clone(),
-                        cx,
-                    )
-                });
+                let canvas = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
                 cx.new(|_| BenchView { canvas })
             });
-            let Ok((handle, view)) = opened else {
+            let Ok((handle, window_view)) = opened else {
                 logging::error!("failed to open benchmark window");
                 std::process::exit(1);
             };
             if bench {
                 println!("canvas-bench nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}");
             }
-            let canvas = view.read(cx).canvas.clone();
+            let canvas = window_view.read(cx).canvas.clone();
             let state = Rc::new(RefCell::new(BenchState {
                 frames,
                 recorded: 0,
@@ -294,14 +271,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{COLUMN_SPACING, GRID_COLUMNS, ROW_SPACING, fit_zoom};
+    use super::{DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, fit_zoom};
 
     #[test]
     fn fits_a_thousand_node_grid_into_the_window() {
-        let rows = 1000usize.div_ceil(GRID_COLUMNS);
+        let rows = 1000usize.div_ceil(DENSE_GRID_COLUMNS);
         let zoom = fit_zoom(
-            GRID_COLUMNS as f64 * COLUMN_SPACING,
-            rows as f64 * ROW_SPACING,
+            DENSE_GRID_COLUMNS as f64 * DENSE_COLUMN_SPACING,
+            rows as f64 * DENSE_ROW_SPACING,
         );
         assert!((zoom - 0.2).abs() < 1e-9);
     }

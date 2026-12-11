@@ -29,8 +29,8 @@ use crate::design::{
 use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
 use crate::home::new_project::{
-    FolderPick, pick_folder, show_legacy_migration_dialog, show_legacy_migration_result_dialog,
-    surface_picker_failure,
+    FolderPick, OpenProjectCallback, open_project_with_prompts, pick_folder,
+    show_legacy_migration_dialog, show_legacy_migration_result_dialog, surface_picker_failure,
 };
 use crate::home::plugins::PluginsView;
 use crate::home::projects::ProjectsView;
@@ -360,16 +360,8 @@ impl AppShell {
                     }
                 }
                 AppStateEvent::TasksUpdated => cx.notify(),
-                AppStateEvent::CanvasSaveStateChanged { .. } => {
-                    if !this.app_state.read(cx).canvas_save_failure() {
-                        this.errors
-                            .update(cx, |errors, cx| errors.dismiss_scope("canvas.save", cx));
-                    }
-                }
                 AppStateEvent::SnapshotReplaced
-                | AppStateEvent::CanvasChanged { .. }
                 | AppStateEvent::DocumentChanged
-                | AppStateEvent::NodeRunBatchUpdated { .. }
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
@@ -431,8 +423,15 @@ impl AppShell {
         shell.load_sidebar_preference(cx);
         shell.load_reduce_motion_preference(cx);
         install_shell_actions(cx.weak_entity(), window.window_handle(), cx);
+        let refused_legacy = shell
+            .app_state
+            .read(cx)
+            .handle()
+            .take_refused_legacy_project();
         if let Some(workspace) = workspace_argument {
             shell.open_project_directory(workspace, cx);
+        } else if let Some(directory) = refused_legacy {
+            shell.offer_refused_legacy_project(directory, window, cx);
         }
         shell
     }
@@ -490,18 +489,51 @@ impl AppShell {
     }
 
     pub fn open_project_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
-        let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
         cx.spawn(async move |this, cx| {
-            let result = handle
-                .open_project(app::ProjectLocation::new(directory))
-                .await;
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            this.update(cx, |shell, cx| match result {
-                Ok(_) => shell.navigate(Route::Workspace, cx),
-                Err(error) => ErrorCenter::report("shell.open_project", error, cx),
+            let navigate = this.clone();
+            let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
+                if let Some(this) = navigate.upgrade() {
+                    this.update(cx, |shell, cx| shell.navigate(Route::Workspace, cx));
+                }
             });
+            open_project_with_prompts(app_state, directory, on_opened, cx).await;
+        })
+        .detach();
+    }
+
+    fn offer_refused_legacy_project(
+        &mut self,
+        directory: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let inspection = match handle.inspect_legacy_project(&directory).await {
+                Ok(Some(inspection)) => inspection,
+                Ok(None) => return,
+                Err(error) => {
+                    if let Err(report) = cx.update(|_, cx| {
+                        ErrorCenter::report("projects.open", error, cx);
+                    }) {
+                        logging::warn!(reason = ?report, "legacy project inspect error window unavailable");
+                    }
+                    return;
+                }
+            };
+            let navigate = this.clone();
+            let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
+                if let Some(this) = navigate.upgrade() {
+                    this.update(cx, |shell, cx| shell.navigate(Route::Workspace, cx));
+                }
+            });
+            if let Err(error) = cx.update(|window, cx| {
+                show_legacy_migration_dialog(app_state, inspection, on_opened, window, cx);
+            }) {
+                logging::warn!(reason = ?error, "refused legacy migration dialog failed");
+            }
         })
         .detach();
     }

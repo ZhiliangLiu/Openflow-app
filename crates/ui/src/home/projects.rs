@@ -359,10 +359,7 @@ impl ProjectsView {
                             cx.notify();
                         }
                     }
-                    AppStateEvent::CanvasChanged { .. }
-                    | AppStateEvent::CanvasSaveStateChanged { .. }
-                    | AppStateEvent::DocumentChanged
-                    | AppStateEvent::NodeRunBatchUpdated { .. }
+                    AppStateEvent::DocumentChanged
                     | AppStateEvent::TasksUpdated
                     | AppStateEvent::PendingInteractionsUpdated
                     | AppStateEvent::ExternalChange { .. }
@@ -678,39 +675,16 @@ impl ProjectsView {
     fn relocate_project(&mut self, project: app::ProjectSummary, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         let previous = project.directory().to_path_buf();
-        let semantic = project.project_id().is_some();
         let prompt = t!("projects.action.relocate").into_owned();
         cx.spawn(async move |this, cx| {
             let Some(folder) = pick_directory(prompt, cx).await else {
                 return;
             };
-            let location = app::ProjectLocation::new(folder.clone());
-            let result = if semantic {
-                handle.relocate_semantic_project(&previous, location).await
-            } else {
-                handle.relocate_project(&previous, location).await
-            };
-            match result {
+            let location = app::ProjectLocation::new(folder);
+            match handle.relocate_semantic_project(&previous, location).await {
                 Ok(_) => {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                    }
-                }
-                Err(error)
-                    if semantic && error.code().as_str() == "project_model.unsupported_project" =>
-                {
-                    match handle
-                        .relocate_project(&previous, app::ProjectLocation::new(folder))
-                        .await
-                    {
-                        Ok(_) => {
-                            if let Some(this) = this.upgrade() {
-                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                            }
-                        }
-                        Err(error) => {
-                            cx.update(|cx| ErrorCenter::report("projects.relocate", error, cx))
-                        }
                     }
                 }
                 Err(error) => cx.update(|cx| ErrorCenter::report("projects.relocate", error, cx)),
@@ -2707,9 +2681,13 @@ mod tests {
         let handle = harness.handle();
         let directory = harness.data_directory().join("remove-cancel-project");
         std::fs::create_dir_all(&directory).expect("project directory");
-        let project = runtime
-            .block_on(handle.create_project(app::NewProject::new(directory)))
-            .expect("create project");
+        let project =
+            runtime
+                .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                    directory,
+                    "Remove Cancel",
+                )))
+                .expect("create project");
         let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
         let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
         let (root, window) = cx.add_window_view(|window, cx| {

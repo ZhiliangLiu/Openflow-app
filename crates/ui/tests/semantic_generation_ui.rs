@@ -5,19 +5,24 @@ use std::time::Duration;
 use app::FinishReason;
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
 use app::{
-    AppHandle, CreativeDefaults, ModelConfig, NewSemanticProject, Protocol, ProviderConfig,
-    SymbolId, TextProviderChange, WorkspacePath,
+    AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, ModelConfig,
+    NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView, SemanticCanvasEdit,
+    SymbolId, TextProviderChange, ViewPatch, WorkspacePath,
 };
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
 
 use ui::canvas::candidate_strip::{
     CandidateStrip, CandidateStripPhase, candidate_cost, remaining_days,
 };
-use ui::canvas::nodes::generation::{GenerationCardState, GenerationOutput, semantic_card_state};
+use ui::canvas::nodes::semantic::{
+    ProjectionPurpose, SemanticCanvasActions, SemanticCardStatus, project_semantic_canvas,
+};
 use ui::canvas::run_bar::{RunBar, RunBarPhase};
-use ui::state::AppState;
+use ui::state::{AppState, UiPreferences};
+use ui::workspace::WorkspaceTabTarget;
 use ui::workspace::semantic_inspector::SemanticInspector;
+use ui::workspace::workspace::WorkspaceShell;
 
 const IMAGE_NODE: &str = r#"<image-gen id="shot01" name="Shot 01">
   <params provider="studio" model="image-preview" />
@@ -184,38 +189,34 @@ fn write_text_node(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
 }
 
 #[test]
-fn card_states_cover_missing_fresh_stale_unverified_and_locked() {
-    let state =
-        |freshness: Option<&app::Freshness>, locked: bool| semantic_card_state(freshness, locked);
-    assert_eq!(state(None, false), GenerationCardState::MissingOutput);
+fn semantic_card_status_covers_freshness_states() {
     assert_eq!(
-        state(Some(&app::Freshness::MissingOutput), false),
-        GenerationCardState::MissingOutput
+        SemanticCardStatus::from_freshness(None),
+        SemanticCardStatus::Neutral
     );
     assert_eq!(
-        state(Some(&app::Freshness::Fresh), false),
-        GenerationCardState::Ready
+        SemanticCardStatus::from_freshness(Some(app::Freshness::MissingOutput)),
+        SemanticCardStatus::Missing
     );
     assert_eq!(
-        state(Some(&app::Freshness::Stale), false),
-        GenerationCardState::Stale
+        SemanticCardStatus::from_freshness(Some(app::Freshness::Fresh)),
+        SemanticCardStatus::Fresh
     );
     assert_eq!(
-        state(Some(&app::Freshness::UnverifiedOutput), false),
-        GenerationCardState::Unverified
+        SemanticCardStatus::from_freshness(Some(app::Freshness::Stale)),
+        SemanticCardStatus::Stale
     );
     assert_eq!(
-        state(Some(&app::Freshness::Fresh), true),
-        GenerationCardState::Locked
+        SemanticCardStatus::from_freshness(Some(app::Freshness::UnverifiedOutput)),
+        SemanticCardStatus::Unverified
     );
-    assert!(GenerationCardState::MissingOutput.shows_placeholder());
-    assert!(!GenerationCardState::Ready.shows_placeholder());
-    assert!(GenerationCardState::Running.run_disabled());
-    assert!(GenerationCardState::Locked.run_disabled());
-    assert!(GenerationCardState::Stale.reruns());
     assert_eq!(
-        GenerationOutput::from_tag_name("video-gen"),
-        GenerationOutput::Video
+        SemanticCardStatus::from_freshness(Some(app::Freshness::PendingFacts)),
+        SemanticCardStatus::PendingFacts
+    );
+    assert_eq!(
+        SemanticCardStatus::from_freshness(Some(app::Freshness::Invalid)),
+        SemanticCardStatus::Invalid
     );
 }
 
@@ -234,15 +235,45 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
     let snapshot = state
         .read_with(cx, |state, _| state.semantic_snapshot().cloned())
         .expect("snapshot");
+    let mounted = |id: &str, target: &str, x: f64| {
+        CanvasNode::new(
+            NodeId::parse(id).expect("node id"),
+            CanvasNodeData::Reference(
+                ReferenceView::new(target.to_owned()).expect("reference view"),
+            ),
+            Point::new(x, 0.0).expect("point"),
+        )
+    };
+    let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![
+            mounted("mounted-first", "shot01", 0.0),
+            mounted("mounted-second", "shot02", 400.0),
+        ])
+        .expect("nodes");
+    let projection = project_semantic_canvas(&document, &snapshot);
     let missing = SymbolId::parse("shot01").expect("node");
     let locked = SymbolId::parse("shot02").expect("node");
     assert_eq!(
-        semantic_card_state(snapshot.freshness(&missing).as_ref(), false),
-        GenerationCardState::MissingOutput
+        SemanticCardStatus::from_freshness(snapshot.freshness(&missing)),
+        SemanticCardStatus::Missing
     );
-    assert_eq!(
-        semantic_card_state(snapshot.freshness(&locked).as_ref(), true),
-        GenerationCardState::Locked
+    assert!(
+        projection
+            .cards()
+            .iter()
+            .any(|card| card.id().as_str() == "mounted-second" && card.locked())
+    );
+    assert!(
+        projection
+            .cards()
+            .iter()
+            .any(|card| card.id().as_str() == "mounted-first" && !card.locked())
+    );
+    assert!(
+        !snapshot
+            .freshness(&locked)
+            .is_some_and(|freshness| { matches!(freshness, app::Freshness::Invalid) })
     );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -623,5 +654,137 @@ fn run_bar_marks_locked_nodes_as_skipped_without_submitting(cx: &mut TestAppCont
             );
         })
     });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+const REGRESSION_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
+  <summary>主角</summary>
+  <variant id="default" name="少年">
+    <media id="primary" src="media/imports/portrait.png" name="Portrait" />
+    <desc>黑发微乱。</desc>
+  </variant>
+</entity>
+"#;
+
+const REGRESSION_POSTER: &str = r#"<image-gen id="poster" name="Poster">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#;
+
+#[gpui_kit::test]
+fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let provider = install_text_provider(&harness, &runtime, 1);
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let media_directory = directory.path().join("media/imports");
+    std::fs::create_dir_all(&media_directory).expect("media directory");
+    std::fs::write(media_directory.join("portrait.png"), b"portrait").expect("portrait");
+    write_file(&handle, &runtime, "entities/linxiao.xml", REGRESSION_ENTITY);
+    write_file(&handle, &runtime, "nodes/poster.xml", REGRESSION_POSTER);
+    write_text_node(&handle, &runtime);
+    refresh(&handle, &runtime);
+    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&canvas_path))
+        .expect("canvas view");
+    let mounted = |id: &str, target: &str, x: f64| {
+        CanvasNode::new(
+            NodeId::parse(id).expect("node id"),
+            CanvasNodeData::Reference(
+                ReferenceView::new(target.to_owned()).expect("reference view"),
+            ),
+            Point::new(x, 0.0).expect("point"),
+        )
+    };
+    let edit = SemanticCanvasEdit::new(canvas_path.clone())
+        .expected_revision(view.revision().clone())
+        .with_patches(vec![
+            ViewPatch::AddNode {
+                index: 0,
+                node: mounted("mounted-linxiao", "linxiao", 0.0),
+            },
+            ViewPatch::AddNode {
+                index: 1,
+                node: mounted("mounted-poster", "poster", 400.0),
+            },
+            ViewPatch::AddNode {
+                index: 2,
+                node: mounted("mounted-line", "line", 800.0),
+            },
+        ]);
+    runtime
+        .block_on(handle.apply_semantic_canvas_edit(edit, Default::default()))
+        .expect("canvas mounts");
+    let actions = SemanticCanvasActions::new(handle.clone(), canvas_path.clone());
+    runtime
+        .block_on(actions.bind_role(
+            SymbolId::parse("poster").expect("node"),
+            "reference-image",
+            "linxiao",
+        ))
+        .expect("input binding");
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
+    window.update(|window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        shell.update(cx, |shell, cx| {
+            shell.open_target(
+                WorkspaceTabTarget::Canvas(canvas_path.clone()),
+                true,
+                window,
+                cx,
+            );
+        });
+    });
+    wait_until(&runtime, window, |window| {
+        window.update(|_, cx| shell.read(cx).has_semantic_canvas())
+    });
+    let (bar, has_input_line) = window.update(|_, cx| {
+        let panel = shell
+            .read(cx)
+            .semantic_canvas_panel()
+            .cloned()
+            .expect("semantic canvas panel");
+        let projection = panel.read(cx).projection();
+        let has_input_line = projection.lines().iter().any(|line| {
+            line.purpose() == ProjectionPurpose::Input
+                && line.source().as_str() == "mounted-linxiao"
+                && line.target().as_str() == "mounted-poster"
+        });
+        (panel.read(cx).run_bar().clone(), has_input_line)
+    });
+    assert!(
+        has_input_line,
+        "the workspace tab draws the structured input line"
+    );
+    let node = SymbolId::parse("line").expect("node");
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            bar.set_targets(vec![node.clone()], cx);
+            bar.plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| bar.start_automatic(cx));
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Finished);
+    let result = WorkspacePath::parse("results/line.md").expect("result path");
+    assert!(
+        runtime.block_on(handle.read_project_file(&result)).is_ok(),
+        "the workspace tab adopts the generated output"
+    );
+    assert_eq!(provider.recorded_requests().len(), 1);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
