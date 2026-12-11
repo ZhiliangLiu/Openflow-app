@@ -25,6 +25,7 @@ trumanmap = { path = "crates/trumanmap" }
 app = { path = "crates/app" }
 theme = { path = "library/theme" }
 node-graph = { path = "library/node-graph" }
+project-model = { path = "crates/project-model" }
 rich-text = { path = "library/rich-text" }
 markdown = { version = "=1.0.0", default-features = false }
 html5ever = "=0.27.0"

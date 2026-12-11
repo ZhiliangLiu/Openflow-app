@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,6 +9,7 @@ use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 
+use crate::design::reference_addresses;
 use crate::perf::WorkloadCounters;
 
 pub const MARKDOWN_CHUNK_BYTES: usize = 8_192;
@@ -32,6 +33,10 @@ pub enum TranscriptRow {
         text_view: Entity<TextViewState>,
         source: SharedString,
         sealed: bool,
+    },
+    AssistantReferences {
+        message_id: SharedString,
+        references: Vec<String>,
     },
     ThinkingCard {
         entry_id: SharedString,
@@ -84,6 +89,10 @@ enum PreparedContent {
     Text(String),
     Thinking(String),
     Tool(app::ToolCallView),
+    References {
+        message_id: String,
+        references: Vec<String>,
+    },
 }
 
 struct PreparedRow {
@@ -242,6 +251,8 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
                 });
             }
             SessionMessageRole::Assistant => {
+                let message_id = message.id.clone();
+                let references = reference_addresses(&message.content);
                 let mut chunk_ix = 0;
                 for part in message.parts {
                     match part {
@@ -274,6 +285,16 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
                             chunk_ix += 1;
                         }
                     }
+                }
+                if !references.is_empty() {
+                    prepared.push(PreparedRow {
+                        entry_id: entry_id.clone(),
+                        chunk_ix,
+                        content: PreparedContent::References {
+                            message_id,
+                            references,
+                        },
+                    });
                 }
             }
         }
@@ -314,6 +335,13 @@ fn build_prepared_row(row: PreparedRow, cx: &mut Context<TranscriptModel>) -> Tr
             entry_id: row.entry_id,
             tool: call,
         },
+        PreparedContent::References {
+            message_id,
+            references,
+        } => TranscriptRow::AssistantReferences {
+            message_id: SharedString::from(message_id),
+            references,
+        },
     }
 }
 
@@ -337,6 +365,8 @@ pub struct TranscriptModel {
     thinking_stream: TextStream,
     pending_thinking: String,
     deferred_rows: Vec<PreparedRow>,
+    semantic_snapshot: Option<Arc<app::SemanticSnapshot>>,
+    reply_diagnostics: HashMap<SharedString, Vec<app::SemanticAgentDiagnostic>>,
     _scroller_subscription: Subscription,
 }
 
@@ -369,8 +399,39 @@ impl TranscriptModel {
             thinking_stream: TextStream::default(),
             pending_thinking: String::new(),
             deferred_rows: Vec::new(),
+            semantic_snapshot: None,
+            reply_diagnostics: HashMap::new(),
             _scroller_subscription: subscription,
         }
+    }
+
+    pub fn set_semantic_snapshot(
+        &mut self,
+        snapshot: Option<Arc<app::SemanticSnapshot>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.semantic_snapshot = snapshot;
+        cx.notify();
+    }
+
+    pub fn semantic_snapshot(&self) -> Option<&app::SemanticSnapshot> {
+        self.semantic_snapshot.as_deref()
+    }
+
+    pub fn set_reply_diagnostics(
+        &mut self,
+        message_id: SharedString,
+        diagnostics: Vec<app::SemanticAgentDiagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reply_diagnostics.insert(message_id, diagnostics);
+        cx.notify();
+    }
+
+    pub fn reply_diagnostics(&self, message_id: &str) -> &[app::SemanticAgentDiagnostic] {
+        self.reply_diagnostics
+            .get(message_id)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn rows(&self) -> &[TranscriptRow] {
@@ -406,6 +467,7 @@ impl TranscriptModel {
         let generation = self.load_generation;
         self.deferred_rows.clear();
         self.expanded_tools.clear();
+        self.reply_diagnostics.clear();
         self.reset_streaming_state();
         self.session_name = snapshot.name.map(SharedString::from);
         let messages = snapshot.messages;
@@ -819,13 +881,43 @@ impl TranscriptModel {
 mod tests {
     use std::sync::Arc;
 
-    use app::AgentEvent;
+    use app::{AgentEvent, SessionMessage, SessionMessageRole};
     use gpui_kit::{AppContext, TestAppContext};
 
     use super::{
-        FlushGate, TextStream, TranscriptModel, markdown_seal_offset, split_markdown_chunks,
+        FlushGate, PreparedContent, TextStream, TranscriptModel, markdown_seal_offset,
+        prepare_rows, split_markdown_chunks,
     };
     use crate::perf::WorkloadCounters;
+
+    #[test]
+    fn assistant_references_become_a_trailing_read_only_row() {
+        let message = SessionMessage {
+            id: "assistant-1".to_owned(),
+            entry_id: "assistant-1".to_owned(),
+            role: SessionMessageRole::Assistant,
+            content: "见 @{linxiao} 与 @{inn#name}".to_owned(),
+            parts: Vec::new(),
+            reply_to: None,
+            error: None,
+            streaming: false,
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            automation: None,
+            queue_id: None,
+            delivery: None,
+            report: None,
+            peer_message: None,
+        };
+        let rows = prepare_rows(vec![message]);
+        assert!(rows.iter().any(|row| matches!(
+            &row.content,
+            PreparedContent::References { message_id, references }
+                if message_id == "assistant-1"
+                    && references.as_slice()
+                        == ["@{linxiao}".to_owned(), "@{inn#name}".to_owned()]
+        )));
+    }
 
     #[gpui_kit::test]
     fn streamed_deltas_coalesce_into_one_flush(cx: &mut TestAppContext) {

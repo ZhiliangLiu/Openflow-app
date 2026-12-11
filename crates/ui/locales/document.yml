@@ -95,6 +95,9 @@ doc.search.stop_replace:
 doc.search.over_cap_excluded:
   en: 'Matches in this file exceed the display limit and are excluded from replace.'
   zh-CN: '此文件的匹配超过本次展示限制，暂不参与替换。'
+error.doc.unsupported:
+  en: 'This document contains a structure the editor cannot open.'
+  zh-CN: '此文档包含编辑器无法打开的结构。'
 doc.rich_unavailable:
   en: 'Rich text editing is unavailable for this document; use the source view.'
   zh-CN: '此文档暂不支持富文本编辑，请使用原文视图。'
@@ -152,3 +155,72 @@ doc.search.file_count:
 doc.search.file_count_one:
   en: '%{count} file'
   zh-CN: '%{count} 个文件'
+doc.mention.title:
+  en: 'Insert reference'
+  zh-CN: '插入引用'
+doc.mention.hint:
+  en: '↑↓ preview · / members · # selector · Enter insert · Esc close'
+  zh-CN: '↑↓ 预览 · / 成员 · # 选择器 · Enter 插入 · Esc 关闭'
+doc.mention.empty:
+  en: 'No matching reference'
+  zh-CN: '没有匹配的引用'
+doc.reference.category.entity:
+  en: 'Entity'
+  zh-CN: '实体'
+doc.reference.category.variant:
+  en: 'Variant'
+  zh-CN: '变体'
+doc.reference.category.document:
+  en: 'Document'
+  zh-CN: '文档'
+doc.reference.category.section:
+  en: 'Section'
+  zh-CN: '章节'
+doc.reference.category.generation:
+  en: 'Generation'
+  zh-CN: '生成节点'
+doc.reference.category.media:
+  en: 'Media'
+  zh-CN: '媒体'
+doc.reference.category.selector:
+  en: 'Selector'
+  zh-CN: '选择器'
+doc.reference.category.time_marker:
+  en: 'Time marker'
+  zh-CN: '时间标记'
+doc.reference.category.unknown:
+  en: 'Reference'
+  zh-CN: '引用'
+doc.reference.invalid:
+  en: 'Invalid reference %{address}'
+  zh-CN: '无效引用 %{address}'
+doc.reference.selector.name:
+  en: 'Name'
+  zh-CN: '名称'
+doc.reference.selector.summary:
+  en: 'Summary'
+  zh-CN: '摘要'
+doc.reference.selector.desc:
+  en: 'Description'
+  zh-CN: '描述'
+doc.reference.selector.image:
+  en: 'Image'
+  zh-CN: '图'
+doc.reference.selector.output:
+  en: 'Output'
+  zh-CN: '产出'
+doc.reference.selector.first:
+  en: 'First frame'
+  zh-CN: '首帧'
+doc.reference.selector.last:
+  en: 'Last frame'
+  zh-CN: '尾帧'
+doc.reference.selector.time:
+  en: 'Frame at %{value}'
+  zh-CN: '%{value} 处的帧'
+doc.reference.selector.frame:
+  en: 'Frame %{index}'
+  zh-CN: '第 %{index} 帧'
+doc.reference.selector.ratio:
+  en: 'Frame at %{value}'
+  zh-CN: '%{value} 处的帧'
