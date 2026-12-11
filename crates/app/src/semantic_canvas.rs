@@ -842,6 +842,9 @@ impl AppHandle {
                     }
                     CanvasNodeData::Note(_) | CanvasNodeData::Group(_) => node.data().clone(),
                     CanvasNodeData::Media(media) => {
+                        if !media.src().starts_with("media/") {
+                            return Err(app_error("app.clipboard_project_mismatch"));
+                        }
                         let source_path = WorkspacePath::parse(media.src())?;
                         let content = source_workspace
                             .read_limited(&source_path, MAX_COPY_MEDIA_BYTES, &cancel)
