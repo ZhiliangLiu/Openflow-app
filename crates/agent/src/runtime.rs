@@ -204,6 +204,7 @@ pub(crate) struct SessionState {
     pub(crate) queue_notify: Notify,
     terminal: Mutex<Option<RunOutcome>>,
     pub(crate) streaming: Mutex<Option<StreamingMessage>>,
+    project_epoch: Mutex<Option<String>>,
     closed: AtomicBool,
 }
 
@@ -225,8 +226,20 @@ impl SessionState {
             queue_notify: Notify::new(),
             terminal: Mutex::new(None),
             streaming: Mutex::new(None),
+            project_epoch: Mutex::new(None),
             closed: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn project_epoch(&self) -> Option<String> {
+        self.project_epoch
+            .lock()
+            .expect("agent project epoch lock")
+            .clone()
+    }
+
+    pub(crate) fn set_project_epoch(&self, epoch: String) {
+        *self.project_epoch.lock().expect("agent project epoch lock") = Some(epoch);
     }
 
     pub(crate) fn publish(&self, event: AgentEvent) {
@@ -1014,9 +1027,10 @@ impl AgentRuntime {
                         return Err(AgentError::InvalidCommand("message".to_owned()));
                     }
                     let metadata = user_metadata(&document.document, &message_id);
-                    let mut stored_contexts = crate::context::stored_project_contexts(
+                    let mut stored_contexts = crate::context::stored_project_contexts_for_epoch(
                         &document.document,
                         state.handle.session_id().as_str(),
+                        state.project_epoch().as_deref(),
                     );
                     let stored = stored_contexts.remove(&message_id);
                     (

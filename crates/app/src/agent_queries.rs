@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::Weak;
 
 use agent::{
-    AgentMention, FrozenProjectContext, MentionSource, MessagePart, ProjectAgentContext,
-    SessionHandle, SessionMessageRole, SkillCatalog, SkillEntry, UserMessage,
+    AgentMention, FrozenProjectContext, ImageReference, MentionSource, MessagePart,
+    ProjectAgentContext, SessionHandle, SessionMessageRole, SkillCatalog, SkillEntry, UserMessage,
+    WorkspaceId,
 };
 use project_model::{
     Consumer, Diagnostic, ModelSchema, SymbolId, Target, parse_target, reference_effect, resolve,
@@ -13,7 +15,7 @@ use project_model::{
 };
 use serde_json::{Value, json};
 use types::CancellationToken;
-use workspace::{EntryType, Workspace, WorkspacePath};
+use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath};
 
 use crate::adapters::run_admission::AgentManager;
 use crate::adapters::session_store::{ProjectStoreMode, session_root};
@@ -879,7 +881,7 @@ impl AppHandle {
 impl ProjectAgentContext for AppProjectAgentContext {
     fn freeze<'a>(
         &'a self,
-        _session: SessionHandle,
+        session: SessionHandle,
         message: UserMessage,
         cancel: CancellationToken,
     ) -> PortFuture<'a, Result<Option<FrozenProjectContext>, agent::AgentError>> {
@@ -890,21 +892,33 @@ impl ProjectAgentContext for AppProjectAgentContext {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(None);
             };
+            let expected_workspace = {
+                let state = handle.state();
+                let project = state.project().map_err(|_| agent::AgentError::ToolFailed)?;
+                WorkspaceId::parse(&format!("project-{}", project.id))
+                    .map_err(|_| agent::AgentError::ToolFailed)?
+            };
+            if session.workspace() != &expected_workspace {
+                return Err(agent::AgentError::SessionNotFound);
+            }
             let Ok(semantic) = handle.semantic_project() else {
                 return Ok(None);
             };
             let snapshot = semantic.snapshot();
             let overview = project_overview_value(&snapshot);
-            let cards = agent_cards(&snapshot, &message);
+            let mut cards = agent_cards(&snapshot, &message);
+            annotate_media_cards(&handle, &mut cards).await;
+            let images = frozen_images(&handle, &message).await;
             let epoch = format!(
                 "{}:{}:{}",
                 semantic.epoch().project().as_str(),
                 semantic.epoch().session(),
-                snapshot.version()
+                session.session_id().as_str()
             );
             Ok(Some(
                 FrozenProjectContext::new(CHEAT_SHEET.to_owned(), overview, cards)
-                    .with_epoch(epoch),
+                    .with_epoch(epoch)
+                    .with_images(images),
             ))
         })
     }
@@ -987,14 +1001,18 @@ impl AppHandle {
 }
 
 fn message_text(message: &SessionMessage) -> String {
-    let mut text = message.content.clone();
-    for part in &message.parts {
-        if let MessagePart::Text { content, .. } = part {
-            text.push('\n');
-            text.push_str(content);
-        }
+    if !message.content.is_empty() {
+        return message.content.clone();
     }
-    text
+    message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            MessagePart::Text { content, .. } => Some(content.as_str()),
+            MessagePart::Thinking { .. } | MessagePart::Tool { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 fn project_overview_value(snapshot: &SemanticSnapshot) -> Value {
@@ -1014,16 +1032,85 @@ fn project_overview_value(snapshot: &SemanticSnapshot) -> Value {
     })
 }
 
+async fn annotate_media_cards(handle: &AppHandle, cards: &mut [Value]) {
+    let Ok((workspace, _)) = handle.semantic_workspace() else {
+        return;
+    };
+    for card in cards.iter_mut() {
+        let Some(path) = card.get("mediaPath").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(path) = WorkspacePath::parse(path) else {
+            continue;
+        };
+        let missing = !matches!(workspace.stat(&path).await, Ok(Some(_)));
+        if missing && let Some(object) = card.as_object_mut() {
+            object.insert(
+                "diagnostics".to_owned(),
+                json!([{
+                    "path": path.as_str(),
+                    "revision": "",
+                    "line": 1,
+                    "column": 1,
+                    "code": "project_model.ref.media_missing",
+                    "message": "the media file is unavailable",
+                    "severity": "error",
+                    "range": Value::Null,
+                    "pending": false,
+                }]),
+            );
+        }
+    }
+}
+
+async fn frozen_images(handle: &AppHandle, message: &UserMessage) -> Vec<ImageReference> {
+    let Ok((workspace, _)) = handle.semantic_workspace() else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    for attachment in message
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.mime_type.starts_with("image/"))
+    {
+        let Ok(path) = WorkspacePath::parse(&attachment.path) else {
+            continue;
+        };
+        let Ok(Some(info)) = workspace.stat(&path).await else {
+            continue;
+        };
+        if info.entry_type() != EntryType::File || info.size() == 0 {
+            continue;
+        }
+        let id = path
+            .as_str()
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.split('.').next())
+            .unwrap_or(path.as_str())
+            .to_owned();
+        images.push(ImageReference {
+            id,
+            path: path.as_str().to_owned(),
+            source_path: attachment.name.clone(),
+            mime_type: attachment.mime_type.clone(),
+            bytes: info.size(),
+            note: None,
+        });
+    }
+    images
+}
+
 fn agent_cards(snapshot: &SemanticSnapshot, message: &UserMessage) -> Vec<Value> {
     let mut seen = BTreeSet::new();
     let mut cards = Vec::new();
     let mut text_budget = MAX_CARD_TEXT_BYTES;
-    for target in message_targets(&message.content) {
+    for (target, span) in message_targets(&message.content) {
         let key = target.as_str().to_owned();
         if !seen.insert(key) {
             continue;
         }
-        let card = target_card(snapshot, &target);
+        let card = target_card(snapshot, &message.content, &target, &span);
         if !push_card(&mut cards, &mut text_budget, card) {
             break;
         }
@@ -1056,19 +1143,62 @@ fn push_card(cards: &mut Vec<Value>, text_budget: &mut usize, card: Value) -> bo
     true
 }
 
-fn message_targets(text: &str) -> Vec<Target> {
+fn message_targets(text: &str) -> Vec<(Target, Range<usize>)> {
     let range = 0..text.len();
+    let code = code_ranges(text);
     let mut targets = Vec::new();
     for reference in scan_references(text, std::slice::from_ref(&range)) {
         if reference.error().is_some() {
             continue;
         }
+        let span = reference.span();
+        if code.iter().any(|range| range.contains(&span.start)) {
+            continue;
+        }
         let Ok(target) = parse_target(reference.text()) else {
             continue;
         };
-        targets.push(canonicalize_target(&target));
+        targets.push((canonicalize_target(&target), span));
     }
     targets
+}
+
+fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut fence_start = None;
+    let mut inline_start = None;
+    let mut index = 0;
+    while index < text.len() {
+        if text[index..].starts_with("```") {
+            match fence_start.take() {
+                Some(start) => {
+                    ranges.push(start..index.saturating_add(3));
+                }
+                None => fence_start = Some(index),
+            }
+            index = index.saturating_add(3);
+            continue;
+        }
+        let Some(character) = text[index..].chars().next() else {
+            break;
+        };
+        if character == '`' && fence_start.is_none() {
+            match inline_start.take() {
+                Some(start) => {
+                    ranges.push(start..index.saturating_add(character.len_utf8()));
+                }
+                None => inline_start = Some(index),
+            }
+        }
+        index = index.saturating_add(character.len_utf8());
+    }
+    if let Some(start) = fence_start {
+        ranges.push(start..text.len());
+    }
+    if let Some(start) = inline_start {
+        ranges.push(start..text.len());
+    }
+    ranges
 }
 
 fn canonicalize_target(target: &Target) -> Target {
@@ -1086,7 +1216,12 @@ fn canonicalize_target(target: &Target) -> Target {
     }
 }
 
-fn target_card(snapshot: &SemanticSnapshot, target: &Target) -> Value {
+fn target_card(
+    snapshot: &SemanticSnapshot,
+    text: &str,
+    target: &Target,
+    span: &Range<usize>,
+) -> Value {
     match resolve(snapshot.core(), target) {
         Ok(resolved) => {
             let effect = reference_effect(
@@ -1102,6 +1237,7 @@ fn target_card(snapshot: &SemanticSnapshot, target: &Target) -> Value {
                 "category": resolved.category().as_str(),
                 "address": target.as_braced(),
                 "description": description,
+                "mediaPath": resolved.media().map(|media| media.path()),
                 "diagnostics": [],
             })
         }
@@ -1111,7 +1247,7 @@ fn target_card(snapshot: &SemanticSnapshot, target: &Target) -> Value {
             "category": "unresolved",
             "address": target.as_braced(),
             "description": bounded_text(&diagnostic_message(&diagnostic)),
-            "diagnostics": [diagnostic_json(snapshot, "", &diagnostic)],
+            "diagnostics": [diagnostic_json_at(text, span, &diagnostic)],
         }),
     }
 }
@@ -1182,11 +1318,16 @@ fn reply_reference_diagnostics(
     text: &str,
 ) -> Vec<SemanticAgentDiagnostic> {
     let range = 0..text.len();
+    let code = code_ranges(text);
     let mut diagnostics = Vec::new();
     let mut seen = BTreeSet::new();
     for reference in scan_references(text, std::slice::from_ref(&range)) {
+        let span = reference.span();
+        if code.iter().any(|range| range.contains(&span.start)) {
+            continue;
+        }
         if let Some(error) = reference.error() {
-            let (line, column) = line_column(text, reference.span().start);
+            let (line, column) = line_column(text, span.start);
             let diagnostic = SemanticAgentDiagnostic::new(
                 String::new(),
                 String::new(),
@@ -1195,9 +1336,9 @@ fn reply_reference_diagnostics(
                 error.code().code().to_owned(),
                 format!("invalid reference {}", reference.text()),
             )
-            .with_byte_range(reference.span().start, reference.span().end)
+            .with_byte_range(span.start, span.end)
             .with_severity("error");
-            if seen.insert((diagnostic.code().to_owned(), reference.span().start)) {
+            if seen.insert((diagnostic.code().to_owned(), span.start)) {
                 diagnostics.push(diagnostic);
             }
             continue;
@@ -1207,58 +1348,43 @@ fn reply_reference_diagnostics(
         };
         let target = canonicalize_target(&target);
         if let Err(error) = resolve(snapshot.core(), &target)
-            && seen.insert((error.code().as_str().to_owned(), reference.span().start))
+            && seen.insert((error.code().as_str().to_owned(), span.start))
         {
-            diagnostics.push(convert_diagnostic_at(
-                snapshot,
-                &error,
-                reference.span().start,
-            ));
+            diagnostics.push(convert_diagnostic_at(text, span, &error));
         }
     }
     diagnostics
 }
 
 fn convert_diagnostic_at(
-    snapshot: &SemanticSnapshot,
+    text: &str,
+    span: Range<usize>,
     diagnostic: &Diagnostic,
-    offset: usize,
 ) -> SemanticAgentDiagnostic {
-    let path = "";
-    let (line, column) = line_column(snapshot.text(path).unwrap_or_default(), offset);
-    let mut converted = SemanticAgentDiagnostic::new(
-        path.to_owned(),
-        diagnostic.revision().to_owned(),
+    let (line, column) = line_column(text, span.start);
+    SemanticAgentDiagnostic::new(
+        String::new(),
+        String::new(),
         line,
         column,
         diagnostic.code().as_str().to_owned(),
         diagnostic_message(diagnostic),
     )
-    .with_byte_range(diagnostic.range().start, diagnostic.range().end)
-    .with_severity(diagnostic.severity().as_str());
-    if let Some(fix) = diagnostic.fix() {
-        converted = converted.with_fix(SemanticAgentFix::new(
-            fix.range().start,
-            fix.range().end,
-            fix.replacement(),
-        ));
-    }
-    converted
+    .with_byte_range(span.start, span.end)
+    .with_severity(diagnostic.severity().as_str())
 }
 
-fn diagnostic_json(snapshot: &SemanticSnapshot, path: &str, diagnostic: &Diagnostic) -> Value {
-    let (line, column) = line_column(
-        snapshot.text(path).unwrap_or_default(),
-        diagnostic.range().start,
-    );
+fn diagnostic_json_at(text: &str, span: &Range<usize>, diagnostic: &Diagnostic) -> Value {
+    let (line, column) = line_column(text, span.start);
     json!({
-        "path": path,
-        "revision": diagnostic.revision(),
+        "path": "",
+        "revision": "",
         "line": line,
         "column": column,
         "code": diagnostic.code().as_str(),
         "message": diagnostic_message(diagnostic),
         "severity": diagnostic.severity().as_str(),
+        "range": [span.start, span.end],
     })
 }
 
