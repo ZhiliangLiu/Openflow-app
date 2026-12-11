@@ -2793,15 +2793,6 @@ fn step_paths(files: &[StepFile]) -> Vec<WorkspacePath> {
     paths
 }
 
-pub(crate) async fn rekey_generation_ownership(
-    _workspace: &Workspace,
-    _epoch: &ProjectEpoch,
-    _from: &SymbolId,
-    _to: &SymbolId,
-) -> Result<(), AppError> {
-    Ok(())
-}
-
 async fn publish_failure(
     working: &WorkingSet,
     mutations: &[Mutation],

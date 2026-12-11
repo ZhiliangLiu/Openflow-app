@@ -1,8 +1,3 @@
-#![expect(
-    dead_code,
-    reason = "the frozen 3C run value accessors are consumed by the remaining generation parts"
-)]
-
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
@@ -10,9 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent::ModelSelection;
 use project_model::{
-    BoundSlot, CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind,
-    PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SlotTransform, SymbolCategory,
-    SymbolId, TypedParams, plan_run,
+    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind,
+    SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory, SymbolId, plan_run,
 };
 use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
@@ -173,9 +167,7 @@ impl SemanticMediaRange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SemanticMediaSource {
     path: WorkspacePath,
-    revision: FileRevision,
     selector: Option<SelectorValue>,
-    transform: SlotTransform,
     media_type: MediaType,
     digest: Option<String>,
     time_range: Option<SemanticMediaRange>,
@@ -184,16 +176,12 @@ pub(crate) struct SemanticMediaSource {
 impl SemanticMediaSource {
     pub(crate) fn new(
         path: WorkspacePath,
-        revision: FileRevision,
         selector: Option<SelectorValue>,
-        transform: SlotTransform,
         media_type: MediaType,
     ) -> Self {
         Self {
             path,
-            revision,
             selector,
-            transform,
             media_type,
             digest: None,
             time_range: None,
@@ -214,16 +202,8 @@ impl SemanticMediaSource {
         &self.path
     }
 
-    pub(crate) fn revision(&self) -> &FileRevision {
-        &self.revision
-    }
-
     pub(crate) fn selector(&self) -> Option<SelectorValue> {
         self.selector
-    }
-
-    pub(crate) fn transform(&self) -> SlotTransform {
-        self.transform
     }
 
     pub(crate) fn media_type(&self) -> MediaType {
@@ -241,37 +221,12 @@ impl SemanticMediaSource {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RenderInputs {
-    prompt: Vec<PromptPart>,
-    slots: Vec<BoundSlot>,
-    parameters: TypedParams,
     media_sources: Vec<SemanticMediaSource>,
 }
 
 impl RenderInputs {
-    pub(crate) fn new(
-        prompt: Vec<PromptPart>,
-        slots: Vec<BoundSlot>,
-        parameters: TypedParams,
-        media_sources: Vec<SemanticMediaSource>,
-    ) -> Self {
-        Self {
-            prompt,
-            slots,
-            parameters,
-            media_sources,
-        }
-    }
-
-    pub(crate) fn prompt(&self) -> &[PromptPart] {
-        &self.prompt
-    }
-
-    pub(crate) fn slots(&self) -> &[BoundSlot] {
-        &self.slots
-    }
-
-    pub(crate) fn parameters(&self) -> &TypedParams {
-        &self.parameters
+    pub(crate) fn new(media_sources: Vec<SemanticMediaSource>) -> Self {
+        Self { media_sources }
     }
 
     pub(crate) fn media_sources(&self) -> &[SemanticMediaSource] {
@@ -389,41 +344,10 @@ pub enum SemanticProviderRequest {
     },
 }
 
-impl SemanticProviderRequest {
-    pub(crate) fn media_request(&self) -> Option<&MediaRequest> {
-        match self {
-            Self::Media { request, .. } => Some(request),
-            Self::Text { .. } => None,
-        }
-    }
-
-    pub(crate) fn text_request(&self) -> Option<&TextRequest> {
-        match self {
-            Self::Text { request, .. } => Some(request),
-            Self::Media { .. } => None,
-        }
-    }
-
-    pub(crate) fn provider_identity(&self) -> Option<&SemanticProviderIdentity> {
-        match self {
-            Self::Media { identity, .. } => Some(identity),
-            Self::Text { .. } => None,
-        }
-    }
-
-    pub(crate) fn model_selection(&self) -> Option<&ModelSelection> {
-        match self {
-            Self::Text { selection, .. } => Some(selection),
-            Self::Media { .. } => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SemanticPriceAuthorization {
     per_node_maximums: BTreeMap<SymbolId, Option<f64>>,
     cumulative_cap: Option<f64>,
-    authorized_at_milliseconds: u64,
     expires_at_milliseconds: Option<u64>,
 }
 
@@ -431,13 +355,11 @@ impl SemanticPriceAuthorization {
     pub(crate) fn new(
         per_node_maximums: BTreeMap<SymbolId, Option<f64>>,
         cumulative_cap: Option<f64>,
-        authorized_at_milliseconds: u64,
         expires_at_milliseconds: Option<u64>,
     ) -> Self {
         Self {
             per_node_maximums,
             cumulative_cap,
-            authorized_at_milliseconds,
             expires_at_milliseconds,
         }
     }
@@ -448,10 +370,6 @@ impl SemanticPriceAuthorization {
 
     pub(crate) fn cumulative_cap(&self) -> Option<f64> {
         self.cumulative_cap
-    }
-
-    pub(crate) fn authorized_at_milliseconds(&self) -> u64 {
-        self.authorized_at_milliseconds
     }
 
     pub(crate) fn expires_at_milliseconds(&self) -> Option<u64> {
@@ -717,19 +635,25 @@ fn price_total(state: &RunQuoteState) -> Option<f64> {
     state.price().and_then(|price| price.total_amount)
 }
 
-fn semantic_price_cache_key(identity: &SemanticProviderIdentity, request: &PriceRequest) -> String {
+fn semantic_price_cache_key(
+    identity: &SemanticProviderIdentity,
+    request: &PriceRequest,
+) -> Result<String, AppError> {
     let kind = match request.kind {
         Some(media_type) => format!("{media_type:?}"),
         None => String::new(),
     };
     let mut key = format!(
-        "semantic|{}|{}|{}|{}|",
+        "semantic|{}|{}|{}|{}|{}|",
         identity.provider_id(),
+        identity.adapter_identity(),
         request.model,
         kind,
         identity.connection_revision()
     );
-    key.push_str(&serde_json::to_string(&request.parameters).unwrap_or_default());
+    key.push_str(
+        &serde_json::to_string(&request.parameters).map_err(|_| app_error("app.worker_failed"))?,
+    );
     for (name, references) in &request.references {
         for reference in references {
             key.push_str(&format!(
@@ -743,7 +667,7 @@ fn semantic_price_cache_key(identity: &SemanticProviderIdentity, request: &Price
             ));
         }
     }
-    key
+    Ok(key)
 }
 
 fn price_authorization(entries: &[RunQuoteEntry]) -> SemanticPriceAuthorization {
@@ -768,7 +692,6 @@ fn price_authorization(entries: &[RunQuoteEntry]) -> SemanticPriceAuthorization 
     SemanticPriceAuthorization::new(
         per_node_maximums,
         cumulative_cap,
-        authorized_at,
         Some(authorized_at.saturating_add(SEMANTIC_QUOTE_TTL_MILLIS)),
     )
 }
@@ -841,6 +764,33 @@ fn within_price_limits(
 fn failed_outcome(node: &SymbolId, error: &AppError) -> SemanticRunOutcome {
     SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
         .with_diagnostics(vec![diagnostic_from_error(error)])
+}
+
+struct SemanticPriceApproval<'a> {
+    project_id: u64,
+    project_summary: &'a ProjectSummary,
+    task_id: &'a TaskId,
+    execution_id: u64,
+    unknown_authorized: bool,
+    consumed: f64,
+}
+
+impl<'a> SemanticPriceApproval<'a> {
+    fn new(
+        project_id: u64,
+        project_summary: &'a ProjectSummary,
+        task_id: &'a TaskId,
+        execution_id: u64,
+    ) -> Self {
+        Self {
+            project_id,
+            project_summary,
+            task_id,
+            execution_id,
+            unknown_authorized: false,
+            consumed: 0.0,
+        }
+    }
 }
 
 impl AppHandle {
@@ -980,7 +930,7 @@ impl AppHandle {
         let Some(request) = prepared.price_request() else {
             return Ok(None);
         };
-        let cache_key = semantic_price_cache_key(prepared.provider(), &request);
+        let cache_key = semantic_price_cache_key(prepared.provider(), &request)?;
         match price_cached(self, client, request, cache_key, fresh, cancel.clone()).await {
             Ok(price) => Ok(normalize_price(price)),
             Err(error) if error.code().as_str() == "app.cancelled" => Err(error),
@@ -1224,21 +1174,12 @@ impl AppHandle {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "price authorization binds the quote, node, approval and ledger scope"
-    )]
     async fn authorize_semantic_price(
         &self,
         quote: &mut RunQuote,
         node: &SymbolId,
         actual: Option<ProviderPrice>,
-        unknown_authorized: &mut bool,
-        consumed: &mut f64,
-        project_id: u64,
-        project_summary: &ProjectSummary,
-        task_id: &TaskId,
-        execution_id: u64,
+        approval: &mut SemanticPriceApproval<'_>,
     ) -> Result<bool, AppError> {
         let desired = quote_state(actual);
         let current = quote
@@ -1248,44 +1189,52 @@ impl AppHandle {
             .map(|entry| entry.quote().clone());
         let total = price_total(&desired);
         if matches!(desired, RunQuoteState::Unknown) {
-            if current == Some(RunQuoteState::Unknown) && *unknown_authorized {
+            if current == Some(RunQuoteState::Unknown) && approval.unknown_authorized {
                 return Ok(true);
             }
             let updated = match current {
-                Some(RunQuoteState::Unknown) if !*unknown_authorized => quote.clone(),
-                _ => requoted_quote(quote, node, RunQuoteState::Unknown),
+                Some(RunQuoteState::Unknown) => quote.clone(),
+                Some(RunQuoteState::PendingUpstream) | Some(RunQuoteState::Known(_)) | None => {
+                    requoted_quote(quote, node, RunQuoteState::Unknown)
+                }
             };
             if self
                 .approve_semantic_requote(
-                    project_id,
-                    project_summary,
-                    task_id,
-                    execution_id,
+                    approval.project_id,
+                    approval.project_summary,
+                    approval.task_id,
+                    approval.execution_id,
                     &updated,
                 )
                 .await?
             {
                 *quote = updated;
-                *unknown_authorized = true;
+                approval.unknown_authorized = true;
                 return Ok(true);
             }
             return Ok(false);
         }
         let unchanged = current.as_ref() == Some(&desired);
-        if unchanged && within_price_limits(quote, node, total, *consumed) {
+        if unchanged && within_price_limits(quote, node, total, approval.consumed) {
             if let Some(total) = total {
-                *consumed += total;
+                approval.consumed += total;
             }
             return Ok(true);
         }
         let updated = requoted_quote(quote, node, desired);
         if self
-            .approve_semantic_requote(project_id, project_summary, task_id, execution_id, &updated)
+            .approve_semantic_requote(
+                approval.project_id,
+                approval.project_summary,
+                approval.task_id,
+                approval.execution_id,
+                &updated,
+            )
             .await?
         {
             *quote = updated;
             if let Some(total) = total {
-                *consumed += total;
+                approval.consumed += total;
             }
             return Ok(true);
         }
@@ -1384,6 +1333,9 @@ impl AppHandle {
         };
         let mut attempts = 0;
         loop {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let scope = self.capture_semantic_scope()?;
             let adoption = AdoptSemanticTake::new(
                 scope.epoch().clone(),
@@ -1420,6 +1372,9 @@ impl AppHandle {
             .unwrap_or(GenerationKind::Text);
         let path = output_record_path(node, kind)?;
         let current = output_baseline(scope, &path, cancel).await?;
+        if current.revision().is_none() && current.digest().is_none() {
+            return Ok(false);
+        }
         Ok(current.revision() != baseline.revision() || current.digest() != baseline.digest())
     }
 
@@ -1450,7 +1405,7 @@ impl AppHandle {
         }
         self.validate_quote_sources(&quote)?;
         self.validate_quote_expiry(&quote)?;
-        let _ = self.update_task_state(&task_id, execution_id, TaskState::Running, None);
+        self.update_task_state(&task_id, execution_id, TaskState::Running, None);
         if !quote.layers().is_empty() && !matches!(mode, CascadeMode::Single) {
             self.checkpoint_before_cascade(epoch.clone(), cancel.clone())
                 .await?;
@@ -1483,15 +1438,17 @@ impl AppHandle {
                         entry.node().clone(),
                         SemanticRunOutcome::new(entry.node().clone(), disposition),
                     );
-                    available.insert(entry.node().clone());
+                    if disposition != RunDisposition::Blocked {
+                        available.insert(entry.node().clone());
+                    }
                 }
                 RunQuoteReason::Scheduled { .. } => {}
             }
         }
         let mut blocked: HashSet<SymbolId> = HashSet::new();
         let mut cancelled = false;
-        let mut unknown_authorized = false;
-        let mut consumed = 0.0_f64;
+        let mut approval =
+            SemanticPriceApproval::new(project_id, &project_summary, &task_id, execution_id);
         for (layer_index, layer) in quote.layers().iter().enumerate() {
             if cancel.is_cancelled() {
                 cancelled = true;
@@ -1556,17 +1513,7 @@ impl AppHandle {
                     .price_prepared_request(&client, &prepared, true, &cancel)
                     .await?;
                 let authorized = self
-                    .authorize_semantic_price(
-                        &mut current_quote,
-                        node,
-                        price,
-                        &mut unknown_authorized,
-                        &mut consumed,
-                        project_id,
-                        &project_summary,
-                        &task_id,
-                        execution_id,
-                    )
+                    .authorize_semantic_price(&mut current_quote, node, price, &mut approval)
                     .await?;
                 if !authorized {
                     cancelled = true;
@@ -1848,6 +1795,9 @@ impl AppHandle {
     ) -> Result<(SemanticRunScope, PreparedSemanticGeneration), AppError> {
         let mut attempts = 0;
         loop {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let scope = self.capture_semantic_scope()?;
             match self.prepare_semantic_generation(&scope, node, cancel).await {
                 Ok(result) => return Ok((scope, result)),
@@ -1869,6 +1819,9 @@ impl AppHandle {
     ) -> Result<SemanticProviderRequest, AppError> {
         let mut attempts = 0;
         loop {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let scope = self.capture_semantic_scope()?;
             match self
                 .materialize_semantic_request(&scope, prepared, cancel)

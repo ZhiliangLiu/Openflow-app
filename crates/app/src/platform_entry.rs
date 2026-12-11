@@ -1766,12 +1766,7 @@ impl AppHandle {
                         }
                         Some(_) | None => None,
                     };
-                    let render_inputs = RenderInputs::new(
-                        plan.prompt().to_vec(),
-                        plan.slots().to_vec(),
-                        plan.params().clone(),
-                        sources,
-                    );
+                    let render_inputs = RenderInputs::new(sources);
                     let fingerprint = plan.fingerprint().to_owned();
                     return Ok(PreparedSemanticGeneration::Ready(
                         PreparedSemanticRequest::new(
@@ -2175,12 +2170,9 @@ impl AppHandle {
                     "a project-relative media path",
                 )]);
             };
-            let revision = FileRevision::from_bytes(digest.as_bytes());
             let mut source = SemanticMediaSource::new(
                 workspace_path,
-                revision,
                 selector,
-                slot.transform(),
                 providers_media_type(media_type),
             )
             .with_digest(digest);
@@ -2732,11 +2724,11 @@ fn frame_selector(
                 .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?;
             Ok(FrameSelector::Ratio { basis_points })
         }
+        (Some(SelectorValue::Image), _) => Ok(FrameSelector::First),
         (_, SlotTransform::FirstFrame) | (Some(SelectorValue::First), _) => {
             Ok(FrameSelector::First)
         }
         (_, SlotTransform::LastFrame) | (Some(SelectorValue::Last), _) => Ok(FrameSelector::Last),
-        (Some(SelectorValue::Image), _) => Ok(FrameSelector::First),
         (
             Some(
                 SelectorValue::Name

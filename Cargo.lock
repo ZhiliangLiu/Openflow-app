@@ -10964,7 +10964,6 @@ dependencies = [
  "insta",
  "interprocess",
  "logging",
- "media",
  "node-graph",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

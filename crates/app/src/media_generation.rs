@@ -47,7 +47,8 @@ use crate::{
 };
 use crate::{
     AppEvent, AppHandle, AssetType, CanvasId, GenerationOutput, GenerationRequest, NodeId,
-    TaskHandle, TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType, app_error,
+    PlatformPorts, TaskHandle, TaskResult, TaskResultMedia, TaskSource, TaskState, TaskType,
+    app_error,
 };
 #[cfg(feature = "test-support")]
 use crate::{RunId, RunQuote, RunQuoteEntry, RunQuoteReason, RunQuoteState};
@@ -329,6 +330,7 @@ struct CoordinatorState {
     in_flight_writes: HashMap<u64, usize>,
     observed_checkpoints: HashMap<TaskId, MediaCheckpoint>,
     semantic_claims: HashSet<TaskId>,
+    semantic_renames: HashMap<TaskId, (SymbolId, SymbolId)>,
     plugins: Vec<Arc<dyn MediaProviderPlugin>>,
 }
 
@@ -355,6 +357,90 @@ impl Default for MediaCoordinator {
     fn default() -> Self {
         Self::new()
     }
+}
+
+pub(crate) async fn install_semantic_media_ports(
+    ports: PlatformPorts,
+    data_directory: &Path,
+    settings: Option<&Map<String, Value>>,
+) -> PlatformPorts {
+    let mut ports = ports;
+    if ports.semantic_media_facts().is_none() {
+        match media::playback::native_facts_backend() {
+            Ok(backend) => ports = ports.with_semantic_media_facts(backend),
+            Err(error) => logging::warn!(
+                error = ?error,
+                "semantic media facts backend unavailable"
+            ),
+        }
+    }
+    if ports.semantic_clip_materializer().is_some() {
+        return ports;
+    }
+    let staging_root = data_directory.join("semantic-media").join("clips");
+    if let Err(error) = WorkspaceRoot::open_or_create(&staging_root).await {
+        logging::warn!(
+            error.code = %error.code(),
+            "semantic clip staging root unavailable"
+        );
+        return ports;
+    }
+    let materializer = match configured_ffmpeg_path(settings) {
+        Some(ffmpeg) => match ffprobe_path(&ffmpeg) {
+            Some(ffprobe) => Some(media::clip::FfmpegClipMaterializer::new(
+                ffmpeg,
+                ffprobe,
+                staging_root.clone(),
+            )),
+            None => {
+                logging::warn!("configured ffprobe is unavailable");
+                media::clip::FfmpegClipMaterializer::from_system_path(staging_root).ok()
+            }
+        },
+        None => media::clip::FfmpegClipMaterializer::from_system_path(staging_root).ok(),
+    };
+    match materializer {
+        Some(materializer) => ports.with_semantic_clip_materializer(Arc::new(materializer)),
+        None => {
+            logging::warn!("semantic clip materializer unavailable");
+            ports
+        }
+    }
+}
+
+fn configured_ffmpeg_path(settings: Option<&Map<String, Value>>) -> Option<PathBuf> {
+    let settings = settings?;
+    let root = settings
+        .get("settings")
+        .and_then(Value::as_object)
+        .unwrap_or(settings);
+    let source = root
+        .get("ffmpeg")
+        .and_then(Value::as_object)
+        .and_then(|ffmpeg| ffmpeg.get("source"))
+        .and_then(Value::as_str)?;
+    let path = PathBuf::from(source);
+    path.is_file().then_some(path)
+}
+
+fn ffprobe_path(ffmpeg: &Path) -> Option<PathBuf> {
+    let name = ffmpeg.file_name()?.to_str()?;
+    let probe_name = name.replacen("ffmpeg", "ffprobe", 1);
+    if probe_name != name {
+        let sibling = ffmpeg.with_file_name(probe_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    find_program("ffprobe")
+}
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(&executable))
+        .find(|candidate| candidate.is_file())
 }
 
 struct WriteGuard {
@@ -2969,20 +3055,20 @@ fn validate_semantic_record(
         } else {
             extension_for_mime(&candidate.mime_type)
         };
-        let expected_name =
-            semantic_candidate_name(&record.node, task_id, candidate.index, extension)?;
+        let suffix = format!("-{canonical}-{}.{}", candidate.index, extension);
         let file_name = candidate
             .path
             .rsplit('/')
             .next()
             .filter(|name| !name.is_empty())
             .ok_or_else(|| app_error("app.task_not_resumable"))?;
-        if file_name != expected_name {
+        let Some(node_prefix) = file_name.strip_suffix(&suffix) else {
             return Err(app_error("app.task_not_resumable"));
-        }
+        };
+        SymbolId::parse(node_prefix).map_err(|_| app_error("app.task_not_resumable"))?;
         if candidate.path.starts_with(SEMANTIC_CANDIDATES_DIRECTORY) {
             let expected =
-                semantic_candidate_path(&record.node, task_id, candidate.index, extension)?;
+                WorkspacePath::parse(&format!("{SEMANTIC_CANDIDATES_DIRECTORY}/{file_name}"))?;
             if candidate.path != expected.as_str() {
                 return Err(app_error("app.task_not_resumable"));
             }
@@ -3005,27 +3091,11 @@ fn validate_semantic_record(
     Ok(())
 }
 
-fn semantic_file_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
 async fn create_semantic_directory(
     workspace: &Workspace,
     path: &WorkspacePath,
 ) -> Result<(), WorkspaceError> {
-    if workspace.stat(path).await?.is_some() {
-        return Ok(());
-    }
-    let _guard = semantic_file_lock().lock().await;
-    for _ in 0..8 {
-        match workspace.create_directory(path).await {
-            Ok(()) | Err(WorkspaceError::AlreadyExists) => return Ok(()),
-            Err(WorkspaceError::Busy) => tokio::task::yield_now().await,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(WorkspaceError::Busy)
+    workspace.create_directory(path).await
 }
 
 async fn write_semantic_file(
@@ -3035,18 +3105,106 @@ async fn write_semantic_file(
     mode: WriteMode,
     options: WriteOptions,
 ) -> Result<(), WorkspaceError> {
-    let _guard = semantic_file_lock().lock().await;
-    for _ in 0..8 {
-        match workspace
-            .write_with_options(path, bytes, mode.clone(), options.clone())
-            .await
-        {
-            Ok(_) => return Ok(()),
-            Err(WorkspaceError::Busy) => tokio::task::yield_now().await,
-            Err(error) => return Err(error),
-        }
+    workspace
+        .write_with_options(path, bytes, mode, options)
+        .await?;
+    Ok(())
+}
+
+fn rekey_task_record_node(record: &mut SemanticTaskRecord, from: &SymbolId, to: &SymbolId) {
+    record.node = to.as_str().to_owned();
+    for baseline in record.sources.iter_mut().chain(record.outputs.iter_mut()) {
+        baseline.path = rekey_record_path(&baseline.path, from, to);
     }
-    Err(WorkspaceError::Busy)
+}
+
+fn rekey_record_path(path: &str, from: &SymbolId, to: &SymbolId) -> String {
+    let (directory, file) = match path.rsplit_once('/') {
+        Some((directory, file)) => (Some(directory), file),
+        None => (None, path),
+    };
+    let (stem, extension) = match file.rsplit_once('.') {
+        Some((stem, extension)) => (stem, Some(extension)),
+        None => (file, None),
+    };
+    if stem != from.as_str() {
+        return path.to_owned();
+    }
+    let file = match extension {
+        Some(extension) => format!("{}.{}", to.as_str(), extension),
+        None => to.as_str().to_owned(),
+    };
+    match directory {
+        Some(directory) => format!("{directory}/{file}"),
+        None => file,
+    }
+}
+
+pub(crate) async fn rekey_generation_ownership(
+    workspace: &Workspace,
+    coordinator: &Arc<MediaCoordinator>,
+    project: &ProjectId,
+    from: &SymbolId,
+    to: &SymbolId,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
+    let _lane = coordinator.write_lock.lock().await;
+    let entries = match workspace.list(&directory).await {
+        Ok(entries) => entries,
+        Err(WorkspaceError::NotFound) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        let path = entry.path();
+        let Some(file_name) = path.as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(task_id) = TaskId::parse(stem) else {
+            continue;
+        };
+        let Some(mut loaded) = read_semantic_record(workspace, project.as_str(), &task_id).await?
+        else {
+            continue;
+        };
+        if loaded.record.node != from.as_str() {
+            continue;
+        }
+        rekey_task_record_node(&mut loaded.record, from, to);
+        loaded.record.updated_at_milliseconds = now_milliseconds();
+        let encoded = serde_json::to_vec_pretty(&loaded.record)
+            .map_err(|_| app_error("app.worker_failed"))?;
+        write_semantic_file(
+            workspace,
+            path,
+            &encoded,
+            WriteMode::Overwrite {
+                expected: Some(loaded.revision.clone()),
+            },
+            WriteOptions::default()
+                .owner_only()
+                .with_expected_entry(loaded.entry_key.clone())
+                .with_cancel(cancel.clone()),
+        )
+        .await
+        .map_err(|error| match error {
+            WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
+                app_error("project_model.revision_conflict")
+            }
+            error => error.into(),
+        })?;
+        coordinator.remember_semantic_rename(task_id, from.clone(), to.clone());
+    }
+    Ok(())
 }
 
 impl SemanticTaskStore {
@@ -3061,12 +3219,13 @@ impl SemanticTaskStore {
     ) -> Result<Arc<Self>, AppError> {
         let path = semantic_task_record_path(&task_id)?;
         let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY).map_err(AppError::from)?;
-        create_semantic_directory(&workspace, &directory).await?;
         let encoded =
             serde_json::to_vec_pretty(&record).map_err(|_| app_error("app.worker_failed"))?;
         let _write_guard = coordinator
             .begin_write(runtime_id)
             .map_err(AppError::from)?;
+        let _lane = coordinator.write_lock.lock().await;
+        create_semantic_directory(&workspace, &directory).await?;
         write_semantic_file(
             &workspace,
             &path,
@@ -3078,6 +3237,8 @@ impl SemanticTaskStore {
         let loaded = read_semantic_record(&workspace, &record.project_id, &task_id)
             .await?
             .ok_or_else(|| app_error("app.worker_failed"))?;
+        drop(_lane);
+        drop(_write_guard);
         Ok(Arc::new(Self {
             workspace,
             project,
@@ -3116,9 +3277,11 @@ impl SemanticTaskStore {
         {
             Ok(store) => Ok(store),
             Err(_) => {
-                let loaded = read_semantic_record(&workspace, &record.project_id, &task_id)
-                    .await?
-                    .ok_or_else(|| AppError::from(ProviderError::NotSubmitted))?;
+                let loaded = {
+                    let _lane = coordinator.write_lock.lock().await;
+                    read_semantic_record(&workspace, &record.project_id, &task_id).await?
+                }
+                .ok_or_else(|| AppError::from(ProviderError::NotSubmitted))?;
                 if loaded.record.node != record.node
                     || loaded.record.fingerprint != record.fingerprint
                     || loaded.record.provider != record.provider
@@ -3205,12 +3368,27 @@ impl SemanticTaskStore {
         cancel: &CancellationToken,
     ) -> Result<(), AppError> {
         state.record.updated_at_milliseconds = now_milliseconds();
-        let encoded =
-            serde_json::to_vec_pretty(&state.record).map_err(|_| app_error("app.worker_failed"))?;
         let _write_guard = self
             .coordinator
             .begin_write(self.runtime_id)
             .map_err(AppError::from)?;
+        let _lane = self.coordinator.write_lock.lock().await;
+        if let Some((from, to)) = self
+            .coordinator
+            .take_semantic_rename(&self.task_id, &state.record.node)
+        {
+            rekey_task_record_node(&mut state.record, &from, &to);
+            let content = self
+                .workspace
+                .read(&self.path, cancel)
+                .await
+                .map_err(AppError::from)?;
+            state.entry_key = content.entry_key().clone();
+            let (_, revision) = content.into_parts();
+            state.revision = revision;
+        }
+        let encoded =
+            serde_json::to_vec_pretty(&state.record).map_err(|_| app_error("app.worker_failed"))?;
         write_semantic_file(
             &self.workspace,
             &self.path,
@@ -3270,6 +3448,7 @@ impl SemanticTaskStore {
         ordered.sort_by_key(|asset| asset.index);
         let created_at_milliseconds = now_milliseconds();
         let node = state.record.node.clone();
+        let lane = self.coordinator.write_lock.lock().await;
         for asset in ordered {
             let index = u32::try_from(asset.index)
                 .map_err(|_| ProviderError::bad_response("asset index"))?;
@@ -3363,6 +3542,7 @@ impl SemanticTaskStore {
                 }
             }
         }
+        drop(lane);
         self.persist_locked(&mut state, cancel)
             .await
             .map_err(|_| checkpoint_write_failed())
@@ -3378,6 +3558,7 @@ impl SemanticTaskStore {
         let path = semantic_text_candidate_path(&state.record.node, &self.task_id)?;
         let directory =
             WorkspacePath::parse(SEMANTIC_CANDIDATES_DIRECTORY).map_err(AppError::from)?;
+        let lane = self.coordinator.write_lock.lock().await;
         create_semantic_directory(&self.workspace, &directory)
             .await
             .map_err(AppError::from)?;
@@ -3401,6 +3582,7 @@ impl SemanticTaskStore {
             Err(error) => return Err(error.into()),
         }
         let digest = self.workspace.digest_file(&path, cancel).await?;
+        drop(lane);
         let characters = body.chars().count();
         let excerpt = body
             .chars()
@@ -4005,6 +4187,26 @@ async fn output_owner_conflict(
 }
 
 impl MediaCoordinator {
+    fn remember_semantic_rename(&self, task_id: TaskId, from: SymbolId, to: SymbolId) {
+        let mut state = self.lock_state();
+        state
+            .semantic_renames
+            .entry(task_id)
+            .and_modify(|(_, latest)| *latest = to.clone())
+            .or_insert((from, to));
+    }
+
+    fn take_semantic_rename(&self, task_id: &TaskId, node: &str) -> Option<(SymbolId, SymbolId)> {
+        let mut state = self.lock_state();
+        let (from, to) = state.semantic_renames.get(task_id)?.clone();
+        state.semantic_renames.remove(task_id);
+        if node == from.as_str() {
+            Some((from, to))
+        } else {
+            None
+        }
+    }
+
     fn claim_semantic_attempt(self: &Arc<Self>, task_id: &TaskId) -> Option<SemanticClaimGuard> {
         let mut state = self.lock_state();
         if !state.semantic_claims.insert(task_id.clone()) {
@@ -4448,18 +4650,21 @@ impl AppHandle {
         let project_id = scope.epoch().project().as_str().to_owned();
         let task_id = attempt.attempt_id().clone();
         let identity = record_provider_identity(&request);
-        let existing = read_semantic_record(scope.workspace(), &project_id, &task_id)
-            .await
-            .map_err(|error| {
-                if matches!(
-                    error.code().as_str(),
-                    "app.task_not_resumable" | "workspace.unsupported_entry"
-                ) {
-                    AppError::from(ProviderError::NotSubmitted)
-                } else {
-                    error
-                }
-            })?;
+        let existing = {
+            let _lane = self.0.media.write_lock.lock().await;
+            read_semantic_record(scope.workspace(), &project_id, &task_id)
+                .await
+                .map_err(|error| {
+                    if matches!(
+                        error.code().as_str(),
+                        "app.task_not_resumable" | "workspace.unsupported_entry"
+                    ) {
+                        AppError::from(ProviderError::NotSubmitted)
+                    } else {
+                        error
+                    }
+                })?
+        };
         if let Some(existing) = existing {
             if existing.record.node != attempt.node().as_str()
                 || existing.record.fingerprint != attempt.fingerprint()
@@ -4530,6 +4735,7 @@ impl AppHandle {
         }
         let project = semantic.manifest().id().clone();
         let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
+        let _lane = self.0.media.write_lock.lock().await;
         let entries = match workspace.list(&directory).await {
             Ok(entries) => entries,
             Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
@@ -4584,7 +4790,11 @@ impl AppHandle {
         };
         let (workspace, semantic) = self.semantic_workspace()?;
         let project = semantic.manifest().id().clone();
-        let Some(loaded) = read_semantic_record(&workspace, project.as_str(), &task).await? else {
+        let loaded = {
+            let _lane = self.0.media.write_lock.lock().await;
+            read_semantic_record(&workspace, project.as_str(), &task).await?
+        };
+        let Some(loaded) = loaded else {
             return Err(app_error("app.task_not_resumable"));
         };
         let project_id = semantic.snapshot().project_id().to_owned();
@@ -4653,8 +4863,11 @@ impl AppHandle {
         }
         let project = semantic.manifest().id().clone();
         let task_id = request.take().task().clone();
-        let Some(loaded) = read_semantic_record(&workspace, project.as_str(), &task_id).await?
-        else {
+        let loaded = {
+            let _lane = self.0.media.write_lock.lock().await;
+            read_semantic_record(&workspace, project.as_str(), &task_id).await?
+        };
+        let Some(loaded) = loaded else {
             return Err(app_error("app.task_not_resumable"));
         };
         if loaded.record.node != request.node().as_str() {
@@ -4849,6 +5062,9 @@ impl AppHandle {
             .with_run_fingerprint(loaded.record.fingerprint.clone());
             let mut applied = false;
             for _ in 0..4 {
+                if cancel.is_cancelled() {
+                    return Err(app_error("app.cancelled"));
+                }
                 let version = match self.semantic_snapshot() {
                     Ok(snapshot) => snapshot.version(),
                     Err(_) => break,

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use app::{
     App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CascadeMode, CreativeDefaults,
     NewSemanticProject, PlatformPorts, ProjectPatch, ProjectSummary, ProjectTransaction,
-    RunDisposition, RunQuote, RunQuoteReason, RunQuoteState, SymbolId,
+    RenameSubject, RunDisposition, RunQuote, RunQuoteReason, RunQuoteState, SymbolId, Target,
 };
 use futures::future::BoxFuture;
 use media::contracts::{
@@ -1198,6 +1198,73 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
         .await
         .expect("adopt candidate");
     assert!(directory.join("results/solo.json").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn renaming_a_generation_node_rekeys_task_records_and_candidate_takes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("rekey");
+    create_node_project(&handle, &directory, "solo", "NODE_REKEY").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_REKEY", b"rekey-bytes");
+    let quote = handle
+        .plan_semantic_node(symbol("solo"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let take = summary.outcomes()[0].candidates()[0].clone();
+    let task_path = directory
+        .join(".openflow/tasks")
+        .join(format!("{}.json", take.task().as_str()));
+    handle
+        .rename_symbol(
+            RenameSubject::Reference(Target::symbol(symbol("solo"), Vec::new())),
+            symbol("solo2"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("rename generation node");
+    assert!(!directory.join("nodes/solo.xml").exists());
+    assert!(directory.join("nodes/solo2.xml").exists());
+    let takes = handle
+        .semantic_candidate_takes(symbol("solo2"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), &take);
+    assert_eq!(takes[0].node(), &symbol("solo2"));
+    let record: Value =
+        serde_json::from_str(&std::fs::read_to_string(&task_path).expect("task record"))
+            .expect("task record json");
+    assert_eq!(record["node"], "solo2");
+    let sources = record["sources"].as_array().expect("sources");
+    assert!(
+        sources
+            .iter()
+            .any(|baseline| { baseline["path"].as_str() == Some("nodes/solo2.xml") })
+    );
+    assert!(
+        sources
+            .iter()
+            .all(|baseline| { baseline["path"].as_str() != Some("nodes/solo.xml") })
+    );
+    adopt_candidate_stale_confirmed(&handle, symbol("solo2"), take.clone())
+        .await
+        .expect("adopt renamed candidate");
+    assert!(directory.join("results/solo2.json").is_file());
     app.shutdown().await.expect("shutdown");
 }
 
