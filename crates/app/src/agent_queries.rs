@@ -16,7 +16,7 @@ use project_model::{
 };
 use serde_json::{Value, json};
 use types::CancellationToken;
-use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath};
+use workspace::{EntryType, WorkspaceError, WorkspacePath};
 
 use crate::adapters::run_admission::AgentManager;
 use crate::*;

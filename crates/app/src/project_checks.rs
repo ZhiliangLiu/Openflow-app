@@ -304,6 +304,29 @@ mod tests {
         assert!(scan(&files).await.is_none());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_canvas_directories_outside_the_root_are_not_scanned() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().expect("directory");
+        let outside = tempfile::tempdir().expect("outside");
+        fs::write(
+            outside.path().join("old.json"),
+            br#"{"toonflowCanvas":true,"nodes":[],"edges":[]}"#,
+        )
+        .expect("outside canvas");
+        symlink(outside.path(), directory.path().join("canvases")).expect("symlink");
+        let root = WorkspaceRoot::open(directory.path())
+            .await
+            .expect("workspace root");
+        let workspace = Workspace::new(root);
+        let scan = scan_legacy_project(&workspace, &CancellationToken::new())
+            .await
+            .expect("scan");
+        assert!(scan.is_none());
+    }
+
     #[tokio::test]
     async fn detects_a_malformed_legacy_canvas_by_its_header() {
         let files: [(&str, &[u8]); 1] =

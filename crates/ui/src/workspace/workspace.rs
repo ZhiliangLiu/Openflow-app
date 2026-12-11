@@ -17,7 +17,7 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention};
-use crate::canvas::nodes::semantic::SemanticCanvasPanel;
+use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
@@ -183,6 +183,7 @@ impl WorkspaceRegion {
 enum WorkspaceSaveState {
     Saved,
     Unsaved,
+    Saving,
 }
 
 struct SaveBadge {
@@ -200,6 +201,7 @@ pub struct WorkspaceShell {
     columns_state: Entity<ResizableState>,
     viewport_width: Pixels,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
+    canvas_subscription: Option<Subscription>,
     canvas_path: Option<app::WorkspacePath>,
     pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
     document: Option<Entity<DocumentPanel>>,
@@ -270,6 +272,7 @@ impl WorkspaceShell {
             columns_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
             semantic_canvas: None,
+            canvas_subscription: None,
             canvas_path: None,
             pending_canvas_focus: None,
             document: None,
@@ -444,6 +447,7 @@ impl WorkspaceShell {
         if project_key != self.active_project_key {
             self.active_project_key = project_key.clone();
             self.semantic_canvas = None;
+            self.canvas_subscription = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
             self.document = None;
@@ -457,6 +461,7 @@ impl WorkspaceShell {
         self.load_layout(cx);
         if project_key.is_none() {
             self.semantic_canvas = None;
+            self.canvas_subscription = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
             self.document = None;
@@ -477,6 +482,7 @@ impl WorkspaceShell {
             .and_then(|state| state.last_canvas())
             .map(str::to_owned);
         let handle = self.app_state.read(cx).handle().clone();
+        let project_key = self.project_key(cx);
         cx.spawn(async move |this, cx| {
             let mut found = None;
             if let Some(last) = last
@@ -523,7 +529,11 @@ impl WorkspaceShell {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            this.update(cx, |workspace, cx| workspace.open_canvas_target(path, cx));
+            this.update(cx, |workspace, cx| {
+                if workspace.project_key(cx) == project_key {
+                    workspace.open_canvas_target(path, cx);
+                }
+            });
         })
         .detach();
     }
@@ -1348,41 +1358,51 @@ impl WorkspaceShell {
         }
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
+        let project_key = self.project_key(cx);
         cx.spawn(async move |this, cx| {
             let result = handle.open_semantic_canvas(&path).await;
             let Some(this) = this.upgrade() else {
                 return;
             };
-            this.update(cx, |workspace, cx| match result {
-                Ok(view) => {
-                    workspace.semantic_canvas =
-                        Some(cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx)));
-                    workspace.canvas_path = Some(path.clone());
-                    if let Some(viewport) = workspace.canvas_viewport(path.as_str(), cx)
-                        && let Some(canvas) = &workspace.semantic_canvas
-                    {
-                        canvas.update(cx, |panel, cx| panel.apply_viewport(viewport, cx));
-                    }
-                    workspace.set_last_canvas(Some(path.as_str()), cx);
-                    if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
-                        if pending_path == path {
-                            if let Some(canvas) = &workspace.semantic_canvas {
-                                canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
-                            }
-                        } else {
-                            workspace.pending_canvas_focus = Some((pending_path, node));
-                        }
-                    }
-                    cx.notify();
+            this.update(cx, |workspace, cx| {
+                if workspace.project_key(cx) != project_key {
+                    return;
                 }
-                Err(error) => {
-                    workspace.semantic_canvas = None;
-                    workspace.canvas_path = None;
-                    workspace
-                        .tabs
-                        .close(&WorkspaceTabTarget::Canvas(path.clone()));
-                    workspace.sync_file_tree_tab(cx);
-                    ErrorCenter::report("canvas.semantic.load", error, cx);
+                match result {
+                    Ok(view) => {
+                        let panel =
+                            cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
+                        let subscription = subscribe_canvas_events(&panel, cx);
+                        workspace.semantic_canvas = Some(panel);
+                        workspace.canvas_subscription = Some(subscription);
+                        workspace.canvas_path = Some(path.clone());
+                        if let Some(viewport) = workspace.canvas_viewport(path.as_str(), cx)
+                            && let Some(canvas) = &workspace.semantic_canvas
+                        {
+                            canvas.update(cx, |panel, cx| panel.apply_viewport(viewport, cx));
+                        }
+                        workspace.set_last_canvas(Some(path.as_str()), cx);
+                        if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
+                            if pending_path == path {
+                                if let Some(canvas) = &workspace.semantic_canvas {
+                                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                                }
+                            } else {
+                                workspace.pending_canvas_focus = Some((pending_path, node));
+                            }
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        workspace.semantic_canvas = None;
+                        workspace.canvas_subscription = None;
+                        workspace.canvas_path = None;
+                        workspace
+                            .tabs
+                            .close(&WorkspaceTabTarget::Canvas(path.clone()));
+                        workspace.sync_file_tree_tab(cx);
+                        ErrorCenter::report("canvas.semantic.load", error, cx);
+                    }
                 }
             });
         })
@@ -1546,10 +1566,21 @@ impl WorkspaceShell {
                 highlight,
             });
         }
-        self.semantic_canvas.as_ref()?;
-        let label = t!("workspace.status.saved").into_owned();
+        let panel = self.semantic_canvas.as_ref()?;
+        let state = if panel.read(cx).is_loading() {
+            WorkspaceSaveState::Saving
+        } else {
+            WorkspaceSaveState::Saved
+        };
+        let label = match state {
+            WorkspaceSaveState::Saving => t!("workspace.status.saving"),
+            WorkspaceSaveState::Saved | WorkspaceSaveState::Unsaved => {
+                t!("workspace.status.saved")
+            }
+        }
+        .into_owned();
         Some(SaveBadge {
-            state: WorkspaceSaveState::Saved,
+            state,
             label: SharedString::from(label.clone()),
             highlight: false,
         })
@@ -2207,6 +2238,33 @@ impl WorkspaceShell {
     }
 }
 
+fn subscribe_canvas_events(
+    panel: &Entity<SemanticCanvasPanel>,
+    cx: &mut Context<WorkspaceShell>,
+) -> Subscription {
+    cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
+        let SemanticCanvasEvent::OpenInspector(address) = event;
+        let address = address.clone();
+        let workspace = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            let Some(window) = cx.update(|cx| cx.active_window()) else {
+                return;
+            };
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            if let Err(error) = window.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_inspector(address.clone(), window, cx);
+                });
+            }) {
+                logging::warn!(reason = ?error, "canvas inspector open failed");
+            }
+        })
+        .detach();
+    })
+}
+
 fn run_workspace_action(
     workspace: &WeakEntity<WorkspaceShell>,
     cx: &mut App,
@@ -2253,6 +2311,7 @@ fn save_status_tone(state: WorkspaceSaveState, highlight: bool) -> StatusTone {
         WorkspaceSaveState::Saved if highlight => StatusTone::Success,
         WorkspaceSaveState::Saved => StatusTone::Neutral,
         WorkspaceSaveState::Unsaved => StatusTone::Warning,
+        WorkspaceSaveState::Saving => StatusTone::Info,
     }
 }
 
@@ -2787,6 +2846,10 @@ mod tests {
         assert_eq!(
             super::save_status_tone(super::WorkspaceSaveState::Unsaved, true),
             StatusTone::Warning
+        );
+        assert_eq!(
+            super::save_status_tone(super::WorkspaceSaveState::Saving, true),
+            StatusTone::Info
         );
     }
 

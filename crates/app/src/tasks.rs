@@ -1123,6 +1123,20 @@ fn clear_execution_interactions(
 mod tests {
     use super::*;
 
+    async fn create_test_project(
+        handle: &AppHandle,
+        temp: &tempfile::TempDir,
+        name: &str,
+    ) -> std::path::PathBuf {
+        let directory = temp.path().join(name);
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(directory.clone(), name))
+            .await
+            .expect("create semantic project");
+        directory
+    }
+
     async fn test_app(temp: &tempfile::TempDir) -> (App, AppHandle) {
         let data = temp.path().join("data");
         let install = temp.path().join("install");
@@ -1441,10 +1455,8 @@ mod tests {
     async fn open_result_rejects_project_files_from_another_project() {
         let temp = tempfile::tempdir().expect("temp");
         let (_app, handle) = test_app(&temp).await;
-        let project_a = temp.path().join("project-a");
-        let project_b = temp.path().join("project-b");
-        std::fs::create_dir_all(&project_a).expect("a");
-        std::fs::create_dir_all(&project_b).expect("b");
+        let project_a = create_test_project(&handle, &temp, "project-a").await;
+        let project_b = create_test_project(&handle, &temp, "project-b").await;
         handle
             .open_project(ProjectLocation::new(project_a))
             .await
@@ -1509,10 +1521,8 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp");
         let (_app, handle) = test_app(&temp).await;
 
-        let project_a = temp.path().join("project-a");
-        let project_b = temp.path().join("project-b");
-        std::fs::create_dir_all(&project_a).expect("a");
-        std::fs::create_dir_all(&project_b).expect("b");
+        let project_a = create_test_project(&handle, &temp, "project-a").await;
+        let project_b = create_test_project(&handle, &temp, "project-b").await;
         handle
             .open_project(ProjectLocation::new(project_a))
             .await

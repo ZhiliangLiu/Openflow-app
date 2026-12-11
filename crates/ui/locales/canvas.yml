@@ -359,3 +359,12 @@ canvas.semantic.node_menu.delete:
 canvas.semantic.node_menu.copy_address:
   en: 'Copy address'
   zh-CN: '复制地址'
+canvas.semantic.copied:
+  en: 'Copied %{count} references'
+  zh-CN: '已复制 %{count} 个引用'
+canvas.semantic.node_menu.arrange:
+  en: 'Arrange on canvas'
+  zh-CN: '在画布上排列'
+canvas.semantic.node_menu.group:
+  en: 'Group'
+  zh-CN: '组合'
