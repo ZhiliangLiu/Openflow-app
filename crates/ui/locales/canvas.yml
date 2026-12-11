@@ -281,6 +281,9 @@ canvas.semantic.projection.input:
 canvas.semantic.projection.prompt:
   en: 'Prompt'
   zh-CN: '提示词'
+canvas.semantic.projection.prompt_read_only:
+  en: 'Prompt links are changed in the prompt editor.'
+  zh-CN: '提示词中的连线请到提示词编辑器中修改。'
 canvas.semantic.drop.cross_project:
   en: 'A reference card can only resolve within its source project.'
   zh-CN: '引用卡只能在来源项目内解析。'
@@ -326,15 +329,15 @@ canvas.semantic.role.lip_sync_audio:
 canvas.semantic.role.system_context:
   en: 'System context'
   zh-CN: '系统上下文'
+canvas.semantic.role.attachment:
+  en: 'Attachment'
+  zh-CN: '附件'
 canvas.semantic.role.replace:
   en: 'replace'
   zh-CN: '替换'
 canvas.semantic.input.no_roles:
   en: 'No input role accepts this item.'
   zh-CN: '没有可接收此内容的输入角色。'
-canvas.semantic.input.unavailable:
-  en: 'Adding the %{role} input is not available in this version yet.'
-  zh-CN: '此版本暂不支持添加%{role}输入。'
 canvas.semantic.prompt_drop.title:
   en: 'Append this reference to the prompt'
   zh-CN: '把这条引用加到提示词末尾'

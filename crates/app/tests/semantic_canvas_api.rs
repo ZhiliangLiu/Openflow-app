@@ -3,8 +3,8 @@ mod common;
 use app::{
     AppHandle, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject, Point,
     ProjectPatch, ProjectTransaction, ReferenceView, SemanticCanvasEdit, SemanticCanvasMount,
-    SemanticEntityRequest, SemanticInputBindingRequest, SemanticMediaImport, SemanticMediaMount,
-    SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
+    SemanticEntityRequest, SemanticInputBindingRequest, SemanticInputRemoval,
+    SemanticMediaImport, SemanticMediaMount, SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
 };
 use types::CancellationToken;
 
@@ -20,6 +20,12 @@ const GENERATION_XML: &str = r#"<video-gen id="shot" name="街景">
   <params model="image-preview" provider="studio" />
   <prompt>@{linxiao} 站在门口。</prompt>
 </video-gen>
+"#;
+
+const TEXT_GENERATION_XML: &str = r#"<text-gen id="talk" name="旁白">
+  <params model="text-preview" provider="studio" />
+  <prompt>@{linxiao} 推门。</prompt>
+</text-gen>
 "#;
 
 fn path(text: &str) -> WorkspacePath {
@@ -261,6 +267,88 @@ async fn role_bindings_replace_single_value_roles() {
         .await
         .expect_err("missing target rejected");
     assert!(error.code().as_str().starts_with("project_model.ref."));
+}
+
+#[tokio::test]
+async fn text_generation_accepts_an_attachment_binding() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(&handle, "nodes/talk.xml", TEXT_GENERATION_XML).await;
+    refresh(&handle).await;
+    let talk = SymbolId::parse("talk").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(talk, "attachment", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("attachment binding");
+    let text = read(&handle, "nodes/talk.xml").await;
+    assert!(text.contains("role=\"attachment\" target=\"linxiao\""));
+}
+
+#[tokio::test]
+async fn removing_a_projection_line_deletes_the_matching_input() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(&handle, "nodes/shot.xml", GENERATION_XML).await;
+    refresh(&handle).await;
+    let shot = SymbolId::parse("shot").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot.clone(), "first-frame", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("first binding");
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot.clone(), "reference-image", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("second binding");
+
+    handle
+        .remove_semantic_generation_inputs(
+            vec![SemanticInputRemoval::new(
+                shot,
+                vec!["first-frame".to_owned()],
+                "linxiao",
+            )],
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input removed");
+    let text = read(&handle, "nodes/shot.xml").await;
+    assert!(!text.contains("role=\"first-frame\""));
+    assert!(text.contains("role=\"reference-image\" target=\"linxiao\""));
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    let text = read(&handle, "nodes/shot.xml").await;
+    assert!(text.contains("role=\"first-frame\" target=\"linxiao\""));
 }
 
 #[tokio::test]

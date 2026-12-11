@@ -296,6 +296,11 @@ impl WorkspaceShell {
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
+            if matches!(event, AppStateEvent::ProjectChanged) {
+                this.semantic_canvas = None;
+                this.canvas_path = None;
+                this.pending_canvas_focus = None;
+            }
             if matches!(
                 event,
                 AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced

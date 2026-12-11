@@ -2555,7 +2555,6 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             &mut cx,
         )
         .and_then(|(window_handle, shell, preferences)| {
-            eprintln!("snapshot: capturing");
             capture_all_snapshots(
                 window_handle,
                 shell,

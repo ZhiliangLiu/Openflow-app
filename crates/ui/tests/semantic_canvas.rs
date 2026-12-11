@@ -3,16 +3,18 @@ use std::path::Path;
 use app::test_support::TestAppHarness;
 use app::{
     AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
-    CreativeDefaults, Freshness, NewSemanticProject, NodeId, Point, ReferenceView,
-    SemanticEntityRequest, SemanticSnapshot, Target, WorkspacePath,
+    CreativeDefaults, Freshness, MediaContent, NewSemanticProject, NodeId, Point, ReferenceView,
+    SemanticEntityRequest, SemanticSnapshot, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use node_graph::{PortId, PortRef};
 
 use ui::canvas::nodes::semantic::{
     DropRefusal, MountEntry, ProjectionPurpose, ReferenceMedia, ReferenceTransfer, SceneTool,
     SemanticCanvasActions, SemanticCanvasPanel, SemanticCardStatus, SemanticGenerationCategory,
-    SemanticRole, existing_input_roles, generation_prompt, plan_mounts, plan_reference_transfer,
-    plan_unmount, preview_prompt_drop, project_semantic_canvas, role_options, scene_tools,
+    SemanticRole, connection_target, existing_input_roles, generation_prompt, line_for_edge,
+    plan_mounts, plan_reference_transfer, plan_unmount, preview_prompt_drop,
+    project_semantic_canvas, projection_edge_id, role_options, scene_tools,
 };
 use ui::state::AppState;
 
@@ -38,6 +40,12 @@ const VIDEO_XML: &str = r#"<video-gen id="shot" name="转身">
     <ref role="first-frame" target="inn" />
   </inputs>
   <prompt>@{linxiao} 缓缓转身，@{linxiao} 停住。</prompt>
+</video-gen>
+"#;
+
+const MEDIA_PROMPT_XML: &str = r#"<video-gen id="look" name="Look">
+  <params model="video-preview" provider="studio" />
+  <prompt>@{media:imports/portrait.png} 看向镜头。</prompt>
 </video-gen>
 "#;
 
@@ -76,6 +84,25 @@ fn seed(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
 
 fn snapshot(handle: &AppHandle) -> std::sync::Arc<SemanticSnapshot> {
     handle.semantic_snapshot().expect("semantic snapshot")
+}
+
+fn replace_canvas(
+    handle: &AppHandle,
+    runtime: &tokio::runtime::Runtime,
+    path: &WorkspacePath,
+    document: &CanvasDocumentV2,
+) {
+    let text = String::from_utf8(document.to_bytes().expect("canvas bytes")).expect("canvas text");
+    let revision = handle
+        .semantic_source_revision(path)
+        .expect("canvas revision")
+        .expect("revision");
+    runtime
+        .block_on(handle.write_project_file(path, &text, Some(revision)))
+        .expect("canvas written");
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
 }
 
 fn canvas_with_mounts() -> CanvasDocumentV2 {
@@ -133,6 +160,12 @@ fn projection_lines_follow_prompt_inputs_and_prefer_exact_mounts() {
     assert_eq!(input_lines[0].source().as_str(), "c3");
     assert_eq!(input_lines[0].target().as_str(), "c2");
     assert_eq!(input_lines[0].roles(), ["first-frame"]);
+    assert_eq!(projection_edge_id(input_lines[0]), "c3:c2:input");
+    assert_eq!(
+        line_for_edge(&projection, "c3:c2:input").map(|line| line.source().as_str()),
+        Some("c3")
+    );
+    assert_eq!(projection_edge_id(prompt_lines[0]), "c1:c2:prompt");
 
     let shot = projection
         .card(&NodeId::parse("c2").expect("node id"))
@@ -191,7 +224,7 @@ fn role_selection_lists_only_valid_roles_and_marks_replacement() {
             .iter()
             .map(|option| option.role())
             .collect::<Vec<_>>(),
-        vec![SemanticRole::AudioReference]
+        vec![SemanticRole::AudioReference, SemanticRole::LipSyncAudio]
     );
 
     let image_generation = role_options(
@@ -208,6 +241,36 @@ fn role_selection_lists_only_valid_roles_and_marks_replacement() {
         image_generation
             .iter()
             .any(|option| option.role() == SemanticRole::StyleReference)
+    );
+
+    let repeated_mask = role_options(
+        SemanticGenerationCategory::Image,
+        ReferenceMedia::Image,
+        &["inpaint-mask".to_owned()],
+    );
+    let mask = repeated_mask
+        .iter()
+        .find(|option| option.role() == SemanticRole::InpaintMask)
+        .expect("inpaint mask role");
+    assert!(mask.taken());
+    assert!(!mask.replaces());
+
+    let text_context = role_options(SemanticGenerationCategory::Text, ReferenceMedia::Text, &[]);
+    assert_eq!(
+        text_context
+            .iter()
+            .map(|option| option.role())
+            .collect::<Vec<_>>(),
+        vec![SemanticRole::SystemContext]
+    );
+    let text_attachment =
+        role_options(SemanticGenerationCategory::Text, ReferenceMedia::Image, &[]);
+    assert_eq!(
+        text_attachment
+            .iter()
+            .map(|option| option.role())
+            .collect::<Vec<_>>(),
+        vec![SemanticRole::Attachment]
     );
 }
 
@@ -227,6 +290,86 @@ fn cross_project_reference_cards_are_rejected() {
         MountEntry::new("not a reference").expect_err("invalid reference"),
         DropRefusal::InvalidReference
     );
+}
+
+#[test]
+fn projection_links_raw_media_nodes_by_path() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    write(&handle, &runtime, "nodes/look.xml", MEDIA_PROMPT_XML);
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+
+    let media = CanvasNode::new(
+        NodeId::parse("m1").expect("node id"),
+        CanvasNodeData::Media(
+            MediaContent::new("media/imports/portrait.png".to_owned()).expect("media content"),
+        ),
+        Point::new(64.0, 32.0).expect("point"),
+    );
+    let consumer = CanvasNode::new(
+        NodeId::parse("c2").expect("node id"),
+        CanvasNodeData::Reference(ReferenceView::new("look".to_owned()).expect("reference")),
+        Point::new(400.0, 32.0).expect("point"),
+    );
+    let document = CanvasDocumentV2::new("main".to_owned(), "主画布".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![media, consumer])
+        .expect("nodes");
+    let snapshot = snapshot(&handle);
+    let projection = project_semantic_canvas(&document, &snapshot);
+
+    let line = projection
+        .lines()
+        .iter()
+        .find(|line| line.purpose() == ProjectionPurpose::Prompt)
+        .expect("prompt line");
+    assert_eq!(line.source().as_str(), "m1");
+    assert_eq!(line.target().as_str(), "c2");
+    assert_eq!(line.address(), "imports/portrait.png");
+
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn connection_ports_select_the_role_or_prompt_drop() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+
+    let snapshot = snapshot(&handle);
+    let projection = project_semantic_canvas(&canvas_with_mounts(), &snapshot);
+    let port = |node: &str, port: &str| {
+        let mut reference = PortRef::default();
+        reference.node = node_graph::NodeId::new(node);
+        reference.port = PortId::new(port);
+        reference
+    };
+    let from = port("c1", "out");
+    let to_role = port("c2", "in");
+    let role = connection_target(&projection, &from, &to_role).expect("role target");
+    assert_eq!(role.consumer().as_str(), "c2");
+    assert_eq!(role.address(), "linxiao");
+    assert_eq!(role.purpose(), ProjectionPurpose::Input);
+
+    let to_prompt = port("c2", "prompt");
+    let prompt = connection_target(&projection, &from, &to_prompt).expect("prompt target");
+    assert_eq!(prompt.purpose(), ProjectionPurpose::Prompt);
+
+    let to_source = port("c1", "in");
+    assert!(connection_target(&projection, &from, &to_source).is_none());
+    let to_output = port("c2", "out");
+    assert!(connection_target(&projection, &from, &to_output).is_none());
+
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
 #[test]
@@ -554,5 +697,95 @@ fn multi_selection_mounts_in_a_row_as_one_undo_step() {
         .expect("canvas read");
     let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
     assert!(document.nodes().is_empty());
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn moving_nodes_commits_one_undo_step() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
+    let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
+    let patches = vec![
+        ViewPatch::MoveNode {
+            node: NodeId::parse("c1").expect("node id"),
+            position: Point::new(12.0, 24.0).expect("point"),
+        },
+        ViewPatch::MoveNode {
+            node: NodeId::parse("c2").expect("node id"),
+            position: Point::new(412.0, 24.0).expect("point"),
+        },
+    ];
+    runtime
+        .block_on(actions.move_nodes(patches))
+        .expect("nodes moved");
+
+    let bytes = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+    let positions = document
+        .nodes()
+        .iter()
+        .map(|node| (node.id().as_str().to_owned(), node.position()))
+        .collect::<Vec<_>>();
+    assert!(
+        positions
+            .iter()
+            .any(|(id, position)| { id == "c1" && position.x() == 12.0 && position.y() == 24.0 })
+    );
+    assert!(
+        positions
+            .iter()
+            .any(|(id, position)| { id == "c2" && position.x() == 412.0 && position.y() == 24.0 })
+    );
+
+    runtime
+        .block_on(handle.undo_project())
+        .expect("undo")
+        .expect("undo step");
+    let bytes = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+    let first = document
+        .nodes()
+        .iter()
+        .find(|node| node.id().as_str() == "c1")
+        .expect("first node");
+    assert_eq!(first.position().x(), 0.0);
+    assert_eq!(first.position().y(), 0.0);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn the_panel_restores_the_saved_viewport(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
+    let viewport = app::Viewport::new(12.0, 34.0, 1.5).expect("viewport");
+    runtime
+        .block_on(handle.set_semantic_canvas_viewport(path.clone(), viewport))
+        .expect("viewport saved");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let restored = cx.update(|cx| panel.read(cx).viewport());
+    assert_eq!(restored.offset.x, 12.0);
+    assert_eq!(restored.offset.y, 34.0);
+    assert_eq!(restored.zoom, 1.5);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

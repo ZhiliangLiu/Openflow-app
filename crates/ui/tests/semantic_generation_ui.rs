@@ -548,6 +548,22 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
         1,
         "the fake provider receives exactly one request"
     );
+    window.update(|_, cx| bar.update(cx, |bar, cx| bar.plan(cx)));
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|_, cx| {
+        bar.update(cx, |bar, _| {
+            let plan = bar.plan_view().expect("replanned view");
+            assert_eq!(plan.scheduled_count(), 0);
+            assert!(
+                plan.skipped
+                    .iter()
+                    .any(|entry| entry.name.as_ref() == "Line"),
+                "a reusable node is listed as skipped"
+            );
+            assert_eq!(plan.quoted, 0);
+            assert_eq!(plan.unknown, 0);
+        })
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

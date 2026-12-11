@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -347,6 +348,40 @@ impl SemanticCanvasCreation {
     }
 }
 
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticInputRemoval {
+    node: project_model::SymbolId,
+    roles: Vec<String>,
+    address: String,
+}
+
+impl SemanticInputRemoval {
+    pub fn new(
+        node: project_model::SymbolId,
+        roles: Vec<String>,
+        address: impl Into<String>,
+    ) -> Self {
+        Self {
+            node,
+            roles,
+            address: address.into(),
+        }
+    }
+
+    pub fn node(&self) -> &project_model::SymbolId {
+        &self.node
+    }
+
+    pub fn roles(&self) -> &[String] {
+        &self.roles
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+}
+
 impl AppHandle {
     pub async fn create_semantic_canvas(
         &self,
@@ -517,6 +552,8 @@ impl AppHandle {
             handle.state().available()?;
             let epoch = handle.project_epoch()?;
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
             let row = snapshot
                 .row(request.node.as_str())
@@ -558,7 +595,89 @@ impl AppHandle {
                 expected_text,
                 replacement,
             ));
-            handle.commit_project_edit(transaction, cancel).await
+            let receipt = handle.commit_locked(transaction, cancel).await?;
+            drop(lane);
+            Ok(receipt)
+        })
+        .await
+    }
+
+    pub async fn remove_semantic_generation_inputs(
+        &self,
+        removals: Vec<SemanticInputRemoval>,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let epoch = handle.project_epoch()?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let snapshot = semantic.snapshot();
+            let mut grouped: BTreeMap<WorkspacePath, Vec<SemanticInputRemoval>> = BTreeMap::new();
+            for removal in removals {
+                let row = snapshot
+                    .row(removal.node().as_str())
+                    .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+                if row.category() != project_model::SymbolCategory::GenerationNode
+                    || row.root() != removal.node()
+                    || !row.members().is_empty()
+                {
+                    return Err(app_error("project_model.ref.selector_forbidden"));
+                }
+                grouped
+                    .entry(WorkspacePath::parse(row.file())?)
+                    .or_default()
+                    .push(removal);
+            }
+            let mut patches = Vec::new();
+            for (path, removals) in grouped {
+                let content = workspace.read(&path, &cancel).await?;
+                let (bytes, revision) = content.into_parts();
+                let source = std::str::from_utf8(&bytes)
+                    .map_err(|_| app_error("project_model.invalid_schema"))?;
+                let parsed = project_model::parse_generation_node(source, revision.as_str());
+                let generation = parsed
+                    .value()
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+                let inputs = generation
+                    .inputs()
+                    .iter()
+                    .filter(|binding| {
+                        !removals
+                            .iter()
+                            .any(|removal| input_matches(binding, removal))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if inputs.len() == generation.inputs().len() {
+                    continue;
+                }
+                let Some(range) = inputs_range(source)? else {
+                    continue;
+                };
+                let expected_text = source
+                    .get(range.clone())
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?
+                    .to_owned();
+                let replacement = if inputs.is_empty() {
+                    String::new()
+                } else {
+                    inputs_xml(&inputs)
+                };
+                patches.push(ProjectPatch::text(
+                    path,
+                    revision,
+                    range,
+                    expected_text,
+                    replacement,
+                ));
+            }
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            let receipt = handle.commit_locked(transaction, cancel).await?;
+            drop(lane);
+            Ok(receipt)
         })
         .await
     }
@@ -918,18 +1037,43 @@ fn inputs_replacement(
     source: &str,
     inputs: &[project_model::InputBinding],
 ) -> Result<(std::ops::Range<usize>, String), AppError> {
-    if let Some(start) = source.find("<inputs") {
-        let end = source
-            .get(start..)
-            .and_then(|rest| rest.find("</inputs>"))
-            .map(|offset| start + offset + "</inputs>".len())
-            .ok_or_else(|| app_error("project_model.invalid_schema"))?;
-        return Ok((start..end, inputs_xml(inputs)));
+    if let Some(range) = inputs_range(source)? {
+        return Ok((range, inputs_xml(inputs)));
     }
     let prompt = source
         .find("<prompt")
         .ok_or_else(|| app_error("project_model.invalid_schema"))?;
     Ok((prompt..prompt, format!("{}\n  ", inputs_xml(inputs))))
+}
+
+fn inputs_range(source: &str) -> Result<Option<std::ops::Range<usize>>, AppError> {
+    let Some(start) = source.find("<inputs") else {
+        return Ok(None);
+    };
+    let end = source
+        .get(start..)
+        .and_then(|rest| rest.find("</inputs>"))
+        .map(|offset| start + offset + "</inputs>".len())
+        .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+    Ok(Some(start..end))
+}
+
+fn input_matches(binding: &project_model::InputBinding, removal: &SemanticInputRemoval) -> bool {
+    removal.roles().iter().any(|role| role == binding.role())
+        && input_key(binding.target()).as_deref() == Some(removal.address())
+}
+
+fn input_key(target: &str) -> Option<String> {
+    let target = Target::parse(target).ok()?;
+    match target.root() {
+        Some(root) => Some(root.as_str().to_owned()),
+        None => Some(
+            target
+                .media_path()
+                .map(|path| path.strip_prefix("media/").unwrap_or(path).to_owned())
+                .unwrap_or_else(|| target.as_str().to_owned()),
+        ),
+    }
 }
 
 fn escape_xml(value: &str) -> String {
