@@ -1491,7 +1491,7 @@ mod tests {
 
     #[test]
     fn form_validation_reports_each_invalid_field() {
-        crate::i18n::apply_locale(crate::i18n::LocalePreference::En, None);
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(
             name_error("").as_deref(),
             Some("Enter a name of at most 100 characters.")

@@ -164,7 +164,7 @@ fn the_catalog_names_references_and_keeps_their_accessibility_labels() {
 
 #[test]
 fn the_catalog_resolves_selector_labels_and_marks_broken_addresses() {
-    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
     let snapshot = project_snapshot();
     let catalog = reference_catalog_for(
         &snapshot,
@@ -187,7 +187,7 @@ fn the_catalog_resolves_selector_labels_and_marks_broken_addresses() {
 
 #[test]
 fn every_reference_diagnostic_has_a_localized_message() {
-    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
     assert_eq!(
         diagnostic_message("project_model.ref.root_missing"),
         "The referenced object was not found"

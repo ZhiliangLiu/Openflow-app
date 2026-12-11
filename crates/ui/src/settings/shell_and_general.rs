@@ -2988,6 +2988,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn keyboard_changes_language_and_appearance_with_one_write_per_action(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(LocalePreference::En, None);
         let (runtime, harness) = start_app();
         let handle = harness.handle();
         let settings = runtime.block_on(handle.settings()).expect("read settings");

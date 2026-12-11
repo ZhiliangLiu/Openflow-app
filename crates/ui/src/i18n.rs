@@ -1,10 +1,52 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::{Mutex, MutexGuard};
 
 use app::{AppError, ParamValue, StageCode};
 use serde_json::Value;
 
 use crate::design::toast::Toast;
+
+static LOCALE_SERIAL: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static LOCALE_SERIAL_OWNED: Cell<bool> = const { Cell::new(false) };
+}
+
+struct LocaleSerial {
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl Drop for LocaleSerial {
+    fn drop(&mut self) {
+        LOCALE_SERIAL_OWNED.with(|owned| owned.set(false));
+    }
+}
+
+fn lock_locale_serial() -> Option<LocaleSerial> {
+    if LOCALE_SERIAL_OWNED.with(Cell::get) {
+        return None;
+    }
+    let lock = match LOCALE_SERIAL.lock() {
+        Ok(lock) => lock,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    LOCALE_SERIAL_OWNED.with(|owned| owned.set(true));
+    Some(LocaleSerial { _lock: lock })
+}
+
+#[must_use]
+pub struct LocaleGuard {
+    previous: String,
+    _serial: Option<LocaleSerial>,
+}
+
+impl Drop for LocaleGuard {
+    fn drop(&mut self) {
+        rust_i18n::set_locale(&self.previous);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LocalePreference {
@@ -24,6 +66,21 @@ pub struct LocalizedError {
 }
 
 pub fn apply_locale(preference: LocalePreference, system_locale: Option<&str>) -> &'static str {
+    let _serial = lock_locale_serial();
+    set_locale(preference, system_locale)
+}
+
+pub fn scope_locale(preference: LocalePreference, system_locale: Option<&str>) -> LocaleGuard {
+    let serial = lock_locale_serial();
+    let previous = rust_i18n::locale().to_string();
+    set_locale(preference, system_locale);
+    LocaleGuard {
+        previous,
+        _serial: serial,
+    }
+}
+
+fn set_locale(preference: LocalePreference, system_locale: Option<&str>) -> &'static str {
     let locale = match preference {
         LocalePreference::En => "en",
         LocalePreference::ZhCn => "zh-CN",
@@ -175,6 +232,18 @@ pub fn locale_map() -> BTreeMap<&'static str, LocalePreference> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_scope_restores_the_locale_from_before_the_scope() {
+        let previous = rust_i18n::locale().to_string();
+        {
+            let _guard = scope_locale(LocalePreference::En, None);
+            assert_eq!(&*rust_i18n::locale(), "en");
+            apply_locale(LocalePreference::ZhCn, None);
+            assert_eq!(&*rust_i18n::locale(), "zh-CN");
+        }
+        assert_eq!(&*rust_i18n::locale(), previous);
+    }
 
     #[test]
     fn english_counts_pick_the_singular_key_only_for_one() {
