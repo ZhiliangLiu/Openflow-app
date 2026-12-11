@@ -6,9 +6,8 @@ use agent::{
     ToolInvocation, ToolOutput, WorkspaceFileEdit,
 };
 use canvas::{
-    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2,
-    GroupContent, GroupStyle, MediaContent, NodeId, NoteContent, Point, ReferenceView,
-    TrumanMapContent, ViewPatch, Viewport,
+    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, GroupContent, GroupStyle,
+    MediaContent, NodeId, NoteContent, Point, ReferenceView, TrumanMapContent, ViewPatch, Viewport,
 };
 use project_model::{
     Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SymbolCategory, SymbolId, SymbolRow,
@@ -1442,18 +1441,14 @@ async fn apply_canvas_patch(
     let observed = run.observe(&workspace, path, &context.cancel).await?;
     let document = CanvasDocumentV2::parse(&observed.bytes)
         .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
-    let mut session = CanvasSessionV2::open(document);
-    let mut patch = CanvasPatch::new(session.content_revision());
+    let mut patches = Vec::new();
     match operation {
         SemanticCanvasOperation::AddNode => {
             let id = canvas_node_id(arguments)?;
             let data = canvas_node_data(arguments)?;
-            if let CanvasNodeData::Reference(view) = &data {
-                validate_reference_mount(run, view.target())?;
-            }
             let position = canvas_point(arguments)?;
-            let index = session.document().nodes().len();
-            patch.push(ViewPatch::AddNode {
+            let index = document.nodes().len();
+            patches.push(ViewPatch::AddNode {
                 index,
                 node: CanvasNode::new(id, data, position),
             });
@@ -1461,10 +1456,7 @@ async fn apply_canvas_patch(
         SemanticCanvasOperation::UpdateNode => {
             let id = canvas_node_id(arguments)?;
             let data = canvas_node_data(arguments)?;
-            if let CanvasNodeData::Reference(view) = &data {
-                validate_reference_mount(run, view.target())?;
-            }
-            patch.push(ViewPatch::SetData { node: id, data });
+            patches.push(ViewPatch::SetData { node: id, data });
         }
         SemanticCanvasOperation::DeleteNodes => {
             let items = arguments
@@ -1475,7 +1467,7 @@ async fn apply_canvas_patch(
                 let text = item
                     .as_str()
                     .ok_or_else(|| ToolError::InvalidArguments("ids".to_owned()))?;
-                patch.push(ViewPatch::RemoveNode {
+                patches.push(ViewPatch::RemoveNode {
                     node: NodeId::parse(text)
                         .map_err(|_| ToolError::InvalidArguments("ids".to_owned()))?,
                 });
@@ -1489,18 +1481,16 @@ async fn apply_canvas_patch(
             for item in items {
                 let id = canvas_node_id(item)?;
                 let position = canvas_point(item)?;
-                patch.push(ViewPatch::MoveNode { node: id, position });
+                patches.push(ViewPatch::MoveNode { node: id, position });
             }
         }
         SemanticCanvasOperation::SetViewport => {}
     }
-    session
-        .apply(patch)
-        .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))?;
-    let bytes = session
-        .document()
-        .to_bytes()
-        .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
+    let snapshot = run.snapshot()?;
+    crate::semantic_canvas::validate_canvas_patches(&snapshot, &patches)
+        .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
+    let (bytes, _) = crate::semantic_canvas::encode_canvas_patches(&document, &patches)
+        .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
     let edit = WorkspaceFileEdit::Replace {
         path: path.as_str().to_owned(),
         base: observed.bytes.to_vec(),
@@ -1550,94 +1540,26 @@ async fn resolve_semantic_canvas(
 ) -> Result<WorkspacePath, ToolError> {
     let requested = arguments.get("canvasId").and_then(Value::as_str);
     let workspace = run.workspace()?;
-    let mut canvases = Vec::new();
-    let mut queue = vec![
-        WorkspacePath::parse("canvases")
-            .map_err(|_| ToolError::InvalidArguments("canvasId".to_owned()))?,
-    ];
-    let mut inspected = 0usize;
-    while let Some(directory) = queue.pop() {
-        if cancel.is_cancelled() {
-            return Err(ToolError::Cancelled);
+    let last = run
+        .app_handle()
+        .ok()
+        .and_then(|handle| handle.local_project_state().ok())
+        .and_then(|state| state.last_canvas().map(str::to_owned));
+    crate::semantic_canvas::resolve_canvas_path(
+        &workspace,
+        requested,
+        run.default_canvas.as_deref(),
+        last.as_deref(),
+        cancel,
+    )
+    .await
+    .map_err(|error| {
+        if error.code().as_str() == "app.cancelled" {
+            ToolError::Cancelled
+        } else {
+            ToolError::Failed(error.code().as_str().to_owned())
         }
-        let entries = match workspace.list(&directory).await {
-            Ok(entries) => entries,
-            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
-            Err(error) => return Err(workspace_tool_error(error)),
-        };
-        for entry in entries {
-            inspected += 1;
-            if inspected > 500 {
-                break;
-            }
-            if entry.entry_type() == EntryType::Directory {
-                queue.push(entry.path().clone());
-                continue;
-            }
-            if !entry
-                .path()
-                .as_str()
-                .to_ascii_lowercase()
-                .ends_with(".json")
-            {
-                continue;
-            }
-            let Ok(content) = workspace
-                .read_limited(entry.path(), MAX_CACHED_BASE_BYTES as u64, cancel)
-                .await
-            else {
-                continue;
-            };
-            let (bytes, _) = content.into_parts();
-            if let Ok(document) = CanvasDocumentV2::parse(&bytes) {
-                canvases.push((entry.path().clone(), document.id().to_owned()));
-            }
-        }
-    }
-    canvases.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
-    if let Some(requested) = requested {
-        if let Some((path, _)) = canvases
-            .iter()
-            .find(|(path, id)| path.as_str() == requested || id == requested)
-        {
-            return Ok(path.clone());
-        }
-        let path = WorkspacePath::parse(requested)
-            .map_err(|_| ToolError::InvalidArguments("canvasId".to_owned()))?;
-        if path.as_str().starts_with("canvases/") {
-            return Ok(path);
-        }
-        return Err(ToolError::InvalidArguments("canvasId".to_owned()));
-    }
-    if let Some(default) = &run.default_canvas
-        && let Some((path, _)) = canvases.iter().find(|(path, _)| path.as_str() == default)
-    {
-        return Ok(path.clone());
-    }
-    let handle = run.app_handle()?;
-    let local = handle
-        .local_project_state()
-        .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
-    if let Some(last) = local.last_canvas()
-        && let Some((path, _)) = canvases.iter().find(|(path, _)| path.as_str() == last)
-    {
-        return Ok(path.clone());
-    }
-    if canvases.len() == 1
-        && let Some((path, _)) = canvases.first()
-    {
-        return Ok(path.clone());
-    }
-    Err(ToolError::Failed("app.not_found".to_owned()))
-}
-
-fn validate_reference_mount(run: &SemanticToolRun, target: &str) -> Result<(), ToolError> {
-    let target =
-        parse_target(target).map_err(|_| ToolError::InvalidArguments("data.target".to_owned()))?;
-    let snapshot = run.snapshot()?;
-    resolve(snapshot.core(), &target)
-        .map(|_| ())
-        .map_err(|diagnostic| ToolError::Failed(diagnostic.code().as_str().to_owned()))
+    })
 }
 
 fn canvas_node_type_name(node_type: CanvasNodeType) -> &'static str {

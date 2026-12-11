@@ -235,6 +235,7 @@ impl AppState {
                 cx.emit(AppStateEvent::CanvasChanged { canvas, change });
                 false
             }
+            AppEvent::SemanticCanvasChanged { .. } => true,
             AppEvent::CanvasOpened { canvas }
             | AppEvent::CanvasDirty { canvas, .. }
             | AppEvent::SaveSucceeded { canvas }

@@ -10,8 +10,8 @@ use app::playback::{
 };
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
-    AppError, AppHandle, AssetType, CanvasCommand, CreativeDefaults, FileRevision,
-    MediaTrashCandidate, MediaTrashRequest, ModelConfig, NewConnection, NewProject,
+    AppError, AppHandle, AssetType, CanvasCommand, CanvasDocumentV2, CreativeDefaults,
+    FileRevision, MediaTrashCandidate, MediaTrashRequest, ModelConfig, NewConnection, NewProject,
     NewSemanticProject, NodeId, Point, ProjectLocation, Protocol, ProviderConfig,
     ProviderDescriptor, ProviderModel, ProviderModelType, Settings, SettingsPatch,
     TextProviderChange, TrashReason, Viewport, WorkspacePath,
@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
+use ui::canvas::nodes::semantic::{SemanticCanvasPanel, project_semantic_canvas};
 use ui::design::gallery::{GalleryPage, GalleryView, TaskCenterPreview};
 use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
 use ui::design::media::playback::PlaybackState;
@@ -96,6 +97,81 @@ const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name=
     <desc>灯笼映着湿漉漉的石阶。</desc>
   </variant>
 </entity>
+"#;
+const SEMANTIC_CANVAS_NODE: &str = r#"<image-gen id="shot" name="雨后街景">
+  <params model="image-preview" provider="studio" />
+  <inputs>
+    <ref role="style-reference" target="inn" />
+  </inputs>
+  <prompt>@{linxiao} 站在客栈门口，@{linxiao} 抬头看雨。</prompt>
+</image-gen>
+"#;
+const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
+  "openflowCanvas": true,
+  "version": 2,
+  "id": "main",
+  "name": "主画布",
+  "nodes": [
+    {
+      "id": "c1",
+      "type": "ref",
+      "position": {
+        "x": 64,
+        "y": 96
+      },
+      "data": {
+        "target": "linxiao"
+      }
+    },
+    {
+      "id": "c2",
+      "type": "ref",
+      "position": {
+        "x": 360,
+        "y": 96
+      },
+      "data": {
+        "target": "shot"
+      }
+    },
+    {
+      "id": "c3",
+      "type": "ref",
+      "position": {
+        "x": 64,
+        "y": 340
+      },
+      "data": {
+        "target": "inn"
+      }
+    },
+    {
+      "id": "c4",
+      "type": "ref",
+      "position": {
+        "x": 672,
+        "y": 96
+      },
+      "data": {
+        "target": "linxiao",
+        "view": {
+          "collapsed": false
+        }
+      }
+    },
+    {
+      "id": "c5",
+      "type": "note",
+      "position": {
+        "x": 360,
+        "y": 340
+      },
+      "data": {
+        "text": "雨停之后重拍这一场。"
+      }
+    }
+  ]
+}
 "#;
 const SAMPLE_PROJECT_NAME: &str = "Night Courier";
 const SAMPLE_CANVAS_FILE: &str = "画布1.json";
@@ -337,6 +413,7 @@ enum FixtureState {
     ReferenceDocument,
     SemanticLibrary,
     SemanticInspector,
+    SemanticCanvas,
     SemanticGeneration,
 }
 
@@ -483,6 +560,12 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-inspector",
         aliases: &[],
         fixture: FixtureState::SemanticInspector,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
     },
     RouteSpec {
         route: Route::Workspace,
@@ -1167,6 +1250,23 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
     Ok(())
 }
 
+async fn prepare_semantic_canvas_sample(handle: &AppHandle) -> Result<(), AppError> {
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("nodes/shot.xml")?,
+            SEMANTIC_CANVAS_NODE,
+            None,
+        )
+        .await?;
+    let canvas_path = WorkspacePath::parse("canvases/main.json")?;
+    let revision = handle.semantic_source_revision(&canvas_path)?;
+    handle
+        .write_project_file(&canvas_path, SEMANTIC_CANVAS_DOCUMENT, revision)
+        .await?;
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
 fn sample_media_descriptor() -> ProviderDescriptor {
     let mut descriptor = ProviderDescriptor::new("snapshot-media", "Snapshot Media", "1.0.0");
     descriptor.models = vec![
@@ -1596,6 +1696,64 @@ fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), Strin
         .map_err(|error| format!("failed to prepare reference project: {error:?}"))
 }
 
+fn capture_semantic_canvas(
+    main_window: AnyWindowHandle,
+    environment: &CaptureEnvironment<'_>,
+    mode: ResolvedMode,
+    spec: RouteSpec,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let options = environment.options;
+    let handle = environment.projects.handle;
+    let runtime = environment.projects.runtime;
+    let output_path =
+        snapshot_output_path(&options.output_directory, options.locale, mode, spec.slug);
+    let path = WorkspacePath::parse("canvases/main.json")
+        .map_err(|error| format!("semantic canvas path rejected: {error:?}"))?;
+    let bytes = runtime
+        .block_on(handle.read_project_file(&path))
+        .map_err(|error| format!("semantic canvas unavailable: {error:?}"))?;
+    let document = CanvasDocumentV2::parse(&bytes)
+        .map_err(|error| format!("semantic canvas invalid: {error:?}"))?;
+    let snapshot = handle
+        .semantic_snapshot()
+        .map_err(|error| format!("semantic snapshot unavailable: {error:?}"))?;
+    let projection = project_semantic_canvas(&document, &snapshot);
+    let (window_handle, _view) = cx.update(|cx| {
+        let window_options = snapshot_window_options("Openflow canvas", options.window_size);
+        let handle = handle.clone();
+        let path = path.clone();
+        gpui_kit::open_window(window_options, cx, move |_window, cx| {
+            let state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            cx.new(|cx| {
+                SemanticCanvasPanel::from_projection(
+                    state,
+                    path.clone(),
+                    document.clone(),
+                    projection.clone(),
+                    cx,
+                )
+            })
+        })
+        .map_err(|error| format!("failed to open semantic canvas window: {error}"))
+    })?;
+    window_handle
+        .update(cx, |_, window, _| window.activate_window())
+        .map_err(|error| format!("failed to activate semantic canvas window: {error}"))?;
+    let result = (|| {
+        pump_frames(window_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        save_capture(window_handle, &output_path, spec.slug, cx)
+    })();
+    cx.update_window(window_handle, |_, window, _| window.remove_window())
+        .map_err(|error| format!("failed to close semantic canvas window: {error}"))?;
+    cx.update_window(main_window, |_, window, _| window.activate_window())
+        .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    result
+}
+
 fn capture_route(
     window_handle: AnyWindowHandle,
     environment: &CaptureEnvironment<'_>,
@@ -1675,6 +1833,7 @@ fn capture_route_inner(
         spec.fixture,
         FixtureState::SemanticLibrary
             | FixtureState::SemanticInspector
+            | FixtureState::SemanticCanvas
             | FixtureState::SemanticGeneration
     );
     if spec.fixture == FixtureState::DeveloperUnlocked {
@@ -1721,7 +1880,8 @@ fn capture_route_inner(
                     FixtureState::Plain
                     | FixtureState::DeveloperUnlocked
                     | FixtureState::LogsSeeded
-                    | FixtureState::ReferenceDocument => {}
+                    | FixtureState::ReferenceDocument
+                    | FixtureState::SemanticCanvas => {}
                 }
             });
         })
@@ -1924,6 +2084,10 @@ fn capture_all_snapshots(
             current_mode = Some(*mode);
         }
         for spec in &options.routes {
+            if spec.fixture == FixtureState::SemanticCanvas {
+                capture_semantic_canvas(window_handle, &environment, *mode, *spec, cx)?;
+                continue;
+            }
             capture_route(window_handle, &environment, *mode, *spec, cx)?;
         }
         for overlay in &options.overlays {
@@ -2595,6 +2759,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             route.fixture,
             FixtureState::SemanticLibrary
                 | FixtureState::SemanticInspector
+                | FixtureState::SemanticCanvas
                 | FixtureState::SemanticGeneration
         )
     });
@@ -2603,6 +2768,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             route.fixture,
             FixtureState::SemanticLibrary
                 | FixtureState::SemanticInspector
+                | FixtureState::SemanticCanvas
                 | FixtureState::SemanticGeneration
         )
     });
@@ -2623,6 +2789,15 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         runtime
             .block_on(prepare_semantic_sample(&handle, &semantic_directory))
             .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
+        if options
+            .routes
+            .iter()
+            .any(|route| route.fixture == FixtureState::SemanticCanvas)
+        {
+            runtime
+                .block_on(prepare_semantic_canvas_sample(&handle))
+                .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
+        }
     } else {
         runtime
             .block_on(prepare_sample_project(&handle, &project_directory))
