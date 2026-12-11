@@ -10,9 +10,9 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, Size, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use project_model::GenerationKind;
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
-use project_model::GenerationKind;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use crate::canvas::nodes::semantic::SemanticCardStatus;
@@ -4013,16 +4013,13 @@ impl SemanticInspector {
                             .when_some(preview, |panel, preview| panel.child(preview)),
                     ),
             )
-            .when(
-                state_stale,
-                |panel| {
-                    panel.child(
-                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                            .text_color(theme.colors.status.warning)
-                            .child(t!("node.generation.stale_hint")),
-                    )
-                },
-            )
+            .when(state_stale, |panel| {
+                panel.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.status.warning)
+                        .child(t!("node.generation.stale_hint")),
+                )
+            })
             .when(self.generation_busy, |panel| {
                 panel.child(
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)

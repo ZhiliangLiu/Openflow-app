@@ -3,8 +3,8 @@ mod common;
 use app::{
     AppHandle, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject, Point,
     ProjectPatch, ProjectTransaction, ReferenceView, SemanticCanvasEdit, SemanticCanvasMount,
-    SemanticEntityRequest, SemanticInputBindingRequest, SemanticInputRemoval,
-    SemanticMediaImport, SemanticMediaMount, SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
+    SemanticEntityRequest, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
+    SemanticMediaMount, SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
 };
 use types::CancellationToken;
 

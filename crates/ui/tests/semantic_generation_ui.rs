@@ -6,8 +6,8 @@ use app::FinishReason;
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
 use app::{
     AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, ModelConfig,
-    NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView,
-    SemanticCanvasEdit, SymbolId, TextProviderChange, ViewPatch, WorkspacePath,
+    NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView, SemanticCanvasEdit,
+    SymbolId, TextProviderChange, ViewPatch, WorkspacePath,
 };
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
@@ -270,9 +270,11 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
             .iter()
             .any(|card| card.id().as_str() == "mounted-first" && !card.locked())
     );
-    assert!(!snapshot.freshness(&locked).is_some_and(|freshness| {
-        matches!(freshness, app::Freshness::Invalid)
-    }));
+    assert!(
+        !snapshot
+            .freshness(&locked)
+            .is_some_and(|freshness| { matches!(freshness, app::Freshness::Invalid) })
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -729,9 +731,8 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
     install_test_theme(cx);
     let state = app_state(&handle, cx);
     let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
-    let (shell, window) = cx.add_window_view(|window, cx| {
-        WorkspaceShell::new(state, prefs, window, cx)
-    });
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
     window.update(|window, cx| {
         window.resize(size(px(1280.), px(800.)));
         window.bounds_changed(cx);

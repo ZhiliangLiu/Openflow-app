@@ -359,7 +359,7 @@ impl ProjectsView {
                             cx.notify();
                         }
                     }
-                    | AppStateEvent::DocumentChanged
+                    AppStateEvent::DocumentChanged
                     | AppStateEvent::TasksUpdated
                     | AppStateEvent::PendingInteractionsUpdated
                     | AppStateEvent::ExternalChange { .. }
@@ -2681,14 +2681,13 @@ mod tests {
         let handle = harness.handle();
         let directory = harness.data_directory().join("remove-cancel-project");
         std::fs::create_dir_all(&directory).expect("project directory");
-        let project = runtime
-            .block_on(
-                handle.create_semantic_project(app::NewSemanticProject::new(
+        let project =
+            runtime
+                .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
                     directory,
                     "Remove Cancel",
-                )),
-            )
-            .expect("create project");
+                )))
+                .expect("create project");
         let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
         let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
         let (root, window) = cx.add_window_view(|window, cx| {

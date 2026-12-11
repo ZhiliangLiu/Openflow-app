@@ -5,10 +5,11 @@ use std::time::Instant;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CreativeDefaults, NewSemanticProject, SemanticCanvasView, Viewport,
-    WorkspacePath,
+    AppError, AppHandle, CreativeDefaults, NewSemanticProject, ProjectLocation, SemanticCanvasView,
+    Viewport, WorkspacePath,
 };
 use gpui_kit::*;
+use theme::{ThemePreference, ThemeRegistry};
 use ui::bench_fixtures::{
     DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, build_dense_semantic_fixture,
 };
@@ -133,16 +134,21 @@ async fn prepare_project(
                 .with_creative_defaults(CreativeDefaults::default()),
         )
         .await?;
-    let fixture = build_dense_semantic_fixture(nodes, edges);
+    let fixture = build_dense_semantic_fixture(nodes, edges)?;
     for (path, text) in &fixture.files {
         write_fixture_file(directory, path, text.as_bytes())?;
     }
     let canvas_bytes = fixture.canvas.to_bytes().map_err(AppError::from)?;
     write_fixture_file(directory, "canvases/main.json", &canvas_bytes)?;
+    handle
+        .open_semantic_project(ProjectLocation::new(directory.to_path_buf()))
+        .await?;
     handle.refresh_semantic_snapshot().await?;
     let path = WorkspacePath::parse("canvases/main.json")?;
     let viewport = Viewport::new(0.0, 0.0, grid_zoom(nodes))?;
-    handle.set_semantic_canvas_viewport(path.clone(), viewport).await?;
+    handle
+        .set_semantic_canvas_viewport(path.clone(), viewport)
+        .await?;
     let view = handle.open_semantic_canvas(&path).await?;
     Ok((view, grid_zoom(nodes)))
 }
@@ -214,14 +220,13 @@ fn main() {
         eprintln!("canvas-bench project directory unavailable: {error}");
         std::process::exit(1);
     }
-    let (view, zoom) =
-        match runtime.block_on(prepare_project(&handle, &directory, nodes, edges)) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                eprintln!("canvas-bench project preparation failed: {error:?}");
-                std::process::exit(1);
-            }
-        };
+    let (view, zoom) = match runtime.block_on(prepare_project(&handle, &directory, nodes, edges)) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            eprintln!("canvas-bench project preparation failed: {error:?}");
+            std::process::exit(1);
+        }
+    };
     let handle_for_window = handle.clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -234,6 +239,10 @@ fn main() {
         .with_assets(ui::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
             cx.activate(true);
             let app_state = cx.new(|cx| AppState::new(handle_for_window.clone(), cx));
             let started = Instant::now();

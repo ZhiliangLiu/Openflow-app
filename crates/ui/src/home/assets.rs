@@ -4,7 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::{AppError, AssetPath, AssetQuery, AssetSort, AssetType};
+use app::{
+    AppError, AssetPath, AssetType, MediaTrashCandidate, MediaTrashRequest, SemanticMediaImport,
+    SemanticMediaMount, TrashReason, WorkspacePath,
+};
 use gpui_kit::assets::IconName;
 #[cfg(test)]
 use gpui_kit::base::Root;
@@ -107,8 +110,8 @@ impl AssetTypeCounts {
         counts
     }
 
-    fn from_entries(entries: &[app::AssetEntry]) -> Self {
-        Self::from_types(entries.iter().map(app::AssetEntry::asset_type))
+    fn from_entries(entries: &[MediaEntry]) -> Self {
+        Self::from_types(entries.iter().map(MediaEntry::asset_type))
     }
 
     fn count(&self, filter: Option<AssetType>) -> usize {
@@ -128,24 +131,156 @@ impl AssetTypeCounts {
     }
 }
 
-fn unique_folder_name(existing: &[&str], base: &str) -> String {
-    let taken = |candidate: &str| {
-        existing
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(candidate))
-    };
-    if !taken(base) {
-        return base.to_owned();
-    }
-    let mut number = 2usize;
-    while number <= existing.len().saturating_add(2) {
-        let candidate = format!("{base} {number}");
-        if !taken(&candidate) {
-            return candidate;
+async fn mount_media_paths(
+    handle: &app::AppHandle,
+    paths: &[AssetPath],
+) -> Result<usize, AppError> {
+    let directory = WorkspacePath::parse("canvases")?;
+    let entries = handle.list_project_entries(&directory).await?;
+    let mut canvas = None;
+    for entry in entries {
+        if !entry.is_directory()
+            && entry
+                .path()
+                .as_str()
+                .to_ascii_lowercase()
+                .ends_with(".json")
+        {
+            canvas = Some(entry.path().clone());
+            break;
         }
-        number += 1;
     }
-    format!("{base} {number}")
+    let canvas = canvas
+        .ok_or_else(|| AppError::builder(app::ErrorCode::from_static("app.not_found")).build())?;
+    let mut mounted = 0usize;
+    for (index, path) in paths.iter().enumerate() {
+        let view = handle.open_semantic_canvas(&canvas).await?;
+        let offset = index as f64 * 32.0;
+        let position = app::Point::new(offset, offset)?;
+        let media = WorkspacePath::parse(path.as_str())?;
+        let request =
+            SemanticMediaMount::new(canvas.clone(), view.revision().clone(), media, position)
+                .with_index(index);
+        handle
+            .mount_semantic_media(request, Default::default())
+            .await?;
+        mounted += 1;
+    }
+    Ok(mounted)
+}
+
+#[derive(Clone, Debug)]
+struct MediaEntry {
+    path: AssetPath,
+    name: String,
+    asset_type: AssetType,
+    size: Option<u64>,
+    modified_ms: Option<u64>,
+    mime_type: Option<String>,
+}
+
+impl MediaEntry {
+    fn path(&self) -> &AssetPath {
+        &self.path
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn asset_type(&self) -> AssetType {
+        self.asset_type
+    }
+
+    fn size(&self) -> Option<u64> {
+        self.size
+    }
+
+    fn modified_ms(&self) -> Option<u64> {
+        self.modified_ms
+    }
+
+    fn mime_type(&self) -> Option<&str> {
+        self.mime_type.as_deref()
+    }
+}
+
+fn media_asset_type(mime_type: &str, path: &str) -> AssetType {
+    if mime_type.starts_with("image/") {
+        return AssetType::Image;
+    }
+    if mime_type.starts_with("video/") {
+        return AssetType::Video;
+    }
+    if mime_type.starts_with("audio/") {
+        return AssetType::Audio;
+    }
+    let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+    match extension.as_str() {
+        "md" | "markdown" | "txt" | "json" | "xml" | "toml" | "yml" | "yaml" => AssetType::Document,
+        "glb" | "gltf" | "obj" | "fbx" | "stl" => AssetType::Model3d,
+        _ => AssetType::Other,
+    }
+}
+
+fn media_root(directory: &AssetPath) -> &str {
+    if directory.as_str().is_empty() {
+        "media"
+    } else {
+        directory.as_str()
+    }
+}
+
+async fn list_media_entries(
+    handle: &app::AppHandle,
+    directory: &AssetPath,
+    query: &str,
+) -> Result<Vec<MediaEntry>, AppError> {
+    let path = WorkspacePath::parse(media_root(directory))?;
+    let entries = handle.list_project_entries(&path).await?;
+    let query = query.to_lowercase();
+    let mut result = Vec::new();
+    for entry in entries {
+        let name = entry
+            .path()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        if !query.is_empty() && !name.to_lowercase().contains(&query) {
+            continue;
+        }
+        let asset_path = AssetPath::parse(entry.path().as_str())?;
+        if entry.is_directory() {
+            result.push(MediaEntry {
+                path: asset_path,
+                name,
+                asset_type: AssetType::Directory,
+                size: None,
+                modified_ms: None,
+                mime_type: None,
+            });
+            continue;
+        }
+        let source = match handle.project_file_source(entry.path()).await {
+            Ok(source) => source,
+            Err(error) => {
+                logging::debug!(error.code = %error.code(), "asset metadata unavailable");
+                continue;
+            }
+        };
+        result.push(MediaEntry {
+            path: asset_path,
+            name,
+            asset_type: media_asset_type(source.mime_type(), entry.path().as_str()),
+            size: Some(source.size()),
+            modified_ms: Some(source.modified_ms()),
+            mime_type: Some(source.mime_type().to_owned()),
+        });
+    }
+    result.sort_by_key(|left| left.name.to_lowercase());
+    Ok(result)
 }
 
 fn filter_label(filter: Option<AssetType>) -> SharedString {
@@ -178,14 +313,6 @@ fn default_sort_descending(column: MediaSortColumn) -> bool {
     matches!(column, MediaSortColumn::Modified | MediaSortColumn::Size)
 }
 
-fn app_sort(column: MediaSortColumn) -> AssetSort {
-    match column {
-        MediaSortColumn::Modified => AssetSort::ModifiedNewest,
-        MediaSortColumn::Size => AssetSort::Size,
-        MediaSortColumn::Name | MediaSortColumn::Type | MediaSortColumn::Extent => AssetSort::Name,
-    }
-}
-
 fn type_order(asset_type: AssetType) -> usize {
     match asset_type {
         AssetType::Directory => 0,
@@ -209,7 +336,7 @@ struct SortRow<'a> {
     dimensions: Option<(u32, u32)>,
 }
 
-fn sort_row(entry: &app::AssetEntry) -> SortRow<'_> {
+fn sort_row(entry: &MediaEntry) -> SortRow<'_> {
     SortRow {
         name: entry.name(),
         path: entry.path().as_str(),
@@ -298,7 +425,7 @@ struct AssetRef {
 }
 
 impl AssetRef {
-    fn from_entry(entry: &app::AssetEntry) -> Self {
+    fn from_entry(entry: &MediaEntry) -> Self {
         Self {
             id: entry_id(entry.path()),
             path: entry.path().clone(),
@@ -405,30 +532,6 @@ impl<Cursor: Clone + PartialEq> PageState<Cursor> {
         }
         self.cursor = next;
         self.loaded_cursor = None;
-        self.truncated = truncated;
-        true
-    }
-
-    fn append_request(&self) -> Option<Cursor> {
-        let cursor = self.cursor.clone()?;
-        if self.loaded_cursor.as_ref() == Some(&cursor) {
-            return None;
-        }
-        Some(cursor)
-    }
-
-    fn accept_append(
-        &mut self,
-        generation: u64,
-        used: &Cursor,
-        next: Option<Cursor>,
-        truncated: bool,
-    ) -> bool {
-        if generation != self.generation {
-            return false;
-        }
-        self.loaded_cursor = Some(used.clone());
-        self.cursor = next.filter(|cursor| cursor != used);
         self.truncated = truncated;
         true
     }
@@ -568,7 +671,7 @@ async fn persist_preferences(
     Err(last_error.unwrap_or_else(|| AppError::new(app::ErrorCode::from_static("app.conflict"))))
 }
 
-fn metadata_for(entry: &app::AssetEntry) -> MediaMetadata {
+fn metadata_for(entry: &MediaEntry) -> MediaMetadata {
     let mut metadata = MediaMetadata::default();
     if let Some(bytes) = entry.size() {
         metadata = metadata.bytes(bytes);
@@ -579,10 +682,17 @@ fn metadata_for(entry: &app::AssetEntry) -> MediaMetadata {
     metadata
 }
 
-fn media_item(entry: &app::AssetEntry) -> MediaItem {
+fn project_media_source(entry: &MediaEntry) -> MediaSource {
+    match WorkspacePath::parse(entry.path().as_str()) {
+        Ok(path) => MediaSource::ProjectFile(path),
+        Err(_) => MediaSource::Placeholder(MediaState::Broken),
+    }
+}
+
+fn media_item(entry: &MediaEntry) -> MediaItem {
     let source = match entry.asset_type() {
         AssetType::Directory => MediaSource::Placeholder(MediaState::Ready),
-        _ => MediaSource::Asset(entry.path().clone()),
+        _ => project_media_source(entry),
     };
     MediaItem::new(
         entry_id(entry.path()),
@@ -610,7 +720,7 @@ fn viewer_sequence(items: &[MediaItem], selected: &ElementId) -> Option<(Vec<Med
     Some((media, index))
 }
 
-fn supports_bulk_canvas(entry: &app::AssetEntry) -> bool {
+fn supports_bulk_canvas(entry: &MediaEntry) -> bool {
     if entry.asset_type() == AssetType::Directory {
         return false;
     }
@@ -661,9 +771,9 @@ pub struct AssetLibraryView {
     details_cache: Entity<ThumbnailCache>,
     grid_state: Entity<MediaGridState>,
     split_state: Entity<ResizableState>,
-    entries: Vec<app::AssetEntry>,
-    child_entries: Vec<app::AssetEntry>,
-    page: PageState<app::AssetCursor>,
+    entries: Vec<MediaEntry>,
+    child_entries: Vec<MediaEntry>,
+    page: PageState<()>,
     loading: bool,
     appending: bool,
     load_error: Option<AppError>,
@@ -854,8 +964,6 @@ impl AssetLibraryView {
         let handle = self.app_state.read(cx).handle().clone();
         let directory = self.current.clone();
         let query_text = self.trimmed_query(cx);
-        let sort = app_sort(self.sort_column);
-        let needs_folder_snapshot = !query_text.is_empty();
         self.loading = true;
         self.appending = false;
         self.load_error = None;
@@ -863,40 +971,25 @@ impl AssetLibraryView {
         self.folder_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let mut request = AssetQuery::default();
-            if !query_text.is_empty() {
-                request.text = Some(query_text.clone());
-            }
-            request.sort = sort;
-            let page = handle.list_assets(&directory, request).await;
-            let folders = if needs_folder_snapshot {
-                Some(handle.list_assets(&directory, AssetQuery::default()).await)
-            } else {
-                None
-            };
+            let result = list_media_entries(&handle, &directory, "").await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |view, cx| {
                     if view.page.generation != generation {
                         return;
                     }
                     view.loading = false;
-                    match page {
-                        Ok(page) => {
-                            let next = page.next().cloned();
-                            view.page.accept_first(generation, next, page.truncated());
-                            view.entries = page.entries().to_vec();
-                            match folders {
-                                Some(Ok(folders)) => {
-                                    view.child_entries = folders.entries().to_vec();
-                                }
-                                Some(Err(error)) => {
-                                    view.child_entries.clear();
-                                    view.folder_error = Some(error);
-                                }
-                                None => {
-                                    view.child_entries = view.entries.clone();
-                                }
-                            }
+                    match result {
+                        Ok(all) => {
+                            view.page.accept_first(generation, None, false);
+                            view.child_entries = all.clone();
+                            view.entries = if query_text.is_empty() {
+                                all
+                            } else {
+                                let query = query_text.to_lowercase();
+                                all.into_iter()
+                                    .filter(|entry| entry.name().to_lowercase().contains(&query))
+                                    .collect()
+                            };
                             view.sort_and_refresh(cx);
                         }
                         Err(error) => {
@@ -913,60 +1006,7 @@ impl AssetLibraryView {
         .detach();
     }
 
-    fn load_more(&mut self, cx: &mut Context<Self>) {
-        if self.loading || self.appending {
-            return;
-        }
-        let Some(cursor) = self.page.append_request() else {
-            return;
-        };
-        let generation = self.page.generation;
-        let handle = self.app_state.read(cx).handle().clone();
-        let directory = self.current.clone();
-        let query_text = self.trimmed_query(cx);
-        let sort = app_sort(self.sort_column);
-        self.appending = true;
-        self.append_error = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let mut request = AssetQuery::default();
-            if !query_text.is_empty() {
-                request.text = Some(query_text);
-            }
-            request.cursor = Some(cursor.clone());
-            request.sort = sort;
-            let page = handle.list_assets(&directory, request).await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    view.appending = false;
-                    if view.page.generation != generation {
-                        return;
-                    }
-                    match page {
-                        Ok(page) => {
-                            let next = page.next().cloned();
-                            if view
-                                .page
-                                .accept_append(generation, &cursor, next, page.truncated())
-                            {
-                                view.entries.extend(page.entries().iter().cloned());
-                                let has_query = !view.trimmed_query(cx).is_empty();
-                                if !has_query {
-                                    view.child_entries = view.entries.clone();
-                                }
-                                view.sort_and_refresh(cx);
-                            }
-                        }
-                        Err(error) => {
-                            view.append_error = Some(error);
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
+    fn load_more(&mut self, _cx: &mut Context<Self>) {}
 
     fn settle_geometry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let measured = *self.measured.borrow();
@@ -1027,7 +1067,7 @@ impl AssetLibraryView {
         self.refresh_model(cx);
     }
 
-    fn matches_filter(&self, entry: &app::AssetEntry, searched: bool) -> bool {
+    fn matches_filter(&self, entry: &MediaEntry, searched: bool) -> bool {
         if entry.asset_type() == AssetType::Directory {
             return !searched && self.filter.is_none();
         }
@@ -1039,7 +1079,7 @@ impl AssetLibraryView {
 
     fn refresh_model(&mut self, cx: &mut Context<Self>) {
         let searched = !self.trimmed_query(cx).is_empty();
-        let visible_entries: Vec<&app::AssetEntry> = self
+        let visible_entries: Vec<&MediaEntry> = self
             .entries
             .iter()
             .filter(|entry| self.matches_filter(entry, searched))
@@ -1147,14 +1187,14 @@ impl AssetLibraryView {
         }
     }
 
-    fn entry_by_id(&self, id: &ElementId) -> Option<&app::AssetEntry> {
+    fn entry_by_id(&self, id: &ElementId) -> Option<&MediaEntry> {
         let text = id.to_string();
         self.entries
             .iter()
             .find(|entry| entry.path().as_str() == text)
     }
 
-    fn selected_entries(&self) -> Vec<&app::AssetEntry> {
+    fn selected_entries(&self) -> Vec<&MediaEntry> {
         self.selected
             .iter()
             .filter_map(|id| self.entry_by_id(id))
@@ -1177,7 +1217,7 @@ impl AssetLibraryView {
         self.preview(&entry, window, cx);
     }
 
-    fn preview(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn preview(&mut self, entry: &MediaEntry, window: &mut Window, cx: &mut Context<Self>) {
         match entry.asset_type() {
             AssetType::Image | AssetType::Video | AssetType::Audio => {
                 self.open_media(entry, window, cx)
@@ -1197,7 +1237,7 @@ impl AssetLibraryView {
         }
     }
 
-    fn open_media(&mut self, entry: &app::AssetEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_media(&mut self, entry: &MediaEntry, window: &mut Window, cx: &mut Context<Self>) {
         let id = entry_id(entry.path());
         let Some((items, index)) = viewer_sequence(&self.view_model, &id) else {
             return;
@@ -1237,22 +1277,32 @@ impl AssetLibraryView {
         }
     }
 
-    fn reveal(&mut self, entry: &app::AssetEntry, cx: &mut Context<Self>) {
+    fn reveal(&mut self, entry: &MediaEntry, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         let path = entry.path().clone();
         let directory = entry.asset_type() == AssetType::Directory;
-        let assets_root = self
+        let project_directory = self
             .app_state
             .read(cx)
-            .handle()
-            .storage_paths()
-            .data()
-            .join("assets");
+            .project()
+            .map(|project| project.directory().to_path_buf());
         cx.spawn(async move |_this, cx| {
             let target = if directory {
-                assets_root.join(path.as_str())
+                let Some(root) = project_directory else {
+                    return;
+                };
+                root.join(path.as_str())
             } else {
-                match handle.asset_file_source(&path).await {
+                let workspace_path = match WorkspacePath::parse(path.as_str()) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        cx.update(|cx| {
+                            ErrorCenter::report("assets.reveal", error.into(), cx);
+                        });
+                        return;
+                    }
+                };
+                match handle.project_file_source(&workspace_path).await {
                     Ok(source) => source.absolute_path().to_path_buf(),
                     Err(error) => {
                         cx.update(|cx| {
@@ -1266,39 +1316,6 @@ impl AssetLibraryView {
                 logging::warn!(error.code = %error.code(), "asset reveal failed");
                 cx.update(|cx| {
                     ErrorCenter::report("assets.reveal", error, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn create_folder(&mut self, cx: &mut Context<Self>) {
-        let handle = self.app_state.read(cx).handle().clone();
-        let directory = self.current.clone();
-        let existing = self
-            .child_entries
-            .iter()
-            .map(|entry| entry.name().to_owned())
-            .collect::<Vec<_>>();
-        let existing = existing.iter().map(String::as_str).collect::<Vec<_>>();
-        let name = unique_folder_name(&existing, &t!("assets.folder.new_name"));
-        cx.spawn(async move |this, cx| {
-            let joined = if directory.as_str().is_empty() {
-                name
-            } else {
-                format!("{}/{name}", directory.as_str())
-            };
-            let result = match AssetPath::parse(&joined) {
-                Ok(path) => handle.create_asset_directory(&path).await,
-                Err(error) => Err(error),
-            };
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |view, cx| {
-                    if let Err(error) = result {
-                        ErrorCenter::report("assets.create_folder", error, cx);
-                    }
-                    view.reload(cx);
-                    cx.notify();
                 });
             }
         })
@@ -1361,28 +1378,37 @@ impl AssetLibraryView {
         }
         self.import_error = None;
         let handle = self.app_state.read(cx).handle().clone();
-        let directory = self.current.clone();
         let view = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
-            let result = match handle.import_assets(sources, directory) {
-                Ok(task) => task.result().await,
-                Err(error) => Err(error),
-            };
-            if let Some(view) = view.upgrade() {
-                view.update(cx, |view, cx| {
-                    match result {
-                        Ok(report) => {
-                            if let Some(key) =
-                                import_feedback(report.imported().len(), report.failed().len())
-                            {
-                                view.import_error = Some(SharedString::from(t!(key).into_owned()));
-                            }
-                            view.reload(cx);
-                        }
-                        Err(error) => {
-                            ErrorCenter::report("assets.import", error, cx);
+            let mut imported = 0usize;
+            let mut failed = 0usize;
+            let mut first_error = None;
+            for source in sources {
+                let request = SemanticMediaImport::new(source);
+                match handle
+                    .import_semantic_media(request, Default::default())
+                    .await
+                {
+                    Ok(_) => imported += 1,
+                    Err(error) => {
+                        logging::warn!(error.code = %error.code(), "asset import failed");
+                        failed += 1;
+                        if first_error.is_none() {
+                            first_error = Some(error);
                         }
                     }
+                }
+            }
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| {
+                    if imported == 0
+                        && let Some(error) = first_error
+                    {
+                        ErrorCenter::report("assets.import", error, cx);
+                    } else if let Some(key) = import_feedback(imported, failed) {
+                        view.import_error = Some(SharedString::from(t!(key).into_owned()));
+                    }
+                    view.reload(cx);
                     cx.notify();
                 });
             }
@@ -1390,11 +1416,11 @@ impl AssetLibraryView {
         .detach();
     }
 
-    fn can_add_single(&self, entry: &app::AssetEntry, cx: &App) -> (bool, SharedString) {
+    fn can_add_single(&self, entry: &MediaEntry, cx: &App) -> (bool, SharedString) {
         if entry.asset_type() == AssetType::Directory {
             return (false, t!("assets.detail.file_required").into_owned().into());
         }
-        if self.app_state.read(cx).snapshot().canvases().is_empty() {
+        if self.app_state.read(cx).semantic_snapshot().is_none() {
             return (false, t!("assets.detail.no_canvas").into_owned().into());
         }
         (true, SharedString::default())
@@ -1409,52 +1435,30 @@ impl AssetLibraryView {
         if paths.is_empty() {
             return;
         }
-        let Some(canvas) = self
-            .app_state
-            .read(cx)
-            .snapshot()
-            .canvases()
-            .first()
-            .map(|state| *state.canvas())
-        else {
-            return;
-        };
-        let Ok(position) = app::Point::new(0.0, 0.0) else {
-            return;
-        };
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |_this, cx| {
-            let result = handle.add_asset_to_canvas(&canvas, paths, position).await;
+            let result = mount_media_paths(&handle, &paths).await;
             let applied = cx.update(|window, cx| match result {
-                Ok(report) => {
-                    let failed = report.failed().len();
-                    let failed_count = format::integer(failed as i64);
-                    let message = if failed > 0 {
-                        t!("assets.notice.added_partial", failed = failed_count)
-                    } else {
-                        t!("assets.notice.added")
-                    };
-                    if report.change().is_some() {
-                        let undo_handle = handle.clone();
-                        let toast = Toast::success(message).action(
-                            t!("assets.action.undo"),
-                            move |_, cx| {
-                                let handle = undo_handle.clone();
-                                cx.spawn(async move |_cx| {
-                                    if let Err(error) = handle.undo(&canvas).await {
+                Ok(mounted) => {
+                    let message = t!("assets.notice.added");
+                    let undo_handle = handle.clone();
+                    let toast =
+                        Toast::success(message).action(t!("assets.action.undo"), move |_, cx| {
+                            let handle = undo_handle.clone();
+                            cx.spawn(async move |_cx| {
+                                for _ in 0..mounted {
+                                    if let Err(error) = handle.undo_project().await {
                                         logging::warn!(
                                             reason = ?error,
                                             "canvas undo after adding an asset failed"
                                         );
+                                        break;
                                     }
-                                })
-                                .detach();
-                            },
-                        );
-                        toast.push(window, cx);
-                    } else if failed > 0 {
-                        Toast::error(message).push(window, cx);
-                    }
+                                }
+                            })
+                            .detach();
+                        });
+                    toast.push(window, cx);
                 }
                 Err(error) => {
                     logging::warn!(
@@ -1473,12 +1477,12 @@ impl AssetLibraryView {
 
     fn open_single_delete(
         &mut self,
-        entry: &app::AssetEntry,
+        entry: &MediaEntry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let target = AssetRef::from_entry(entry);
-        if target.is_root() {
+        if target.is_root() || target.directory {
             return;
         }
         self.close_detail_overlay(window, cx);
@@ -1632,12 +1636,32 @@ impl AssetLibraryView {
             let mut deleted = 0usize;
             let mut removed: Vec<String> = Vec::new();
             for target in &targets {
-                let recursive = target.directory;
-                match handle.delete_asset(&target.path, recursive).await {
-                    Ok(()) => {
+                if target.directory {
+                    continue;
+                }
+                let workspace_path = match WorkspacePath::parse(target.path.as_str()) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        failures.push((target.name.clone(), error.into()));
+                        continue;
+                    }
+                };
+                let expected = match handle.read_project_file(&workspace_path).await {
+                    Ok(bytes) => app::FileRevision::from_bytes(&bytes),
+                    Err(error) => {
+                        failures.push((target.name.clone(), error));
+                        continue;
+                    }
+                };
+                let candidate =
+                    MediaTrashCandidate::new(workspace_path, expected, TrashReason::Manual);
+                let request = MediaTrashRequest::new().with_candidate(candidate);
+                match handle.trash_media(request, Default::default()).await {
+                    Ok(report) if !report.entries().is_empty() => {
                         deleted += 1;
                         removed.push(target.path.as_str().to_owned());
                     }
+                    Ok(_) => {}
                     Err(error) => {
                         logging::warn!(error.code = %error.code(), "asset deletion failed");
                         failures.push((target.name.clone(), error));
@@ -1838,7 +1862,7 @@ impl AssetLibraryView {
         cx.notify();
     }
 
-    fn detail_item(&self, entry: &app::AssetEntry, cx: &App) -> MediaItem {
+    fn detail_item(&self, entry: &MediaEntry, cx: &App) -> MediaItem {
         let item = media_item(entry);
         if entry.asset_type() != AssetType::Image {
             return item;
@@ -1861,7 +1885,7 @@ impl AssetLibraryView {
         !self.sidebar && self.content_width >= px(FOLDER_PANEL_MIN_CONTENT)
     }
 
-    fn folder_rows(&self) -> Vec<&app::AssetEntry> {
+    fn folder_rows(&self) -> Vec<&MediaEntry> {
         self.child_entries
             .iter()
             .filter(|entry| entry.asset_type() == AssetType::Directory)
@@ -1879,13 +1903,6 @@ impl AssetLibraryView {
     fn render_header_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .gap(theme_control_gap(cx))
-            .child(
-                action_button("assets-new-folder", true, cx)
-                    .outline()
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .label(t!("assets.action.new_folder"))
-                    .on_click(cx.listener(|view, _, _, cx| view.create_folder(cx))),
-            )
             .child(
                 action_button("assets-import", true, cx)
                     .primary()
@@ -2153,7 +2170,7 @@ impl AssetLibraryView {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let selected = self.selected_entries();
-        let images: Vec<&app::AssetEntry> = selected
+        let images: Vec<&MediaEntry> = selected
             .iter()
             .copied()
             .filter(|entry| entry.asset_type() == AssetType::Image)
@@ -2164,7 +2181,7 @@ impl AssetLibraryView {
                 .all(|entry| entry.asset_type() != AssetType::Directory);
         let bulk_add = all_files
             && selected.iter().all(|entry| supports_bulk_canvas(entry))
-            && !self.app_state.read(cx).snapshot().canvases().is_empty();
+            && self.app_state.read(cx).semantic_snapshot().is_some();
         let compare =
             selected.len() == 2 && images.len() == 2 && images[0].path() != images[1].path();
         let delete = all_files.then(|| {
@@ -2230,7 +2247,7 @@ impl AssetLibraryView {
     fn compare_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pair = {
             let selected = self.selected_entries();
-            let images: Vec<&app::AssetEntry> = selected
+            let images: Vec<&MediaEntry> = selected
                 .into_iter()
                 .filter(|entry| entry.asset_type() == AssetType::Image)
                 .collect();
@@ -3047,7 +3064,7 @@ impl AssetLibraryView {
 
     fn render_detail_single(
         &self,
-        entry: &app::AssetEntry,
+        entry: &MediaEntry,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -3084,14 +3101,11 @@ impl AssetLibraryView {
                 });
             })
             .child(
-                MediaFrame::new(
-                    "asset-detail-frame",
-                    MediaSource::Asset(entry.path().clone()),
-                )
-                .asset_type(entry.asset_type())
-                .fit(MediaFit::Contain)
-                .aspect(Some(DETAIL_FRAME_ASPECT))
-                .presentation(presentation),
+                MediaFrame::new("asset-detail-frame", project_media_source(entry))
+                    .asset_type(entry.asset_type())
+                    .fit(MediaFit::Contain)
+                    .aspect(Some(DETAIL_FRAME_ASPECT))
+                    .presentation(presentation),
             );
         let placeholder = {
             let (icon, category) = asset_type_icon(entry.asset_type());
@@ -3178,7 +3192,7 @@ impl AssetLibraryView {
 
     fn preview_from_detail(
         &mut self,
-        entry: app::AssetEntry,
+        entry: MediaEntry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3346,6 +3360,7 @@ mod tests {
     use std::time::Duration;
 
     use app::test_support::TestAppHarness;
+    use app::{CreativeDefaults, NewSemanticProject};
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{
         Context, FocusHandle, IntoElement, MouseButton, Render, TestAppContext, Window, div, px,
@@ -3404,18 +3419,6 @@ mod tests {
             cursor.insert(last.clone(), value.clone());
         }
         map
-    }
-
-    #[test]
-    fn folder_names_are_unique() {
-        assert_eq!(unique_folder_name(&[], "Folder"), "Folder");
-        assert_eq!(unique_folder_name(&["Folder"], "Folder"), "Folder 2");
-        assert_eq!(
-            unique_folder_name(&["Folder", "Folder 2"], "Folder"),
-            "Folder 3"
-        );
-        assert_eq!(unique_folder_name(&["folder"], "Folder"), "Folder 2");
-        assert_eq!(unique_folder_name(&["Other"], "Folder"), "Folder");
     }
 
     #[test]
@@ -3503,28 +3506,14 @@ mod tests {
     }
 
     #[test]
-    fn asset_listing_rejects_stale_responses_and_duplicate_cursor() {
-        let mut page = PageState::<String>::default();
+    fn asset_listing_accepts_only_the_latest_generation() {
+        let mut page = PageState::<()>::default();
         let first = page.begin();
-        assert!(page.accept_first(first, Some("cursor-a".to_owned()), false));
-        assert_eq!(page.append_request(), Some("cursor-a".to_owned()));
+        assert!(page.accept_first(first, None, false));
 
         let second = page.begin();
-        assert!(page.accept_first(second, Some("cursor-b".to_owned()), false));
-        assert!(!page.accept_append(
-            first,
-            &"cursor-a".to_owned(),
-            Some("cursor-c".to_owned()),
-            false
-        ));
-        assert_eq!(page.append_request(), Some("cursor-b".to_owned()));
-        assert!(page.accept_append(
-            second,
-            &"cursor-b".to_owned(),
-            Some("cursor-b".to_owned()),
-            false
-        ));
-        assert_eq!(page.append_request(), None);
+        assert!(!page.accept_first(first, None, false));
+        assert!(page.accept_first(second, None, false));
 
         let mut selected = vec![id("a"), id("b"), id("c")];
         retain_visible(&mut selected, &[id("b"), id("c")]);
@@ -3737,10 +3726,104 @@ mod tests {
         )
     }
 
-    fn seed_asset(harness: &TestAppHarness, name: &str, contents: &[u8]) {
-        let directory = harness.data_directory().join("assets");
-        std::fs::create_dir_all(&directory).expect("assets directory");
-        std::fs::write(directory.join(name), contents).expect("asset fixture");
+    fn seed_media_project(
+        handle: &app::AppHandle,
+        runtime: &tokio::runtime::Runtime,
+        directory: &std::path::Path,
+    ) {
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.to_path_buf(), "Assets")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        for (name, contents) in [
+            ("one.txt", "one"),
+            ("two.txt", "two"),
+            ("three.txt", "three"),
+        ] {
+            let path = WorkspacePath::parse(&format!("media/imports/{name}")).expect("media path");
+            runtime
+                .block_on(handle.write_project_file(&path, contents, None))
+                .expect("media fixture");
+        }
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+    }
+
+    #[gpui_kit::test]
+    fn adding_semantic_media_mounts_it_on_the_project_canvas(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Media Mount")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        let media = WorkspacePath::parse("media/imports/photo.png").expect("media path");
+        runtime
+            .block_on(handle.write_project_file(&media, "portrait", None))
+            .expect("media written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
+        let captured_view = asset_view.clone();
+        let view_handle = handle.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
+            let preferences = cx.new(|cx| UiPreferences::new(view_handle.clone(), None, cx));
+            let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
+            *captured_view.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = asset_view
+            .borrow()
+            .clone()
+            .expect("asset library view attached");
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.add_to_canvas(vec![path("media/imports/photo.png")], window, cx);
+            });
+        });
+        let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let mut mounted = false;
+        for _ in 0..200 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.run_until_parked();
+            let bytes = match runtime.block_on(handle.read_project_file(&canvas_path)) {
+                Ok(bytes) => bytes,
+                Err(_) => continue,
+            };
+            if let Ok(document) = app::CanvasDocumentV2::parse(&bytes)
+                && !document.nodes().is_empty()
+            {
+                mounted = true;
+                break;
+            }
+        }
+        assert!(mounted, "the media mounts on the project canvas");
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]
@@ -3750,10 +3833,9 @@ mod tests {
             .build()
             .expect("test runtime");
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
-        seed_asset(&harness, "one.txt", b"one");
-        seed_asset(&harness, "two.txt", b"two");
-        seed_asset(&harness, "three.txt", b"three");
-        let assets_directory = harness.data_directory().join("assets");
+        let directory = tempfile::tempdir().expect("project directory");
+        seed_media_project(&harness.handle(), &runtime, directory.path());
+        let assets_directory = directory.path().join("media/imports");
         let hold = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install(
@@ -3777,6 +3859,12 @@ mod tests {
             .borrow()
             .clone()
             .expect("asset library view attached");
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.current = path("media/imports");
+                view.reload(cx);
+            });
+        });
         for _ in 0..40 {
             runtime.block_on(async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3799,12 +3887,12 @@ mod tests {
 
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.change_selection(vec![id("one.txt")], window, cx);
+                view.change_selection(vec![id("media/imports/one.txt")], window, cx);
             });
         });
         assert_eq!(
             window.update(|_, cx| view.read(cx).selected.clone()),
-            vec![id("one.txt")]
+            vec![id("media/imports/one.txt")]
         );
 
         window.update(|window, cx| window.click("assets-details", cx));
@@ -3821,7 +3909,11 @@ mod tests {
         assert!(window.update(|_, cx| view.read(cx).selection_mode));
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.change_selection(vec![id("one.txt"), id("two.txt")], window, cx);
+                view.change_selection(
+                    vec![id("media/imports/one.txt"), id("media/imports/two.txt")],
+                    window,
+                    cx,
+                );
             });
         });
         assert_eq!(window.update(|_, cx| view.read(cx).selected.len()), 2);
@@ -3842,7 +3934,7 @@ mod tests {
 
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.change_selection(vec![id("one.txt")], window, cx);
+                view.change_selection(vec![id("media/imports/one.txt")], window, cx);
                 view.collection_focus.focus(window, cx);
             });
             window.render_frame(cx);
@@ -3851,7 +3943,7 @@ mod tests {
         assert!(window.update(|_, cx| view.read(cx).selected.is_empty()));
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.change_selection(vec![id("one.txt")], window, cx);
+                view.change_selection(vec![id("media/imports/one.txt")], window, cx);
             });
         });
         window.update(|window, cx| window.click("assets-details", cx));
@@ -3874,7 +3966,11 @@ mod tests {
         window.update(|window, cx| window.click("assets-select", cx));
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
-                view.change_selection(vec![id("one.txt"), id("two.txt")], window, cx);
+                view.change_selection(
+                    vec![id("media/imports/one.txt"), id("media/imports/two.txt")],
+                    window,
+                    cx,
+                );
             });
         });
         assert_eq!(

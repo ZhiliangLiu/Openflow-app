@@ -2,9 +2,6 @@ _version: 2
 assets.title:
   en: 'Asset library'
   zh-CN: '素材库'
-assets.action.new_folder:
-  en: 'New folder'
-  zh-CN: '新建文件夹'
 assets.action.import:
   en: 'Import assets…'
   zh-CN: '导入素材…'
@@ -192,12 +189,6 @@ assets.delete.failures:
 assets.search.placeholder:
   en: 'Search assets'
   zh-CN: '搜索素材'
-assets.folder.new_name:
-  en: 'Folder'
-  zh-CN: '文件夹'
 assets.notice.added:
   en: 'Added to canvas'
   zh-CN: '已添加到画布'
-assets.notice.added_partial:
-  en: '%{failed} assets couldn’t be added to the canvas'
-  zh-CN: '%{failed} 个素材无法添加到画布'

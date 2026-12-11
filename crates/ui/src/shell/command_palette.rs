@@ -434,7 +434,7 @@ impl CommandPalette {
                         this.reset_file_scan(cx);
                     }
                 }
-                | AppStateEvent::DocumentChanged
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
@@ -1564,7 +1564,7 @@ mod tests {
 
     #[test]
     fn file_entries_open_like_the_file_tree() {
-        let canvas = app::WorkspacePath::parse("story/main.json").expect("valid workspace path");
+        let canvas = app::WorkspacePath::parse("canvases/main.json").expect("valid workspace path");
         let document = app::WorkspacePath::parse("notes.md").expect("valid workspace path");
         let image = app::WorkspacePath::parse("assets/cover.png").expect("valid workspace path");
 
@@ -1580,7 +1580,7 @@ mod tests {
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                ("main.json".to_owned(), Some("story".to_owned())),
+                ("main.json".to_owned(), Some("canvases".to_owned())),
                 ("notes.md".to_owned(), Some(String::new())),
                 ("cover.png".to_owned(), Some("assets".to_owned())),
             ]

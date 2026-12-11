@@ -76,6 +76,9 @@ fn real_app_semantic_canvas_edits_persist_through_ui_surface() {
         .expect("canvas file");
     let document = CanvasDocumentV2::parse(&bytes).expect("canvas document");
     assert_eq!(document.nodes().len(), 1);
-    assert_eq!(document.nodes().first().map(|node| node.id().as_str()), Some("mounted-linxiao"));
+    assert_eq!(
+        document.nodes().first().map(|node| node.id().as_str()),
+        Some("mounted-linxiao")
+    );
     runtime.block_on(harness.shutdown()).expect("shutdown");
 }

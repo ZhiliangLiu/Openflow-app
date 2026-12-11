@@ -265,12 +265,7 @@ pub(crate) async fn open_project_with_prompts(
         Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
             present_in_active_window(cx, move |window, cx| {
                 show_identity_conflict_dialog(
-                    app_state,
-                    directory,
-                    conflicts,
-                    on_opened,
-                    window,
-                    cx,
+                    app_state, directory, conflicts, on_opened, window, cx,
                 );
             });
         }
@@ -285,10 +280,7 @@ pub(crate) async fn open_project_with_prompts(
     }
 }
 
-fn present_in_active_window(
-    cx: &mut AsyncApp,
-    present: impl FnOnce(&mut Window, &mut App),
-) {
+fn present_in_active_window(cx: &mut AsyncApp, present: impl FnOnce(&mut Window, &mut App)) {
     cx.update(|cx| {
         let Some(window) = cx.active_window() else {
             logging::warn!("project dialog had no active window");
@@ -1713,10 +1705,12 @@ mod tests {
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         let directory = tempfile::tempdir().expect("project directory");
         runtime
-            .block_on(harness.handle().create_semantic_project(
-                NewSemanticProject::new(directory.path().to_path_buf(), "Shared Gate")
-                    .with_creative_defaults(CreativeDefaults::default()),
-            ))
+            .block_on(
+                harness.handle().create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Shared Gate")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
             .expect("create project");
         runtime
             .block_on(open_project_request(

@@ -183,7 +183,7 @@ impl HomeView {
                 AppStateEvent::TasksUpdated | AppStateEvent::PendingInteractionsUpdated => {
                     cx.notify()
                 }
-                | AppStateEvent::DocumentChanged
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
@@ -2886,10 +2886,12 @@ mod tests {
             )))
             .expect("create current project");
         runtime
-            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
-                directory.clone(),
-                "Card",
-            )))
+            .block_on(
+                handle.create_semantic_project(app::NewSemanticProject::new(
+                    directory.clone(),
+                    "Card",
+                )),
+            )
             .expect("create project");
         runtime
             .block_on(handle.open_semantic_project(app::ProjectLocation::new(second_directory)))

@@ -334,6 +334,9 @@ impl WorkspaceShell {
                 FileTreeEvent::TabChanged(key) => {
                     this.left_tab_changed(key, cx);
                 }
+                FileTreeEvent::PathsRekeyed { from, to } => {
+                    this.rekey_paths(from.clone(), to.clone(), window, cx);
+                }
             },
         );
         shell._subscriptions.push(tree_subscription);
@@ -518,7 +521,8 @@ impl WorkspaceShell {
     }
 
     fn open_canvas_target(&mut self, path: app::WorkspacePath, cx: &mut Context<Self>) {
-        self.tabs.open_pinned(WorkspaceTabTarget::Canvas(path.clone()));
+        self.tabs
+            .open_pinned(WorkspaceTabTarget::Canvas(path.clone()));
         self.sync_file_tree_tab(cx);
         self.mode = CenterMode::Canvas;
         self.open_canvas(path, cx);
@@ -1126,6 +1130,34 @@ impl WorkspaceShell {
         self.arm_save_badge_settle(cx);
     }
 
+    fn rekey_paths(
+        &mut self,
+        from: String,
+        to: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabs.rekey_paths(&from, &to);
+        if self
+            .canvas_path
+            .as_ref()
+            .is_some_and(|path| path_matches(path.as_str(), &from))
+        {
+            self.semantic_canvas = None;
+            self.canvas_path = None;
+        }
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|document| path_matches(document.read(cx).path().as_str(), &from))
+        {
+            self.document = None;
+        }
+        self.sync_file_tree_tab(cx);
+        self.show_active_target(window, cx);
+        self.arm_save_badge_settle(cx);
+    }
+
     pub(crate) fn snapshot_open_file_dialog(
         &mut self,
         overlay: SnapshotOverlay,
@@ -1208,8 +1240,15 @@ impl WorkspaceShell {
 
     fn locate_asset(&mut self, path: app::AssetPath, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
+        let workspace_path = match app::WorkspacePath::parse(path.as_str()) {
+            Ok(path) => path,
+            Err(error) => {
+                ErrorCenter::report("assets.locate", error.into(), cx);
+                return;
+            }
+        };
         cx.spawn_in(window, async move |_this, cx| {
-            let source = match handle.asset_file_source(&path).await {
+            let source = match handle.project_file_source(&workspace_path).await {
                 Ok(source) => source,
                 Err(error) => {
                     if let Err(report) = cx.update(|_, cx| {
@@ -1231,7 +1270,7 @@ impl WorkspaceShell {
                     ElementId::Name(format!("agent-asset-{}", path.as_str()).into()),
                     label,
                     app::AssetType::Image,
-                    MediaSource::Asset(path.clone()),
+                    MediaSource::ProjectFile(workspace_path.clone()),
                 );
                 let result = cx.update(|window, cx| {
                     open_image_viewer(handle.clone(), vec![item], 0, None, window, cx)
@@ -1474,9 +1513,7 @@ impl WorkspaceShell {
                 highlight,
             });
         }
-        if self.semantic_canvas.is_none() {
-            return None;
-        }
+        self.semantic_canvas.as_ref()?;
         let label = t!("workspace.status.saved").into_owned();
         Some(SaveBadge {
             state: WorkspaceSaveState::Saved,
@@ -2186,6 +2223,13 @@ fn saved_status_active(saved_at: Option<Instant>, now: Instant) -> bool {
     saved_at.is_some_and(|saved_at| {
         now.saturating_duration_since(saved_at) < crate::motion::SAVED_INDICATOR_HOLD
     })
+}
+
+fn path_matches(path: &str, from: &str) -> bool {
+    path == from
+        || path
+            .strip_prefix(from)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn document_type_key(path: &str) -> &'static str {

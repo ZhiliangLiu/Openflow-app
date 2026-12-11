@@ -31,6 +31,7 @@ pub enum FileTreeEvent {
     OpenDocument(app::WorkspacePath),
     InsertSkill(String),
     TabChanged(String),
+    PathsRekeyed { from: String, to: String },
 }
 
 actions!(openflow_workspace_file_tree, [RenameEntry, DeleteEntry]);
@@ -605,6 +606,8 @@ impl LeftSidebarPanel {
         };
         let handle = self.app_state.read(cx).handle().clone();
         let source = source.to_owned();
+        let event_source = source.clone();
+        let event_target = target.clone();
         cx.spawn(async move |this, cx| {
             let result = handle.rename_project_entry(&from, &to).await;
             if let Some(this) = this.upgrade() {
@@ -613,6 +616,10 @@ impl LeftSidebarPanel {
                         Ok(()) => {
                             panel.rekey_paths(&source, &target);
                             panel.refresh(false, cx);
+                            cx.emit(FileTreeEvent::PathsRekeyed {
+                                from: event_source,
+                                to: event_target,
+                            });
                         }
                         Err(error) => ErrorCenter::report("workspace.file_tree", error, cx),
                     }
@@ -1441,7 +1448,7 @@ mod tests {
 
         let rows = flatten_visible_rows(&cache, &HashSet::new(), "scene");
         assert_eq!(rows.len(), 1);
-        assert!(rows.first().is_some_and(|row| row.is_canvas));
+        assert!(rows.first().is_some_and(|row| !row.is_canvas));
     }
 
     #[test]

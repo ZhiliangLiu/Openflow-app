@@ -114,7 +114,7 @@ impl WelcomeView {
                 AppStateEvent::ProjectChanged | AppStateEvent::ProjectsListChanged => {
                     cx.notify();
                 }
-                | AppStateEvent::DocumentChanged
+                AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::ExternalChange { .. }
