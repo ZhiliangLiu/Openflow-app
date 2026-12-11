@@ -734,6 +734,15 @@ impl Tool for SemanticWriteTool {
                         .map_err(|_| ToolError::InvalidArguments("sourcePath".to_owned()))?;
                     let relative = migration_relative(&source_path)?
                         .ok_or_else(|| ToolError::InvalidArguments("sourcePath".to_owned()))?;
+                    let relative_text = relative.as_str();
+                    if is_private_path(relative_text)
+                        || !(relative_text.starts_with("assets/")
+                            || relative_text.starts_with("media/"))
+                    {
+                        return Err(ToolError::Denied(
+                            "agent.migration_media_source_invalid".to_owned(),
+                        ));
+                    }
                     let source = self.run.migration_source().ok_or_else(|| {
                         ToolError::Denied("agent.migration_source_unavailable".to_owned())
                     })?;

@@ -19,15 +19,13 @@ const MAX_MIGRATION_CANVAS_BYTES: u64 = 8 * 1024 * 1024;
 pub struct LegacyProjectInspection {
     directory: PathBuf,
     canvas_count: usize,
-    suggested_name: String,
 }
 
 impl LegacyProjectInspection {
-    pub fn new(directory: PathBuf, canvas_count: usize, suggested_name: String) -> Self {
+    pub fn new(directory: PathBuf, canvas_count: usize) -> Self {
         Self {
             directory,
             canvas_count,
-            suggested_name,
         }
     }
 
@@ -37,10 +35,6 @@ impl LegacyProjectInspection {
 
     pub fn canvas_count(&self) -> usize {
         self.canvas_count
-    }
-
-    pub fn suggested_name(&self) -> &str {
-        &self.suggested_name
     }
 }
 
@@ -345,17 +339,9 @@ impl AppHandle {
             else {
                 return Ok(None);
             };
-            let suggested_name = root
-                .path()
-                .file_name()
-                .and_then(|name| name.to_str())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or("Migrated project")
-                .to_owned();
             Ok(Some(LegacyProjectInspection::new(
                 directory,
                 scan.canvas_count,
-                suggested_name,
             )))
         })
         .await
@@ -432,7 +418,13 @@ impl AppHandle {
         let outcome_project = project.clone();
         let task = crate::project_history::task_handle(
             async move {
-                let output = agent_task.result().await?;
+                let output = agent_task.result().await;
+                if let Ok(manager) =
+                    crate::adapters::run_admission::AgentManager::for_handle(&handle)
+                {
+                    manager.clear_migration_source(outcome_session.file());
+                }
+                let output = output?;
                 let report = migration_report(&handle, &outcome_session).await;
                 let validation = handle.legacy_migration_validation_inner().await?;
                 Ok(LegacyMigrationOutcome::new(

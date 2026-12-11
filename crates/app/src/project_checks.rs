@@ -35,7 +35,7 @@ pub(crate) async fn scan_legacy_project(
         for entry in entries {
             scanned = scanned.saturating_add(1);
             if scanned > MAX_LEGACY_SCAN_ENTRIES {
-                return Ok(None);
+                return Ok((canvas_count > 0).then_some(LegacyProjectScan { canvas_count }));
             }
             let path = entry.path();
             match entry.entry_type() {
@@ -49,11 +49,10 @@ pub(crate) async fn scan_legacy_project(
                     }
                     queue.push_back(path.clone());
                 }
-                EntryType::File => {
-                    if is_legacy_canvas(workspace, path, cancel).await? {
-                        canvas_count = canvas_count.saturating_add(1);
-                    }
+                EntryType::File if is_legacy_canvas(workspace, path, cancel).await? => {
+                    canvas_count = canvas_count.saturating_add(1);
                 }
+                EntryType::File => {}
                 _ => {}
             }
         }

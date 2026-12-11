@@ -307,6 +307,15 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             }),
         ),
         sse_tool_call_response(
+            "call-denied-import",
+            "write",
+            json!({
+                "path": "media/imports/agents.md",
+                "sourcePath": "legacy/.agent/AGENTS.md",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
             "call-entity",
             "write",
             json!({
@@ -424,6 +433,11 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             .iter()
             .any(|request| request.contains("agent.migration_source_read_only"))
     );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("agent.migration_media_source_invalid"))
+    );
 
     let commit = handle
         .complete_legacy_migration()
@@ -446,7 +460,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     let after = snapshot_tree(&source);
     assert_eq!(before.directories, after.directories);
     assert_eq!(before.files, after.files);
-    assert_eq!(server.count(), 10);
+    assert_eq!(server.count(), 11);
 }
 
 #[tokio::test]

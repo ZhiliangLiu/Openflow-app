@@ -86,6 +86,13 @@ impl RunRegistry {
             .cloned()
     }
 
+    pub(crate) fn remove_migration_source(&self, session: &SessionFile) {
+        self.migration_sources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(session);
+    }
+
     pub(crate) fn clear_migration_sources(&self) {
         self.migration_sources
             .lock()
@@ -684,6 +691,10 @@ impl AgentManager {
         source: Arc<LegacyMigrationSource>,
     ) {
         self.runs.set_migration_source(session, source);
+    }
+
+    pub(crate) fn clear_migration_source(&self, session: &SessionFile) {
+        self.runs.remove_migration_source(session);
     }
 
     fn app_handle(&self) -> Result<AppHandle, AppError> {

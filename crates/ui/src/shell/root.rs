@@ -727,11 +727,8 @@ impl AppShell {
                 None => Err("projects view is unavailable".to_owned()),
             },
             SnapshotOverlay::LegacyMigration => {
-                let inspection = app::LegacyProjectInspection::new(
-                    PathBuf::from("legacy-project"),
-                    2,
-                    "Legacy project".to_owned(),
-                );
+                let inspection =
+                    app::LegacyProjectInspection::new(PathBuf::from("legacy-project"), 2);
                 show_legacy_migration_dialog(
                     self.app_state.clone(),
                     inspection,

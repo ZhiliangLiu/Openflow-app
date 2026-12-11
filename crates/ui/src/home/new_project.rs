@@ -218,7 +218,7 @@ impl CreationDraft {
     }
 }
 
-type OpenProjectCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type OpenProjectCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) enum ProjectOpenFailure {
     IdentityConflict(Vec<PathBuf>),

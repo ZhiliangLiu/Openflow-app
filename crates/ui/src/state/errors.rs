@@ -96,6 +96,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("connectors.permission_denied", ErrorClass::FilePermission),
     ("app.not_found", ErrorClass::MissingFile),
     ("project_model.media_purged", ErrorClass::MissingFile),
+    ("project_model.legacy_project", ErrorClass::Program),
     ("workspace.not_found", ErrorClass::MissingFile),
     ("canvas.node_not_found", ErrorClass::MissingFile),
     ("app.conflict", ErrorClass::ExternalModification),

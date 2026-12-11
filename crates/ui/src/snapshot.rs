@@ -82,7 +82,7 @@ pub enum SnapshotOverlay {
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 23] = [
+    pub const ALL: [SnapshotOverlay; 25] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
