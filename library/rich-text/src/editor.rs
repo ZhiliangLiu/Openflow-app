@@ -1533,6 +1533,7 @@ impl RichTextEditor {
         if event.button != MouseButton::Left {
             return;
         }
+        let composing = self.is_composing();
         self.focus_handle.focus(window, cx);
         self.dragging = true;
         self.select_at(
@@ -1543,7 +1544,7 @@ impl RichTextEditor {
             cx,
         );
         if event.click_count == 1
-            && !self.is_composing()
+            && !composing
             && let Some(position) = self.position_for_point(event.position)
             && let Some(projection) = self.session.projection(position.block, position.leaf)
             && let Some(geometry) = self.geometry.get(&leaf_key(position.block, position.leaf))

@@ -11,7 +11,7 @@ use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use rich_text::{EditorEvent, RichTextEditor};
+use rich_text::{CaretSource, EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, StyleTokens, TypographyRole};
 
@@ -827,6 +827,10 @@ impl DocumentPanel {
 
     pub fn is_loaded(&self) -> bool {
         self.document.is_some()
+    }
+
+    pub fn caret_source(&self, cx: &App) -> Option<CaretSource> {
+        self.editor.as_ref()?.read(cx).caret_source()
     }
 
     pub fn set_mode(

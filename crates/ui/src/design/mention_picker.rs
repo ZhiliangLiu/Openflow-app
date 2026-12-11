@@ -296,7 +296,7 @@ fn invalid_reference_label(address: &str) -> String {
     t!("doc.reference.invalid", address = address).into_owned()
 }
 
-fn selector_label_text(label: SelectorLabel) -> String {
+pub(crate) fn selector_label_text(label: SelectorLabel) -> String {
     match label {
         SelectorLabel::Name => t!("doc.reference.selector.name").into_owned(),
         SelectorLabel::Summary => t!("doc.reference.selector.summary").into_owned(),
@@ -766,7 +766,7 @@ fn chip_display(snapshot: &project_model::SemanticSnapshot, source: &str) -> Opt
 mod tests {
     use super::{
         MentionAcceptance, MentionCandidate, MentionState, diagnostic_key, diagnostic_message,
-        reference_addresses,
+        reference_addresses, reference_at_offset,
     };
     use project_model::SymbolCategory;
 
@@ -839,6 +839,22 @@ mod tests {
             reference_addresses("甲 @{linxiao} 乙 @{lin"),
             vec!["@{linxiao}".to_owned(), "@{lin".to_owned()]
         );
+    }
+
+    #[test]
+    fn reference_offsets_are_byte_positions_in_unicode_sources() {
+        let source = "甲 @{linxiao} 乙";
+        let start = source.find("@{").expect("reference start");
+        assert_eq!(
+            reference_at_offset(source, start).as_deref(),
+            Some("@{linxiao}")
+        );
+        assert_eq!(
+            reference_at_offset(source, start + 4).as_deref(),
+            Some("@{linxiao}")
+        );
+        assert!(reference_at_offset(source, start + 10).is_none());
+        assert!(reference_at_offset("", 0).is_none());
     }
 
     #[test]

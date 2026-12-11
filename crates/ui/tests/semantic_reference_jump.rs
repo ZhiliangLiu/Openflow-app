@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use app::test_support::TestAppHarness;
@@ -10,9 +12,9 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, point, px, size};
 use theme::{ThemePreference, ThemeRegistry};
 
-use ui::design::ReferenceDetails;
+use ui::design::{ReferenceDetails, ReferenceDetailsEvent};
 use ui::state::{AppState, UiPreferences};
-use ui::workspace::semantic_library::{LibraryFilter, SemanticLibrary};
+use ui::workspace::semantic_library::LibraryFilter;
 use ui::workspace::workspace::WorkspaceShell;
 use ui::workspace::{WorkspaceRightTab, WorkspaceTabTarget};
 
@@ -162,16 +164,14 @@ fn jumping_to_an_entity_reference_opens_the_inspector_and_reveals_the_library(
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
     let (state, _directory) = prepare_project(cx, &runtime, &harness);
-    let (library, library_window) =
-        cx.add_window_view(|window, cx| SemanticLibrary::new(state.clone(), window, cx));
-    library_window.update(|_, cx| {
+    let (shell, window) = workspace_window(state, &handle, cx);
+    window.update(|window, cx| {
+        let library = shell.read(cx).library().clone();
         library.update(cx, |library, cx| {
             library.set_filter(LibraryFilter::Documents, cx);
-            library.reveal("linxiao", cx);
-            assert_eq!(library.selected_address(), Some("linxiao"));
+            library.set_query("客栈", window, cx);
         });
     });
-    let (shell, window) = workspace_window(state, &handle, cx);
     window.update(|window, cx| {
         let outcome = shell.update(cx, |shell, cx| {
             shell.jump_to_reference("@{linxiao/elder}", window, cx)
@@ -185,6 +185,16 @@ fn jumping_to_an_entity_reference_opens_the_inspector_and_reveals_the_library(
         assert_eq!(
             shell.read(cx).inspector_variant(cx).as_deref(),
             Some("elder")
+        );
+        assert_eq!(
+            shell
+                .read(cx)
+                .library()
+                .read(cx)
+                .selected_address()
+                .map(str::to_owned)
+                .as_deref(),
+            Some("linxiao")
         );
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
@@ -216,6 +226,13 @@ fn jumping_to_a_document_reference_opens_the_tab(cx: &mut TestAppContext) {
     );
     window.update(|_, cx| {
         assert_eq!(shell.read(cx).tabs().active_target(), Some(&expected));
+        let panel = shell
+            .read(cx)
+            .document_panel()
+            .cloned()
+            .expect("document panel");
+        let caret = panel.read(cx).caret_source(cx).expect("revealed caret");
+        assert_eq!(caret.text(), "转身 {#s02}");
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -303,10 +320,93 @@ fn a_broken_reference_shows_the_existing_diagnostic_in_the_details(cx: &mut Test
         assert!(window.try_find("reference-details-jump").is_none());
         assert!(details.read(cx).state().is_some());
     });
+    window.simulate_keystrokes("enter");
+    window.update(|_, cx| {
+        assert!(details.read(cx).state().is_some());
+    });
     window.simulate_keystrokes("escape");
     window.update(|_, cx| {
         assert!(details.read(cx).state().is_none());
     });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn reference_details_show_the_selector_label_and_the_raw_address(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+    let (details, window) = cx.add_window_view(|_, cx| ReferenceDetails::new(state, cx));
+    window.update(|window, cx| {
+        details.update(cx, |details, cx| {
+            details.open("@{linxiao#name}", point(px(24.), px(24.)), window, cx);
+        });
+    });
+    window.update(|_, cx| {
+        let content = details.read(cx).content(cx).expect("reference content");
+        assert_eq!(content.name(), "林霄 · Name");
+        assert_eq!(content.address(), "@{linxiao#name}");
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn enter_in_the_details_requests_the_jump_and_escape_restores_focus(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (details, window) = cx.add_window_view(|_, cx| ReferenceDetails::new(state, cx));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.subscribe(&details, move |_, event: &ReferenceDetailsEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+    });
+    window.update(|window, cx| {
+        details.update(cx, |details, cx| {
+            details.open("@{linxiao}", point(px(24.), px(24.)), window, cx);
+        });
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    window.simulate_keystrokes("enter");
+    window.update(|_, cx| {
+        assert!(details.read(cx).state().is_none());
+    });
+    assert!(
+        events.borrow().iter().any(|event| matches!(
+            event,
+            ReferenceDetailsEvent::Jump { source } if source == "@{linxiao}"
+        )),
+        "{:?}",
+        events.borrow()
+    );
+    window.update(|window, cx| {
+        details.update(cx, |details, cx| {
+            details.open("@{linxiao}", point(px(24.), px(24.)), window, cx);
+        });
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    window.simulate_keystrokes("escape");
+    window.update(|_, cx| {
+        assert!(details.read(cx).state().is_none());
+    });
+    assert!(
+        events.borrow().iter().any(|event| matches!(
+            event,
+            ReferenceDetailsEvent::Dismissed {
+                source,
+                restore_focus: true,
+            } if source == "@{linxiao}"
+        )),
+        "{:?}",
+        events.borrow()
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

@@ -783,7 +783,7 @@ impl SemanticLibrary {
         }
     }
 
-    pub fn reveal(&mut self, address: &str, cx: &mut Context<Self>) {
+    pub fn reveal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.entries.iter().any(|entry| entry.address == address) {
             return;
         }
@@ -791,12 +791,21 @@ impl SemanticLibrary {
             .visible_entries(cx)
             .iter()
             .position(|entry| entry.address == address);
-        if index.is_none() && self.filter != LibraryFilter::All {
-            self.filter = LibraryFilter::All;
-            index = self
-                .visible_entries(cx)
-                .iter()
-                .position(|entry| entry.address == address);
+        if index.is_none() {
+            let query = self.search.read(cx).value().to_owned();
+            if self.filter != LibraryFilter::All || !query.trim().is_empty() {
+                self.filter = LibraryFilter::All;
+                if !query.is_empty() {
+                    self.search.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                        cx.emit(InputEvent::Change);
+                    });
+                }
+                index = self
+                    .visible_entries(cx)
+                    .iter()
+                    .position(|entry| entry.address == address);
+            }
         }
         let Some(index) = index else {
             return;

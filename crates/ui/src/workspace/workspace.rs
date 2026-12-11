@@ -998,6 +998,10 @@ impl WorkspaceShell {
         self.document.as_ref()
     }
 
+    pub fn library(&self) -> &Entity<SemanticLibrary> {
+        &self.library
+    }
+
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
         if self.is_compact() && self.has_semantic_project(cx) {
             self.library_overlay = !self.library_overlay;
@@ -1137,8 +1141,9 @@ impl WorkspaceShell {
                     .map(app::SymbolId::as_str)
                     .unwrap_or_else(|| resolved.address());
                 self.left.update(cx, |left, cx| left.show_library(cx));
-                self.library
-                    .update(cx, |library, cx| library.reveal(library_address, cx));
+                self.library.update(cx, |library, cx| {
+                    library.reveal(library_address, window, cx)
+                });
             }
             app::SymbolCategory::Document | app::SymbolCategory::Section => {
                 self.reveal_definition(&resolved, window, cx);
@@ -1162,8 +1167,9 @@ impl WorkspaceShell {
                     .map(app::SymbolId::as_str)
                     .unwrap_or_else(|| resolved.address());
                 self.left.update(cx, |left, cx| left.show_library(cx));
-                self.library
-                    .update(cx, |library, cx| library.reveal(library_address, cx));
+                self.library.update(cx, |library, cx| {
+                    library.reveal(library_address, window, cx)
+                });
             }
             app::SymbolCategory::Project => {}
             _ => self.reveal_definition(&resolved, window, cx),

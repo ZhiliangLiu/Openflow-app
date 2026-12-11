@@ -3920,47 +3920,49 @@ impl SemanticInspector {
                         )
                     },
                 )
-                .children(diagnostics.iter().zip(jump_sources).enumerate().map(
-                    |(index, (diagnostic, jump_source))| {
-                        let detail = diagnostic
-                            .expected()
-                            .map(str::to_owned)
-                            .or_else(|| diagnostic.field().map(str::to_owned));
-                        InlineAlert::new(
-                            SharedString::from(format!(
+                .children(
+                    diagnostics
+                        .iter()
+                        .zip(jump_sources)
+                        .map(|(diagnostic, jump_source)| {
+                            let detail = diagnostic
+                                .expected()
+                                .map(str::to_owned)
+                                .or_else(|| diagnostic.field().map(str::to_owned));
+                            let diagnostic_id = SharedString::from(format!(
                                 "generation-preview-{}-{}",
                                 diagnostic.code().as_str(),
                                 diagnostic.range().start
-                            )),
-                            diagnostic_message(diagnostic.code().as_str()),
-                        )
-                        .tone(if diagnostic.has_error() {
-                            StatusTone::Danger
-                        } else {
-                            StatusTone::Warning
-                        })
-                        .when_some(detail, |alert, detail| alert.detail(detail))
-                        .when_some(jump_source, |alert, source| {
-                            alert.action(
-                                action_button(
-                                    SharedString::from(format!(
-                                        "generation-diagnostic-jump-{index}"
-                                    )),
-                                    true,
-                                    cx,
-                                )
-                                .xsmall()
-                                .label(t!("doc.reference.jump"))
-                                .on_click(cx.listener(
-                                    move |inspector, _, window, cx| {
-                                        inspector.jump_from_details(source.clone(), window, cx);
-                                    },
-                                )),
+                            ));
+                            InlineAlert::new(
+                                diagnostic_id.clone(),
+                                diagnostic_message(diagnostic.code().as_str()),
                             )
-                        })
-                        .into_any_element()
-                    },
-                ))
+                            .tone(if diagnostic.has_error() {
+                                StatusTone::Danger
+                            } else {
+                                StatusTone::Warning
+                            })
+                            .when_some(detail, |alert, detail| alert.detail(detail))
+                            .when_some(jump_source, |alert, source| {
+                                alert.action(
+                                    action_button(
+                                        SharedString::from(format!("{diagnostic_id}-jump")),
+                                        true,
+                                        cx,
+                                    )
+                                    .xsmall()
+                                    .label(t!("doc.reference.jump"))
+                                    .on_click(cx.listener(
+                                        move |inspector, _, window, cx| {
+                                            inspector.jump_from_details(source.clone(), window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .into_any_element()
+                        }),
+                )
                 .when_some(
                     match preview {
                         GenerationPreview::Ready { slots, .. } => {

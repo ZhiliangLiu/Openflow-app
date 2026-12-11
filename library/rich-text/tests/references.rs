@@ -7,8 +7,8 @@ use std::time::Instant;
 use gpui::base::test_support::{snapshots, texts};
 use gpui::test::{TestInput, TestWindowExt as _};
 use gpui::{
-    App, Bounds, Context, ElementInputHandler, Entity, IntoElement, Modifiers, Pixels, Render,
-    TestAppContext, VisualTestContext, Window, point, px,
+    App, Bounds, Context, ElementInputHandler, Entity, InputHandler as _, IntoElement, Modifiers,
+    Pixels, Render, TestAppContext, VisualTestContext, Window, point, px,
 };
 use rich_text::{
     EditorCommand, EditorEvent, ReferenceCatalog, ReferenceCategory, ReferenceDisplay,
@@ -196,6 +196,18 @@ fn with_input<R>(
         let bounds = window.find("rich-text-editor").bounds();
         let mut input = TestInput::new(ElementInputHandler::new(bounds, editor), window);
         step(&mut input, cx)
+    })
+}
+
+fn with_handler<R>(
+    cx: &mut VisualTestContext,
+    editor: Entity<RichTextEditor>,
+    step: impl FnOnce(&mut ElementInputHandler<RichTextEditor>, &mut Window, &mut App) -> R,
+) -> R {
+    cx.update(|window, cx| {
+        let bounds = window.find("rich-text-editor").bounds();
+        let mut handler = ElementInputHandler::new(bounds, editor);
+        step(&mut handler, window, cx)
     })
 }
 
@@ -794,6 +806,30 @@ fn secondary_click_on_a_chip_requests_the_definition(cx: &mut TestAppContext) {
         events(test_cx, &host)
             .iter()
             .any(|event| event == &EditorEvent::ReferenceJumpRequested("@{linxiao}".to_string())),
+        "{:?}",
+        events(test_cx, &host)
+    );
+}
+
+#[gpui_kit::test]
+fn a_secondary_click_during_composition_does_not_request_the_definition(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = chip_bounds(test_cx, "实体 林霄");
+    let editor = host.read_with(test_cx, |host, _| host.editor.clone());
+    let caret = "甲 @{linxiao} 乙".encode_utf16().count();
+    with_handler(test_cx, editor, |handler, window, cx| {
+        handler.replace_and_mark_text_in_range(Some(caret..caret), "n", Some(1..1), window, cx);
+    });
+    assert!(host.read_with(test_cx, |host, cx| host.editor.read(cx).is_composing()));
+    let modifiers = test_cx.update(|_, cx| Modifiers::secondary_key(cx));
+    test_cx.simulate_click(bounds.center(), modifiers);
+    assert!(
+        !events(test_cx, &host).iter().any(|event| matches!(
+            event,
+            EditorEvent::ReferenceJumpRequested(_) | EditorEvent::ReferenceActivated(_)
+        )),
         "{:?}",
         events(test_cx, &host)
     );

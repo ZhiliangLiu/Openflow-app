@@ -15,7 +15,7 @@ use project_model::Diagnostic;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use super::mention_picker::{category_name, diagnostic_message};
+use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
 use super::{InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
@@ -70,11 +70,17 @@ impl ReferenceDetailsContent {
         resolution: Option<Result<&project_model::ResolvedTarget, &Diagnostic>>,
     ) -> Self {
         match resolution {
-            Some(Ok(resolved)) => Self::new(
-                resolved.display_path(),
-                format!("@{{{}}}", resolved.target().as_str()),
-            )
-            .category(category_name(resolved.category())),
+            Some(Ok(resolved)) => {
+                let mut name = resolved.display_path().to_owned();
+                if let Some(selector) = resolved.selector_label() {
+                    let label = selector_label_text(selector);
+                    if !label.is_empty() {
+                        name.push_str(" · ");
+                        name.push_str(&label);
+                    }
+                }
+                Self::new(name, source).category(category_name(resolved.category()))
+            }
             Some(Err(diagnostic)) => {
                 let name = source
                     .strip_prefix("@{")
@@ -90,6 +96,14 @@ impl ReferenceDetailsContent {
             None => Self::new(source, source)
                 .diagnostic(t!("doc.reference.details.unavailable").into_owned()),
         }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
     }
 
     pub fn category(mut self, category: impl Into<String>) -> Self {
