@@ -447,16 +447,11 @@ impl AppHandle {
             .chars()
             .take(500)
             .collect::<String>();
+        let workspace_path = path.workspace_path()?;
         let value = if data_type == "STRING" {
-            let workspace_path = path.workspace_path()?;
-            let root = WorkspaceRoot::open(&self.0.data_directory).await?;
-            let workspace = Workspace::new(root);
+            let workspace = self.current_project()?.0;
             let snapshot = workspace
-                .read_limited(
-                    &WorkspacePath::parse(&format!("assets/{}", workspace_path.as_str()))?,
-                    400_000,
-                    &CancellationToken::new(),
-                )
+                .read_limited(&workspace_path, 400_000, &CancellationToken::new())
                 .await?;
             let (bytes, _) = snapshot.into_parts();
             let text = String::from_utf8(bytes).map_err(|_| app_error("app.invalid_utf8"))?;
@@ -466,7 +461,7 @@ impl AppHandle {
             Value::String(text)
         } else {
             serde_json::json!({
-                "url": format!("assets/{}", path.as_str()),
+                "url": workspace_path.as_str(),
                 "mimeType": source.mime_type(),
             })
         };

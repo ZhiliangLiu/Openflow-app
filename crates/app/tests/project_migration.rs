@@ -457,7 +457,10 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
         .expect("start migration");
     let (project, _session, task) = migration.into_parts();
     assert_eq!(project.directory(), target.as_path());
-    let outcome = task.result().await.expect("migration outcome");
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), task.result()).await;
+    let outcome = outcome
+        .expect("migration outcome timeout")
+        .expect("migration outcome");
     assert_eq!(outcome.run(), &RunOutcome::Completed, "agent run completed");
     let validation = outcome.validation();
     assert!(

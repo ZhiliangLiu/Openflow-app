@@ -31,7 +31,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(Vec::new());
             };
-            let Some((project_id, default_canvas_path)) = ({
+            let Some(project_id) = ({
                 let state = handle.state();
                 let Some(project) = &state.project else {
                     return Ok(Vec::new());
@@ -40,15 +40,14 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                 if request.workspace.as_str() != expected {
                     return Ok(Vec::new());
                 }
-                drop(project);
-                let default_canvas_path = handle
-                    .local_project_state()
-                    .ok()
-                    .and_then(|state| state.last_canvas().map(str::to_owned));
-                Some((project.id, default_canvas_path))
+                Some(project.id)
             }) else {
                 return Ok(Vec::new());
             };
+            let default_canvas_path = handle
+                .local_project_state()
+                .ok()
+                .and_then(|state| state.last_canvas().map(str::to_owned));
             let Some(epoch) = handle
                 .semantic_project()
                 .ok()
