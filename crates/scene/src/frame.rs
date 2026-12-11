@@ -103,6 +103,12 @@ impl PreviewSize {
     }
 
     pub fn scaled(self, factor: f32) -> Result<Self, SceneError> {
+        if !factor.is_finite() {
+            return Err(SceneError::new(
+                SceneErrorCode::InvalidSize,
+                "preview scale factor must be finite",
+            ));
+        }
         let clamped = factor.clamp(0.25, 1.0);
         let scaled_width = ((self.width as f32) * clamped).round().max(1.0) as u32;
         let scaled_height = ((self.height as f32) * clamped).round().max(1.0) as u32;
@@ -184,11 +190,20 @@ impl Default for OrbitCamera {
 
 impl OrbitCamera {
     pub fn new(azimuth: f32, elevation: f32, distance: f32) -> Self {
+        let defaults = Self::default();
         Self {
             azimuth_degrees: normalize_azimuth(azimuth),
-            elevation_degrees: elevation.clamp(-85.0, 85.0),
-            distance: distance.clamp(0.8, 16.0),
-            ..Self::default()
+            elevation_degrees: if elevation.is_finite() {
+                elevation.clamp(-85.0, 85.0)
+            } else {
+                defaults.elevation_degrees
+            },
+            distance: if distance.is_finite() {
+                distance.clamp(0.8, 16.0)
+            } else {
+                defaults.distance
+            },
+            ..defaults
         }
     }
 
@@ -198,7 +213,9 @@ impl OrbitCamera {
     }
 
     pub fn with_fov_degrees(mut self, fov_degrees: f32) -> Self {
-        self.fov_degrees = fov_degrees.clamp(18.0, 110.0);
+        if fov_degrees.is_finite() {
+            self.fov_degrees = fov_degrees.clamp(18.0, 110.0);
+        }
         self
     }
 
@@ -223,18 +240,32 @@ impl OrbitCamera {
     }
 
     pub fn orbit_by(self, delta_azimuth: f32, delta_elevation: f32) -> Self {
+        let azimuth_sum = self.azimuth_degrees + delta_azimuth;
+        let azimuth_degrees = if azimuth_sum.is_finite() {
+            normalize_azimuth(azimuth_sum)
+        } else {
+            self.azimuth_degrees
+        };
+        let elevation_sum = self.elevation_degrees + delta_elevation;
+        let elevation_degrees = if elevation_sum.is_finite() {
+            elevation_sum.clamp(-85.0, 85.0)
+        } else {
+            self.elevation_degrees
+        };
         Self {
-            azimuth_degrees: normalize_azimuth(self.azimuth_degrees + delta_azimuth),
-            elevation_degrees: (self.elevation_degrees + delta_elevation).clamp(-85.0, 85.0),
+            azimuth_degrees,
+            elevation_degrees,
             ..self
         }
     }
 
     pub fn zoom_by(self, delta_distance: f32) -> Self {
-        Self {
-            distance: (self.distance + delta_distance).clamp(0.8, 16.0),
-            ..self
-        }
+        let distance = if delta_distance.is_finite() {
+            (self.distance + delta_distance).clamp(0.8, 16.0)
+        } else {
+            self.distance
+        };
+        Self { distance, ..self }
     }
 
     pub fn position(self) -> Vec3 {
@@ -282,6 +313,9 @@ impl OrbitCamera {
 }
 
 fn normalize_azimuth(degrees: f32) -> f32 {
+    if !degrees.is_finite() {
+        return 0.0;
+    }
     let mut normalized = (degrees + 180.0).rem_euclid(360.0) - 180.0;
     if normalized <= -180.0 {
         normalized += 360.0;

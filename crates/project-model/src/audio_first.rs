@@ -32,12 +32,22 @@ impl Default for VoiceBinding {
 
 impl VoiceBinding {
     pub fn to_xml_tag(&self) -> String {
+        let speech_rate = if self.speech_rate.is_finite() {
+            self.speech_rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        let pitch_semitones = if self.pitch_semitones.is_finite() {
+            self.pitch_semitones.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
         let mut tag = format!(
             "<voice provider=\"{}\" voice-id=\"{}\" speech-rate=\"{:.2}\" pitch-semitones=\"{:.1}\"",
             escape_xml_attribute(&self.provider),
             escape_xml_attribute(&self.voice_id),
-            self.speech_rate.clamp(0.5, 2.0),
-            self.pitch_semitones.clamp(-12.0, 12.0),
+            speech_rate,
+            pitch_semitones,
         );
         if let Some(ref_audio) = self.reference_audio.as_deref()
             && !ref_audio.is_empty()
@@ -60,6 +70,7 @@ impl VoiceBinding {
     }
 
     pub fn parse_from_entity_xml(xml: &str) -> Result<Option<Self>, Diagnostic> {
+        let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
         let doc = Document::parse(xml).map_err(|_| {
             Diagnostic::new(
                 DiagnosticCode::new("project_model.voice.invalid_xml"),
@@ -91,11 +102,13 @@ impl VoiceBinding {
         let speech_rate = node
             .attribute("speech-rate")
             .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
             .unwrap_or(1.0)
             .clamp(0.5, 2.0);
         let pitch_semitones = node
             .attribute("pitch-semitones")
             .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
             .unwrap_or(0.0)
             .clamp(-12.0, 12.0);
 

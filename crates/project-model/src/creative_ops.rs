@@ -120,7 +120,7 @@ pub fn evaluate_continuity(
     let mut issues = Vec::new();
 
     if let Some(sim) = metrics.face_similarity
-        && sim < thresholds.min_face_similarity
+        && (sim.is_nan() || sim < thresholds.min_face_similarity)
     {
         issues.push(ContinuityIssue {
             kind: ContinuityIssueKind::FaceDrift,
@@ -135,7 +135,7 @@ pub fn evaluate_continuity(
     }
 
     if let Some(sim) = metrics.wardrobe_similarity
-        && sim < thresholds.min_wardrobe_similarity
+        && (sim.is_nan() || sim < thresholds.min_wardrobe_similarity)
     {
         issues.push(ContinuityIssue {
             kind: ContinuityIssueKind::WardrobeMismatch,
@@ -150,7 +150,7 @@ pub fn evaluate_continuity(
     }
 
     if let Some(delta) = metrics.lighting_delta
-        && delta > thresholds.max_lighting_delta
+        && (delta.is_nan() || delta > thresholds.max_lighting_delta)
     {
         issues.push(ContinuityIssue {
             kind: ContinuityIssueKind::LightingJump,
@@ -189,7 +189,7 @@ pub fn evaluate_continuity(
     }
 
     if let Some(ratio) = metrics.black_frame_ratio
-        && ratio > thresholds.max_black_frame_ratio
+        && (ratio.is_nan() || ratio > thresholds.max_black_frame_ratio)
     {
         issues.push(ContinuityIssue {
             kind: ContinuityIssueKind::BlackFrameDetected,
@@ -205,7 +205,7 @@ pub fn evaluate_continuity(
     }
 
     if let Some(peak) = metrics.peak_audio_dbfs
-        && peak > thresholds.max_peak_audio_dbfs
+        && (peak.is_nan() || peak > thresholds.max_peak_audio_dbfs)
     {
         issues.push(ContinuityIssue {
             kind: ContinuityIssueKind::AudioClipping,
@@ -321,8 +321,8 @@ pub struct BudgetPolicy {
 impl Default for BudgetPolicy {
     fn default() -> Self {
         Self {
-            per_run_soft_cap_cents: Some(2_000), // $20.00 default soft cap per run
-            project_soft_cap_cents: Some(20_000), // $200.00 default soft cap per project
+            per_run_soft_cap_cents: Some(2_000),
+            project_soft_cap_cents: Some(20_000),
             warn_threshold_percent: 80,
         }
     }
@@ -404,16 +404,20 @@ impl ProjectBudgetLedger {
             };
         }
 
-        let projected = self.total_spend_cents().saturating_add(run_cost_cents);
+        let projected_u128 = (self.total_spend_cents() as u128) + (run_cost_cents as u128);
+        let projected = u64::try_from(projected_u128).unwrap_or(u64::MAX);
         if let Some(cap) = self.policy.project_soft_cap_cents {
-            if projected > cap {
+            if projected_u128 > cap as u128 {
                 return BudgetStatus::ExceedsProjectCap {
                     projected_total_cents: projected,
                     cap_cents: cap,
                 };
             }
             let warn_pct = self.policy.warn_threshold_percent.min(100) as u128;
-            if (projected as u128).saturating_mul(100) >= (cap as u128).saturating_mul(warn_pct) {
+            if cap > 0
+                && projected_u128 > 0
+                && projected_u128.saturating_mul(100) >= (cap as u128).saturating_mul(warn_pct)
+            {
                 return BudgetStatus::ApproachingCap {
                     projected_total_cents: projected,
                     cap_cents: cap,
@@ -459,8 +463,9 @@ impl CanvasSelectionPrompt {
         let mut unique = BTreeSet::new();
         let mut targets = Vec::new();
         let mut protected = Vec::new();
-        for id in &self.selected_nodes {
-            if !unique.insert(id.clone()) {
+        for raw_id in &self.selected_nodes {
+            let id = raw_id.trim();
+            if id.is_empty() || !unique.insert(id.to_string()) {
                 continue;
             }
             if let Some(row) = snapshot.row(id) {
@@ -475,6 +480,16 @@ impl CanvasSelectionPrompt {
             }
         }
         if targets.is_empty() {
+            if protected.is_empty() {
+                return Err(Diagnostic::new(
+                    DiagnosticCode::new("project_model.canvas_prompt.empty_selection"),
+                    Severity::Error,
+                    0..0,
+                    String::new(),
+                )
+                .with_field("selected_nodes")
+                .with_expected("at least one selected canvas node"));
+            }
             return Err(Diagnostic::new(
                 DiagnosticCode::new("project_model.canvas_prompt.all_locked"),
                 Severity::Error,

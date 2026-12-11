@@ -1565,7 +1565,8 @@ fn coalesce_commands(commands: Vec<Command>) -> Vec<Command> {
         };
         let superseded = match command {
             Command::Seek { revision, .. } | Command::Step { revision, .. } => {
-                newest_revision = Some(revision);
+                newest_revision =
+                    Some(newest_revision.map_or(revision, |current| current.max(revision)));
                 std::mem::replace(&mut position, true)
             }
             Command::SetRate(..) => std::mem::replace(&mut rate, true),
@@ -1796,6 +1797,9 @@ fn frame_times(
         if let Some(cancel) = cancel
             && cancel.is_cancelled()
         {
+            unsafe {
+                reader.cancelReading();
+            }
             return Err(PlaybackError::Cancelled);
         }
         if let Some(time) =
@@ -2045,6 +2049,9 @@ fn extract_waveform(
     metadata: &PlaybackMetadata,
     cancel: &AtomicBool,
 ) -> Result<Vec<f32>, PlaybackError> {
+    if bins == 0 {
+        return Ok(Vec::new());
+    }
     let Some(track) = audio_track(asset) else {
         return Ok(vec![0.0; bins as usize * 2]);
     };
@@ -2056,6 +2063,7 @@ fn extract_waveform(
         .audio
         .as_ref()
         .and_then(|audio| audio.sample_rate)
+        .filter(|&rate| rate > 0)
         .unwrap_or(48_000);
     let channels = metadata
         .audio
@@ -2116,6 +2124,9 @@ fn extract_waveform(
     let mut frame_index = 0u64;
     while let Some(sample) = unsafe { output.copyNextSampleBuffer() } {
         if cancel.load(Ordering::SeqCst) {
+            unsafe {
+                reader.cancelReading();
+            }
             return Err(PlaybackError::Cancelled);
         }
         let Some(data) = (unsafe { sample.data_buffer() }) else {
@@ -2138,9 +2149,10 @@ fn extract_waveform(
                 low = low.min(sample);
                 high = high.max(sample);
             }
-            let bin = ((frame_index * bins as u64) / total_frames).min(bins as u64 - 1) as usize;
-            minimum[bin] = minimum[bin].min(low as f32 / i16::MAX as f32);
-            maximum[bin] = maximum[bin].max(high as f32 / i16::MAX as f32);
+            let bin = (frame_index.saturating_mul(bins as u64) / total_frames).min(bins as u64 - 1)
+                as usize;
+            minimum[bin] = minimum[bin].min((low as f32 / i16::MAX as f32).clamp(-1.0, 1.0));
+            maximum[bin] = maximum[bin].max((high as f32 / i16::MAX as f32).clamp(-1.0, 1.0));
             frame_index += 1;
         }
     }

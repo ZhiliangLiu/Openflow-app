@@ -328,7 +328,7 @@ impl ProjectsView {
             InputState::new(window, cx).placeholder(t!("projects.search.placeholder").into_owned())
         });
         let handle = app_state.read(cx).handle().clone();
-        let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_CACHE_BYTES));
+        let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, THUMBNAIL_CACHE_BYTES, cx));
         let initial_registry = if app_state.read(cx).projects().is_empty() {
             InitialRegistry::Pending
         } else {

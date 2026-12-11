@@ -668,8 +668,17 @@ pub fn compose_color_coded_reference_sheet(
             "reference sheet requires between 1 and 4 character panels",
         ));
     }
+    if panel_width == 0 || panel_height == 0 {
+        return Err(SceneError::new(
+            SceneErrorCode::InvalidSize,
+            "reference sheet panel dimensions must be non-zero",
+        ));
+    }
     let border = 14u32;
-    let total_width = (panel_width + border * 2)
+    let cell_width = panel_width
+        .checked_add(border * 2)
+        .ok_or_else(|| SceneError::new(SceneErrorCode::InvalidSize, "sheet width overflow"))?;
+    let total_width = cell_width
         .checked_mul(panels.len() as u32)
         .ok_or_else(|| SceneError::new(SceneErrorCode::InvalidSize, "sheet width overflow"))?;
     let total_height = panel_height
@@ -753,16 +762,23 @@ struct CameraProjection {
 impl CameraProjection {
     fn new(camera: OrbitCamera, width: u32, height: u32) -> Self {
         let (right, up, forward) = camera.basis();
-        let fov_radians = camera.fov_degrees().to_radians();
+        let safe_width = width.max(1);
+        let safe_height = height.max(1);
+        let raw_fov = camera.fov_degrees();
+        let fov_radians = if raw_fov.is_finite() {
+            raw_fov.to_radians().clamp(0.1, std::f32::consts::PI - 0.1)
+        } else {
+            42.0_f32.to_radians()
+        };
         Self {
             eye: camera.position(),
             right,
             up,
             forward,
             tan_half_fov: (fov_radians * 0.5).tan(),
-            aspect: (width as f32) / (height.max(1) as f32),
-            width: width as f32,
-            height: height as f32,
+            aspect: (safe_width as f32) / (safe_height as f32),
+            width: safe_width as f32,
+            height: safe_height as f32,
         }
     }
 
@@ -1006,6 +1022,53 @@ fn draw_world_line(
     );
 }
 
+fn clip_screen_segment(
+    start: Vec2,
+    end: Vec2,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+) -> Option<(Vec2, Vec2)> {
+    if !start.x.is_finite() || !start.y.is_finite() || !end.x.is_finite() || !end.y.is_finite() {
+        return None;
+    }
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    let edges = [
+        (-dx, start.x - min_x),
+        (dx, max_x - start.x),
+        (-dy, start.y - min_y),
+        (dy, max_y - start.y),
+    ];
+    for (p, q) in edges {
+        if p.abs() <= 1.0e-6 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                if t > t1 {
+                    return None;
+                }
+                t0 = t0.max(t);
+            } else {
+                if t < t0 {
+                    return None;
+                }
+                t1 = t1.min(t);
+            }
+        }
+    }
+    Some((
+        Vec2::new(start.x + dx * t0, start.y + dy * t0),
+        Vec2::new(start.x + dx * t1, start.y + dy * t1),
+    ))
+}
+
 fn draw_screen_line(
     rgba: &mut [u8],
     width: u32,
@@ -1015,14 +1078,25 @@ fn draw_screen_line(
     color: [u8; 3],
     thickness: i32,
 ) {
-    let delta_x = end.x - start.x;
-    let delta_y = end.y - start.y;
-    let steps = delta_x.abs().max(delta_y.abs()).ceil().max(1.0) as i32;
     let radius = (thickness - 1).max(0);
+    let pad = radius as f32 + 1.0;
+    let Some((clipped_start, clipped_end)) = clip_screen_segment(
+        start,
+        end,
+        -pad,
+        width as f32 + pad,
+        -pad,
+        height as f32 + pad,
+    ) else {
+        return;
+    };
+    let delta_x = clipped_end.x - clipped_start.x;
+    let delta_y = clipped_end.y - clipped_start.y;
+    let steps = delta_x.abs().max(delta_y.abs()).ceil().max(1.0) as i32;
     for step in 0..=steps {
         let factor = step as f32 / steps as f32;
-        let center_x = (start.x + delta_x * factor).round() as i32;
-        let center_y = (start.y + delta_y * factor).round() as i32;
+        let center_x = (clipped_start.x + delta_x * factor).round() as i32;
+        let center_y = (clipped_start.y + delta_y * factor).round() as i32;
         for offset_y in -radius..=radius {
             for offset_x in -radius..=radius {
                 let pixel_x = center_x + offset_x;
@@ -1179,6 +1253,11 @@ fn rasterize_prop_box(
     projection: &CameraProjection,
     channel: PoseRenderChannel,
 ) {
+    let half_extents = Vec3::new(
+        half_extents.x.abs(),
+        half_extents.y.abs(),
+        half_extents.z.abs(),
+    );
     let min_bound = center - half_extents;
     let max_bound = center + half_extents;
     let corners = [
@@ -1415,6 +1494,19 @@ fn draw_badge(
     fill_rgb: [u8; 3],
     number: usize,
 ) {
+    if radius <= 0 {
+        return;
+    }
+    let min_coord = -i64::from(radius);
+    let max_x = i64::from(width) + i64::from(radius);
+    let max_y = i64::from(height) + i64::from(radius);
+    if i64::from(center_x) < min_coord
+        || i64::from(center_x) > max_x
+        || i64::from(center_y) < min_coord
+        || i64::from(center_y) > max_y
+    {
+        return;
+    }
     let radius_sq = radius * radius;
     let border_sq = (radius - 2).max(1) * (radius - 2).max(1);
     for dy in -radius..=radius {

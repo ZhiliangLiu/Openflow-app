@@ -566,6 +566,53 @@ impl Tool for BarrierTool {
     }
 }
 
+struct CancelTool;
+
+impl Tool for CancelTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "cancel",
+            "Cancel the run",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async { Err(ToolError::Cancelled) })
+    }
+}
+
+struct SequentialEchoTool {
+    calls: Arc<AtomicU64>,
+}
+
+impl Tool for SequentialEchoTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "sequential-echo",
+            "Echo text",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+        .with_execution_mode(ExecutionMode::Sequential)
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        let calls = self.calls.clone();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::text("unexpected"))
+        })
+    }
+}
+
 struct CountingTool {
     calls: Arc<AtomicU64>,
 }
@@ -1222,6 +1269,94 @@ async fn parallel_tool_batch_starts_together() {
     .unwrap();
     release.notify_waiters();
     assert!(matches!(handle.completion().await, RunOutcome::Completed));
+}
+
+#[tokio::test]
+async fn cancelled_parallel_batch_marks_remaining_calls_cancelled() {
+    let sequential_calls = Arc::new(AtomicU64::new(0));
+    let model = Arc::new(ScriptedModel::new(vec![vec![
+        providers::TextEvent::ToolCallStarted {
+            block_id: "block-p1".to_owned(),
+            call_id: "p1".to_owned(),
+            name: "cancel".to_owned(),
+        },
+        providers::TextEvent::ToolCallFinished {
+            block_id: "block-p1".to_owned(),
+            call_id: "p1".to_owned(),
+            arguments: json!({}),
+        },
+        providers::TextEvent::ToolCallStarted {
+            block_id: "block-p2".to_owned(),
+            call_id: "p2".to_owned(),
+            name: "cancel".to_owned(),
+        },
+        providers::TextEvent::ToolCallFinished {
+            block_id: "block-p2".to_owned(),
+            call_id: "p2".to_owned(),
+            arguments: json!({}),
+        },
+        providers::TextEvent::ToolCallStarted {
+            block_id: "block-p3".to_owned(),
+            call_id: "p3".to_owned(),
+            name: "sequential-echo".to_owned(),
+        },
+        providers::TextEvent::ToolCallFinished {
+            block_id: "block-p3".to_owned(),
+            call_id: "p3".to_owned(),
+            arguments: json!({}),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::ToolCalls,
+        },
+    ]]));
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        vec![
+            Arc::new(CancelTool),
+            Arc::new(SequentialEchoTool {
+                calls: sequential_calls.clone(),
+            }),
+        ],
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("cancel the batch"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Cancelled));
+    assert_eq!(sequential_calls.load(Ordering::SeqCst), 0);
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let call = |id: &str| {
+        snapshot
+            .messages
+            .iter()
+            .flat_map(|message| &message.parts)
+            .find_map(|part| match part {
+                MessagePart::Tool { call, .. } if call.id == id => Some(call),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing tool call {id}"))
+    };
+    for id in ["p1", "p2", "p3"] {
+        let call = call(id);
+        assert_eq!(call.status, ToolStatus::Interrupted);
+        assert!(
+            call.result
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已停止生成")
+        );
+    }
 }
 
 #[tokio::test]

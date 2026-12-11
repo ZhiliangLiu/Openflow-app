@@ -88,12 +88,45 @@ impl MatrixShootSpec {
         }];
 
         for axis in &self.axes {
-            let mut next = Vec::new();
-            match axis {
+            let axis_len = match axis {
                 MatrixAxis::Model { candidates, .. } => {
                     if candidates.is_empty() {
                         return Err(empty_axis_diagnostic("model"));
                     }
+                    candidates.len()
+                }
+                MatrixAxis::PromptSuffix { variants, .. } => {
+                    if variants.is_empty() {
+                        return Err(empty_axis_diagnostic("prompt_suffix"));
+                    }
+                    variants.len()
+                }
+                MatrixAxis::Seed { seeds, .. } => {
+                    if seeds.is_empty() {
+                        return Err(empty_axis_diagnostic("seed"));
+                    }
+                    seeds.len()
+                }
+                MatrixAxis::Parameter { name, values } => {
+                    if values.is_empty() {
+                        return Err(empty_axis_diagnostic(name));
+                    }
+                    values.len()
+                }
+            };
+            if cells.len().saturating_mul(axis_len) > MAX_MATRIX_CELLS {
+                return Err(Diagnostic::new(
+                    DiagnosticCode::new("project_model.matrix.too_many_cells"),
+                    Severity::Error,
+                    0..0,
+                    String::new(),
+                )
+                .with_field("axes")
+                .with_expected(format!("at most {MAX_MATRIX_CELLS} expanded cells")));
+            }
+            let mut next = Vec::with_capacity(cells.len() * axis_len);
+            match axis {
+                MatrixAxis::Model { candidates, .. } => {
                     for base in &cells {
                         for opt in candidates {
                             let mut cell = base.clone();
@@ -109,9 +142,6 @@ impl MatrixShootSpec {
                     }
                 }
                 MatrixAxis::PromptSuffix { variants, .. } => {
-                    if variants.is_empty() {
-                        return Err(empty_axis_diagnostic("prompt_suffix"));
-                    }
                     for base in &cells {
                         for (idx, suffix) in variants.iter().enumerate() {
                             let mut cell = base.clone();
@@ -128,9 +158,6 @@ impl MatrixShootSpec {
                     }
                 }
                 MatrixAxis::Seed { seeds, .. } => {
-                    if seeds.is_empty() {
-                        return Err(empty_axis_diagnostic("seed"));
-                    }
                     for base in &cells {
                         for &seed in seeds {
                             let mut cell = base.clone();
@@ -142,9 +169,6 @@ impl MatrixShootSpec {
                     }
                 }
                 MatrixAxis::Parameter { name, values } => {
-                    if values.is_empty() {
-                        return Err(empty_axis_diagnostic(name));
-                    }
                     for base in &cells {
                         for val in values {
                             let mut cell = base.clone();
@@ -156,16 +180,6 @@ impl MatrixShootSpec {
                 }
             }
 
-            if next.len() > MAX_MATRIX_CELLS {
-                return Err(Diagnostic::new(
-                    DiagnosticCode::new("project_model.matrix.too_many_cells"),
-                    Severity::Error,
-                    0..0,
-                    String::new(),
-                )
-                .with_field("axes")
-                .with_expected(format!("at most {MAX_MATRIX_CELLS} expanded cells")));
-            }
             cells = next;
         }
 
@@ -214,10 +228,20 @@ pub struct NormalizedRect {
 
 impl NormalizedRect {
     pub fn clamped(x: f32, y: f32, width: f32, height: f32) -> Self {
-        let x = x.clamp(0.0, 1.0);
-        let y = y.clamp(0.0, 1.0);
-        let width = width.clamp(0.0, 1.0 - x);
-        let height = height.clamp(0.0, 1.0 - y);
+        let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
+        let y = if y.is_nan() { 0.0 } else { y.clamp(0.0, 1.0) };
+        let max_w = (1.0 - x).max(0.0);
+        let max_h = (1.0 - y).max(0.0);
+        let width = if width.is_nan() {
+            0.0
+        } else {
+            width.clamp(0.0, max_w)
+        };
+        let height = if height.is_nan() {
+            0.0
+        } else {
+            height.clamp(0.0, max_h)
+        };
         Self {
             x,
             y,
@@ -421,15 +445,17 @@ impl TakeLightboxSession {
                 None
             }
             TriageCommand::StepFrames { delta, fps } => {
-                let fps = fps.max(1) as i64;
-                let frame_ms = (1000i64 / fps).max(1);
-                let target = (self.playhead_ms as i64) + (delta as i64) * frame_ms;
-                let cap = self.max_duration_ms() as i64;
-                self.playhead_ms = if cap > 0 {
-                    target.clamp(0, cap) as u64
+                let fps = u64::from(fps.max(1));
+                let frame_ms = (1000u64 / fps).max(1) as i128;
+                let step = (delta as i128).saturating_mul(frame_ms);
+                let target = (self.playhead_ms as i128).saturating_add(step);
+                let cap = self.max_duration_ms();
+                let upper = if cap > 0 {
+                    cap as i128
                 } else {
-                    target.max(0) as u64
+                    u64::MAX as i128
                 };
+                self.playhead_ms = target.clamp(0, upper) as u64;
                 None
             }
         }

@@ -1155,7 +1155,7 @@ impl MediaViewer {
         if let Some(app) = app {
             self.app = Some(app.clone());
             if self.cache.is_none() {
-                let cache = cx.new(|_| ThumbnailCache::new(app, VIEWER_CACHE_BYTES));
+                let cache = cx.new(|cx| ThumbnailCache::new(app, VIEWER_CACHE_BYTES, cx));
                 let observation = cx.observe(&cache, |this, _, cx| {
                     if this.session.is_some() {
                         cx.notify();

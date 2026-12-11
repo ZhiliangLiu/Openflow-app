@@ -85,7 +85,7 @@ impl AgentPanel {
         let transcript = cx.new(|cx| TranscriptModel::new(counters, cx));
         let composer = cx.new(|cx| Composer::new(window, cx));
         let handle = app_state.read(cx).handle().clone();
-        let thumbnails = cx.new(|_| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES));
+        let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES, cx));
         let approvals = app_state.read(cx).approvals().to_vec();
         let mut panel = Self {
             app_state: app_state.clone(),

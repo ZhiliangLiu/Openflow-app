@@ -946,8 +946,8 @@ impl AssetLibraryView {
                 this.schedule_query(window, cx);
             }
         });
-        let grid_cache = cx.new(|_| ThumbnailCache::new(handle.clone(), GRID_CACHE_BYTES));
-        let details_cache = cx.new(|_| ThumbnailCache::new(handle, DETAIL_CACHE_BYTES));
+        let grid_cache = cx.new(|cx| ThumbnailCache::new(handle.clone(), GRID_CACHE_BYTES, cx));
+        let details_cache = cx.new(|cx| ThumbnailCache::new(handle, DETAIL_CACHE_BYTES, cx));
         let grid_state = cx.new(|cx| MediaGridState::new(grid_cache.clone(), cx));
         let grid_subscription = cx.observe(&grid_cache, |_, _, cx| cx.notify());
         let grid_state_subscription = cx.observe(&grid_state, |this, _, cx| {

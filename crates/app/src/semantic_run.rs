@@ -1293,7 +1293,7 @@ impl AppHandle {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
-        let (_id, receiver) = self.register_agent_approval(
+        let (id, receiver) = self.register_agent_approval(
             Some(project_id),
             Some(project_summary.clone()),
             Some(task_id.clone()),
@@ -1303,7 +1303,10 @@ impl AppHandle {
         );
         tokio::select! {
             biased;
-            () = cancel.cancelled() => Err(app_error("app.cancelled")),
+            () = cancel.cancelled() => {
+                self.remove_pending_agent_approval(&id);
+                Err(app_error("app.cancelled"))
+            }
             result = receiver => match result {
                 Ok(Ok(decision)) => Ok(decision),
                 Ok(Err(error)) => Err(error),

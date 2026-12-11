@@ -412,20 +412,27 @@ impl PoseStudioState {
         self.camera = self.camera.zoom_by(-delta_scroll * 0.15);
     }
 
-    pub fn apply_preview_output(
+    fn replace_preview_output(
         &mut self,
         frame: &PreviewFrame,
         projection: PoseInteractionProjection,
         prompt: CompiledPosePrompt,
         sequence: u64,
-    ) {
+    ) -> Option<Arc<RenderImage>> {
         if sequence < self.latest_sequence {
-            return;
+            return None;
         }
         self.latest_sequence = sequence;
         self.latest_projection = projection;
         self.latest_prompt = Some(prompt);
-        self.latest_render = preview_frame_to_render_image(frame);
+        std::mem::replace(
+            &mut self.latest_render,
+            preview_frame_to_render_image(frame),
+        )
+    }
+
+    fn take_latest_render(&mut self) -> Option<Arc<RenderImage>> {
+        self.latest_render.take()
     }
 
     pub async fn refresh_preview(
@@ -536,11 +543,17 @@ pub struct PoseStudioPanel {
     error: Option<SharedString>,
     adopted_pose: Option<SymbolId>,
     focus_handle: FocusHandle,
+    _release_subscription: Subscription,
 }
 
 impl PoseStudioPanel {
     pub fn new(app: AppHandle, target_node: SymbolId, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
+        let release_subscription = cx.on_release(|panel, cx| {
+            if let Some(image) = panel.state.take_latest_render() {
+                cx.drop_image(image, None);
+            }
+        });
         let mut panel = Self {
             app,
             target_node,
@@ -559,6 +572,7 @@ impl PoseStudioPanel {
             error: None,
             adopted_pose: None,
             focus_handle,
+            _release_subscription: release_subscription,
         };
         panel.bind_unbound_characters();
         panel
@@ -839,12 +853,14 @@ impl PoseStudioPanel {
                         if output.superseded {
                             panel.queued_preview.get_or_insert(quality);
                         } else {
-                            panel.state.apply_preview_output(
+                            if let Some(previous) = panel.state.replace_preview_output(
                                 &output.frame,
                                 output.projection,
                                 output.compiled_prompt,
                                 output.sequence,
-                            );
+                            ) {
+                                cx.drop_image(previous, None);
+                            }
                             panel.refresh_gizmo();
                             panel.error = None;
                         }

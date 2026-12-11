@@ -1181,7 +1181,9 @@ fn resolve_capsule_collisions(
 
             let closest = closest_points_between_segments(start_a, end_a, start_b, end_b);
             let min_distance = capsule_a.radius + capsule_b.radius;
-            if closest.distance_squared >= min_distance * min_distance {
+            if !closest.distance_squared.is_finite()
+                || closest.distance_squared >= min_distance * min_distance
+            {
                 continue;
             }
             let distance = closest.distance_squared.sqrt();
@@ -1246,8 +1248,13 @@ fn resolve_environment_collisions(
         }
 
         for prop in &props {
-            let min_bound = prop.center - prop.half_extents;
-            let max_bound = prop.center + prop.half_extents;
+            let half = Vec3::new(
+                prop.half_extents.x.abs(),
+                prop.half_extents.y.abs(),
+                prop.half_extents.z.abs(),
+            );
+            let min_bound = prop.center - half;
+            let max_bound = prop.center + half;
             if let Some((push, parameter)) =
                 capsule_aabb_push(start, end, capsule.radius, min_bound, max_bound)
             {
@@ -1273,6 +1280,7 @@ fn capsule_aabb_push(
     min_bound: Vec3,
     max_bound: Vec3,
 ) -> Option<(Vec3, f32)> {
+    let (min_bound, max_bound) = (min_bound.min(max_bound), min_bound.max(max_bound));
     let (center_seg, center_param) =
         closest_point_on_segment((min_bound + max_bound) * 0.5, start, end);
     let candidates = [(start, 0.0f32), (end, 1.0f32), (center_seg, center_param)];
@@ -1297,7 +1305,7 @@ fn capsule_aabb_push(
     let clamped_box = best_seg.clamp(min_bound, max_bound);
     let delta = best_seg - clamped_box;
     let distance = delta.length();
-    if distance >= radius {
+    if !distance.is_finite() || distance >= radius {
         return None;
     }
     if distance > 1.0e-5 {

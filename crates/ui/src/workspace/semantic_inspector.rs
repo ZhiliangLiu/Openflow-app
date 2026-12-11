@@ -329,7 +329,7 @@ impl SemanticInspector {
             }
         });
         let handle = app_state.read(cx).handle().clone();
-        let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_BUDGET));
+        let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, THUMBNAIL_BUDGET, cx));
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         Self {
             app_state,

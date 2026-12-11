@@ -1710,10 +1710,10 @@ impl SemanticCanvasPanel {
         };
         self.projection = project_semantic_canvas(&document, &snapshot);
         self.snapshot_version = Some(snapshot.version());
-        self.rebuild_graph(cx);
         self.document = Some(Arc::new(document));
         self.revision = revision;
         self.loading = false;
+        self.rebuild_graph(cx);
         cx.notify();
     }
 
@@ -3259,10 +3259,15 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        GROUP_PADDING, Selection, group_bounds, local_position, media_preview_path,
-        selection_roots, world_positions,
+        GROUP_PADDING, Selection, SemanticCanvasPanel, group_bounds, local_position,
+        media_preview_path, selection_roots, world_positions,
     };
-    use app::{CanvasDocumentV2, CanvasNode, CanvasNodeData, GroupContent, NodeId, Point};
+    use crate::state::AppState;
+    use app::{
+        CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent,
+        NewSemanticProject, NodeId, Point, ReferenceView, WorkspacePath,
+    };
+    use gpui_kit::{AppContext as _, TestAppContext};
 
     #[test]
     fn nested_group_positions_are_absolute_and_moves_stay_local() {
@@ -3344,6 +3349,73 @@ mod tests {
         );
         let roots = selection_roots(&document, &selection);
         assert_eq!(roots, vec![group_id]);
+    }
+
+    #[gpui_kit::test]
+    fn apply_document_rebuilds_the_graph_from_the_new_document(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.write_project_file(
+                &WorkspacePath::parse("entities/hero.xml").expect("entity path"),
+                "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>",
+                None,
+            ))
+            .expect("entity written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let empty =
+            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("empty canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    empty,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                NodeId::parse("hero-card").expect("node id"),
+                CanvasNodeData::Reference(
+                    ReferenceView::new("hero".to_owned()).expect("reference"),
+                ),
+                Point::new(10.0, 20.0).expect("point"),
+            )])
+            .expect("nodes");
+        panel.update(cx, |panel, cx| {
+            panel.apply_document(document, None, cx);
+        });
+        let bounds = cx.update(|cx| {
+            panel
+                .read(cx)
+                .graph
+                .read(cx)
+                .content_bounds(Some(&[node_graph::NodeId::new("hero-card")]))
+        });
+        assert!(bounds.is_some());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[test]

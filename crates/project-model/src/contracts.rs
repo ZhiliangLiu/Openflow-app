@@ -2043,9 +2043,11 @@ impl SemanticSnapshot {
     }
 
     pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {
-        self.rows
-            .get(node.as_str())
-            .map(|row| self.compute_freshness(row))
+        self.rows.get(node.as_str()).map(|row| {
+            let mut visiting = std::collections::BTreeSet::new();
+            let mut cache = BTreeMap::new();
+            self.compute_freshness_inner(row, &mut visiting, &mut cache)
+        })
     }
 
     pub fn symbols(&self) -> impl Iterator<Item = &SymbolRow> {
@@ -2103,7 +2105,30 @@ impl SemanticSnapshot {
         self.graph.dependents(node)
     }
 
-    fn compute_freshness(&self, row: &SymbolRow) -> Freshness {
+    fn compute_freshness_inner(
+        &self,
+        row: &SymbolRow,
+        visiting: &mut std::collections::BTreeSet<SymbolId>,
+        cache: &mut BTreeMap<SymbolId, Freshness>,
+    ) -> Freshness {
+        if let Some(&cached) = cache.get(&row.root) {
+            return cached;
+        }
+        if !visiting.insert(row.root.clone()) {
+            return Freshness::Invalid;
+        }
+        let result = self.compute_freshness_uncached(row, visiting, cache);
+        visiting.remove(&row.root);
+        cache.insert(row.root.clone(), result);
+        result
+    }
+
+    fn compute_freshness_uncached(
+        &self,
+        row: &SymbolRow,
+        visiting: &mut std::collections::BTreeSet<SymbolId>,
+        cache: &mut BTreeMap<SymbolId, Freshness>,
+    ) -> Freshness {
         if row.category != SymbolCategory::GenerationNode {
             return Freshness::Invalid;
         }
@@ -2143,7 +2168,7 @@ impl SemanticSnapshot {
                     .get(dependency.as_str())
                     .is_some_and(|row| row.category == SymbolCategory::GenerationNode)
             })
-            .any(|dependency| self.dependency_blocks_reuse(dependency));
+            .any(|dependency| self.dependency_blocks_reuse_inner(dependency, visiting, cache));
         if upstream_stale {
             return Freshness::Stale;
         }
@@ -2175,13 +2200,18 @@ impl SemanticSnapshot {
         Freshness::Fresh
     }
 
-    fn dependency_blocks_reuse(&self, dependency: &SymbolId) -> bool {
+    fn dependency_blocks_reuse_inner(
+        &self,
+        dependency: &SymbolId,
+        visiting: &mut std::collections::BTreeSet<SymbolId>,
+        cache: &mut BTreeMap<SymbolId, Freshness>,
+    ) -> bool {
         let locked = self
             .rows
             .get(dependency.as_str())
             .is_some_and(|row| row.generation_locked());
         if !locked {
-            return self.node_not_fresh(dependency);
+            return self.node_not_fresh_inner(dependency, visiting, cache);
         }
         self.freshness_inputs
             .get(dependency)
@@ -2258,9 +2288,15 @@ impl SemanticSnapshot {
             .any(|diagnostic| diagnostic.has_error())
     }
 
-    fn node_not_fresh(&self, node: &SymbolId) -> bool {
-        self.freshness(node)
-            .map(|freshness| freshness != Freshness::Fresh)
+    fn node_not_fresh_inner(
+        &self,
+        node: &SymbolId,
+        visiting: &mut std::collections::BTreeSet<SymbolId>,
+        cache: &mut BTreeMap<SymbolId, Freshness>,
+    ) -> bool {
+        self.rows
+            .get(node.as_str())
+            .map(|row| self.compute_freshness_inner(row, visiting, cache) != Freshness::Fresh)
             .unwrap_or(true)
     }
 }

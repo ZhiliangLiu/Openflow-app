@@ -686,7 +686,6 @@ impl CreativeStudioPanel {
             let is_active = idx == session.active_index;
             let can_adopt = take.decision != TakeDecision::Adopted;
             let node_id = session.node_id.clone();
-            let take_id = take.take_id.clone();
 
             cards = cards.child(
                 Surface::new()
@@ -744,18 +743,12 @@ impl CreativeStudioPanel {
                                                 if !can_adopt {
                                                     return;
                                                 }
-                                                let _ = this.state.handle_lightbox_key(
-                                                    &(idx + 1).to_string(),
-                                                    24,
-                                                );
-                                                if this
-                                                    .state
-                                                    .handle_lightbox_key("enter", 24)
-                                                    .is_some()
+                                                if let Some(adopted_take_id) =
+                                                    this.state.adopt_lightbox_slot(idx)
                                                 {
                                                     cx.emit(CreativeStudioEvent::AdoptTake {
                                                         node_id: node_id.clone(),
-                                                        take_id: take_id.clone(),
+                                                        take_id: adopted_take_id,
                                                     });
                                                 }
                                                 cx.notify();
@@ -1546,6 +1539,7 @@ impl CreativeStudioPanel {
     fn handle_studio_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if self.state.inline_prompt.open
             || self.state.active_drawer != CreativeStudioDrawer::LightboxTriage
+            || self.state.lightbox.is_none()
         {
             return;
         }

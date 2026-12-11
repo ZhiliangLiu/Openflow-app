@@ -120,6 +120,12 @@ impl CreativeStudioState {
         session.apply(cmd)
     }
 
+    pub fn adopt_lightbox_slot(&mut self, index: usize) -> Option<String> {
+        let session = self.lightbox.as_mut()?;
+        session.apply(TriageCommand::FocusSlot(index));
+        session.apply(TriageCommand::AdoptActive)
+    }
+
     pub fn refresh_rough_cut(
         &mut self,
         title: impl Into<String>,

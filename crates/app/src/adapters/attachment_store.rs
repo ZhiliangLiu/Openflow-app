@@ -32,8 +32,13 @@ impl WorkspaceAttachmentStore {
             .map_err(|_| AgentError::AttachmentPublishFailed)
     }
 
-    async fn store(&self, path: &WorkspacePath, bytes: &[u8]) -> Result<(), AgentError> {
-        store_content_addressed(&self.workspace, path, bytes).await
+    async fn store(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<(), AgentError> {
+        store_content_addressed_with_cancel(&self.workspace, path, bytes, cancel).await
     }
 }
 
@@ -63,7 +68,12 @@ async fn store_content_addressed_with_cancel(
         )
         .await
     {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            Ok(())
+        }
         Err(WorkspaceError::AlreadyExists) => {
             let content = workspace
                 .read_limited(path, bytes.len() as u64, cancel)
@@ -130,7 +140,7 @@ impl AttachmentStore for WorkspaceAttachmentStore {
             self.ensure_directory(ATTACHMENT_ROOT)
                 .await
                 .map_err(|_| AgentError::MentionInvalid)?;
-            self.store(&target, &bytes)
+            self.store(&target, &bytes, &cancel)
                 .await
                 .map_err(|error| match error {
                     AgentError::Cancelled => AgentError::Cancelled,
@@ -220,7 +230,7 @@ impl AttachmentStore for WorkspaceAttachmentStore {
                 return Err(AgentError::Cancelled);
             }
             self.ensure_directory(ATTACHMENT_ROOT).await?;
-            self.store(&path, &image.bytes).await?;
+            self.store(&path, &image.bytes, &cancel).await?;
             Ok(ImageReference {
                 id: image.id,
                 path: relative.clone(),

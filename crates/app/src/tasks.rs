@@ -708,8 +708,8 @@ impl AppHandle {
         let removed = {
             let mut state = self.state();
             let removed = state.tasks.pending_approvals.remove(id);
-            if removed.is_some() {
-                state.tasks.record_expired_agent_approval(id.clone());
+            if let Some(record) = removed.as_ref() {
+                state.tasks.record_expired_approval(id.clone(), record.kind);
                 state.emit(AppEvent::ApprovalChanged { id: id.clone() });
             }
             removed
@@ -718,7 +718,7 @@ impl AppHandle {
             drop(
                 record
                     .responder
-                    .send(Err(agent::AgentError::ApprovalInvalid.into())),
+                    .send(Err(approval_expired_error(record.kind))),
             );
         }
     }

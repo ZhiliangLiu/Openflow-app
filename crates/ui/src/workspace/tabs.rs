@@ -249,6 +249,17 @@ impl TabStripModel {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = Some(to);
+        if let Some(preview) = self.preview {
+            self.preview = Some(if preview == from {
+                to
+            } else if from < preview && preview <= to {
+                preview - 1
+            } else if to <= preview && preview < from {
+                preview + 1
+            } else {
+                preview
+            });
+        }
     }
 
     pub fn rekey_paths(&mut self, from: &str, to: &str) {
@@ -337,6 +348,24 @@ mod tests {
         tabs.open_pinned(target("c.md"));
         tabs.close(&target("a.md"));
         assert_eq!(tabs.active_target(), Some(&target("c.md")));
+    }
+
+    #[test]
+    fn moving_tabs_updates_the_preview_index() {
+        let mut tabs = TabStripModel::new();
+        tabs.open_pinned(target("a.md"));
+        tabs.open_pinned(target("b.md"));
+        tabs.open_pinned(target("c.md"));
+        tabs.open_preview(target("d.md"));
+        assert_eq!(tabs.preview, Some(3));
+        tabs.move_tab(0, 3);
+        assert_eq!(tabs.preview, Some(2));
+        assert_eq!(tabs.active_target(), Some(&target("a.md")));
+        tabs.move_tab(3, 0);
+        assert_eq!(tabs.preview, Some(3));
+        assert_eq!(tabs.active_target(), Some(&target("a.md")));
+        tabs.move_tab(3, 1);
+        assert_eq!(tabs.preview, Some(1));
     }
 
     #[test]

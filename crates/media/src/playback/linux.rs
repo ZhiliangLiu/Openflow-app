@@ -605,7 +605,6 @@ impl PlaybackBackend for GStreamerBackend {
             if revision <= inner.revision {
                 return Ok(());
             }
-            inner.revision = revision;
             match inner.status {
                 PlaybackStatus::Ready | PlaybackStatus::Playing | PlaybackStatus::Ended => {
                     inner.status = PlaybackStatus::Paused;
@@ -615,6 +614,7 @@ impl PlaybackBackend for GStreamerBackend {
                     return Err(PlaybackError::InvalidRequest);
                 }
             }
+            inner.revision = revision;
         }
         self.emit_state(session, &shared);
         self.dispatch(PlaybackCommand::Step(session, revision, step))
@@ -913,10 +913,10 @@ impl ActiveSession {
         let snapshot = self.shared.snapshot();
         playbin.set_property("volume", f64::from(snapshot.volume));
         playbin.set_property("mute", snapshot.muted);
+        let bus = playbin.bus().ok_or(PlaybackError::BackendUnavailable)?;
         playbin
             .set_state(gst::State::Paused)
             .map_err(|_| PlaybackError::BackendUnavailable)?;
-        let bus = playbin.bus().ok_or(PlaybackError::BackendUnavailable)?;
         let (result, state, _) = playbin.state(Some(clock(STATE_TIMEOUT)));
         if result.is_err() || state != gst::State::Paused {
             let error = read_bus_error(
@@ -1360,6 +1360,12 @@ impl ActiveSession {
                 position,
             });
             control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
+            if let Some(request) = self.queued.take() {
+                self.eos = false;
+                lock(&self.shared.inner).status = PlaybackStatus::Paused;
+                control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
+                self.issue(control, request);
+            }
             return;
         }
         let looping = lock(&self.shared.inner).looping;
@@ -2530,10 +2536,10 @@ impl DecodeSession {
             DecodeKind::Video => pipeline.set_property("video-sink", &bin),
             DecodeKind::Audio => pipeline.set_property("audio-sink", &bin),
         }
+        let bus = pipeline.bus().ok_or(PlaybackError::BackendUnavailable)?;
         pipeline
             .set_state(gst::State::Paused)
             .map_err(|_| PlaybackError::Interrupted)?;
-        let bus = pipeline.bus().ok_or(PlaybackError::BackendUnavailable)?;
         let session = Self {
             path: path.to_path_buf(),
             pipeline,

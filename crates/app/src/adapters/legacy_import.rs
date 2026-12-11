@@ -1,7 +1,7 @@
 use crate::*;
 use connectors::{
     A2aCardSummary, A2aClient, A2aEndpoint, A2aTeamRecord, FetchOptions, McpServerDraft,
-    McpServerId, McpServerRecord, RequestContext, SearchOptions,
+    McpServerId, McpServerRecord, McpTransport, RequestContext, SearchOptions,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 use types::CancellationToken;
 use workspace::SettingsStore;
 
-use super::connector_settings::{
-    a2a_token_credential_key, servers_from, web_search_credential_key,
-};
+use super::connector_settings::servers_from;
 
 const LEGACY_IMPORT_MARKER: &str = "legacy_import";
 const TEAM_CARD_DEADLINE: Duration = Duration::from_secs(5);
@@ -52,7 +50,7 @@ impl AppHandle {
         let mut updated = current;
         let mut report = LegacyImportReport::default();
         import_mcp_servers(&legacy, &mut updated, &mut report)?;
-        import_remote_teams(self, &legacy, &mut updated, &mut report).await?;
+        import_remote_teams(&legacy, &mut updated, &mut report).await?;
         import_tool_configs(self, &legacy, &mut updated, &mut report)?;
         if legacy.inbound_a2a {
             skip(&mut report, "a2a", "legacy.inbound_not_imported");
@@ -140,8 +138,7 @@ fn import_mcp_servers(
     for draft in outcome.drafts() {
         let duplicate = records.iter().any(|record| {
             record.name() == draft.name()
-                && std::mem::discriminant(record.transport())
-                    == std::mem::discriminant(draft.transport())
+                && same_transport_endpoint(record.transport(), draft.transport())
         });
         if duplicate {
             skip(report, draft.name().to_owned(), "legacy.duplicate");
@@ -157,6 +154,30 @@ fn import_mcp_servers(
     write_servers(updated, &records)?;
     report_bundles(legacy, report);
     Ok(())
+}
+
+fn same_transport_endpoint(left: &McpTransport, right: &McpTransport) -> bool {
+    match (left, right) {
+        (
+            McpTransport::Stdio {
+                command: left_command,
+                args: left_args,
+                cwd: left_cwd,
+                ..
+            },
+            McpTransport::Stdio {
+                command: right_command,
+                args: right_args,
+                cwd: right_cwd,
+                ..
+            },
+        ) => left_command == right_command && left_args == right_args && left_cwd == right_cwd,
+        (
+            McpTransport::StreamableHttp { url: left_url, .. },
+            McpTransport::StreamableHttp { url: right_url, .. },
+        ) => left_url == right_url,
+        _ => false,
+    }
 }
 
 fn report_bundles(legacy: &LegacySettings, report: &mut LegacyImportReport) {
@@ -193,7 +214,6 @@ fn write_servers(value: &mut Value, records: &[McpServerRecord]) -> Result<(), A
 }
 
 async fn import_remote_teams(
-    handle: &AppHandle,
     legacy: &LegacySettings,
     updated: &mut Value,
     report: &mut LegacyImportReport,
@@ -281,11 +301,7 @@ async fn import_remote_teams(
         };
         let record = A2aTeamRecord::new(card_url, card, now_ms());
         let record = match token {
-            Some(token) => {
-                let key = a2a_token_credential_key(name)?;
-                handle.set_credential(&key, &logging::Secret::new(token.to_owned()))?;
-                record.with_token(key.reference())
-            }
+            Some(token) => record.with_token(token),
             None => record,
         }
         .with_enabled(enabled);
@@ -414,15 +430,17 @@ fn import_web_search(
     let mut changed = assign(section, "provider", Value::String(provider.to_owned()));
     changed |= assign(section, "max_results", Value::from(max_results));
     changed |= assign(section, "timeout_ms", Value::from(timeout_ms));
-    if let Some(secret) = deepseek {
-        let key = web_search_credential_key("deepseek_api_key")?;
-        handle.set_credential(&key, &logging::Secret::new(secret))?;
-        changed |= assign(section, "deepseek_api_key", Value::String(key.reference()));
+    if let Some(secret) = deepseek
+        && !has_stored_credential(handle, section.get("deepseek_api_key"))?
+    {
+        section.insert("deepseek_api_key".to_owned(), Value::String(secret));
+        changed = true;
     }
-    if let Some(secret) = tavily {
-        let key = web_search_credential_key("tavily_api_key")?;
-        handle.set_credential(&key, &logging::Secret::new(secret))?;
-        changed |= assign(section, "tavily_api_key", Value::String(key.reference()));
+    if let Some(secret) = tavily
+        && !has_stored_credential(handle, section.get("tavily_api_key"))?
+    {
+        section.insert("tavily_api_key".to_owned(), Value::String(secret));
+        changed = true;
     }
     if changed {
         report.imported.push("web_search".to_owned());
@@ -430,6 +448,16 @@ fn import_web_search(
         skip(report, "web_search", "legacy.duplicate");
     }
     Ok(())
+}
+
+fn has_stored_credential(handle: &AppHandle, value: Option<&Value>) -> Result<bool, AppError> {
+    let Some(reference) = value.and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let Some(key) = CredentialKey::parse_reference(reference) else {
+        return Ok(false);
+    };
+    Ok(handle.credential(&key)?.is_some())
 }
 
 fn import_web_fetch(

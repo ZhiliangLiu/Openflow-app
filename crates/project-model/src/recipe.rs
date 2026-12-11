@@ -326,13 +326,36 @@ fn interpolate_template(
     params: &BTreeMap<String, String>,
     slots: &BTreeMap<String, String>,
 ) -> String {
-    let mut out = template.to_string();
-    for (k, v) in params {
-        out = out.replace(&format!("{{{{{k}}}}}"), v);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open..];
+        if after_open.starts_with("{{{") {
+            out.push('{');
+            rest = &after_open[1..];
+            continue;
+        }
+        let body = &after_open[2..];
+        if let Some(close) = body.find("}}") {
+            let key = &body[..close];
+            if let Some(value) = params.get(key) {
+                out.push_str(value);
+                rest = &body[close + 2..];
+                continue;
+            }
+            if let Some(slot) = key.strip_prefix("slot:")
+                && let Some(concrete) = slots.get(slot)
+            {
+                out.push_str(concrete);
+                rest = &body[close + 2..];
+                continue;
+            }
+        }
+        out.push_str("{{");
+        rest = body;
     }
-    for (slot, concrete) in slots {
-        out = out.replace(&format!("{{{{slot:{slot}}}}}"), concrete);
-    }
+    out.push_str(rest);
     out
 }
 
@@ -343,7 +366,10 @@ fn has_cycle(nodes: &[RecipeNodeTemplate], edges: &[RecipeEdgeTemplate]) -> bool
         .map(|node| (node.slot_id.as_str(), 0usize))
         .collect();
     for edge in edges {
-        if edge.from_slot == edge.to_slot {
+        if edge.from_slot == edge.to_slot
+            || !indegree.contains_key(edge.from_slot.as_str())
+            || !indegree.contains_key(edge.to_slot.as_str())
+        {
             continue;
         }
         adjacency
@@ -370,7 +396,7 @@ fn has_cycle(nodes: &[RecipeNodeTemplate], edges: &[RecipeEdgeTemplate]) -> bool
             }
         }
     }
-    visited < nodes.len()
+    visited < indegree.len()
 }
 
 fn recipe_error(code: &'static str, field: &str, expected: &str) -> Diagnostic {
@@ -476,7 +502,10 @@ fn split_markdown_sections(content: &str) -> Vec<(String, Range<usize>)> {
         return vec![("Document".to_string(), 0..content.len())];
     }
 
-    let mut sections = Vec::with_capacity(headings.len());
+    let mut sections = Vec::with_capacity(headings.len() + 1);
+    if headings[0].1 > 0 {
+        sections.push(("Document".to_string(), 0..headings[0].1));
+    }
     for i in 0..headings.len() {
         let start = headings[i].1;
         let end = headings.get(i + 1).map(|h| h.1).unwrap_or(content.len());
@@ -495,6 +524,10 @@ fn extract_matching_refs(text: &str, known_nodes: &BTreeSet<String>) -> Vec<Stri
             let start = i + 2;
             if let Some(rel_end) = text[start..].find('}') {
                 let raw = &text[start..start + rel_end];
+                if raw.contains('{') || raw.contains('\n') {
+                    i += 2;
+                    continue;
+                }
                 let root = raw.split(['/', '#']).next().unwrap_or("").trim();
                 if known_nodes.contains(root) && seen.insert(root.to_string()) {
                     found.push(root.to_string());

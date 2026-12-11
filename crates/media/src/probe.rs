@@ -86,6 +86,7 @@ impl FfmpegQualityProber {
                 "stream=width,height,r_frame_rate:format=duration",
                 "-of",
                 "flat=s=_",
+                "-i",
             ])
             .arg(path)
             .stdin(Stdio::null())
@@ -115,6 +116,7 @@ impl FfmpegQualityProber {
             ])
             .stdin(Stdio::null())
             .output()
+            && black_out.status.success()
         {
             let stderr = String::from_utf8_lossy(&black_out.stderr);
             let total_black_s = parse_blackdetect_seconds(&stderr);
@@ -132,6 +134,7 @@ impl FfmpegQualityProber {
             .args(["-vn", "-af", "volumedetect", "-f", "null", "-"])
             .stdin(Stdio::null())
             .output()
+            && vol_out.status.success()
         {
             let stderr = String::from_utf8_lossy(&vol_out.stderr);
             metrics.peak_audio_dbfs = parse_volumedetect_max_db(&stderr);
@@ -501,8 +504,11 @@ fn parse_rational_fps(raw: &str) -> Option<f64> {
     if let Some((num, den)) = raw.split_once('/') {
         let n = num.trim().parse::<f64>().ok()?;
         let d = den.trim().parse::<f64>().ok()?;
-        if d > 0.0 && n.is_finite() && d.is_finite() {
-            return Some(n / d);
+        if n > 0.0 && d > 0.0 && n.is_finite() && d.is_finite() {
+            let fps = n / d;
+            if fps.is_finite() && fps > 0.0 {
+                return Some(fps);
+            }
         }
         return None;
     }
@@ -516,18 +522,37 @@ fn find_executable(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
         let candidate = dir.join(name);
-        if candidate.is_file() {
+        if is_executable(&candidate) {
             return Some(candidate);
         }
         #[cfg(windows)]
         {
             let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
+            if is_executable(&exe) {
                 return Some(exe);
             }
         }
     }
     None
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 #[cfg(test)]

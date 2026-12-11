@@ -84,7 +84,7 @@ impl GalleryView {
         let search_focused = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("assets.search.placeholder").into_owned())
         });
-        let cache = cx.new(|_| ThumbnailCache::new(handle, 16 << 20));
+        let cache = cx.new(|cx| ThumbnailCache::new(handle, 16 << 20, cx));
         let ready_item = MediaItem::new(
             "gallery-media-ready",
             "frame.png",

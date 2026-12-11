@@ -283,11 +283,18 @@ impl RuntimeInner {
         retry_message: &mut Option<String>,
     ) -> Result<(), AgentError> {
         let mut started: Option<Instant> = None;
-        while let Some(item) = stream.next().await {
-            if cancel.is_cancelled() {
-                turn.decode_ms = decode_ms(started);
-                return Err(AgentError::Cancelled);
-            }
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    turn.decode_ms = decode_ms(started);
+                    return Err(AgentError::Cancelled);
+                }
+                item = stream.next() => match item {
+                    Some(item) => item,
+                    None => break,
+                },
+            };
             let event = match item {
                 Ok(event) => event,
                 Err(error) => {

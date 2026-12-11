@@ -119,7 +119,11 @@ pub fn explain_staleness(
             for dep in snapshot.dependencies(node) {
                 if let Some(dep_row) = snapshot.row(dep.as_str()) {
                     let prev_rev = record.upstream_revisions.get(dep.as_str());
-                    if prev_rev.map(String::as_str) != Some(dep_row.revision()) {
+                    let rev_changed = prev_rev.map(String::as_str) != Some(dep_row.revision());
+                    let dep_blocks_reuse = dep_row.category() == SymbolCategory::GenerationNode
+                        && !dep_row.generation_locked()
+                        && snapshot.freshness(dep) != Some(Freshness::Fresh);
+                    if rev_changed || dep_blocks_reuse {
                         causes.push(StalenessCause::UpstreamSymbolChanged {
                             symbol: dep.as_str().to_string(),
                             display_name: dep_row.display_name().to_string(),
@@ -127,7 +131,10 @@ pub fn explain_staleness(
                             current_revision: dep_row.revision().to_string(),
                         });
                     }
-                    if let Some(media_path) = dep_row.media_source() {
+                    let media_path = dep_row
+                        .media_source()
+                        .or_else(|| snapshot.output_media(dep).map(|(path, _)| path));
+                    if let Some(media_path) = media_path {
                         let current_digest = snapshot
                             .facts()
                             .get(media_path)
@@ -148,14 +155,32 @@ pub fn explain_staleness(
                 }
             }
         } else if freshness == Freshness::Stale {
-            for dep in snapshot.dependencies(node) {
+            let deps = snapshot.dependencies(node);
+            for dep in &deps {
                 if let Some(dep_row) = snapshot.row(dep.as_str()) {
+                    if dep_row.category() == SymbolCategory::GenerationNode
+                        && dep_row.generation_locked()
+                    {
+                        continue;
+                    }
                     causes.push(StalenessCause::UpstreamSymbolChanged {
                         symbol: dep.as_str().to_string(),
                         display_name: dep_row.display_name().to_string(),
                         previous_revision: None,
                         current_revision: dep_row.revision().to_string(),
                     });
+                }
+            }
+            if causes.is_empty() {
+                for dep in deps {
+                    if let Some(dep_row) = snapshot.row(dep.as_str()) {
+                        causes.push(StalenessCause::UpstreamSymbolChanged {
+                            symbol: dep.as_str().to_string(),
+                            display_name: dep_row.display_name().to_string(),
+                            previous_revision: None,
+                            current_revision: dep_row.revision().to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -245,6 +270,7 @@ pub fn summarize_cascade_impact(
 
 fn count_transitive_dependents(snapshot: &SemanticSnapshot, root: &SymbolId) -> usize {
     let mut visited = BTreeSet::new();
+    visited.insert(root.clone());
     let mut stack = vec![root.clone()];
     while let Some(current) = stack.pop() {
         for dep in snapshot.dependents(&current) {
@@ -253,7 +279,7 @@ fn count_transitive_dependents(snapshot: &SemanticSnapshot, root: &SymbolId) -> 
             }
         }
     }
-    visited.len()
+    visited.len().saturating_sub(1)
 }
 
 #[cfg(test)]

@@ -360,14 +360,13 @@ impl WgpuPoseBackend {
             },
             extent,
         );
-        let submission = self.queue.submit(std::iter::once(encoder.finish()));
-
         if cancel.is_cancelled() {
             return Err(SceneError::new(
                 SceneErrorCode::Cancelled,
-                "wgpu pose render cancelled before readback",
+                "wgpu pose render cancelled before submit",
             ));
         }
+        let submission = self.queue.submit(std::iter::once(encoder.finish()));
 
         let slice = staging_buffer.slice(..);
         let map_result = Arc::new(Mutex::new(None));
@@ -415,10 +414,10 @@ impl WgpuPoseBackend {
                 "wgpu staging buffer range is not mapped",
             )
         })?;
-        let rgba = strip_row_padding(&mapped, width, height, bytes_per_row)?;
+        let rgba = strip_row_padding(&mapped, width, height, bytes_per_row);
         drop(mapped);
         staging_buffer.unmap();
-        Ok(rgba)
+        rgba
     }
 }
 
@@ -491,7 +490,11 @@ pub(crate) fn build_scene_mesh(
             &mut vertices,
             &mut indices,
             prop.center,
-            prop.half_extents,
+            Vec3::new(
+                prop.half_extents.x.abs(),
+                prop.half_extents.y.abs(),
+                prop.half_extents.z.abs(),
+            ),
             color,
         );
     }

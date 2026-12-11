@@ -91,7 +91,7 @@ impl Vec3 {
 
     pub fn normalize_or_zero(self) -> Self {
         let magnitude = self.length();
-        if magnitude > EPSILON {
+        if magnitude.is_finite() && magnitude > EPSILON {
             self * (1.0 / magnitude)
         } else {
             Self::ZERO
@@ -100,7 +100,7 @@ impl Vec3 {
 
     pub fn normalize_or(self, fallback: Self) -> Self {
         let magnitude = self.length();
-        if magnitude > EPSILON {
+        if magnitude.is_finite() && magnitude > EPSILON {
             self * (1.0 / magnitude)
         } else {
             fallback
@@ -129,9 +129,9 @@ impl Vec3 {
 
     pub fn clamp(self, minimum: Self, maximum: Self) -> Self {
         Self::new(
-            self.x.clamp(minimum.x, maximum.x),
-            self.y.clamp(minimum.y, maximum.y),
-            self.z.clamp(minimum.z, maximum.z),
+            clamp_f32(self.x, minimum.x, maximum.x),
+            clamp_f32(self.y, minimum.y, maximum.y),
+            clamp_f32(self.z, minimum.z, maximum.z),
         )
     }
 }
@@ -258,7 +258,7 @@ impl Quat {
     pub fn normalize(self) -> Self {
         let magnitude =
             (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt();
-        if magnitude > EPSILON {
+        if magnitude.is_finite() && magnitude > EPSILON {
             let inverse = 1.0 / magnitude;
             Self::new(
                 self.x * inverse,
@@ -315,10 +315,19 @@ impl Quat {
         let (swing, twist) = normalized_self.decompose_swing_twist(twist_axis);
         let clamped_swing = clamp_quaternion_angle(swing, max_swing_radians);
         let twist_angle = signed_axis_angle(twist, twist_axis);
-        let clamped_twist_angle = twist_angle.clamp(min_twist_radians, max_twist_radians);
+        let clamped_twist_angle = clamp_f32(twist_angle, min_twist_radians, max_twist_radians);
         let clamped_twist = Self::from_axis_angle(twist_axis, clamped_twist_angle);
         clamped_swing.mul_quat(clamped_twist).normalize()
     }
+}
+
+fn clamp_f32(value: f32, bound_a: f32, bound_b: f32) -> f32 {
+    if value.is_nan() || bound_a.is_nan() || bound_b.is_nan() {
+        return value;
+    }
+    let low = bound_a.min(bound_b);
+    let high = bound_a.max(bound_b);
+    value.clamp(low, high)
 }
 
 fn clamp_quaternion_angle(quaternion: Quat, max_radians: f32) -> Quat {

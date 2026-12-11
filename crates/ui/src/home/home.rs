@@ -157,7 +157,8 @@ impl HomeView {
         });
         let composer_focus = composer.read(cx).focus_handle(cx);
         let handle = app_state.read(cx).handle().clone();
-        let thumbnail_cache = cx.new(|_| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET));
+        let thumbnail_cache =
+            cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET, cx));
         let region_focus = cx.focus_handle();
         let mut subscriptions = vec![cx.subscribe(
             &app_state,

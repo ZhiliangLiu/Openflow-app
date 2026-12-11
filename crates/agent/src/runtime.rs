@@ -333,6 +333,10 @@ impl SessionState {
     }
 
     fn close(&self) {
+        let _active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.closed.store(true, Ordering::SeqCst);
     }
 
@@ -1569,6 +1573,9 @@ impl RuntimeInner {
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.is_closed() {
+            return Err(AgentError::SessionNotFound);
+        }
         if active.is_some() {
             return Err(AgentError::RunActive);
         }
@@ -2460,6 +2467,15 @@ impl RuntimeInner {
                 }
                 index = end;
                 if let Some(outcome) = stop_outcome {
+                    for remaining in &turn.calls[index..] {
+                        self.finish_tool_execution(
+                            state,
+                            remaining,
+                            ToolExecution::Cancelled,
+                            cancel,
+                        )
+                        .await;
+                    }
                     return (Some(outcome), all_failed);
                 }
             } else {

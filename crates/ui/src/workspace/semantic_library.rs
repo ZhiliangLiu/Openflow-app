@@ -596,7 +596,7 @@ impl SemanticLibrary {
             }
         }
         let handle = app_state.read(cx).handle().clone();
-        let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_BUDGET));
+        let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, THUMBNAIL_BUDGET, cx));
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         let app_subscription = cx.observe(&app_state, |this, _, cx| {
             let version = this.app_state.read(cx).semantic_snapshot_version();

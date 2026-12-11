@@ -357,6 +357,63 @@ async fn imports_legacy_settings_with_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_name_with_different_endpoints_imports_both_mcp_servers() {
+    let root = tempfile::tempdir().expect("root");
+    let mut value = fixture();
+    value["mcpServers"] = json!([
+        {
+            "name": "same",
+            "transport": "stdio",
+            "enabled": true,
+            "command": "/example/bin/one",
+            "args": ["--one"],
+            "cwd": "/example/one"
+        },
+        {
+            "name": "same",
+            "transport": "stdio",
+            "enabled": true,
+            "command": "/example/bin/two",
+            "args": ["--two"],
+            "cwd": "/example/two"
+        }
+    ]);
+    value["mcpBundles"] = json!({});
+    value["remoteConnections"] = json!({});
+    value["a2a"] = json!({});
+    write_settings(&root.path().join("data"), &value);
+    let (mut app, handle, _data, _credentials) = start(root.path()).await;
+
+    let report = handle
+        .import_legacy_connector_settings()
+        .await
+        .expect("import");
+    assert_eq!(
+        report
+            .imported()
+            .iter()
+            .filter(|name| name.as_str() == "same")
+            .count(),
+        2
+    );
+    let snapshot = handle.connector_settings().await.expect("settings");
+    let servers = snapshot.settings()["mcp"]["servers"]
+        .as_array()
+        .expect("servers")
+        .iter()
+        .filter(|server| server["name"] == json!("same"))
+        .collect::<Vec<_>>();
+    assert_eq!(servers.len(), 2);
+    let mut commands = servers
+        .iter()
+        .map(|server| server["command"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    commands.sort();
+    assert_eq!(commands, ["/example/bin/one", "/example/bin/two"]);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repeated_import_deduplicates_without_rewriting_settings() {
     let root = tempfile::tempdir().expect("root");
     let (port, server) = card_server();

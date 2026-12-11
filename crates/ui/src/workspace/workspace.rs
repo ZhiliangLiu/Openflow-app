@@ -224,6 +224,7 @@ pub struct WorkspaceShell {
     canvas_restore_attempted: bool,
     pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
     document: Option<Entity<DocumentPanel>>,
+    document_subscription: Option<Subscription>,
     agent: Entity<AgentPanel>,
     left: Entity<LeftSidebarPanel>,
     library: Entity<SemanticLibrary>,
@@ -303,6 +304,7 @@ impl WorkspaceShell {
             canvas_restore_attempted: false,
             pending_canvas_focus: None,
             document: None,
+            document_subscription: None,
             agent,
             left,
             library,
@@ -491,6 +493,7 @@ impl WorkspaceShell {
             self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
             self.document = None;
+            self.document_subscription = None;
             self.tabs = TabStripModel::new();
             self.mode = CenterMode::Canvas;
             self.library_overlay = false;
@@ -556,6 +559,7 @@ impl WorkspaceShell {
             self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
             self.document = None;
+            self.document_subscription = None;
             self.tabs = TabStripModel::new();
             self.pending_local_state = None;
             self.app_state
@@ -1407,6 +1411,7 @@ impl WorkspaceShell {
             .is_some_and(|document| path_matches(document.read(cx).path().as_str(), &from))
         {
             self.document = None;
+            self.document_subscription = None;
         }
         self.sync_file_tree_tab(cx);
         self.show_active_target(window, cx);
@@ -1623,7 +1628,7 @@ impl WorkspaceShell {
             this.arm_save_badge_settle(cx);
             cx.notify();
         });
-        self._subscriptions.push(subscription);
+        self.document_subscription = Some(subscription);
         self.document = Some(document);
         cx.notify();
     }

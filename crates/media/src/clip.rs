@@ -395,11 +395,11 @@ impl FfmpegClipMaterializer {
             Ok(Ok(bytes)) => bytes,
             Ok(Err(_)) | Err(_) => return Err(ClipMaterializationError::DecodeFailed),
         };
-        if !status.success() {
-            return Err(ClipMaterializationError::DecodeFailed);
-        }
         if bytes.len() > MAX_PROBE_BYTES {
             return Err(ClipMaterializationError::TooLarge);
+        }
+        if !status.success() {
+            return Err(ClipMaterializationError::DecodeFailed);
         }
         Ok(bytes)
     }

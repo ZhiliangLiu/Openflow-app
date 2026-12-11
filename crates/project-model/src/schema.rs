@@ -335,8 +335,18 @@ impl Entity {
             && !voice.provider.trim().is_empty()
             && !voice.voice_id.trim().is_empty()
         {
-            let speech_rate = format!("{:.2}", voice.speech_rate.clamp(0.5, 2.0));
-            let pitch_semitones = format!("{:.1}", voice.pitch_semitones.clamp(-12.0, 12.0));
+            let speech_rate_val = if voice.speech_rate.is_finite() {
+                voice.speech_rate.clamp(0.5, 2.0)
+            } else {
+                1.0
+            };
+            let pitch_val = if voice.pitch_semitones.is_finite() {
+                voice.pitch_semitones.clamp(-12.0, 12.0)
+            } else {
+                0.0
+            };
+            let speech_rate = format!("{:.2}", speech_rate_val);
+            let pitch_semitones = format!("{:.1}", pitch_val);
             let reference_audio = voice.reference_audio.as_deref().unwrap_or("");
             let emotion_default = voice.emotion_default.as_deref().unwrap_or("");
             let mut attributes = vec![
@@ -2049,9 +2059,14 @@ fn parse_entity_inner(source: &str, revision: &str) -> Result<Entity, Vec<Diagno
                     );
                     continue;
                 }
-                match VoiceBinding::parse_from_entity_xml(source) {
+                match VoiceBinding::parse_from_entity_xml(text) {
                     Ok(binding) => voice = binding,
-                    Err(diagnostic) => context.diagnostics.push(diagnostic),
+                    Err(diagnostic) => context.error(
+                        diagnostic.code(),
+                        diagnostic.range().clone(),
+                        diagnostic.field(),
+                        diagnostic.expected(),
+                    ),
                 }
             }
             "variant" => {

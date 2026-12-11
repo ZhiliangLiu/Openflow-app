@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use app::{AppHandle, AssetType};
-use gpui::{AppContext as _, Context, ElementId, Pixels, RenderImage, Size, Task, Window, px};
+use gpui::{
+    App, AppContext as _, Context, ElementId, Pixels, RenderImage, Size, Subscription, Task,
+    Window, px,
+};
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
     RgbaImage,
@@ -212,6 +215,7 @@ pub struct ThumbnailCache {
     jobs: Vec<RunningJob>,
     generation: u64,
     evicted_while_requested: HashSet<CacheKey>,
+    _release_subscription: Option<Subscription>,
 }
 
 impl ThumbnailCache {
@@ -219,7 +223,8 @@ impl ThumbnailCache {
         self.app.as_ref()
     }
 
-    pub fn new(app: AppHandle, byte_budget: usize) -> Self {
+    pub fn new(app: AppHandle, byte_budget: usize, cx: &mut Context<Self>) -> Self {
+        let release_subscription = cx.on_release(|cache, cx| cache.release(cx));
         Self {
             app: Some(app),
             byte_budget,
@@ -234,6 +239,7 @@ impl ThumbnailCache {
             jobs: Vec::new(),
             generation: 0,
             evicted_while_requested: HashSet::new(),
+            _release_subscription: Some(release_subscription),
         }
     }
 
@@ -313,6 +319,11 @@ impl ThumbnailCache {
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.release(cx);
+        cx.notify();
+    }
+
+    fn release(&mut self, cx: &mut App) {
         for job in self.jobs.drain(..) {
             job.cancel.store(true, Ordering::Relaxed);
         }
@@ -327,7 +338,6 @@ impl ThumbnailCache {
         self.prefetch.clear();
         self.visible_since.clear();
         self.evicted_while_requested.clear();
-        cx.notify();
     }
 
     pub fn resident_bytes(&self) -> usize {
@@ -554,14 +564,23 @@ impl ThumbnailCache {
             .iter()
             .position(|job| job.key == key && job.generation == generation)
         else {
+            if let Ok(decoded) = result {
+                cx.drop_image(decoded.image, None);
+            }
             return;
         };
         let job = self.jobs.remove(index);
         if job.cancel.load(Ordering::Relaxed) {
+            if let Ok(decoded) = result {
+                cx.drop_image(decoded.image, None);
+            }
             self.launch_jobs(cx);
             return;
         }
         if job.started.elapsed() >= DECODE_DEADLINE {
+            if let Ok(decoded) = result {
+                cx.drop_image(decoded.image, None);
+            }
             self.states.insert(key.revision, MediaState::TooLarge);
             cx.notify();
             self.launch_jobs(cx);
@@ -696,6 +715,7 @@ impl ThumbnailCache {
             jobs: Vec::new(),
             generation: 0,
             evicted_while_requested: HashSet::new(),
+            _release_subscription: None,
         }
     }
 

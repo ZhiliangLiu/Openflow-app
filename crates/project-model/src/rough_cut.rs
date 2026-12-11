@@ -186,8 +186,8 @@ impl RoughCutTimeline {
             .iter()
             .filter(|s| s.source_kind == ShotSourceKind::AdoptedVideo)
             .map(|s| s.duration_ms)
-            .sum();
-        (adopted_ms as f32) / (self.total_duration_ms as f32)
+            .fold(0u64, u64::saturating_add);
+        ((adopted_ms as f32) / (self.total_duration_ms as f32)).clamp(0.0, 1.0)
     }
 
     pub fn shot_at_ms(&self, playhead_ms: u64) -> Option<&RoughCutShot> {
@@ -305,7 +305,12 @@ pub fn export_otio_json(timeline: &RoughCutTimeline) -> String {
 
 pub fn export_fcpxml(timeline: &RoughCutTimeline) -> String {
     let fps = timeline.fps.max(1);
-    let total_frames = ms_to_frames(timeline.total_duration_ms, fps).max(1);
+    let total_frames = timeline
+        .shots
+        .iter()
+        .map(|shot| ms_to_frames(shot.duration_ms, fps).max(1))
+        .fold(0u64, u64::saturating_add)
+        .max(1);
     let mut xml = String::new();
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     xml.push_str("<!DOCTYPE fcpxml>\n");
@@ -317,19 +322,21 @@ pub fn export_fcpxml(timeline: &RoughCutTimeline) -> String {
     ));
 
     for (idx, shot) in timeline.shots.iter().enumerate() {
+        let in_frames = ms_to_frames(shot.in_point_ms, fps);
+        let dur_frames = ms_to_frames(shot.duration_ms, fps).max(1);
         if let Some(path) = shot.visual_path.as_deref() {
-            let dur_frames = ms_to_frames(shot.duration_ms, fps).max(1);
+            let asset_dur_frames =
+                ms_to_frames(shot.out_point_ms, fps).max(in_frames.saturating_add(dur_frames));
             xml.push_str(&format!(
                 "    <asset id=\"r{}\" name=\"{}\" src=\"{}\" start=\"0s\" duration=\"{}/{}s\" hasVideo=\"1\" format=\"r1\"/>\n",
                 idx + 2,
                 escape_xml_attribute(&shot.title),
                 escape_xml_attribute(path),
-                dur_frames,
+                asset_dur_frames,
                 fps
             ));
         }
         if let Some(audio_path) = shot.scratch_audio_path.as_deref() {
-            let dur_frames = ms_to_frames(shot.duration_ms, fps).max(1);
             xml.push_str(&format!(
                 "    <asset id=\"r{}\" name=\"{}\" src=\"{}\" start=\"0s\" duration=\"{}/{}s\" hasVideo=\"0\" hasAudio=\"1\"/>\n",
                 timeline.shots.len() + idx + 2,
@@ -357,8 +364,9 @@ pub fn export_fcpxml(timeline: &RoughCutTimeline) -> String {
     ));
     xml.push_str("          <spine>\n");
 
+    let mut spine_cursor_frames = 0u64;
     for (idx, shot) in timeline.shots.iter().enumerate() {
-        let offset_frames = ms_to_frames(shot.start_on_timeline_ms, fps);
+        let offset_frames = spine_cursor_frames;
         let in_frames = ms_to_frames(shot.in_point_ms, fps);
         let dur_frames = ms_to_frames(shot.duration_ms, fps).max(1);
         if shot.visual_path.is_some() {
@@ -394,6 +402,7 @@ pub fn export_fcpxml(timeline: &RoughCutTimeline) -> String {
                 fps
             ));
         }
+        spine_cursor_frames = spine_cursor_frames.saturating_add(dur_frames);
     }
 
     xml.push_str("          </spine>\n");
@@ -420,12 +429,16 @@ pub fn export_capcut_draft_json(timeline: &RoughCutTimeline) -> String {
 
         if let Some(path) = shot.visual_path.as_deref() {
             let mat_id = format!("openflow-video-{idx}");
+            let material_dur_us = shot
+                .out_point_ms
+                .max(shot.in_point_ms.saturating_add(shot.duration_ms))
+                .saturating_mul(1000);
             videos.push(json!({
                 "id": mat_id,
                 "material_name": shot.title,
                 "path": path,
                 "type": if shot.source_kind == ShotSourceKind::AdoptedVideo { "video" } else { "photo" },
-                "duration": dur_us,
+                "duration": material_dur_us,
                 "width": timeline.width,
                 "height": timeline.height,
             }));
@@ -514,7 +527,7 @@ pub fn export_capcut_draft_json(timeline: &RoughCutTimeline) -> String {
 fn ms_to_frames(ms: u64, fps: u32) -> u64 {
     let fps = fps.max(1) as u128;
     let frames = (ms as u128) * fps / 1000u128;
-    frames as u64
+    u64::try_from(frames).unwrap_or(u64::MAX)
 }
 
 fn parse_resolution_dimensions(resolution: &str) -> (u32, u32) {
