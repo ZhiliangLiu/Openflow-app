@@ -22,7 +22,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Context, Entity, HeadlessAppContext, IntoElement,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     PlatformInput, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, point, px, size,
 };
@@ -39,6 +39,7 @@ use ui::shell::menu_and_window::sync_keymap_and_menus;
 use ui::shell::root::{AppShell, Route, SettingsSection};
 use ui::snapshot::SnapshotOverlay;
 use ui::state::{AppState, ErrorCenter, UiPreferences};
+use ui::workspace::WorkspaceTabTarget;
 use ui::workspace::project_history::ProjectHistoryPanel;
 use ui::workspace::project_trash::ProjectTrashPanel;
 
@@ -74,10 +75,35 @@ const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
+const SEMANTIC_SAMPLE_DIRECTORY: &str = "openflow-semantic-sample";
+const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
+  <alias>Lin Xiao</alias>
+  <summary>主角，左眉尾有一道浅疤</summary>
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+    <media id="primary" src="media/imports/linxiao-portrait.png" name="正面照" />
+    <media id="costume" src="media/imports/linxiao-costume.png" name="服装设定" />
+  </variant>
+</entity>
+"#;
+const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name="客栈">
+  <summary>雨夜客栈</summary>
+  <variant id="default" name="夜景">
+    <desc>灯笼映着湿漉漉的石阶。</desc>
+  </variant>
+</entity>
+"#;
 const SAMPLE_PROJECT_NAME: &str = "Night Courier";
 const SAMPLE_CANVAS_FILE: &str = "画布1.json";
 const SAMPLE_DOCUMENT_FILE: &str = "script.md";
 const SAMPLE_DOCUMENT_CONTENT: &str = "# Night Courier Storyboard\n\n## Scene 1: Rooftop Exchange\n\nRain reflects neon signage across the concrete roof. Two couriers meet beside the ventilation shaft and trade a glowing amber canister.\n\n## Shot List\n\n1. Wide establishing view of the rain-slicked skyline.\n2. Slow dolly push toward the exchange at eye level.\n3. Close-up on the canister pulsing against the wet pavement.\n";
+
+const REFERENCE_PROJECT_DIRECTORY: &str = "openflow-reference";
+const REFERENCE_PROJECT_NAME: &str = "Reference Editor";
+const REFERENCE_DOCUMENT_FILE: &str = "docs/script.md";
+const REFERENCE_DOCUMENT_CONTENT: &str = "# 客栈初遇\n\n@{linxiao} 推开木门，@{inn} 的灯还亮着。\n\n## 转身\n\n@{linxiao/elder} 回头看向门外的雨。\n";
+const REFERENCE_ENTITY_LINXIAO: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>主角，左眉尾有一道浅疤</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n  </variant>\n  <variant id=\"elder\" name=\"老年\">\n    <desc>须发花白。</desc>\n  </variant>\n</entity>\n";
+const REFERENCE_ENTITY_INN: &str = "<entity id=\"inn\" kind=\"location\" name=\"客栈\">\n  <summary>雨夜客栈</summary>\n  <variant id=\"default\" name=\"夜景\">\n    <desc>雨夜里透出暖黄灯光的木质客栈。</desc>\n  </variant>\n</entity>\n";
 
 const NODE_STORY_ID: &str = "node-story";
 const NODE_SCRIPT_ID: &str = "node-script";
@@ -304,6 +330,9 @@ enum FixtureState {
     Plain,
     DeveloperUnlocked,
     LogsSeeded,
+    ReferenceDocument,
+    SemanticLibrary,
+    SemanticInspector,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +392,13 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "workspace",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "document",
+        aliases: &["workspace-document"],
+        fixture: FixtureState::ReferenceDocument,
         window_height: None,
     },
     RouteSpec {
@@ -454,6 +490,23 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "settings-logs-seeded",
         aliases: &["settings-logsfixture"],
         fixture: FixtureState::LogsSeeded,
+        window_height: None,
+    },
+];
+
+const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-library",
+        aliases: &[],
+        fixture: FixtureState::SemanticLibrary,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticInspector,
         window_height: None,
     },
 ];
@@ -622,9 +675,11 @@ fn parse_route_token(token: &str) -> Result<Vec<RouteSpec>, String> {
     }
     if let Some(spec) = ROUTE_SPECS
         .iter()
+        .chain(SEMANTIC_ROUTE_SPECS.iter())
+        .copied()
         .find(|spec| spec.slug == normalized || spec.aliases.contains(&normalized.as_str()))
     {
-        return Ok(vec![*spec]);
+        return Ok(vec![spec]);
     }
     Err(format!("unknown route: {token}"))
 }
@@ -1021,6 +1076,38 @@ async fn populate_sample_canvas(handle: &AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+async fn prepare_reference_project(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory.to_path_buf(), REFERENCE_PROJECT_NAME)
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/linxiao.xml")?,
+            REFERENCE_ENTITY_LINXIAO,
+            None,
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/inn.xml")?,
+            REFERENCE_ENTITY_INN,
+            None,
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse(REFERENCE_DOCUMENT_FILE)?,
+            REFERENCE_DOCUMENT_CONTENT,
+            None,
+        )
+        .await?;
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
 async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
     handle
         .create_project(NewProject::new(directory.to_path_buf()))
@@ -1045,6 +1132,50 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
             .source(error)
             .build()
     })?;
+    Ok(())
+}
+
+async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
+    handle
+        .create_semantic_project(NewSemanticProject::new(
+            directory.to_path_buf(),
+            "Semantic Sample",
+        ))
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/linxiao.xml")?,
+            SEMANTIC_SAMPLE_ENTITY,
+            None,
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/inn.xml")?,
+            SEMANTIC_SAMPLE_LOCATION,
+            None,
+        )
+        .await?;
+    std::fs::create_dir_all(directory.join("media/imports")).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([92, 126, 158, 255]))
+        .save(directory.join("media/imports/linxiao-portrait.png"))
+        .map_err(|error| {
+            AppError::builder(app::ErrorCode::from_static("app.io"))
+                .source(error)
+                .build()
+        })?;
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([158, 122, 92, 255]))
+        .save(directory.join("media/imports/linxiao-costume.png"))
+        .map_err(|error| {
+            AppError::builder(app::ErrorCode::from_static("app.io"))
+                .source(error)
+                .build()
+        })?;
+    handle.refresh_semantic_snapshot().await?;
     Ok(())
 }
 
@@ -1365,18 +1496,208 @@ fn resize_snapshot_window(
     .map_err(|error| format!("failed to resize snapshot window: {error}"))
 }
 
-fn capture_route(
+struct SnapshotProjects<'a> {
+    handle: &'a AppHandle,
+    runtime: &'a tokio::runtime::Runtime,
+    sample_directory: &'a Path,
+    reference_directory: &'a Path,
+}
+
+struct CaptureEnvironment<'a> {
+    shell: &'a Entity<AppShell>,
+    preferences: &'a Entity<UiPreferences>,
+    projects: &'a SnapshotProjects<'a>,
+    options: &'a SnapshotOptions,
+}
+
+fn switch_snapshot_project(
+    projects: &SnapshotProjects<'_>,
+    directory: &Path,
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    projects
+        .runtime
+        .block_on(
+            projects
+                .handle
+                .open_project(ProjectLocation::new(directory.to_path_buf())),
+        )
+        .map_err(|error| format!("failed to switch snapshot project: {error:?}"))?;
+    cx.update(|cx| cx.refresh_windows());
+    settle(cx, ROUTE_SETTLE_DELAY);
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
+}
+
+fn open_reference_document(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
-    preferences: &Entity<UiPreferences>,
-    options: &SnapshotOptions,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let path = WorkspacePath::parse(REFERENCE_DOCUMENT_FILE)
+        .map_err(|error| format!("invalid reference document path: {error:?}"))?;
+    cx.update_window(window_handle, |_, window, cx| {
+        let workspace = shell
+            .read(cx)
+            .workspace()
+            .cloned()
+            .ok_or_else(|| "workspace unavailable for the reference document".to_owned())?;
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_target(WorkspaceTabTarget::Document(path), true, window, cx);
+        });
+        Ok(())
+    })
+    .map_err(|error| format!("window unavailable while opening the reference document: {error}"))?
+}
+
+fn dispatch_key(
+    window_handle: AnyWindowHandle,
+    key: &str,
+    key_char: Option<&str>,
+    modifiers: Modifiers,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let keystroke = Keystroke {
+        modifiers,
+        key: key.to_owned(),
+        key_char: key_char.map(str::to_owned),
+    };
+    cx.update_window(window_handle, |_, window, cx| {
+        window.dispatch_keystroke(keystroke, cx);
+        window.simulate_next_frame(cx);
+        let arena = window.draw(cx);
+        arena.clear(cx);
+    })
+    .map_err(|error| format!("window unavailable while dispatching a snapshot key: {error}"))
+}
+
+fn snapshot_control_modifiers() -> Modifiers {
+    Modifiers {
+        control: !cfg!(target_os = "macos"),
+        platform: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    }
+}
+
+fn open_reference_completion(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    dispatch_pointer_click(window_handle, (560.0, 160.0), MouseButton::Left, 1, cx)?;
+    dispatch_key(window_handle, "end", None, snapshot_control_modifiers(), cx)?;
+    dispatch_key(window_handle, "@", Some("@"), Modifiers::default(), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
+}
+
+fn clear_reference_completion(window_handle: AnyWindowHandle, cx: &mut HeadlessAppContext) {
+    if let Err(error) = dispatch_key(
+        window_handle,
+        "z",
+        Some("z"),
+        snapshot_control_modifiers(),
+        cx,
+    ) {
+        eprintln!("failed to undo the snapshot reference: {error}");
+    }
+    settle(cx, FRAME_STEP_DELAY);
+    if let Err(error) = pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx) {
+        eprintln!("failed to settle after undoing the snapshot reference: {error}");
+    }
+}
+
+fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
+    if projects.reference_directory.join("openflow.toml").exists() {
+        return Ok(());
+    }
+    projects
+        .runtime
+        .block_on(prepare_reference_project(
+            projects.handle,
+            projects.reference_directory,
+        ))
+        .map_err(|error| format!("failed to prepare reference project: {error:?}"))
+}
+
+fn capture_route(
+    window_handle: AnyWindowHandle,
+    environment: &CaptureEnvironment<'_>,
     mode: ResolvedMode,
     spec: RouteSpec,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
+    let reference = spec.fixture == FixtureState::ReferenceDocument;
+    let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
+    if reference {
+        cx.update(|cx| {
+            environment.preferences.update(cx, |preferences, cx| {
+                preferences.set_autosave(false, cx);
+            });
+        });
+        ensure_reference_project(environment.projects)?;
+        switch_snapshot_project(
+            environment.projects,
+            environment.projects.reference_directory,
+            window_handle,
+            cx,
+        )?;
+    }
+    let result = capture_route_inner(window_handle, environment, mode, spec, reference, cx);
+    if reference {
+        cx.update(|cx| {
+            environment.preferences.update(cx, |preferences, cx| {
+                preferences.set_autosave(autosave, cx);
+            });
+        });
+        let restored = switch_snapshot_project(
+            environment.projects,
+            environment.projects.sample_directory,
+            window_handle,
+            cx,
+        );
+        let forgotten = environment
+            .projects
+            .runtime
+            .block_on(
+                environment
+                    .projects
+                    .handle
+                    .forget_project(environment.projects.reference_directory),
+            )
+            .map_err(|error| format!("failed to forget reference project: {error:?}"));
+        if result.is_err() {
+            if let Err(restore_error) = restored {
+                eprintln!("failed to restore the sample project: {restore_error}");
+            }
+            if let Err(forget_error) = forgotten {
+                eprintln!("failed to remove the reference project from the list: {forget_error}");
+            }
+            return result;
+        }
+        restored?;
+        forgotten?;
+    }
+    result
+}
+
+fn capture_route_inner(
+    window_handle: AnyWindowHandle,
+    environment: &CaptureEnvironment<'_>,
+    mode: ResolvedMode,
+    spec: RouteSpec,
+    reference: bool,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
     let slug = spec.slug;
+    let options = environment.options;
+    let shell = environment.shell;
+    let preferences = environment.preferences;
     let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, slug);
     reset_overlays(window_handle, cx)?;
+    let semantic = matches!(
+        spec.fixture,
+        FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+    );
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
             preferences.update(cx, |preferences, cx| {
@@ -1395,6 +1716,35 @@ fn capture_route(
     });
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
+    if semantic {
+        cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let Some(workspace) = shell.workspace().cloned() else {
+                    return;
+                };
+                match spec.fixture {
+                    FixtureState::SemanticLibrary => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.close_inspector(cx);
+                            workspace.open_library(window, cx);
+                        });
+                    }
+                    FixtureState::SemanticInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("linxiao", window, cx);
+                        });
+                    }
+                    FixtureState::Plain
+                    | FixtureState::DeveloperUnlocked
+                    | FixtureState::LogsSeeded
+                    | FixtureState::ReferenceDocument => {}
+                }
+            });
+        })
+        .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     if spec.route == Route::Settings(SettingsSection::Logs) {
         cx.update(|cx| {
             shell.update(cx, |shell, cx| {
@@ -1417,6 +1767,12 @@ fn capture_route(
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }
+    if reference {
+        open_reference_document(window_handle, shell, cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY * 2);
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        open_reference_completion(window_handle, cx)?;
+    }
     let result = save_capture(window_handle, &output_path, slug, cx);
     if tall_height.is_some() {
         resize_snapshot_window(
@@ -1426,6 +1782,9 @@ fn capture_route(
             cx,
         )?;
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if reference {
+        clear_reference_completion(window_handle, cx);
     }
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
@@ -1532,17 +1891,12 @@ fn save_capture(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The snapshot driver threads its runtime through the per-mode capture calls."
-)]
 fn capture_all_snapshots(
     window_handle: AnyWindowHandle,
     shell: Entity<AppShell>,
     preferences: Entity<UiPreferences>,
     harness: &TestAppHarness,
-    handle: &AppHandle,
-    runtime: &tokio::runtime::Runtime,
+    projects: &SnapshotProjects<'_>,
     options: SnapshotOptions,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
@@ -1551,21 +1905,19 @@ fn capture_all_snapshots(
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
 
     let mut current_mode: Option<ResolvedMode> = None;
+    let environment = CaptureEnvironment {
+        shell: &shell,
+        preferences: &preferences,
+        projects,
+        options: &options,
+    };
     for mode in &options.modes {
         if current_mode != Some(*mode) {
             apply_snapshot_mode(&preferences, *mode, cx);
             current_mode = Some(*mode);
         }
         for spec in &options.routes {
-            capture_route(
-                window_handle,
-                &shell,
-                &preferences,
-                &options,
-                *mode,
-                *spec,
-                cx,
-            )?;
+            capture_route(window_handle, &environment, *mode, *spec, cx)?;
         }
         for overlay in options
             .overlays
@@ -1576,7 +1928,7 @@ fn capture_all_snapshots(
                 window_handle,
                 &shell,
                 harness,
-                runtime,
+                projects.runtime,
                 &options,
                 *mode,
                 *overlay,
@@ -1586,8 +1938,13 @@ fn capture_all_snapshots(
         if !options.galleries.is_empty() {
             cx.update(|cx| cx.set_reduce_motion(false));
             for spec in &options.galleries {
-                let (gallery_handle, gallery_view) =
-                    open_gallery_window(handle.clone(), options.window_size, spec.page, cx)?;
+                let (gallery_handle, gallery_view) = open_gallery_window(
+                    projects.handle.clone(),
+                    options.window_size,
+                    spec.page,
+                    spec.style,
+                    cx,
+                )?;
                 pump_frames(gallery_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
                 settle(cx, INITIAL_SETTLE_DELAY);
                 capture_gallery(
@@ -1625,7 +1982,7 @@ fn capture_all_snapshots(
                 window_handle,
                 &shell,
                 harness,
-                runtime,
+                projects.runtime,
                 &options,
                 *mode,
                 *overlay,
@@ -1742,6 +2099,7 @@ fn open_gallery_window(
     handle: AppHandle,
     window_size: WindowSize,
     page: GalleryPage,
+    style: StyleTheme,
     cx: &mut HeadlessAppContext,
 ) -> Result<(AnyWindowHandle, Entity<GalleryView>), String> {
     cx.update(|cx| {
@@ -1749,7 +2107,7 @@ fn open_gallery_window(
             "Openflow design gallery",
             WindowSize {
                 width: window_size.width,
-                height: window_size.height.max(DEFAULT_WINDOW_SIZE.height),
+                height: page.height(style),
             },
         );
         let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
@@ -2291,9 +2649,47 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             project_directory.display()
         )
     })?;
-    runtime
-        .block_on(prepare_sample_project(&handle, &project_directory))
-        .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    let semantic_routes = options.routes.iter().any(|route| {
+        matches!(
+            route.fixture,
+            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+        )
+    });
+    let legacy_routes = options.routes.iter().any(|route| {
+        !matches!(
+            route.fixture,
+            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+        )
+    });
+    if semantic_routes && legacy_routes {
+        return Err(
+            "semantic routes cannot be captured with legacy routes in one run; run each set separately (see --help)"
+                .to_owned(),
+        );
+    }
+    if semantic_routes {
+        let semantic_directory = harness.data_directory().join(SEMANTIC_SAMPLE_DIRECTORY);
+        std::fs::create_dir_all(&semantic_directory).map_err(|error| {
+            format!(
+                "failed to create semantic sample directory {}: {error}",
+                semantic_directory.display()
+            )
+        })?;
+        runtime
+            .block_on(prepare_semantic_sample(&handle, &semantic_directory))
+            .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
+    } else {
+        runtime
+            .block_on(prepare_sample_project(&handle, &project_directory))
+            .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    }
+    let reference_directory = harness.data_directory().join(REFERENCE_PROJECT_DIRECTORY);
+    std::fs::create_dir_all(&reference_directory).map_err(|error| {
+        format!(
+            "failed to create reference project directory {}: {error}",
+            reference_directory.display()
+        )
+    })?;
     runtime
         .block_on(pin_sample_project_timestamps(&handle))
         .map_err(|error| format!("failed to pin sample project timestamps: {error:?}"))?;
@@ -2324,6 +2720,12 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             });
         });
         let capture_handle = handle.clone();
+        let projects = SnapshotProjects {
+            handle: &capture_handle,
+            runtime: &runtime,
+            sample_directory: &project_directory,
+            reference_directory: &reference_directory,
+        };
         open_snapshot_window(
             handle,
             initial_settings,
@@ -2337,8 +2739,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
                 shell,
                 preferences,
                 &harness,
-                &capture_handle,
-                &runtime,
+                &projects,
                 options,
                 &mut cx,
             )
@@ -2351,11 +2752,28 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn usage() -> &'static str {
+    "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
+     \n\
+     The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
+     Semantic routes and legacy routes cannot be captured in one run; run the example once per set.\n\
+     The semantic capture generates a separate sample project and does not include overlays."
+}
+
 fn main() -> ExitCode {
-    let options = match parse_arguments(std::env::args().skip(1)) {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments
+        .iter()
+        .any(|argument| argument == "--help" || argument == "-h")
+    {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    let options = match parse_arguments(arguments) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
+            eprintln!("{}", usage());
             return ExitCode::from(1);
         }
     };

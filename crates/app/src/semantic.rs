@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
+use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
@@ -95,6 +96,175 @@ impl SemanticRenameRequest {
 
     pub fn repair_last(path: WorkspacePath, revision: FileRevision) -> Self {
         Self::RepairLast { path, revision }
+    }
+}
+
+const ENTITY_IMAGE_BYTE_LIMIT: usize = 100 * 1024 * 1024;
+const ENTITY_CATEGORIES: [&str; 6] = ["character", "location", "prop", "style", "voice", "other"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SemanticEntityRequest {
+    name: String,
+    category: String,
+    image: Option<PathBuf>,
+}
+
+impl SemanticEntityRequest {
+    pub fn new(name: impl Into<String>, category: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            category: category.into(),
+            image: None,
+        }
+    }
+
+    pub fn with_image(mut self, path: PathBuf) -> Self {
+        self.image = Some(path);
+        self
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn category(&self) -> &str {
+        &self.category
+    }
+
+    pub fn image(&self) -> Option<&Path> {
+        self.image.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SemanticEntityReceipt {
+    id: SymbolId,
+    path: WorkspacePath,
+    revision: FileRevision,
+}
+
+impl SemanticEntityReceipt {
+    pub fn id(&self) -> &SymbolId {
+        &self.id
+    }
+
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SemanticRelinkScope {
+    #[default]
+    Card,
+    AllReferences,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SemanticRelinkRequest {
+    path: WorkspacePath,
+    revision: FileRevision,
+    range: Range<usize>,
+    expected: String,
+    to: SymbolId,
+    scope: SemanticRelinkScope,
+}
+
+impl SemanticRelinkRequest {
+    pub fn new(
+        path: WorkspacePath,
+        revision: FileRevision,
+        range: Range<usize>,
+        expected: impl Into<String>,
+        to: SymbolId,
+    ) -> Self {
+        Self {
+            path,
+            revision,
+            range,
+            expected: expected.into(),
+            to,
+            scope: SemanticRelinkScope::Card,
+        }
+    }
+
+    pub fn with_scope(mut self, scope: SemanticRelinkScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    pub fn expected(&self) -> &str {
+        &self.expected
+    }
+
+    pub fn to(&self) -> &SymbolId {
+        &self.to
+    }
+
+    pub fn scope(&self) -> SemanticRelinkScope {
+        self.scope
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BrokenSemanticReference {
+    path: WorkspacePath,
+    revision: FileRevision,
+    address: String,
+    braced: String,
+    range: Range<usize>,
+    expected: String,
+    owner_category: SymbolCategory,
+}
+
+impl BrokenSemanticReference {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn braced(&self) -> &str {
+        &self.braced
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    pub fn expected(&self) -> &str {
+        &self.expected
+    }
+
+    pub fn owner_category(&self) -> SymbolCategory {
+        self.owner_category
     }
 }
 
@@ -1239,6 +1409,225 @@ impl AppHandle {
         Ok(semantic.source_revision(path))
     }
 
+    pub fn suggest_semantic_id(&self, name: &str, category: &str) -> Result<SymbolId, AppError> {
+        let snapshot = self.semantic_snapshot()?;
+        Ok(project_model::generate_id(
+            name,
+            category,
+            &occupied_root_ids(&snapshot),
+        ))
+    }
+
+    pub fn broken_semantic_references(
+        &self,
+        address: &str,
+    ) -> Result<Vec<BrokenSemanticReference>, AppError> {
+        let snapshot = self.semantic_snapshot()?;
+        let row = snapshot
+            .row(address)
+            .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+        let path = WorkspacePath::parse(row.file())?;
+        let source = snapshot
+            .text(row.file())
+            .ok_or_else(|| app_error("project_model.stale_plan"))?;
+        let revision = FileRevision::from_bytes(source.as_bytes());
+        let scan = 0..source.len();
+        let mut broken = Vec::new();
+        for reference in project_model::scan_references(source, from_ref(&scan)) {
+            if reference.error().is_some() {
+                continue;
+            }
+            let Ok(target) = Target::parse(reference.text()) else {
+                continue;
+            };
+            if target.is_media() || project_model::resolve(snapshot.core(), &target).is_ok() {
+                continue;
+            }
+            let span = reference.span();
+            let Some(expected) = source.get(span.clone()).map(str::to_owned) else {
+                continue;
+            };
+            broken.push(BrokenSemanticReference {
+                path: path.clone(),
+                revision: revision.clone(),
+                address: target.as_str().to_owned(),
+                braced: target.as_braced(),
+                range: span,
+                expected,
+                owner_category: row.category(),
+            });
+        }
+        Ok(broken)
+    }
+
+    pub async fn create_semantic_entity(
+        &self,
+        request: SemanticEntityRequest,
+        cancel: CancellationToken,
+    ) -> Result<SemanticEntityReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let name = request.name.trim().to_owned();
+            if name.is_empty() || name.chars().any(char::is_control) {
+                return Err(app_error("project_model.invalid_schema"));
+            }
+            if !ENTITY_CATEGORIES.contains(&request.category.as_str()) {
+                return Err(app_error("project_model.invalid_schema"));
+            }
+            let image = match request.image.as_ref() {
+                Some(path) => {
+                    let extension = entity_image_extension(path)?;
+                    let bytes = tokio::fs::read(path).await.map_err(|error| {
+                        AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                            .source(error)
+                            .build()
+                    })?;
+                    if bytes.is_empty() || bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
+                        return Err(app_error("agent.attachment_invalid"));
+                    }
+                    Some((extension, bytes))
+                }
+                None => None,
+            };
+            let epoch = handle.project_epoch()?;
+            let (_project_id, _workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, Some(&epoch))?;
+            let snapshot = semantic.snapshot();
+            let id =
+                project_model::generate_id(&name, &request.category, &occupied_root_ids(&snapshot));
+            let path = WorkspacePath::parse(&format!("entities/{}.xml", id.as_str()))?;
+            let mut patches = Vec::new();
+            let media_source = match image {
+                Some((extension, bytes)) => {
+                    let media_text = format!("media/imports/{}-primary.{extension}", id.as_str());
+                    let media_path = WorkspacePath::parse(&media_text)?;
+                    patches.push(ProjectPatch::write(media_path, bytes, None));
+                    Some(media_text)
+                }
+                None => None,
+            };
+            let source = entity_source(&id, &request.category, &name, media_source.as_deref());
+            patches.push(ProjectPatch::write(
+                path.clone(),
+                source.as_bytes().to_vec(),
+                None,
+            ));
+            let revision = FileRevision::from_bytes(source.as_bytes());
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            handle.commit_locked(transaction, cancel).await?;
+            drop(lane);
+            Ok(SemanticEntityReceipt { id, path, revision })
+        })
+        .await
+    }
+
+    pub async fn relink_semantic_reference(
+        &self,
+        request: SemanticRelinkRequest,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (_project_id, workspace, semantic) = handle.transaction_target(None)?;
+            let lane = semantic.lane.lock().await;
+            let snapshot = semantic.snapshot();
+            let target = Target::parse(&request.expected)
+                .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
+            let from = target
+                .root()
+                .cloned()
+                .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+            if from == request.to || snapshot.row(request.to.as_str()).is_none() {
+                return Err(app_error("project_model.ref.root_missing"));
+            }
+            let patches = match request.scope {
+                SemanticRelinkScope::Card => {
+                    let source = snapshot
+                        .text(request.path.as_str())
+                        .ok_or_else(|| app_error("project_model.stale_plan"))?;
+                    if FileRevision::from_bytes(source.as_bytes()) != request.revision {
+                        return Err(app_error("project_model.stale_plan"));
+                    }
+                    let mut next = Target::symbol(request.to.clone(), target.members().to_vec());
+                    if let Some(selector) = target.selector() {
+                        next = next.with_selector(selector);
+                    }
+                    if project_model::resolve(snapshot.core(), &next).is_err() {
+                        return Err(app_error("project_model.ref.root_missing"));
+                    }
+                    vec![ProjectPatch::text(
+                        request.path.clone(),
+                        request.revision.clone(),
+                        request.range.clone(),
+                        request.expected.clone(),
+                        next.as_braced(),
+                    )]
+                }
+                SemanticRelinkScope::AllReferences => {
+                    let repairs =
+                        project_model::plan_reference_repair(snapshot.core(), &from, &request.to)
+                            .map_err(diagnostic_edit_error)
+                            .map_err(AgentEditError::into_app_error)?;
+                    let mut plan = RenamePlanFiles::default();
+                    for file in &repairs {
+                        add_file_text_edits(&mut plan, file, &snapshot)
+                            .map_err(AgentEditError::into_app_error)?;
+                    }
+                    handle
+                        .plan_canvas_reference_rename(
+                            &workspace,
+                            &semantic,
+                            &from,
+                            None,
+                            &request.to,
+                            &cancel,
+                            &mut plan,
+                        )
+                        .await
+                        .map_err(AgentEditError::into_app_error)?;
+                    plan.files
+                        .into_values()
+                        .map(|planned| {
+                            let bytes = apply_planned_edits(&planned.observed, &planned.edits)?;
+                            Ok(ProjectPatch::write(
+                                planned.path,
+                                bytes,
+                                Some(planned.revision),
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, AppError>>()?
+                }
+            };
+            let transaction = ProjectTransaction::default().with_patches(patches);
+            let receipt = handle.commit_locked(transaction, cancel).await?;
+            drop(lane);
+            Ok(receipt)
+        })
+        .await
+    }
+
+    pub async fn select_semantic_image_files(&self) -> Result<Option<Vec<PathBuf>>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let port = handle
+                .0
+                .ports
+                .dialogs()
+                .cloned()
+                .ok_or_else(|| app_error("app.port_unavailable"))?;
+            let paths = port.select_files().await;
+            Ok(paths.map(|paths| {
+                paths
+                    .into_iter()
+                    .filter(|path| is_semantic_image_path(path))
+                    .collect()
+            }))
+        })
+        .await
+    }
+
     #[expect(dead_code, reason = "generation wiring consumes this seam")]
     pub(crate) fn semantic_watch_generation(&self) -> Result<u64, AppError> {
         Ok(self.semantic_project()?.watch_generation())
@@ -1266,7 +1655,6 @@ impl AppHandle {
         Ok(change)
     }
 
-    #[expect(dead_code, reason = "generation wiring consumes this seam")]
     pub(crate) fn apply_freshness_inputs(
         &self,
         expected_version: u64,
@@ -2072,9 +2460,16 @@ impl AppHandle {
             SemanticRenameRequest::Rename { .. } => None,
         };
         if let Some((from, to)) = rekey {
-            crate::project_transaction::rekey_generation_ownership(&workspace, &epoch, &from, &to)
-                .await
-                .map_err(AgentEditError::from)?;
+            crate::media_generation::rekey_generation_ownership(
+                &workspace,
+                &self.0.media,
+                epoch.project(),
+                &from,
+                &to,
+                &cancel,
+            )
+            .await
+            .map_err(AgentEditError::from)?;
         }
         drop(lane);
         if let SemanticRenameRequest::Rename {
@@ -2609,6 +3004,73 @@ impl AppHandle {
         }
         Ok(())
     }
+}
+
+fn occupied_root_ids(snapshot: &SemanticSnapshot) -> BTreeSet<SymbolId> {
+    snapshot
+        .core()
+        .symbols()
+        .filter(|row| {
+            matches!(
+                row.category(),
+                SymbolCategory::Entity | SymbolCategory::GenerationNode | SymbolCategory::Document
+            )
+        })
+        .map(|row| row.root().clone())
+        .collect()
+}
+
+fn entity_source(id: &SymbolId, category: &str, name: &str, media: Option<&str>) -> String {
+    let escaped_name = escape_xml_attribute(name);
+    let media_element = match media {
+        Some(source) => format!(
+            "\n    <media id=\"primary\" src=\"{}\" name=\"{}\" />",
+            escape_xml_attribute(source),
+            escaped_name
+        ),
+        None => String::new(),
+    };
+    format!(
+        "<entity id=\"{}\" kind=\"{}\" name=\"{}\">\n  <variant id=\"default\" name=\"{}\">\n    <desc />{}\n  </variant>\n</entity>\n",
+        id.as_str(),
+        category,
+        escaped_name,
+        escaped_name,
+        media_element
+    )
+}
+
+fn escape_xml_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn entity_image_extension(path: &Path) -> Result<String, AppError> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let extension = match extension.as_str() {
+        "jpeg" => "jpg",
+        "tif" => "tiff",
+        other => other,
+    };
+    if matches!(
+        extension,
+        "png" | "jpg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tiff"
+    ) {
+        Ok(extension.to_owned())
+    } else {
+        Err(app_error("agent.attachment_invalid"))
+    }
+}
+
+fn is_semantic_image_path(path: &Path) -> bool {
+    entity_image_extension(path).is_ok()
 }
 
 #[derive(Default)]

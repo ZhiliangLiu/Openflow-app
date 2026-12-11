@@ -64,10 +64,14 @@ use crate::project_history::RepositoryStatus;
 
 pub use crate::asset_library::AssetPath;
 pub use crate::project_overview::project_export_file_name;
+pub use crate::semantic::{
+    BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest, SemanticRelinkRequest,
+    SemanticRelinkScope,
+};
 
 use crate::AppHandle;
 use crate::project_transaction::{ProjectEpoch, TransactionReceipt};
-use crate::semantic_run::{RunQuoteBinding, generation_not_ready};
+use crate::semantic_run::RunQuoteBinding;
 use workspace::DirectoryEntry;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -383,6 +387,9 @@ impl SaveTarget {
 pub trait Dialogs: Send + Sync {
     fn select_directory(&self) -> PortFuture<'_, Option<PathBuf>>;
     fn select_file(&self) -> PortFuture<'_, Option<PathBuf>>;
+    fn select_files(&self) -> PortFuture<'_, Option<Vec<PathBuf>>> {
+        Box::pin(async move { self.select_file().await.map(|path| vec![path]) })
+    }
     fn select_save_file(&self, file_name: String) -> PortFuture<'_, Option<SaveTarget>>;
     fn confirm(&self, request: ConfirmationRequest) -> PortFuture<'_, bool>;
 }
@@ -507,28 +514,28 @@ impl PlatformPorts {
 impl AppHandle {
     pub fn preview_compilation(
         &self,
-        _node: SymbolId,
+        node: SymbolId,
     ) -> Result<TaskHandle<CompileResult>, AppError> {
-        Err(generation_not_ready())
+        crate::semantic_run::spawn_preview_compilation(self, node)
     }
 
     pub fn plan_semantic_run(
         &self,
-        _targets: Vec<SymbolId>,
+        targets: Vec<SymbolId>,
     ) -> Result<TaskHandle<RunQuote>, AppError> {
-        Err(generation_not_ready())
+        crate::semantic_run::spawn_plan_semantic_run(self, targets, false)
     }
 
-    pub fn plan_semantic_node(&self, _node: SymbolId) -> Result<TaskHandle<RunQuote>, AppError> {
-        Err(generation_not_ready())
+    pub fn plan_semantic_node(&self, node: SymbolId) -> Result<TaskHandle<RunQuote>, AppError> {
+        crate::semantic_run::spawn_plan_semantic_run(self, vec![node], true)
     }
 
     pub fn run_semantic_plan(
         &self,
-        _quote: RunQuote,
-        _mode: CascadeMode,
+        quote: RunQuote,
+        mode: CascadeMode,
     ) -> Result<TaskHandle<RunSummary>, AppError> {
-        Err(generation_not_ready())
+        crate::semantic_run::spawn_run_semantic_plan(self, quote, mode)
     }
 
     pub fn semantic_candidate_takes(
@@ -863,6 +870,13 @@ pub enum AppEvent {
         snapshot: Arc<crate::semantic::SemanticSnapshot>,
         paths: Vec<WorkspacePath>,
         symbols: Vec<SymbolId>,
+    },
+    SemanticCandidatesChanged {
+        project: ProjectId,
+        epoch: u64,
+        version: u64,
+        node: SymbolId,
+        candidates: Vec<CandidateTake>,
     },
     ProjectHistoryChanged {
         project: ProjectId,
@@ -1989,13 +2003,6 @@ pub struct RunQuoteEntry {
 }
 
 impl RunQuoteEntry {
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(
-            dead_code,
-            reason = "the semantic scheduling implementation constructs quote entries during task 3C"
-        )
-    )]
     pub(crate) fn new(
         node: SymbolId,
         reason: RunQuoteReason,
@@ -2011,10 +2018,6 @@ impl RunQuoteEntry {
         }
     }
 
-    #[expect(
-        dead_code,
-        reason = "the semantic scheduling implementation attaches diagnostics during task 3C"
-    )]
     pub(crate) fn with_diagnostics(mut self, diagnostics: Vec<Diagnostic>) -> Self {
         self.diagnostics = diagnostics;
         self
@@ -2049,21 +2052,10 @@ pub struct RunQuote {
     snapshot_version: u64,
     layers: Vec<Vec<SymbolId>>,
     entries: Vec<RunQuoteEntry>,
-    #[expect(
-        dead_code,
-        reason = "the semantic scheduling implementation reads the quote binding during task 3C"
-    )]
     binding: RunQuoteBinding,
 }
 
 impl RunQuote {
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(
-            dead_code,
-            reason = "the semantic scheduling implementation mints quotes during task 3C"
-        )
-    )]
     pub(crate) fn new(
         id: TaskId,
         epoch: ProjectEpoch,
@@ -2101,6 +2093,10 @@ impl RunQuote {
     pub fn entries(&self) -> &[RunQuoteEntry] {
         &self.entries
     }
+
+    pub(crate) fn binding(&self) -> &RunQuoteBinding {
+        &self.binding
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2127,10 +2123,6 @@ pub struct SemanticRunOutcome {
 }
 
 impl SemanticRunOutcome {
-    #[expect(
-        dead_code,
-        reason = "the semantic run coordinator constructs outcomes during task 3C"
-    )]
     pub(crate) fn new(node: SymbolId, disposition: RunDisposition) -> Self {
         Self {
             node,
@@ -2141,28 +2133,16 @@ impl SemanticRunOutcome {
         }
     }
 
-    #[expect(
-        dead_code,
-        reason = "the semantic run coordinator records candidates during task 3C"
-    )]
     pub(crate) fn with_candidates(mut self, candidates: Vec<CandidateTakeId>) -> Self {
         self.candidates = candidates;
         self
     }
 
-    #[expect(
-        dead_code,
-        reason = "the semantic run coordinator records the adopted take during task 3C"
-    )]
     pub(crate) fn with_adopted(mut self, adopted: CandidateTakeId) -> Self {
         self.adopted = Some(adopted);
         self
     }
 
-    #[expect(
-        dead_code,
-        reason = "the semantic run coordinator attaches diagnostics during task 3C"
-    )]
     pub(crate) fn with_diagnostics(mut self, diagnostics: Vec<Diagnostic>) -> Self {
         self.diagnostics = diagnostics;
         self
@@ -2342,10 +2322,6 @@ pub struct RunSummary {
 }
 
 impl RunSummary {
-    #[expect(
-        dead_code,
-        reason = "the semantic run coordinator constructs run summaries during task 3C"
-    )]
     pub(crate) fn new(outcomes: Vec<SemanticRunOutcome>) -> Self {
         Self { outcomes }
     }

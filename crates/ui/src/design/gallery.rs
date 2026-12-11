@@ -40,6 +40,18 @@ pub enum GalleryPage {
     Two,
 }
 
+impl GalleryPage {
+    pub fn height(self, style: StyleTheme) -> u32 {
+        let tactile = matches!(style, StyleTheme::Tactile);
+        match self {
+            GalleryPage::One if tactile => 1460,
+            GalleryPage::One => 1200,
+            GalleryPage::Two if tactile => 3080,
+            GalleryPage::Two => 2780,
+        }
+    }
+}
+
 const CELEBRATION_ID: &str = "design-gallery-celebration";
 const MEDIA_READY_WIDTH: u32 = SNAPSHOT_MEDIA_WIDTH;
 const MEDIA_READY_HEIGHT: u32 = SNAPSHOT_MEDIA_HEIGHT;
