@@ -1102,6 +1102,202 @@ fn mime_type(path: &WorkspacePath) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SemanticModelParameterType {
+    Integer,
+    Number,
+    Boolean,
+    Text,
+    Enumeration,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SemanticModelParameter {
+    key: String,
+    value_type: SemanticModelParameterType,
+    required: bool,
+    default: Option<String>,
+    allowed_values: Vec<String>,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    maximum_characters: Option<usize>,
+}
+
+impl SemanticModelParameter {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn value_type(&self) -> SemanticModelParameterType {
+        self.value_type
+    }
+
+    pub fn required(&self) -> bool {
+        self.required
+    }
+
+    pub fn default_value(&self) -> Option<&str> {
+        self.default.as_deref()
+    }
+
+    pub fn allowed_values(&self) -> &[String] {
+        &self.allowed_values
+    }
+
+    pub fn minimum(&self) -> Option<f64> {
+        self.minimum
+    }
+
+    pub fn maximum(&self) -> Option<f64> {
+        self.maximum
+    }
+
+    pub fn maximum_characters(&self) -> Option<usize> {
+        self.maximum_characters
+    }
+
+    fn from_spec(spec: &providers::ParameterSpec) -> Self {
+        let (value_type, allowed_values, minimum, maximum, maximum_characters) =
+            match &spec.value_type {
+                providers::ParameterValueType::Integer { minimum, maximum } => (
+                    SemanticModelParameterType::Integer,
+                    Vec::new(),
+                    minimum.map(|value| value as f64),
+                    maximum.map(|value| value as f64),
+                    None,
+                ),
+                providers::ParameterValueType::Number { minimum, maximum } => (
+                    SemanticModelParameterType::Number,
+                    Vec::new(),
+                    *minimum,
+                    *maximum,
+                    None,
+                ),
+                providers::ParameterValueType::Boolean => (
+                    SemanticModelParameterType::Boolean,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                ),
+                providers::ParameterValueType::Text { maximum_characters } => (
+                    SemanticModelParameterType::Text,
+                    Vec::new(),
+                    None,
+                    None,
+                    *maximum_characters,
+                ),
+                providers::ParameterValueType::Enumeration { values } => (
+                    SemanticModelParameterType::Enumeration,
+                    values.iter().filter_map(scalar_text).collect(),
+                    None,
+                    None,
+                    None,
+                ),
+                _ => (
+                    SemanticModelParameterType::Text,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                ),
+            };
+        Self {
+            key: spec.key.clone(),
+            value_type,
+            required: spec.required,
+            default: spec.default.as_ref().and_then(scalar_text),
+            allowed_values,
+            minimum,
+            maximum,
+            maximum_characters,
+        }
+    }
+}
+
+fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(value) => Some(value.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SemanticModelSchema {
+    provider: String,
+    model: String,
+    family: String,
+    media_type: Option<String>,
+    supports_vision: bool,
+    requires_prompt: bool,
+    supports_negative_prompt: bool,
+    allow_unknown_parameters: bool,
+    parameters: Vec<SemanticModelParameter>,
+}
+
+impl SemanticModelSchema {
+    fn from_provider(schema: &ModelParameterSchema) -> Self {
+        Self {
+            provider: schema.provider_id.clone(),
+            model: schema.model.clone(),
+            family: schema.family.clone(),
+            media_type: schema
+                .media_type
+                .map(|media_type| media_type.as_str().to_owned()),
+            supports_vision: schema.supports_vision,
+            requires_prompt: schema.requires_prompt,
+            supports_negative_prompt: schema.supports_negative_prompt,
+            allow_unknown_parameters: schema.allow_unknown_parameters,
+            parameters: schema
+                .parameters
+                .iter()
+                .map(SemanticModelParameter::from_spec)
+                .collect(),
+        }
+    }
+
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
+    pub fn media_type(&self) -> Option<&str> {
+        self.media_type.as_deref()
+    }
+
+    pub fn supports_vision(&self) -> bool {
+        self.supports_vision
+    }
+
+    pub fn requires_prompt(&self) -> bool {
+        self.requires_prompt
+    }
+
+    pub fn supports_negative_prompt(&self) -> bool {
+        self.supports_negative_prompt
+    }
+
+    pub fn allow_unknown_parameters(&self) -> bool {
+        self.allow_unknown_parameters
+    }
+
+    pub fn parameters(&self) -> &[SemanticModelParameter] {
+        &self.parameters
+    }
+}
+
 struct SemanticNodeSchema {
     schema: ModelSchema,
     provider_schema: Option<ModelParameterSchema>,
@@ -1140,6 +1336,33 @@ impl SemanticNodeSchema {
             diagnostic = diagnostic.with_field(field.to_owned());
         }
         diagnostic
+    }
+}
+
+fn semantic_schema_error(diagnostics: &[Diagnostic]) -> AppError {
+    let raw = diagnostics
+        .first()
+        .map(|diagnostic| diagnostic.code().as_str())
+        .unwrap_or("project_model.invalid_schema");
+    match raw {
+        "ref.root_missing" | "project_model.ref.root_missing" => {
+            app_error("project_model.ref.root_missing")
+        }
+        "model_unavailable" | "project_model.model_unavailable" => {
+            app_error("project_model.model_unavailable")
+        }
+        "invalid_parameter" | "project_model.invalid_parameter" => {
+            app_error("project_model.invalid_parameter")
+        }
+        "dependency_cycle" | "project_model.dependency_cycle" => {
+            app_error("project_model.dependency_cycle")
+        }
+        _ => {
+            let name = raw.rsplit('.').next().unwrap_or("invalid_schema");
+            let code = ErrorCode::parse(&format!("project_model.{name}"))
+                .unwrap_or_else(|_| ErrorCode::from_static("project_model.invalid_schema"));
+            AppError::new(code)
+        }
     }
 }
 
@@ -1622,6 +1845,31 @@ fn frame_rate(entry: &MediaFactEntry) -> Option<f64> {
 }
 
 impl AppHandle {
+    pub async fn semantic_model_schema(
+        &self,
+        node: SymbolId,
+    ) -> Result<SemanticModelSchema, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let scope = handle.capture_semantic_run_scope()?;
+            let cancel = CancellationToken::new();
+            match handle
+                .resolve_semantic_node_schema(&scope, &node, &cancel)
+                .await?
+            {
+                Ok(resolved) => {
+                    let provider_schema = resolved
+                        .provider_schema
+                        .as_ref()
+                        .ok_or_else(|| app_error("project_model.model_unavailable"))?;
+                    Ok(SemanticModelSchema::from_provider(provider_schema))
+                }
+                Err(diagnostics) => Err(semantic_schema_error(&diagnostics)),
+            }
+        })
+        .await
+    }
+
     pub fn capture_semantic_run_scope(&self) -> Result<SemanticRunScope, AppError> {
         let (workspace, semantic) = self.semantic_workspace()?;
         let snapshot = semantic.snapshot();

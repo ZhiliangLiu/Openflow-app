@@ -63,6 +63,9 @@ pub use workspace::{
 use crate::project_history::RepositoryStatus;
 
 pub use crate::asset_library::AssetPath;
+pub use crate::platform_entry::{
+    SemanticModelParameter, SemanticModelParameterType, SemanticModelSchema,
+};
 pub use crate::project_library::{
     LegacyMigration, LegacyMigrationAdoption, LegacyMigrationDiagnostic, LegacyMigrationOutcome,
     LegacyMigrationOutput, LegacyMigrationValidation, LegacyProjectInspection,
@@ -76,6 +79,8 @@ pub use crate::semantic_canvas::{
     SemanticCanvasEdit, SemanticCanvasMount, SemanticCanvasReceipt, SemanticCanvasView,
     SemanticEntityMountReceipt, SemanticInputBindingRequest,
 };
+pub use crate::semantic_run::{CompiledPrompt, CompiledPromptPart, compiled_prompt};
+pub use providers::FinishReason;
 
 use crate::AppHandle;
 use crate::project_transaction::{ProjectEpoch, TransactionReceipt};

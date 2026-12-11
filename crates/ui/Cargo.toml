@@ -42,7 +42,6 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 winresource.workspace = true
 
 [dev-dependencies]
-providers.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 app = { workspace = true, features = ["test-support"] }
 insta.workspace = true

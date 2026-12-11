@@ -86,10 +86,10 @@ const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" na
   </variant>
 </entity>
 "#;
-const SEMANTIC_SAMPLE_GENERATION: &str = r#"<image-gen id="shot01" name="雨夜推门">
-  <params provider="snapshot-media" model="snapshot-image" ratio="16:9" size="1080p" />
+const SEMANTIC_SAMPLE_GENERATION: &str = r#"<text-gen id="shot01" name="雨夜推门">
+  <params provider="snapshot-provider" model="snapshot-model" vision="false" />
   <prompt>@{linxiao} 推开 @{inn} 的木门，雨丝斜落，灯笼反光。</prompt>
-</image-gen>
+</text-gen>
 "#;
 const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name="客栈">
   <summary>雨夜客栈</summary>

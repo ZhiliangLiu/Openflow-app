@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -139,6 +139,10 @@ pub struct SemanticInspector {
     generation_node: Option<String>,
     generation_recipe: Option<GenerationRecipe>,
     generation_preview: Option<GenerationPreview>,
+    generation_schema: Option<app::SemanticModelSchema>,
+    generation_param_inputs: BTreeMap<String, Entity<InputState>>,
+    generation_schema_loading: bool,
+    generation_schema_error: Option<SharedString>,
     generation_busy: bool,
     generation_error: Option<SharedString>,
     incompatible_params: BTreeSet<String>,
@@ -348,6 +352,10 @@ impl SemanticInspector {
             generation_node: None,
             generation_recipe: None,
             generation_preview: None,
+            generation_schema: None,
+            generation_param_inputs: BTreeMap::new(),
+            generation_schema_loading: false,
+            generation_schema_error: None,
             generation_busy: false,
             generation_error: None,
             incompatible_params: BTreeSet::new(),
@@ -457,6 +465,10 @@ impl SemanticInspector {
         self.generation_node = None;
         self.generation_recipe = None;
         self.generation_preview = None;
+        self.generation_schema = None;
+        self.generation_param_inputs.clear();
+        self.generation_schema_loading = false;
+        self.generation_schema_error = None;
         self.generation_busy = false;
         self.generation_error = None;
         self.incompatible_params.clear();
@@ -586,6 +598,16 @@ impl SemanticInspector {
 
     pub fn generation_preview(&self) -> Option<&GenerationPreview> {
         self.generation_preview.as_ref()
+    }
+
+    pub fn generation_schema(&self) -> Option<&app::SemanticModelSchema> {
+        self.generation_schema.as_ref()
+    }
+
+    pub fn generation_parameter_value(&self, key: &str, cx: &App) -> Option<String> {
+        self.generation_param_inputs
+            .get(key)
+            .map(|input| input.read(cx).value().to_string())
     }
 
     pub fn reference_count_for_selected(&self, cx: &App) -> usize {
@@ -3007,6 +3029,141 @@ impl SemanticInspector {
         self.generation_recipe = Some(recipe);
         self.sync_generation_fields(window, cx);
         self.refresh_generation_references(cx);
+        if node_changed
+            && self.generation_schema.as_ref().is_some_and(|schema| {
+                self.generation_recipe.as_ref().is_some_and(|recipe| {
+                    schema.provider() == recipe.provider && schema.model() == recipe.model
+                })
+            })
+        {
+            self.rebuild_schema_inputs(window, cx);
+        }
+        self.refresh_generation_schema(window, cx);
+    }
+
+    fn refresh_generation_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let Some(recipe) = self.generation_recipe.as_ref() else {
+            return;
+        };
+        if self.generation_schema_loading {
+            return;
+        }
+        if self.generation_schema.as_ref().is_some_and(|schema| {
+            schema.provider() == recipe.provider && schema.model() == recipe.model
+        }) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        self.generation_schema_loading = true;
+        self.generation_schema_error = None;
+        cx.notify();
+        let receiver =
+            crate::state::runtime::spawn(async move { handle.semantic_model_schema(node).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(crate::state::runtime::runtime_unavailable()),
+            };
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.generation_schema_loading = false;
+                match result {
+                    Ok(schema) => {
+                        inspector.generation_schema = Some(schema);
+                        inspector.generation_schema_error = None;
+                        inspector.rebuild_schema_inputs(window, cx);
+                    }
+                    Err(error) => {
+                        inspector.generation_schema = None;
+                        inspector.generation_param_inputs.clear();
+                        inspector.generation_schema_error =
+                            Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "generation schema update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn rebuild_schema_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(schema) = self.generation_schema.clone() else {
+            return;
+        };
+        let recipe = self.generation_recipe.clone().unwrap_or(GenerationRecipe {
+            provider: schema.provider().to_owned(),
+            model: schema.model().to_owned(),
+            params: Vec::new(),
+            prompt: String::new(),
+            params_range: 0..0,
+            prompt_range: 0..0,
+        });
+        let mut inputs = BTreeMap::new();
+        let mut incompatible = BTreeSet::new();
+        for field in schema.parameters() {
+            let current = recipe
+                .params
+                .iter()
+                .find(|(name, _)| name == field.key())
+                .map(|(_, value)| value.clone())
+                .or_else(|| field.default_value().map(str::to_owned))
+                .unwrap_or_default();
+            if !parameter_value_compatible(field, &current) {
+                incompatible.insert(field.key().to_owned());
+            }
+            let placeholder = schema_placeholder(field);
+            let input = cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder(placeholder);
+                input.set_value(current.clone(), window, cx);
+                input
+            });
+            inputs.insert(field.key().to_owned(), input);
+        }
+        for (name, _) in &recipe.params {
+            if schema.parameters().iter().any(|field| field.key() == name) {
+                continue;
+            }
+            if !schema.allow_unknown_parameters() {
+                incompatible.insert(name.clone());
+            }
+        }
+        self.generation_param_inputs = inputs;
+        self.incompatible_params = incompatible;
+    }
+
+    fn schema_params(&self, cx: &App) -> Vec<(String, String)> {
+        let Some(schema) = self.generation_schema.as_ref() else {
+            return self
+                .generation_recipe
+                .as_ref()
+                .map(GenerationRecipe::params)
+                .map(<[(String, String)]>::to_vec)
+                .unwrap_or_default();
+        };
+        let mut params = schema
+            .parameters()
+            .iter()
+            .filter_map(|field| {
+                let input = self.generation_param_inputs.get(field.key())?;
+                let value = input.read(cx).value().to_string();
+                (!value.trim().is_empty()).then(|| (field.key().to_owned(), value))
+            })
+            .collect::<Vec<_>>();
+        if schema.allow_unknown_parameters()
+            && let Some(recipe) = self.generation_recipe.as_ref()
+        {
+            for (name, value) in &recipe.params {
+                if !schema.parameters().iter().any(|field| field.key() == name) {
+                    params.push((name.clone(), value.clone()));
+                }
+            }
+        }
+        params
     }
 
     fn sync_generation_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3081,6 +3238,9 @@ impl SemanticInspector {
         if provider.trim() == recipe.provider && model.trim() == recipe.model {
             return;
         }
+        self.generation_schema = None;
+        self.generation_param_inputs.clear();
+        self.incompatible_params.clear();
         self.commit_generation_recipe(recipe.with_model(&provider, &model), window, cx);
     }
 
@@ -3088,8 +3248,8 @@ impl SemanticInspector {
         let Some(recipe) = self.generation_recipe.clone() else {
             return;
         };
-        let text = self.params_input.read(cx).value().to_string();
-        let next = recipe.with_params_text(&text);
+        let params = self.schema_params(cx);
+        let next = recipe.with_params(params);
         if next.params == recipe.params {
             return;
         }
@@ -3115,6 +3275,24 @@ impl SemanticInspector {
             return;
         };
         if self.incompatible_params.is_empty() {
+            return;
+        }
+        if let Some(schema) = self.generation_schema.clone() {
+            for field in schema.parameters() {
+                if !self.incompatible_params.contains(field.key()) {
+                    continue;
+                }
+                let Some(input) = self.generation_param_inputs.get(field.key()).cloned() else {
+                    continue;
+                };
+                let value = field.default_value().unwrap_or_default().to_owned();
+                input.update(cx, |input, cx| {
+                    input.set_value(value, window, cx);
+                });
+            }
+            let params = self.schema_params(cx);
+            self.incompatible_params.clear();
+            self.commit_generation_recipe(recipe.with_params(params), window, cx);
             return;
         }
         let next = recipe.without_params(&self.incompatible_params);
@@ -3235,10 +3413,11 @@ impl SemanticInspector {
                     }
                     Ok(app::CompileResult::Ready(plan)) => {
                         inspector.incompatible_params.clear();
+                        let compiled = app::compiled_prompt(&plan);
                         inspector.generation_preview = Some(GenerationPreview::Ready {
                             fingerprint: plan.fingerprint().to_owned(),
                             content_bound: plan.content_bound(),
-                            prompt_parts: plan.prompt().len(),
+                            prompt_text: compiled.text().to_owned(),
                             slots: plan
                                 .slots()
                                 .iter()
@@ -3445,13 +3624,11 @@ impl SemanticInspector {
                             GenerationPreview::Ready {
                                 fingerprint,
                                 content_bound,
-                                prompt_parts,
                                 slots,
                                 ..
                             } => t!(
                                 "workspace.inspector.generation.preview_ready",
                                 fingerprint = fingerprint.clone(),
-                                parts = crate::format::integer(*prompt_parts as i64),
                                 slots = crate::format::integer(slots.len() as i64),
                                 bound = if *content_bound {
                                     t!("workspace.inspector.generation.bound").into_owned()
@@ -3461,6 +3638,30 @@ impl SemanticInspector {
                             )
                             .into_owned(),
                         }),
+                )
+                .when_some(
+                    match preview {
+                        GenerationPreview::Ready { prompt_text, .. } => Some(prompt_text.clone()),
+                        GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) => None,
+                    },
+                    |panel, prompt_text| {
+                        panel.child(
+                            Surface::new()
+                                .variant(SurfaceVariant::Inset)
+                                .w_full()
+                                .min_w_0()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Code,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(SharedString::from(prompt_text)),
+                                ),
+                        )
+                    },
                 )
                 .children(diagnostics.iter().map(|diagnostic| {
                     let detail = diagnostic
@@ -3510,6 +3711,65 @@ impl SemanticInspector {
                     },
                 )
                 .into_any_element()
+        });
+        let schema_rows = self.generation_schema.as_ref().map(|schema| {
+            schema
+                .parameters()
+                .iter()
+                .map(|field| {
+                    let input = self.generation_param_inputs.get(field.key()).cloned();
+                    let incompatible = self.incompatible_params.contains(field.key());
+                    let details = schema_details(field);
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(SharedString::from(field.key().to_owned())),
+                                )
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(if incompatible {
+                                        theme.colors.status.warning
+                                    } else {
+                                        theme.colors.text.muted
+                                    })
+                                    .child(SharedString::from(details)),
+                                ),
+                        )
+                        .when_some(input, |row, input| {
+                            row.child(input_style(
+                                Input::new(&input)
+                                    .w_full()
+                                    .aria_label(SharedString::from(field.key().to_owned())),
+                                size,
+                                !self.saving,
+                                input.read(cx).focus_handle(cx).is_focused(window),
+                                false,
+                                cx,
+                            ))
+                        })
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
         });
         v_flex()
             .id("semantic-generation-form")
@@ -3582,16 +3842,37 @@ impl SemanticInspector {
                             .w_full()
                             .min_w_0()
                             .gap_1()
-                            .child(textarea_style(
-                                Textarea::new(&self.params_input).w_full(),
-                                !self.saving,
-                                self.params_input
-                                    .read(cx)
-                                    .focus_handle(cx)
-                                    .is_focused(window),
-                                false,
-                                cx,
-                            ))
+                            .when(self.generation_schema_loading, |panel| {
+                                panel.child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("workspace.inspector.generation.schema_loading")),
+                                )
+                            })
+                            .when_some(self.generation_schema_error.clone(), |panel, error| {
+                                panel.child(
+                                    InlineAlert::new("generation-schema-error", error)
+                                        .tone(StatusTone::Warning),
+                                )
+                            })
+                            .when(self.generation_schema.is_none(), |panel| {
+                                panel.child(textarea_style(
+                                    Textarea::new(&self.params_input).w_full(),
+                                    !self.saving,
+                                    self.params_input
+                                        .read(cx)
+                                        .focus_handle(cx)
+                                        .is_focused(window),
+                                    false,
+                                    cx,
+                                ))
+                            })
+                            .when_some(schema_rows, |panel, rows| panel.children(rows))
                             .when(!incompatible.is_empty(), |panel| {
                                 panel.child(
                                     h_flex()
@@ -4508,6 +4789,111 @@ fn escape_xml_attribute(value: &str) -> String {
     escape_xml_text(value).replace('"', "&quot;")
 }
 
+fn schema_details(field: &app::SemanticModelParameter) -> String {
+    let mut details = Vec::new();
+    if field.required() {
+        details.push(t!("workspace.inspector.generation.required").into_owned());
+    }
+    if let Some(default) = field.default_value() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.default_value",
+                value = default.to_owned()
+            )
+            .into_owned(),
+        );
+    }
+    if !field.allowed_values().is_empty() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.allowed_values",
+                values = field.allowed_values().join(" | ")
+            )
+            .into_owned(),
+        );
+    }
+    if field.minimum().is_some() || field.maximum().is_some() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.range",
+                minimum = field
+                    .minimum()
+                    .map(|value| crate::format::integer(value.round() as i64))
+                    .unwrap_or_else(|| "—".to_owned()),
+                maximum = field
+                    .maximum()
+                    .map(|value| crate::format::integer(value.round() as i64))
+                    .unwrap_or_else(|| "—".to_owned())
+            )
+            .into_owned(),
+        );
+    }
+    if let Some(maximum) = field.maximum_characters() {
+        details.push(
+            t!(
+                "workspace.inspector.generation.max_characters",
+                count = crate::format::integer(maximum as i64)
+            )
+            .into_owned(),
+        );
+    }
+    details.join(" · ")
+}
+
+fn parameter_value_compatible(field: &app::SemanticModelParameter, value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return !field.required();
+    }
+    match field.value_type() {
+        app::SemanticModelParameterType::Integer => value.parse::<i64>().is_ok_and(|number| {
+            field
+                .minimum()
+                .is_none_or(|minimum| number as f64 >= minimum)
+                && field
+                    .maximum()
+                    .is_none_or(|maximum| number as f64 <= maximum)
+        }),
+        app::SemanticModelParameterType::Number => value.parse::<f64>().is_ok_and(|number| {
+            number.is_finite()
+                && field.minimum().is_none_or(|minimum| number >= minimum)
+                && field.maximum().is_none_or(|maximum| number <= maximum)
+        }),
+        app::SemanticModelParameterType::Boolean => matches!(value, "true" | "false"),
+        app::SemanticModelParameterType::Text => field
+            .maximum_characters()
+            .is_none_or(|maximum| value.chars().count() <= maximum),
+        app::SemanticModelParameterType::Enumeration => field
+            .allowed_values()
+            .iter()
+            .any(|allowed| allowed == value),
+        _ => true,
+    }
+}
+
+fn schema_placeholder(field: &app::SemanticModelParameter) -> String {
+    if !field.allowed_values().is_empty() {
+        return field.allowed_values().join(" | ");
+    }
+    if let Some(default) = field.default_value() {
+        return default.to_owned();
+    }
+    match field.value_type() {
+        app::SemanticModelParameterType::Integer | app::SemanticModelParameterType::Number => {
+            match (field.minimum(), field.maximum()) {
+                (Some(minimum), Some(maximum)) => format!("{minimum} – {maximum}"),
+                (Some(minimum), None) => format!("≥ {minimum}"),
+                (None, Some(maximum)) => format!("≤ {maximum}"),
+                (None, None) => String::new(),
+            }
+        }
+        app::SemanticModelParameterType::Boolean => "true | false".to_owned(),
+        app::SemanticModelParameterType::Text
+        | app::SemanticModelParameterType::Enumeration
+        | _ => String::new(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenerationRecipe {
     provider: String,
@@ -4559,6 +4945,12 @@ impl GenerationRecipe {
     pub fn with_params_text(&self, text: &str) -> Self {
         let mut next = self.clone();
         next.params = parse_parameter_lines(text);
+        next
+    }
+
+    pub fn with_params(&self, params: Vec<(String, String)>) -> Self {
+        let mut next = self.clone();
+        next.params = params;
         next
     }
 
@@ -4753,7 +5145,7 @@ pub enum GenerationPreview {
     Ready {
         fingerprint: String,
         content_bound: bool,
-        prompt_parts: usize,
+        prompt_text: String,
         slots: Vec<(String, String)>,
         diagnostics: Vec<app::Diagnostic>,
     },
