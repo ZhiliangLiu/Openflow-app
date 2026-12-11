@@ -1,5 +1,8 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent::{ToolError, ToolRequest, ToolScope, WorkspaceId};
@@ -97,7 +100,8 @@ async fn start(root: &Path) -> (App, AppHandle, PathBuf) {
             data.clone(),
             installation,
             LogConfig::new(root.join("logs"), "test").with_stderr(false),
-        ),
+        )
+        .with_credential_store(Arc::new(common::MemoryCredentials::default())),
         PlatformPorts::default(),
     )
     .await
@@ -396,8 +400,8 @@ async fn closes_project_scoped_browser_on_switch() {
         .err()
         .expect("unknown browser session");
     assert_eq!(error_code(&error), "connectors.browser_session_unavailable");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while first_profiles[0].exists() && Instant::now() < deadline {
+    let switch_deadline = Instant::now() + Duration::from_secs(5);
+    while first_profiles[0].exists() && Instant::now() < switch_deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!first_profiles[0].exists());

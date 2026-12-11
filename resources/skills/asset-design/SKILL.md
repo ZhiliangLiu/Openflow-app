@@ -31,3 +31,15 @@ Use for creating or updating project entities under `entities/*.xml` and referen
    - Prop: 2x2 sheet (front, right-side 90°, back, material detail close-up).
    - Keep story-specific text, numbers, license plates, and signs identical to the script; exclude watermarks or annotation labels.
 5. Confirm compute-consuming image generation batches with the user before triggering generation.
+
+## Default Templates
+
+If the user attached one or more templates via `@template:` (present as `<template>` blocks), follow the user-provided template(s). Otherwise load the applicable default template(s) via `read_template`:
+
+- Character base profile: `character/profile`
+- Character non-default variant: `character/variant-state`
+- Character reference sheets: `sheet/character-turnaround`, `portrait/front-closeup`, `lighting/studio-neutral`
+- Location design and establishing shot: `location/scene-design`, `framing/location-establishing`
+- Prop design and reference sheet: `prop/design`, `sheet/prop-2x2`
+- Visual style direction: `style/art-direction`
+- Voice profile: `voice/profile`

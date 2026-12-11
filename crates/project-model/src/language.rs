@@ -946,24 +946,8 @@ pub fn plan_rename(
         )
     })?;
     let member_index = target.members().len().checked_sub(1);
-    if let Some(candidates) = snapshot.duplicate_roots.get(root) {
-        let mut diagnostic = Diagnostic::new(
-            DiagnosticCode::new("project_model.ref.root_ambiguous"),
-            Severity::Error,
-            0..0,
-            String::new(),
-        )
-        .with_field("id");
-        for address in candidates {
-            if let Some(row) = snapshot.rows.get(address) {
-                diagnostic = diagnostic.with_related(crate::contracts::RelatedLocation::in_file(
-                    row.file().to_owned(),
-                    row.definition().clone(),
-                    row.revision().to_owned(),
-                ));
-            }
-        }
-        return Err(diagnostic);
+    if snapshot.duplicate_roots.contains_key(root) {
+        return Err(root_ambiguity_diagnostic(snapshot, root));
     }
     let mut edits: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
     let definition_row = if let Some(index) = member_index {
@@ -1178,16 +1162,12 @@ fn root_ambiguity_diagnostic(snapshot: &SemanticSnapshot, root: &SymbolId) -> Di
         String::new(),
     )
     .with_field("id");
-    if let Some(candidates) = snapshot.duplicate_roots.get(root) {
-        for address in candidates {
-            if let Some(row) = snapshot.rows.get(address) {
-                diagnostic = diagnostic.with_related(crate::contracts::RelatedLocation::in_file(
-                    row.file().to_owned(),
-                    row.definition().clone(),
-                    row.revision().to_owned(),
-                ));
-            }
-        }
+    for row in snapshot.duplicate_root_rows(root) {
+        diagnostic = diagnostic.with_related(crate::contracts::RelatedLocation::in_file(
+            row.file().to_owned(),
+            row.definition().clone(),
+            row.revision().to_owned(),
+        ));
     }
     diagnostic
 }

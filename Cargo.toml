@@ -16,10 +16,8 @@ workspace = { path = "crates/workspace" }
 agent = { path = "crates/agent" }
 providers = { path = "crates/providers" }
 media = { path = "crates/media" }
-local-models = { path = "crates/local-models" }
 text = { path = "crates/text" }
 connectors = { path = "crates/connectors" }
-plugins = { path = "crates/plugins" }
 scene = { path = "crates/scene" }
 previz = { path = "crates/previz" }
 app = { path = "crates/app" }
@@ -52,6 +50,7 @@ rust-i18n = "4"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 image = "0.25"
 png = "0.18"
+wgpu = "=30.0.2"
 interprocess = "=2.4.11"
 keyring = "=4.2.0"
 cargo-packager-updater = "=0.2.3"

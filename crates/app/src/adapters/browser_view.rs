@@ -23,10 +23,15 @@ struct BrowserEntry {
 }
 
 static BROWSERS: OnceLock<Mutex<Vec<BrowserEntry>>> = OnceLock::new();
+static BROWSER_INIT: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static VIEWS: OnceLock<Mutex<Vec<ViewRegistration>>> = OnceLock::new();
 
 fn browsers() -> &'static Mutex<Vec<BrowserEntry>> {
     BROWSERS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn browser_init() -> &'static tokio::sync::Mutex<()> {
+    BROWSER_INIT.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 fn views() -> &'static Mutex<Vec<ViewRegistration>> {
@@ -253,6 +258,7 @@ impl AppHandle {
     }
 
     pub(crate) async fn close_connector_browser_inner(&self) -> Result<(), AppError> {
+        let _init_guard = browser_init().lock().await;
         let owner = Arc::downgrade(&self.0);
         let entries: Vec<BrowserEntry> = {
             let mut registry = browsers().lock().unwrap_or_else(|error| error.into_inner());
@@ -324,6 +330,7 @@ impl AppHandle {
     }
 
     async fn ensure_connector_browser(&self) -> Result<(BrowserClient, TaskId), AppError> {
+        let _init_guard = browser_init().lock().await;
         let (project, revision, executable) = {
             let state = self.state();
             let project = state.project()?.root.path().to_path_buf();

@@ -28,12 +28,60 @@ pub const MENTION_LIMIT: usize = 50;
 pub const MENTION_WINDOW: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MentionCandidateKind {
+    Symbol(SymbolCategory),
+    Category {
+        scope: &'static str,
+    },
+    Template {
+        id: String,
+        kind: app::TemplateKind,
+        scope: app::TemplateScope,
+    },
+    CanvasOutput {
+        reference: app::MentionCandidateRef,
+    },
+    CanvasFile {
+        path: app::WorkspacePath,
+    },
+    AssetFile {
+        reference: app::MentionCandidateRef,
+    },
+    AssetDirectory {
+        path: app::AssetPath,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MentionCandidate {
     label: String,
     address: String,
     insert_text: String,
     preview: String,
     category: SymbolCategory,
+    kind: MentionCandidateKind,
+}
+
+#[cfg(test)]
+impl MentionCandidate {
+    pub(crate) fn template_fixture(
+        id: &str,
+        kind: app::TemplateKind,
+        scope: app::TemplateScope,
+    ) -> Self {
+        Self {
+            label: id.to_owned(),
+            address: format!("template:{id}"),
+            insert_text: format!("@template:{id}"),
+            preview: String::new(),
+            category: SymbolCategory::Document,
+            kind: MentionCandidateKind::Template {
+                id: id.to_owned(),
+                kind,
+                scope,
+            },
+        }
+    }
 }
 
 impl MentionCandidate {
@@ -44,6 +92,105 @@ impl MentionCandidate {
             insert_text: item.insert_text().to_owned(),
             preview: item.preview().to_owned(),
             category: item.category(),
+            kind: MentionCandidateKind::Symbol(item.category()),
+        }
+    }
+
+    pub fn category_entry(
+        scope: &'static str,
+        label: impl Into<String>,
+        address: impl Into<String>,
+        preview: impl Into<String>,
+    ) -> Self {
+        let address = address.into();
+        Self {
+            label: label.into(),
+            insert_text: format!("@{scope}:"),
+            address,
+            preview: preview.into(),
+            category: SymbolCategory::Project,
+            kind: MentionCandidateKind::Category { scope },
+        }
+    }
+
+    pub fn from_template(entry: &app::TemplateEntry) -> Self {
+        let id = entry.id().to_owned();
+        Self {
+            label: entry.display_name().to_owned(),
+            address: format!("template:{id}"),
+            insert_text: format!("@template:{id}"),
+            preview: entry.description().to_owned(),
+            category: SymbolCategory::Document,
+            kind: MentionCandidateKind::Template {
+                id,
+                kind: entry.kind(),
+                scope: entry.scope(),
+            },
+        }
+    }
+
+    pub fn from_app_candidate(item: &app::MentionCandidate) -> Option<Self> {
+        let detail = item.detail().unwrap_or_default().to_owned();
+        match item.reference() {
+            app::MentionCandidateRef::CanvasOutput {
+                canvas,
+                node,
+                output_id,
+            } => {
+                let address = match output_id {
+                    Some(output) => format!("canvas:{}#{}/{}", canvas.as_str(), node, output),
+                    None => format!("canvas:{}#{}", canvas.as_str(), node),
+                };
+                Some(Self {
+                    label: item.label().to_owned(),
+                    address,
+                    insert_text: item.label().to_owned(),
+                    preview: detail,
+                    category: SymbolCategory::GenerationNode,
+                    kind: MentionCandidateKind::CanvasOutput {
+                        reference: item.reference().clone(),
+                    },
+                })
+            }
+            app::MentionCandidateRef::CanvasFile { path } => Some(Self {
+                label: item.label().to_owned(),
+                address: format!("canvas:{}", path.as_str()),
+                insert_text: format!("@canvas:{}", path.as_str()),
+                preview: detail,
+                category: SymbolCategory::Project,
+                kind: MentionCandidateKind::CanvasFile { path: path.clone() },
+            }),
+            app::MentionCandidateRef::AssetFile { path } => Some(Self {
+                label: item.label().to_owned(),
+                address: format!("asset:{}", path.as_str()),
+                insert_text: item.label().to_owned(),
+                preview: detail,
+                category: SymbolCategory::Media,
+                kind: MentionCandidateKind::AssetFile {
+                    reference: item.reference().clone(),
+                },
+            }),
+            app::MentionCandidateRef::AssetDirectory { path } => Some(Self {
+                label: item.label().to_owned(),
+                address: format!("asset:{}", path.as_str()),
+                insert_text: format!("@asset:{}/", path.as_str()),
+                preview: detail,
+                category: SymbolCategory::Project,
+                kind: MentionCandidateKind::AssetDirectory { path: path.clone() },
+            }),
+            app::MentionCandidateRef::Template { id, kind, scope } => Some(Self {
+                label: item.label().to_owned(),
+                address: format!("template:{id}"),
+                insert_text: format!("@template:{id}"),
+                preview: detail,
+                category: SymbolCategory::Document,
+                kind: MentionCandidateKind::Template {
+                    id: id.clone(),
+                    kind: *kind,
+                    scope: *scope,
+                },
+            }),
+            _ => None,
         }
     }
 
@@ -67,8 +214,12 @@ impl MentionCandidate {
         self.category
     }
 
+    pub fn kind(&self) -> &MentionCandidateKind {
+        &self.kind
+    }
+
     pub fn accessibility_label(&self) -> String {
-        format!("{} {}", category_name(self.category), self.label)
+        format!("{} {}", candidate_kind_label(&self.kind), self.label)
     }
 }
 
@@ -93,21 +244,46 @@ pub struct MentionState {
     candidates: Vec<MentionCandidate>,
     selected: usize,
     range: Range<usize>,
+    breadcrumb: Option<SharedString>,
 }
 
 impl MentionState {
     pub fn refresh(&mut self, candidates: Vec<MentionCandidate>, range: Range<usize>) {
         self.candidates = candidates.into_iter().take(MENTION_WINDOW).collect();
         self.range = range;
+        self.breadcrumb = None;
         if self.selected >= self.candidates.len() {
             self.selected = 0;
         }
+    }
+
+    pub fn refresh_with_breadcrumb(
+        &mut self,
+        candidates: Vec<MentionCandidate>,
+        range: Range<usize>,
+        breadcrumb: Option<SharedString>,
+    ) {
+        self.candidates = candidates.into_iter().take(MENTION_WINDOW).collect();
+        self.range = range;
+        self.breadcrumb = breadcrumb;
+        if self.selected >= self.candidates.len() {
+            self.selected = 0;
+        }
+    }
+
+    pub fn breadcrumb(&self) -> Option<&SharedString> {
+        self.breadcrumb.as_ref()
+    }
+
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
     }
 
     pub fn clear(&mut self) {
         self.candidates.clear();
         self.selected = 0;
         self.range = 0..0;
+        self.breadcrumb = None;
     }
 
     pub fn is_active(&self) -> bool {
@@ -160,6 +336,9 @@ impl MentionState {
 
     pub fn refinement(&self, marker: char) -> Option<MentionAcceptance> {
         let candidate = self.selected()?;
+        if !matches!(candidate.kind(), MentionCandidateKind::Symbol(_)) {
+            return None;
+        }
         Some(MentionAcceptance {
             range: self.range.clone(),
             text: format!("@{{{}{marker}", candidate.address()),
@@ -391,6 +570,79 @@ fn category_concept(category: SymbolCategory) -> Concept {
     }
 }
 
+fn candidate_concept(kind: &MentionCandidateKind) -> Concept {
+    match kind {
+        MentionCandidateKind::Symbol(category) => category_concept(*category),
+        MentionCandidateKind::Category { scope } => match *scope {
+            "template" => Concept::Document,
+            "canvas" => Concept::Canvas,
+            "asset" => Concept::AssetLibrary,
+            _ => Concept::Folder,
+        },
+        MentionCandidateKind::Template { .. } => Concept::Document,
+        MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
+            Concept::Canvas
+        }
+        MentionCandidateKind::AssetFile { .. } => Concept::AssetLibrary,
+        MentionCandidateKind::AssetDirectory { .. } => Concept::Folder,
+    }
+}
+
+fn candidate_kind_label(kind: &MentionCandidateKind) -> String {
+    match kind {
+        MentionCandidateKind::Symbol(category) => category_name(*category),
+        MentionCandidateKind::Category { .. } => t!("agent.mention.group.scopes").into_owned(),
+        MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
+        MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
+            t!("agent.mention.group.canvas").into_owned()
+        }
+        MentionCandidateKind::AssetFile { .. } | MentionCandidateKind::AssetDirectory { .. } => {
+            t!("agent.mention.group.assets").into_owned()
+        }
+    }
+}
+
+fn candidate_group_label(kind: &MentionCandidateKind) -> String {
+    match kind {
+        MentionCandidateKind::Symbol(_) => t!("agent.mention.group.symbols").into_owned(),
+        MentionCandidateKind::Category { .. } => t!("agent.mention.group.scopes").into_owned(),
+        MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
+        MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
+            t!("agent.mention.group.canvas").into_owned()
+        }
+        MentionCandidateKind::AssetFile { .. } | MentionCandidateKind::AssetDirectory { .. } => {
+            t!("agent.mention.group.assets").into_owned()
+        }
+    }
+}
+
+fn candidate_badge(kind: &MentionCandidateKind) -> Option<String> {
+    match kind {
+        MentionCandidateKind::Template {
+            kind: template_kind,
+            scope,
+            ..
+        } => {
+            let kind = match template_kind {
+                app::TemplateKind::Drafting => t!("file_tree.template.kind.drafting").into_owned(),
+                app::TemplateKind::Fragment => t!("file_tree.template.kind.fragment").into_owned(),
+            };
+            let scope = match scope {
+                app::TemplateScope::Builtin => t!("file_tree.template.scope.builtin").into_owned(),
+                app::TemplateScope::Global => t!("file_tree.template.scope.global").into_owned(),
+                app::TemplateScope::Project => t!("file_tree.template.scope.project").into_owned(),
+            };
+            Some(format!("{kind} · {scope}"))
+        }
+        MentionCandidateKind::Category { .. }
+        | MentionCandidateKind::CanvasFile { .. }
+        | MentionCandidateKind::AssetDirectory { .. } => Some("→".to_owned()),
+        MentionCandidateKind::Symbol(_)
+        | MentionCandidateKind::CanvasOutput { .. }
+        | MentionCandidateKind::AssetFile { .. } => None,
+    }
+}
+
 type RowPick = dyn Fn(usize, &mut Window, &mut App);
 
 #[derive(IntoElement)]
@@ -433,56 +685,80 @@ impl RenderOnce for MentionPicker {
                 (candidate.label().to_owned(), text)
             })
             .unwrap_or_default();
-        let rows = self
+        let visible: Vec<&MentionCandidate> = self
             .state
             .candidates()
             .iter()
             .take(MENTION_WINDOW)
-            .enumerate()
-            .map(|(index, candidate)| {
-                let on_pick = self.on_pick.clone();
-                let row = Row::new(ElementId::Name(
-                    format!("{}-{}", self.id, candidate.address()).into(),
-                ))
-                .leading(
-                    Icon::new(concept(category_concept(candidate.category())))
-                        .xsmall()
-                        .text_color(muted),
-                )
-                .selected(index == selected)
-                .label(format!(
-                    "{} {}",
-                    category_name(candidate.category()),
-                    candidate.label()
-                ))
-                .hide_label()
-                .child(
-                    typography(
-                        div().min_w_0().truncate(),
-                        TypographyRole::Control,
-                        size,
-                        cx,
-                    )
-                    .child(SharedString::from(candidate.label().to_owned())),
-                )
-                .child(
-                    typography(
-                        div().min_w_0().truncate(),
-                        TypographyRole::Metadata,
-                        size,
-                        cx,
-                    )
-                    .text_color(muted)
-                    .child(SharedString::from(candidate.address().to_owned())),
-                );
-                match on_pick {
-                    Some(handler) => row
-                        .on_click(move |_, window, cx| (handler.as_ref())(index, window, cx))
-                        .into_any_element(),
-                    None => row.into_any_element(),
+            .collect();
+        let show_groups = visible
+            .iter()
+            .map(|candidate| candidate_group_label(candidate.kind()))
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            > 1;
+        let mut last_group: Option<String> = None;
+        let mut rows = Vec::with_capacity(visible.len() + 3);
+        for (index, candidate) in visible.into_iter().enumerate() {
+            if show_groups {
+                let group = candidate_group_label(candidate.kind());
+                if last_group.as_deref() != Some(group.as_str()) {
+                    rows.push(
+                        typography(div().px_1().pt_1(), TypographyRole::Caption, size, cx)
+                            .text_color(muted)
+                            .child(SharedString::from(group.clone()))
+                            .into_any_element(),
+                    );
+                    last_group = Some(group);
                 }
-            })
-            .collect::<Vec<_>>();
+            }
+            let on_pick = self.on_pick.clone();
+            let badge = candidate_badge(candidate.kind());
+            let row = Row::new(ElementId::Name(
+                format!("{}-{}", self.id, candidate.address()).into(),
+            ))
+            .leading(
+                Icon::new(concept(candidate_concept(candidate.kind())))
+                    .xsmall()
+                    .text_color(muted),
+            )
+            .selected(index == selected)
+            .label(candidate.accessibility_label())
+            .hide_label()
+            .child(
+                typography(
+                    div().min_w_0().truncate(),
+                    TypographyRole::Control,
+                    size,
+                    cx,
+                )
+                .child(SharedString::from(candidate.label().to_owned())),
+            )
+            .child(
+                typography(
+                    div().min_w_0().truncate(),
+                    TypographyRole::Metadata,
+                    size,
+                    cx,
+                )
+                .text_color(muted)
+                .child(SharedString::from(candidate.address().to_owned())),
+            )
+            .when_some(badge, |row, text| {
+                row.trailing(
+                    Tag::new()
+                        .outline()
+                        .with_size(Size::XSmall)
+                        .child(SharedString::from(text)),
+                )
+            });
+            rows.push(match on_pick {
+                Some(handler) => row
+                    .on_click(move |_, window, cx| (handler.as_ref())(index, window, cx))
+                    .into_any_element(),
+                None => row.into_any_element(),
+            });
+        }
         v_flex()
             .id(self.id)
             .w_full()
@@ -502,7 +778,9 @@ impl RenderOnce for MentionPicker {
                     .child(
                         typography(div(), TypographyRole::Caption, size, cx)
                             .text_color(muted)
-                            .child(t!("doc.mention.title").into_owned()),
+                            .child(self.state.breadcrumb().cloned().unwrap_or_else(|| {
+                                SharedString::from(t!("doc.mention.title").into_owned())
+                            })),
                     )
                     .child(
                         typography(div(), TypographyRole::Caption, size, cx)
@@ -754,10 +1032,11 @@ fn chip_display(snapshot: &project_model::SemanticSnapshot, source: &str) -> Opt
 #[cfg(test)]
 mod tests {
     use super::{
-        MentionAcceptance, MentionCandidate, MentionState, diagnostic_key, diagnostic_message,
-        reference_addresses,
+        MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionState, candidate_badge,
+        candidate_group_label, diagnostic_key, diagnostic_message, reference_addresses,
     };
     use project_model::SymbolCategory;
+    use rust_i18n::t;
 
     fn candidate(label: &str, address: &str) -> MentionCandidate {
         MentionCandidate {
@@ -766,7 +1045,38 @@ mod tests {
             insert_text: format!("@{{{address}}}"),
             preview: String::new(),
             category: SymbolCategory::Entity,
+            kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
         }
+    }
+
+    #[test]
+    fn template_and_scope_candidates_use_distinct_groups_and_badges() {
+        let template = MentionCandidate {
+            label: "Character profile".to_owned(),
+            address: "template:character/profile".to_owned(),
+            insert_text: "@template:character/profile".to_owned(),
+            preview: "Profile".to_owned(),
+            category: SymbolCategory::Document,
+            kind: MentionCandidateKind::Template {
+                id: "character/profile".to_owned(),
+                kind: app::TemplateKind::Drafting,
+                scope: app::TemplateScope::Builtin,
+            },
+        };
+        let scope = MentionCandidate::category_entry(
+            "template",
+            "Templates",
+            "@template:",
+            "Browse templates",
+        );
+        let badge = candidate_badge(template.kind()).expect("template badge");
+        assert!(badge.contains(&t!("file_tree.template.kind.drafting").into_owned()));
+        assert!(badge.contains(&t!("file_tree.template.scope.builtin").into_owned()));
+        assert_eq!(candidate_badge(scope.kind()), Some("→".to_owned()));
+        assert_ne!(
+            candidate_group_label(template.kind()),
+            candidate_group_label(scope.kind())
+        );
     }
 
     #[test]

@@ -224,6 +224,8 @@ impl AppHandle {
                     .map(|entry| MentionCandidate {
                         reference: MentionCandidateRef::Template {
                             id: entry.id().to_owned(),
+                            kind: entry.kind(),
+                            scope: entry.scope(),
                         },
                         label: format!("template:{}", entry.id()),
                         detail: Some(entry.display_name().to_owned()),
@@ -405,7 +407,7 @@ impl AppHandle {
                     .await
             }
             MentionCandidateRef::AssetFile { path } => self.resolve_asset_mention(&path).await,
-            MentionCandidateRef::Template { id } => self.resolve_template_mention(&id).await,
+            MentionCandidateRef::Template { id, .. } => self.resolve_template_mention(&id).await,
         }
     }
 
@@ -1166,10 +1168,15 @@ fn mention_card(mention: &AgentMention) -> (String, Value) {
         MentionSource::Asset { path } => (format!("media:{path}"), "media"),
         MentionSource::Template { id, .. } => (format!("template:{id}"), "template"),
     };
-    let description = match &mention.value {
-        Value::String(text) => bounded_text(text),
-        Value::Null => String::new(),
-        other => bounded_text(&other.to_string()),
+    let description = match &mention.source {
+        MentionSource::Template { id, template_kind } => {
+            format!("template {id} ({template_kind})")
+        }
+        _ => match &mention.value {
+            Value::String(text) => bounded_text(text),
+            Value::Null => String::new(),
+            other => bounded_text(&other.to_string()),
+        },
     };
     (
         address.clone(),

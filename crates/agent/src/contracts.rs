@@ -1251,6 +1251,20 @@ impl ApprovalRequest {
             Self::Patch(request) => &request.call_id,
         }
     }
+
+    pub fn run_id(&self) -> Option<&RunId> {
+        match self {
+            Self::Command(request) => request.run_id.as_ref(),
+            Self::Patch(request) => request.run_id.as_ref(),
+        }
+    }
+
+    pub fn with_run_id(self, run_id: RunId) -> Self {
+        match self {
+            Self::Command(request) => Self::Command(request.with_run_id(run_id)),
+            Self::Patch(request) => Self::Patch(request.with_run_id(run_id)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1261,6 +1275,7 @@ pub struct CommandApproval {
     pub working_directory: String,
     pub reason: Option<String>,
     pub unsandboxed: bool,
+    pub run_id: Option<RunId>,
 }
 
 impl CommandApproval {
@@ -1275,6 +1290,7 @@ impl CommandApproval {
             working_directory: working_directory.into(),
             reason: None,
             unsandboxed: false,
+            run_id: None,
         }
     }
 
@@ -1287,6 +1303,11 @@ impl CommandApproval {
         self.unsandboxed = unsandboxed;
         self
     }
+
+    pub fn with_run_id(mut self, run_id: RunId) -> Self {
+        self.run_id = Some(run_id);
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1295,6 +1316,7 @@ pub struct PatchApproval {
     pub call_id: String,
     pub files: Vec<PatchFileView>,
     pub reason: Option<String>,
+    pub run_id: Option<RunId>,
 }
 
 impl PatchApproval {
@@ -1303,11 +1325,17 @@ impl PatchApproval {
             call_id: call_id.into(),
             files,
             reason: None,
+            run_id: None,
         }
     }
 
     pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
+        self
+    }
+
+    pub fn with_run_id(mut self, run_id: RunId) -> Self {
+        self.run_id = Some(run_id);
         self
     }
 }
@@ -2106,6 +2134,153 @@ pub trait AttachmentStore: Send + Sync {
     ) -> BoxFuture<'_, Result<ImageReference, AgentError>>;
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryScope {
+    Global,
+    #[default]
+    Project,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct MemorySummary {
+    pub scope: MemoryScope,
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl MemorySummary {
+    pub fn new(
+        scope: MemoryScope,
+        id: impl Into<String>,
+        title: impl Into<String>,
+        summary: impl Into<String>,
+    ) -> Self {
+        Self {
+            scope,
+            id: id.into(),
+            title: title.into(),
+            summary: summary.into(),
+            updated_at: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct MemoryEntry {
+    pub scope: MemoryScope,
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+impl MemoryEntry {
+    pub fn new(
+        scope: MemoryScope,
+        id: impl Into<String>,
+        title: impl Into<String>,
+        summary: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            scope,
+            id: id.into(),
+            title: title.into(),
+            summary: summary.into(),
+            content: content.into(),
+            tags: Vec::new(),
+            updated_at: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct MemoryWrite {
+    pub scope: MemoryScope,
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl MemoryWrite {
+    pub fn new(
+        scope: MemoryScope,
+        id: impl Into<String>,
+        title: impl Into<String>,
+        summary: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            scope,
+            id: id.into(),
+            title: title.into(),
+            summary: summary.into(),
+            content: content.into(),
+            tags: Vec::new(),
+        }
+    }
+}
+
+pub trait MemoryStore: Send + Sync {
+    fn list(
+        &self,
+        workspace: WorkspaceId,
+        scope: Option<MemoryScope>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<Vec<MemorySummary>, AgentError>>;
+
+    fn get(
+        &self,
+        workspace: WorkspaceId,
+        scope: MemoryScope,
+        id: String,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<Option<MemoryEntry>, AgentError>>;
+
+    fn save(
+        &self,
+        workspace: WorkspaceId,
+        write: MemoryWrite,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<MemoryEntry, AgentError>>;
+
+    fn delete(
+        &self,
+        workspace: WorkspaceId,
+        scope: MemoryScope,
+        id: String,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<bool, AgentError>>;
+
+    fn search(
+        &self,
+        workspace: WorkspaceId,
+        query: String,
+        scope: Option<MemoryScope>,
+        limit: usize,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<Vec<MemorySummary>, AgentError>>;
+}
+
 pub trait SkillCatalog: Send + Sync {
     fn load(
         &self,
@@ -2394,6 +2569,7 @@ pub struct AgentDependencies {
     pub environment: HostEnvironment,
     execution_host: Option<Arc<dyn ExecutionHost>>,
     project_context: Option<Arc<dyn ProjectAgentContext>>,
+    memory_store: Option<Arc<dyn MemoryStore>>,
 }
 
 impl AgentDependencies {
@@ -2431,6 +2607,7 @@ impl AgentDependencies {
             environment: HostEnvironment::default(),
             execution_host: None,
             project_context: None,
+            memory_store: None,
         }
     }
 
@@ -2455,6 +2632,15 @@ impl AgentDependencies {
 
     pub fn project_context(&self) -> Option<&Arc<dyn ProjectAgentContext>> {
         self.project_context.as_ref()
+    }
+
+    pub fn with_memory_store(mut self, memory_store: Arc<dyn MemoryStore>) -> Self {
+        self.memory_store = Some(memory_store);
+        self
+    }
+
+    pub fn memory_store(&self) -> Option<&Arc<dyn MemoryStore>> {
+        self.memory_store.as_ref()
     }
 }
 

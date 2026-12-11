@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::io;
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -18,6 +19,7 @@ use crate::files::WriteOptions;
 use crate::files::blocking;
 use crate::journal::journal_queue;
 use crate::path::WorkspacePath;
+use crate::platform::DirectoryHandle;
 
 pub const PROJECT_GITIGNORE: &str = "/media/
 /.openflow/
@@ -428,14 +430,10 @@ impl Workspace {
         }
         let workspace = self.clone();
         let cancelled = cancel.clone();
-        let result = blocking("initialize project repository", move || {
+        blocking("initialize project repository", move || {
             workspace.initialize_repository_blocking(changes.files, author, &cancelled)
         })
-        .await;
-        if result.is_err() {
-            discard_repository(&git_directory);
-        }
-        result
+        .await
     }
 
     pub async fn checkpoint_tree(
@@ -712,26 +710,55 @@ impl Workspace {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
+        validate_author(&author)?;
         let root = self.root().path();
-        gix::ThreadSafeRepository::init_opts(
-            root,
-            gix::create::Kind::WithWorktree,
-            gix::create::Options::default(),
-            gix::open::Options::isolated(),
-        )
-        .map_err(|error| repository_io("initialize repository", error))?;
-        let repository = self.open_repository()?;
-        ensure_no_git_locks(&repository)?;
-        let flat = write_blobs(&repository, &files)?;
-        let (tree, file_count) = write_tree(&repository, BTreeMap::new(), &flat, &[])?;
-        let message = INITIAL_MESSAGE.to_owned();
-        let commit = commit_tree(&repository, tree, None, &message, &author)?;
-        update_index(&repository, self.root().path(), &flat, &[])?;
-        Ok(CheckpointSummary {
-            commit,
-            message,
-            file_count,
-        })
+        let root_handle = self.root().handle();
+        let staging_name = format!(".openflow-{}.stage", uuid::Uuid::new_v4());
+        root_handle.create_dir(&staging_name)?;
+        let result = (|| {
+            let staging_handle = root_handle.open_dir(&staging_name)?;
+            let staging_path = root.join(&staging_name);
+            gix::ThreadSafeRepository::init_opts(
+                &staging_path,
+                gix::create::Kind::WithWorktree,
+                gix::create::Options::default(),
+                gix::open::Options::isolated(),
+            )
+            .map_err(|error| repository_io("initialize repository", error))?;
+            let repository = gix::open_opts(&staging_path, gix::open::Options::isolated())
+                .map_err(|error| repository_io("open repository", error))?;
+            ensure_no_git_locks(&repository)?;
+            let flat = write_blobs(&repository, &files)?;
+            let (tree, file_count) = write_tree(&repository, BTreeMap::new(), &flat, &[])?;
+            let message = INITIAL_MESSAGE.to_owned();
+            let commit = commit_tree(&repository, tree, None, &message, &author)?;
+            update_index(&repository, root, &flat, &[])?;
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            if let Err(error) = staging_handle.rename(".git", root_handle, ".git", false) {
+                if matches!(error, WorkspaceError::AlreadyExists)
+                    && matches!(root_handle.inspect(".git"), Err(WorkspaceError::Symlink))
+                {
+                    return Err(WorkspaceError::Symlink);
+                }
+                return Err(error);
+            }
+            if root_handle.sync().is_err() {
+                logging::warn!(
+                    state = "degraded",
+                    "error.code" = "workspace.io",
+                    "repository initialization sync failed"
+                );
+            }
+            Ok(CheckpointSummary {
+                commit,
+                message,
+                file_count,
+            })
+        })();
+        discard_staging(root_handle, &staging_name);
+        result
     }
 
     fn checkpoint_tree_blocking(
@@ -773,15 +800,41 @@ impl Workspace {
             Some(tree) => head_entries(&repository, tree)?,
             None => BTreeMap::new(),
         };
-        ensure_index_is_clean(&repository, &previous_entries)?;
+        validate_author(&author)?;
+        ensure_index_is_clean(&repository, self.root().path(), &previous_entries)?;
         let flat = write_blobs(&repository, &changes.files)?;
-        let (tree, file_count) =
-            write_tree(&repository, previous_entries, &flat, &changes.removed)?;
+        let (tree, file_count) = write_tree(
+            &repository,
+            previous_entries.clone(),
+            &flat,
+            &changes.removed,
+        )?;
         if previous_tree == Some(tree) {
             return Ok(None);
         }
-        let commit = commit_tree(&repository, tree, current_head.as_ref(), &message, &author)?;
+        mark_checkpoint(&repository)?;
+        let commit = match commit_tree(&repository, tree, current_head.as_ref(), &message, &author)
+        {
+            Ok(commit) => commit,
+            Err(error) => {
+                if let Err(clear) = clear_checkpoint(&repository) {
+                    logging::warn!(
+                        state = "degraded",
+                        "error.code" = %clear.code(),
+                        "checkpoint marker cleanup failed"
+                    );
+                }
+                return Err(error);
+            }
+        };
         update_index(&repository, self.root().path(), &flat, &changes.removed)?;
+        if let Err(error) = clear_checkpoint(&repository) {
+            logging::warn!(
+                state = "degraded",
+                "error.code" = %error.code(),
+                "checkpoint marker cleanup failed"
+            );
+        }
         Ok(Some(CheckpointSummary {
             commit,
             message,
@@ -1298,8 +1351,38 @@ fn ensure_no_git_locks(repository: &gix::Repository) -> Result<(), WorkspaceErro
     Ok(())
 }
 
+fn checkpoint_marker(repository: &gix::Repository) -> std::path::PathBuf {
+    repository.git_dir().join("openflow-checkpoint")
+}
+
+fn mark_checkpoint(repository: &gix::Repository) -> Result<(), WorkspaceError> {
+    let path = checkpoint_marker(repository);
+    let mut file = std::fs::File::create(&path).map_err(|error| {
+        WorkspaceError::io("create checkpoint marker", Some(path.as_path()), error)
+    })?;
+    file.write_all(b"pending").map_err(|error| {
+        WorkspaceError::io("write checkpoint marker", Some(path.as_path()), error)
+    })?;
+    file.sync_all()
+        .map_err(|error| WorkspaceError::io("sync checkpoint marker", Some(path.as_path()), error))
+}
+
+fn clear_checkpoint(repository: &gix::Repository) -> Result<(), WorkspaceError> {
+    let path = checkpoint_marker(repository);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(WorkspaceError::io(
+            "remove checkpoint marker",
+            Some(path.as_path()),
+            error,
+        )),
+    }
+}
+
 fn ensure_index_is_clean(
     repository: &gix::Repository,
+    root: &Path,
     head: &BTreeMap<Vec<u8>, TreeEntryInfo>,
 ) -> Result<(), WorkspaceError> {
     let path = repository.index_path();
@@ -1325,18 +1408,22 @@ fn ensure_index_is_clean(
     {
         return Err(WorkspaceError::Conflict);
     }
-    if index.entries().len() != head.len() {
-        return Err(WorkspaceError::Conflict);
-    }
     let state: &gix::index::State = &index;
-    for entry in state.entries() {
-        let path: &[u8] = entry.path(state).as_ref();
-        let Some(known) = head.get(path) else {
-            return Err(WorkspaceError::Conflict);
-        };
-        if entry.id != known.object || entry.mode != index_mode(known.mode) {
+    let stale = index.entries().len() != head.len()
+        || state.entries().iter().any(|entry| {
+            let path: &[u8] = entry.path(state).as_ref();
+            head.get(path).is_none_or(|known| {
+                entry.id != known.object || entry.mode != index_mode(known.mode)
+            })
+        });
+    if stale {
+        if !checkpoint_marker(repository).exists() {
             return Err(WorkspaceError::Conflict);
         }
+        restore_index(repository, root, head)?;
+    }
+    if checkpoint_marker(repository).exists() {
+        clear_checkpoint(repository)?;
     }
     Ok(())
 }
@@ -1432,15 +1519,45 @@ fn index_error(repository: &gix::Repository, error: gix::Error) -> WorkspaceErro
     repository_io("write repository index", error)
 }
 
-fn discard_repository(git_directory: &Path) {
-    match std::fs::remove_dir_all(git_directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => {
+fn restore_index(
+    repository: &gix::Repository,
+    root: &Path,
+    entries: &BTreeMap<Vec<u8>, TreeEntryInfo>,
+) -> Result<(), WorkspaceError> {
+    let path = repository.index_path();
+    let mut index =
+        gix::index::File::from_state(gix::index::State::new(repository.object_hash()), path);
+    for (path_bytes, known) in entries {
+        let stat = known.stat.unwrap_or_else(|| {
+            std::str::from_utf8(path_bytes)
+                .map(|path_text| file_stat(root, path_text))
+                .unwrap_or_default()
+        });
+        index.dangerously_push_entry(
+            stat,
+            known.object,
+            gix::index::entry::Flags::empty(),
+            index_mode(known.mode),
+            path_bytes.as_slice().as_bstr(),
+        );
+    }
+    index.sort_entries();
+    index
+        .write(
+            gix::index::write::Options::default(),
+            gix::fs::SharedPermissions::Umask,
+        )
+        .map_err(|error| index_error(repository, error))
+}
+
+fn discard_staging(root: &DirectoryHandle, staging_name: &str) {
+    match root.remove_dir_all(staging_name) {
+        Ok(()) | Err(WorkspaceError::NotFound) => {}
+        Err(error) => {
             logging::warn!(
                 state = "degraded",
-                "error.code" = "workspace.io",
-                "partial repository cleanup failed"
+                "error.code" = %error.code(),
+                "partial repository staging cleanup failed"
             );
         }
     }

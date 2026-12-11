@@ -5,11 +5,12 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, ResolvedMode, TypographyRole};
 
-use crate::assets::logo_mark;
+use crate::assets::{EmptyArtScene, empty_art_path, logo_mark, welcome_art_path};
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, GenerativeArt, HeroHeader, HeroHeaderVariant, InlineAlert,
@@ -21,7 +22,7 @@ use crate::home::new_project::{
 };
 use crate::i18n::LocalePreference;
 use crate::layout::{HeightClass, WindowClass};
-use crate::motion::{MotionChannel, MotionDuration, MotionEasing};
+use crate::motion::{MotionChannel, MotionDuration, MotionEasing, MotionSpring};
 use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, UiPreferences};
 
@@ -32,6 +33,7 @@ const LOCALES: [LocalePreference; 3] = [
 ];
 
 const STEP_COUNT: usize = 3;
+const WELCOME_BANNER_ASPECT: f32 = 16.0 / 9.0;
 const WELCOME_ART_SEED: u64 = 0x0f10_2026;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,11 +133,27 @@ impl WelcomeView {
                 cx.notify();
             }
         });
+        let intro = if !window.is_window_active() || cx.reduce_motion() {
+            IntroStage::Done
+        } else {
+            let weak = cx.weak_entity();
+            window.defer(cx, move |_, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |view, cx| {
+                        if view.intro == IntroStage::Pending {
+                            view.intro = IntroStage::Running;
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            IntroStage::Pending
+        };
         let mut view = Self {
             app_state,
             prefs,
             step: WelcomeStep::Welcome,
-            intro: IntroStage::Pending,
+            intro,
             focus: cx.focus_handle(),
             model_query: ModelQuery::Pending,
             model_generation: 0,
@@ -241,29 +259,14 @@ impl WelcomeView {
         cx.emit(Navigate(Route::Settings(SettingsSection::TextModels)));
     }
 
-    fn schedule_intro_done(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        window.defer(cx, move |_, cx| {
-            if let Some(view) = view.upgrade() {
-                view.update(cx, |view, cx| {
-                    if view.intro != IntroStage::Done {
-                        view.intro = IntroStage::Done;
-                        cx.notify();
-                    }
-                });
-            }
-        });
-    }
-
-    fn intro_opacity(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+    fn intro_opacity(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         match self.intro {
             IntroStage::Done => 1.0,
             IntroStage::Pending => {
                 if !window.is_window_active() || cx.reduce_motion() {
-                    self.schedule_intro_done(window, cx);
                     1.0
                 } else {
-                    let value = crate::motion::transition(
+                    crate::motion::transition(
                         "welcome-intro-opacity",
                         0.0_f32,
                         MotionDuration::Normal,
@@ -271,39 +274,23 @@ impl WelcomeView {
                         MotionChannel::Opacity,
                         window,
                         cx,
-                    );
-                    let view = cx.weak_entity();
-                    window.defer(cx, move |_, cx| {
-                        if let Some(view) = view.upgrade() {
-                            view.update(cx, |view, cx| {
-                                if view.intro == IntroStage::Pending {
-                                    view.intro = IntroStage::Running;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    });
-                    value
+                    )
                 }
             }
             IntroStage::Running => {
                 if !window.is_window_active() || cx.reduce_motion() {
-                    self.schedule_intro_done(window, cx);
-                    return 1.0;
+                    1.0
+                } else {
+                    crate::motion::transition(
+                        "welcome-intro-opacity",
+                        1.0_f32,
+                        MotionDuration::Normal,
+                        MotionEasing::Enter,
+                        MotionChannel::Opacity,
+                        window,
+                        cx,
+                    )
                 }
-                let value = crate::motion::transition(
-                    "welcome-intro-opacity",
-                    1.0_f32,
-                    MotionDuration::Normal,
-                    MotionEasing::Enter,
-                    MotionChannel::Opacity,
-                    window,
-                    cx,
-                );
-                if value >= 1.0 {
-                    self.schedule_intro_done(window, cx);
-                }
-                value
             }
         }
     }
@@ -343,22 +330,25 @@ impl WelcomeView {
             })
     }
 
-    fn step_label(&self) -> SharedString {
-        let current = match self.step {
+    fn step_index(&self) -> usize {
+        match self.step {
             WelcomeStep::Welcome => 1,
             WelcomeStep::Model => 2,
             WelcomeStep::Project => 3,
-        };
+        }
+    }
+
+    fn step_label(&self) -> SharedString {
         t!(
             "projects.welcome.step",
-            current = integer(current as i64),
+            current = integer(self.step_index() as i64),
             total = integer(STEP_COUNT as i64)
         )
         .into_owned()
         .into()
     }
 
-    fn welcome_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn welcome_step(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let viewport = window.viewport_size();
@@ -371,7 +361,6 @@ impl WelcomeView {
         };
         let opacity = self.intro_opacity(window, cx);
         let last_project = self.app_state.read(cx).projects().first().cloned();
-        let art = || GenerativeArt::new(WELCOME_ART_SEED).tone(ArtTone::Vivid);
         let mut actions = h_flex()
             .flex_wrap()
             .items_center()
@@ -419,27 +408,7 @@ impl WelcomeView {
             )
             .opacity(opacity);
         if compact {
-            div()
-                .relative()
-                .w_full()
-                .min_h_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(theme.style.disabled_opacity())
-                        .child(art()),
-                )
-                .child(
-                    v_flex()
-                        .relative()
-                        .w_full()
-                        .h_full()
-                        .min_h_0()
-                        .child(content),
-                )
-                .into_any_element()
+            div().w_full().min_h_0().child(content).into_any_element()
         } else {
             h_flex()
                 .w_full()
@@ -460,21 +429,39 @@ impl WelcomeView {
                         .h(viewport.height * 0.6)
                         .overflow_hidden()
                         .rounded(theme.style.radius.card)
-                        .child(art()),
+                        .child(welcome_art(theme.mode)),
                 )
                 .into_any_element()
         }
     }
 
-    fn model_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn model_step(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
+        let short = HeightClass::from_height(window.viewport_size().height) == HeightClass::Short;
+        let banner = div().w_full();
+        let banner = if short {
+            banner.h(theme.style.size_metrics(size).button_height * 6.)
+        } else {
+            banner.aspect_ratio(WELCOME_BANNER_ASPECT)
+        };
+        let banner = banner
+            .rounded(theme.style.radius.card)
+            .border_1()
+            .border_color(theme.colors.border.subtle)
+            .overflow_hidden()
+            .child(
+                img(empty_art_path(EmptyArtScene::Agent, theme.mode))
+                    .object_fit(ObjectFit::Cover)
+                    .size_full(),
+            );
         let mut body = v_flex()
             .w_full()
             .max_w(layout.reading_width)
             .pt(layout.page_padding_top)
             .gap(layout.section_gap)
+            .child(banner)
             .child(
                 typography(div(), TypographyRole::PageTitle, size, cx)
                     .child(t!("projects.welcome.model_title")),
@@ -528,15 +515,33 @@ impl WelcomeView {
         body.into_any_element()
     }
 
-    fn project_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn project_step(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
+        let short = HeightClass::from_height(window.viewport_size().height) == HeightClass::Short;
+        let banner = div().w_full();
+        let banner = if short {
+            banner.h(theme.style.size_metrics(size).button_height * 6.)
+        } else {
+            banner.aspect_ratio(WELCOME_BANNER_ASPECT)
+        };
+        let banner = banner
+            .rounded(theme.style.radius.card)
+            .border_1()
+            .border_color(theme.colors.border.subtle)
+            .overflow_hidden()
+            .child(
+                img(empty_art_path(EmptyArtScene::Projects, theme.mode))
+                    .object_fit(ObjectFit::Cover)
+                    .size_full(),
+            );
         v_flex()
             .w_full()
             .max_w(layout.reading_width)
             .pt(layout.page_padding_top)
             .gap(layout.section_gap)
+            .child(banner)
             .child(
                 typography(div(), TypographyRole::PageTitle, size, cx)
                     .child(t!("projects.welcome.project_title")),
@@ -585,6 +590,21 @@ impl Render for WelcomeView {
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
         };
         let skip_label: SharedString = t!("projects.welcome.skip").into_owned().into();
+        let compact = WindowClass::from_width(viewport.width) == WindowClass::Compact;
+        let step_index = self.step_index();
+        let step_fraction = step_index as f32 / STEP_COUNT as f32;
+        let step_progress = if cx.reduce_motion() || !window.is_window_active() {
+            step_fraction
+        } else {
+            crate::motion::spring(
+                "welcome-step-progress",
+                step_fraction,
+                MotionSpring::Move,
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.0)
+        };
         let top = h_flex()
             .w_full()
             .items_center()
@@ -593,9 +613,29 @@ impl Render for WelcomeView {
             .px(padding_x)
             .pt(theme.style.space.panel_padding)
             .child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.muted)
-                    .child(self.step_label()),
+                h_flex()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(self.step_label()),
+                    )
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .h(px(3.))
+                            .rounded(theme.style.radius.full)
+                            .bg(theme.colors.surface.sunken)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(step_progress))
+                                    .rounded(theme.style.radius.full)
+                                    .bg(theme.colors.accent.default),
+                            ),
+                    ),
             )
             .child(
                 h_flex()
@@ -611,10 +651,37 @@ impl Render for WelcomeView {
                             })),
                     ),
             );
-        let body = match self.step {
+        let raw_body = match self.step {
             WelcomeStep::Welcome => self.welcome_step(window, cx),
-            WelcomeStep::Model => self.model_step(cx),
-            WelcomeStep::Project => self.project_step(cx),
+            WelcomeStep::Model => self.model_step(window, cx),
+            WelcomeStep::Project => self.project_step(window, cx),
+        };
+        let animate_step = self.step != WelcomeStep::Welcome && !cx.reduce_motion() && {
+            let active = window.is_window_active();
+            let key = ElementId::Name(format!("welcome-step-latch-{step_index}").into());
+            *window.use_keyed_state(key, cx, |_, _| active).read(cx)
+        };
+        let body: AnyElement = if animate_step {
+            let enter_easing = crate::motion::easing(MotionEasing::Enter, cx);
+            let distance = theme.style.motion.distance_short;
+            div()
+                .w_full()
+                .child(raw_body)
+                .with_animation(
+                    ElementId::Name(format!("welcome-step-enter-{step_index}").into()),
+                    Animation::new(theme.style.motion.normal)
+                        .with_easing(move |progress| enter_easing.sample(progress)),
+                    move |element, delta| {
+                        let delta = delta.clamp(0.0, 1.0);
+                        element
+                            .relative()
+                            .top(distance * (1.0 - delta))
+                            .opacity(delta)
+                    },
+                )
+                .into_any_element()
+        } else {
+            raw_body
         };
         let footer = (self.step != WelcomeStep::Welcome).then(|| {
             h_flex()
@@ -633,29 +700,64 @@ impl Render for WelcomeView {
                         })),
                 )
         });
+        let background = (compact && self.step == WelcomeStep::Welcome).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(theme.style.disabled_opacity())
+                .child(welcome_photo(theme.mode))
+                .into_any_element()
+        });
         v_flex()
             .id("welcome-page")
             .size_full()
             .min_h_0()
             .child(top)
             .child(
-                div().flex_1().min_h_0().w_full().child(
-                    ScrollRegion::new("welcome-body")
-                        .restore_key("welcome-body")
-                        .child(
-                            div()
-                                .id("welcome-step")
-                                .track_focus(&self.focus)
-                                .w_full()
-                                .min_h_0()
-                                .px(padding_x)
-                                .pb(layout.page_padding_bottom)
-                                .child(body),
-                        ),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .when_some(background, |container, art| container.child(art))
+                    .child(
+                        ScrollRegion::new("welcome-body")
+                            .restore_key("welcome-body")
+                            .child(
+                                div()
+                                    .id("welcome-step")
+                                    .track_focus(&self.focus)
+                                    .w_full()
+                                    .min_h_0()
+                                    .px(padding_x)
+                                    .pb(layout.page_padding_bottom)
+                                    .child(body),
+                            ),
+                    ),
             )
             .children(footer)
     }
+}
+
+fn welcome_art(mode: ResolvedMode) -> impl IntoElement {
+    div()
+        .relative()
+        .size_full()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(GenerativeArt::new(WELCOME_ART_SEED).tone(ArtTone::Vivid)),
+        )
+        .child(welcome_photo(mode))
+}
+
+fn welcome_photo(mode: ResolvedMode) -> impl IntoElement {
+    div().absolute().inset_0().child(
+        img(welcome_art_path(mode))
+            .object_fit(ObjectFit::Cover)
+            .size_full(),
+    )
 }
 
 #[cfg(test)]

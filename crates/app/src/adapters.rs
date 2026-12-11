@@ -18,6 +18,7 @@ pub(crate) mod legacy_import;
 pub(crate) mod legacy_providers;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod media_provider_plugin;
+pub(crate) mod memory_store;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod model_resolver;
 pub(crate) mod model_stream;

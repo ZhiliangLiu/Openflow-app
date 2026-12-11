@@ -268,10 +268,8 @@ impl LogHandle {
         let run = self
             .read(|reader| reader.previous_run(&self.0.run.run_id))
             .ok()??;
-        let crash_report = run.panic_observed_at.and_then(|_| {
-            crash::has_report(&self.0.directory, &run.run_id)
-                .then(|| crash::report_path(&self.0.directory, &run.run_id))
-        });
+        let crash_report = crash::has_report(&self.0.directory, &run.run_id)
+            .then(|| crash::report_path(&self.0.directory, &run.run_id));
         Some(PreviousRun {
             run,
             observed_at: now_micros(),

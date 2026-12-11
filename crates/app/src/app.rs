@@ -39,10 +39,12 @@ pub mod test_support;
 
 pub use contracts::*;
 pub use creative_workflow::{
-    AudioFirstPlan, BudgetedMatrixPlan, CreativeWorkflowService, NleExportFormat,
+    AudioFirstPlan, BudgetedMatrixPlan, CascadeRerunDispatch, CreativeWorkflowService,
+    MatrixShootDispatchResult, NleExportFormat, ScratchAudioTrack,
 };
 pub use pose_studio::{
-    PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome, PosePreviewOutput,
+    LoadedPoseDocument, PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome,
+    PosePreviewOutput,
 };
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,

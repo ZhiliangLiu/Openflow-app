@@ -288,7 +288,7 @@ impl Shared {
         }
     }
 
-    fn take_batch(&self, batch: &mut Vec<QueuedRecord>) {
+    fn take_batch(&self, batch: &mut Vec<QueuedRecord>) -> bool {
         let mut queues = lock(&self.queues);
         for _ in 0..BATCH_LIMIT {
             match queues.next() {
@@ -296,6 +296,7 @@ impl Shared {
                 None => break,
             }
         }
+        !queues.urgent.is_empty() || !queues.normal.is_empty()
     }
 
     fn complete(&self, batch: &[QueuedRecord], committed: bool) {
@@ -437,7 +438,7 @@ impl<'a> Worker<'a> {
             let now = Instant::now();
             let stop = self.shared.stop.load(Ordering::Acquire);
             self.reopen(now);
-            self.shared.take_batch(&mut batch);
+            let has_more = self.shared.take_batch(&mut batch);
             if !batch.is_empty() {
                 let records: Vec<_> = batch.iter().map(|queued| queued.record.clone()).collect();
                 let committed = self.write(&records);
@@ -489,7 +490,9 @@ impl<'a> Worker<'a> {
                 self.maintain(MaintenanceTrigger::Periodic);
                 next_maintenance = now + MAINTENANCE_INTERVAL;
             }
-            thread::park_timeout(BATCH_INTERVAL);
+            if !has_more {
+                thread::park_timeout(BATCH_INTERVAL);
+            }
         }
     }
 

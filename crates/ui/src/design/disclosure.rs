@@ -238,14 +238,17 @@ impl RenderOnce for Disclosure {
             .on_children_prepainted(move |bounds, window, cx| {
                 let focused = body_focus_for_prepaint.contains_focused(window, cx);
                 let height = bounds.first().map(|bounds| bounds.size.height);
-                measure_state.update(cx, |state, cx| {
-                    state.body_was_focused = focused;
-                    if let Some(height) = height
-                        && state.height != Some(height)
-                    {
-                        state.height = Some(height);
-                        cx.notify();
-                    }
+                let measure_state = measure_state.clone();
+                window.defer(cx, move |_, cx| {
+                    measure_state.update(cx, |state, cx| {
+                        state.body_was_focused = focused;
+                        if let Some(height) = height
+                            && state.height != Some(height)
+                        {
+                            state.height = Some(height);
+                            cx.notify();
+                        }
+                    });
                 });
             });
 
@@ -267,18 +270,21 @@ impl RenderOnce for Disclosure {
                 let body_focused = !expanded
                     && (root_body_focus.contains_focused(window, cx)
                         || root_state.read(cx).body_was_focused);
-                root_state.update(cx, |state, _| {
-                    if !expanded {
-                        state.seen_collapsed = true;
-                    }
+                let root_state = root_state.clone();
+                let focus = root_summary_focus.clone();
+                window.defer(cx, move |window, cx| {
+                    root_state.update(cx, |state, _| {
+                        if !expanded {
+                            state.seen_collapsed = true;
+                        }
+                        if body_focused {
+                            state.body_was_focused = false;
+                        }
+                    });
                     if body_focused {
-                        state.body_was_focused = false;
+                        focus.focus(window, cx);
                     }
                 });
-                if body_focused {
-                    let focus = root_summary_focus.clone();
-                    window.defer(cx, move |window, cx| focus.focus(window, cx));
-                }
             })
             .child(summary_button);
         if show_wrapper {

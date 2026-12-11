@@ -139,24 +139,27 @@ impl RuntimeInner {
         let plan_active = state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .plan_active();
         let scheduled = state
             .active
             .lock()
-            .expect("agent active lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .is_some_and(|active| active.scheduled);
         let subagent = state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .subagent_info()
             .is_some();
         let cheat_sheet = {
-            let document = state.document.lock().expect("agent document lock");
+            let document = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let contexts = stored_project_contexts_for_epoch(
                 &document.document,
                 state.handle.session_id().as_str(),
@@ -165,6 +168,27 @@ impl RuntimeInner {
             contexts
                 .get(task_id)
                 .map(|context| context.cheat_sheet().to_owned())
+        };
+        let memory_index = if let Some(store) = self.dependencies.memory_store() {
+            match store
+                .list(state.handle.workspace().clone(), None, cancel.clone())
+                .await
+            {
+                Ok(summaries) => {
+                    let rendered = crate::memory::render_memory_index(&summaries);
+                    if rendered.is_empty() {
+                        None
+                    } else {
+                        Some(rendered)
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(error.code = error.code(), "agent memory index unavailable");
+                    None
+                }
+            }
+        } else {
+            None
         };
         let system = build_system_prompt(
             &resources,
@@ -175,6 +199,7 @@ impl RuntimeInner {
             scheduled,
             subagent,
             cheat_sheet.as_deref(),
+            memory_index.as_deref(),
         );
         let messages = self
             .build_context(state, selection, task_id, cancel)
@@ -217,7 +242,10 @@ impl RuntimeInner {
             offloaded_thinking,
             project_contexts,
         ) = {
-            let loaded = state.document.lock().expect("agent document lock");
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let document = &loaded.document;
             let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
             let mut metadata = HashMap::new();
@@ -311,7 +339,6 @@ impl RuntimeInner {
         }
         let project_data = select_project_data(&entries, &project_contexts);
         let mut attached_project_data = HashSet::new();
-        let mut last_tool_call_ids = HashSet::new();
         for entry in &entries {
             if entry.custom_type() == Some("openflowDeletedUser")
                 || entry.custom_type() == Some("openflowDeletedEntry")
@@ -347,6 +374,9 @@ impl RuntimeInner {
                 let mut blocks = Vec::new();
                 if !text.trim().is_empty() {
                     blocks.push(providers::MessageBlock::text(text));
+                }
+                if let Some(metadata) = metadata {
+                    append_template_mention_blocks(&metadata.mentions, &mut blocks);
                 }
                 if let Some(data) = project_data.entries.get(&entry.id) {
                     attached_project_data.insert(entry.id.clone());
@@ -455,7 +485,6 @@ impl RuntimeInner {
                                 .get("arguments")
                                 .cloned()
                                 .unwrap_or_else(|| Value::Object(Default::default()));
-                            last_tool_call_ids.insert(id.clone());
                             blocks.push(providers::MessageBlock::tool_call(id, name, arguments));
                         }
                         _ => {}
@@ -473,7 +502,6 @@ impl RuntimeInner {
                 ));
             }
         }
-        let _ = last_tool_call_ids;
         if !task_id.is_empty()
             && !attached_project_data.contains(task_id)
             && let Some(frozen) = project_contexts.get(task_id)
@@ -726,6 +754,29 @@ fn apply_mentions(mut text: String, mentions: &[crate::contracts::AgentMention])
     text
 }
 
+fn append_template_mention_blocks(
+    mentions: &[crate::contracts::AgentMention],
+    blocks: &mut Vec<providers::MessageBlock>,
+) {
+    for mention in mentions {
+        let crate::contracts::MentionSource::Template { id, template_kind } = &mention.source
+        else {
+            continue;
+        };
+        let Some(body) = mention.value.as_str().map(str::trim) else {
+            continue;
+        };
+        if body.is_empty() {
+            continue;
+        }
+        blocks.push(providers::MessageBlock::text(format!(
+            "<template id=\"{id}\" kind=\"{template_kind}\">
+{body}
+</template>"
+        )));
+    }
+}
+
 fn content_hash(entry: &SessionEntry) -> String {
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
@@ -751,6 +802,7 @@ const DEFAULT_SYSTEM_PROMPT: &str = r##"你是 Openflow 的 AI 创作搭档，�
 - workflow 是端到端制作主流程；单点资产设计、分镜拆解或模型视频提示词编写可按需读取对应的独立技能（如 asset-design、storyboard-shot、video-prompting）。首次编辑协议文件前，按文件类型用 read_skill 批量读取对应的 protocol/* 切片。
 - 普通聊天、咨询和讨论或编辑技能本身，不启动制作。用户明确只要对话文字时直接交付文字，不操作画布。已明确的风格与素材继续沿用；具体制作结构、方法、模板和阶段成果遵循当前技能，不机械补齐无关文档或重跑完整流程。
 - 检查 <available_skills> 中的技能目录，优先使用 read_skill（支持一次传入多个 names 批量读取，或指定单个技能的 reference 相对路径）读取正文及资料；不能只凭名称和描述开始执行。
+- 当用户消息已附带 <template> 块时优先遵循用户模板；若未指定模板且当前技能列出了默认模板 ID，用 read_template 批量读取对应模板。
 - 技能标记 disableModelInvocation=true 时，仅在用户明确指定后使用。技能缺失、正文不可读或本轮没有读取能力时，简短说明具体缺项，继续可独立完成的部分，不假称已启用技能。
 - references 只按当前问题读取；相对链接以所在文档目录解析并去掉章节锚点。当前上下文中已完整读取且适用的正文可复用，目录和旧摘要不能代替正文。
 
@@ -803,6 +855,7 @@ fn build_system_prompt(
     scheduled: bool,
     subagent: bool,
     cheat_sheet: Option<&str>,
+    memory_index: Option<&str>,
 ) -> String {
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     let mut guidelines = Vec::new();
@@ -871,26 +924,59 @@ fn build_system_prompt(
     prompt = prompt.replace("{{guidelines}}", &guideline_lines);
     prompt = prompt.replace("{{environment}}", &environment_json);
     let mut extras = vec![REPLY_LANGUAGE_INSTRUCTION.to_owned()];
+    if !resources.global_instructions.trim().is_empty() {
+        extras.push(format!(
+            "## 全局协作规范（AGENTS.md）\n{}",
+            resources.global_instructions
+        ));
+    }
+    if !resources.instructions.trim().is_empty() {
+        extras.push(resources.instructions.clone());
+    }
     if skills_active {
-        let skill_lines = resources
+        let mut skill_blocks = Vec::new();
+        for skill in resources
             .skills
             .iter()
             .filter(|skill| !skill.disable_model_invocation)
-            .map(|skill| {
-                format!(
-                    "  <skill name=\"{}\" location=\"{}\">{}</skill>",
-                    escape_prompt_attr(&skill.name),
-                    escape_prompt_attr(&skill.location),
-                    escape_prompt_text(skill.description.trim())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !skill_lines.is_empty() {
+        {
+            let mut block = String::from("  <skill>\n");
+            block.push_str(&format!("    <name>{}</name>\n", escape_xml(&skill.name)));
+            if !skill.display_name.trim().is_empty() && skill.display_name != skill.name {
+                block.push_str(&format!(
+                    "    <display_name>{}</display_name>\n",
+                    escape_xml(&skill.display_name)
+                ));
+            }
+            block.push_str(&format!(
+                "    <description>{}</description>\n",
+                escape_xml(&skill.description)
+            ));
+            block.push_str(&format!(
+                "    <location>{}</location>\n",
+                escape_xml(&skill.location)
+            ));
+            block.push_str("  </skill>");
+            skill_blocks.push(block);
+        }
+        if !skill_blocks.is_empty() {
             extras.push(format!(
-                "## 可用技能目录\n<available_skills>\n{skill_lines}\n</available_skills>"
+                "<available_skills>\n{}\n</available_skills>",
+                skill_blocks.join("\n")
             ));
         }
+    }
+    if let Some(index) = memory_index.filter(|text| !text.trim().is_empty()) {
+        extras.push(format!(
+            "## 长期记忆索引\n以下是当前项目与全局的持久记忆摘要；需要详情时用 memory_read 或 memory_search 按需读取，冲突时以用户本轮指令和项目文件真值为准。\n<memory_index>\n{index}\n</memory_index>"
+        ));
+    }
+    if let Some(memory) = &resources.memory
+        && !memory.trim().is_empty()
+    {
+        extras.push(format!(
+            "## 全局长期记忆\n以下是跨对话保存的偏好与事实，使用前核对适用项目，以用户本轮要求为准。\n<global_memory>\n{memory}\n</global_memory>"
+        ));
     }
     if let Some(cheat_sheet) = cheat_sheet.filter(|text| !text.trim().is_empty()) {
         extras.push(format!(
@@ -907,22 +993,6 @@ fn build_system_prompt(
     if subagent {
         extras.push("## 子 Agent 职责\n你正在执行委派任务。遵守当前工作区规则与授权，用户可以进入此子会话补充要求。重要进展与最终结论使用 report 上报父 Agent。".to_owned());
     }
-    if !resources.instructions.trim().is_empty() {
-        extras.push(resources.instructions.clone());
-    }
-    if !resources.global_instructions.trim().is_empty() {
-        extras.push(format!(
-            "## 全局协作规范（AGENTS.md）\n{}",
-            resources.global_instructions
-        ));
-    }
-    if let Some(memory) = &resources.memory
-        && !memory.trim().is_empty()
-    {
-        extras.push(format!(
-                "## 全局长期记忆\n以下是跨对话保存的偏好与事实，使用前核对适用项目，以用户本轮要求为准。\n<global_memory>\n{memory}\n</global_memory>"
-            ));
-    }
     let mut prompt = format!("{prompt}\n\n{}", extras.join("\n\n"));
     if prompt.chars().count() > crate::contracts::MAX_SYSTEM_PROMPT_LENGTH {
         prompt = prompt
@@ -933,16 +1003,10 @@ fn build_system_prompt(
     prompt
 }
 
-fn escape_prompt_attr(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-}
-
-fn escape_prompt_text(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 fn first_line(text: &str) -> String {
@@ -1053,6 +1117,7 @@ mod tests {
             false,
             false,
             None,
+            None,
         );
         assert!(prompt.contains("<available_skills>"));
         assert!(prompt.contains("protocol/entity"));
@@ -1069,6 +1134,7 @@ mod tests {
             false,
             false,
             None,
+            None,
         );
         assert!(!no_reader.contains("<available_skills>"));
         assert!(!no_reader.contains("read_skill"));
@@ -1083,6 +1149,7 @@ mod tests {
             &[stub_tool("read")],
             false,
             false,
+            None,
             None,
         );
         assert!(!read_without_skill_reader.contains("<available_skills>"));
@@ -1123,5 +1190,28 @@ mod tests {
             Some("epoch-7")
         );
         assert!(stored_project_contexts(&document, "session-b").is_empty());
+    }
+
+    #[test]
+    fn template_mention_blocks_preserve_full_body_past_card_limit() {
+        let long_body = "x".repeat(900);
+        let mentions = vec![crate::contracts::AgentMention {
+            id: "m1".to_owned(),
+            label: "template:character/profile".to_owned(),
+            source: crate::contracts::MentionSource::Template {
+                id: "character/profile".to_owned(),
+                template_kind: "drafting".to_owned(),
+            },
+            data_type: "STRING".to_owned(),
+            value: serde_json::Value::String(long_body.clone()),
+        }];
+        let mut blocks = Vec::new();
+        super::append_template_mention_blocks(&mentions, &mut blocks);
+        assert_eq!(blocks.len(), 1);
+        let providers::MessageBlock::Text(text) = &blocks[0] else {
+            panic!("template mention must append a text block");
+        };
+        assert!(text.contains("<template id=\"character/profile\" kind=\"drafting\">"));
+        assert!(text.contains(&long_body));
     }
 }

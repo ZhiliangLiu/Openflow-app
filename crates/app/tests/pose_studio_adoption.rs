@@ -5,8 +5,8 @@ use app::{
     ProjectTransaction, SemanticInputBindingRequest, SymbolId, WorkspacePath,
 };
 use scene::{
-    ContactPin, ContactPinTarget, JointDragTarget, OrbitCamera, PoseScene, PreviewFrame,
-    PreviewSize, SkeletonJoint, Vec3, encode_frame_png, rest_joint_positions,
+    ContactPin, ContactPinTarget, JointDragTarget, OrbitCamera, PoseScene, PoseStudioDocument,
+    PreviewFrame, PreviewSize, SkeletonJoint, Vec3, encode_frame_png, rest_joint_positions,
 };
 use types::CancellationToken;
 
@@ -237,10 +237,12 @@ async fn pose_adoption_writes_entity_channels_and_binds_image_node() {
     }
 
     let pose_json = read_bytes(&handle, &path("media/imports/pose_duo.pose.json")).await;
-    let persisted: PoseScene = serde_json::from_slice(&pose_json).expect("pose json");
-    assert_eq!(persisted.subjects.len(), 2);
+    let persisted = PoseStudioDocument::parse_json(&pose_json).expect("pose document");
+    assert_eq!(persisted.version, 1);
+    assert!(!persisted.compose_two_slot_sheet);
+    assert_eq!(persisted.scene.subjects.len(), 2);
     assert!(
-        persisted.subjects[0]
+        persisted.scene.subjects[0]
             .pins
             .iter()
             .any(|pin| pin.joint == SkeletonJoint::HandRight)
@@ -268,6 +270,21 @@ async fn pose_adoption_writes_entity_channels_and_binds_image_node() {
         snapshot.diagnostics("nodes/shot.xml").is_empty(),
         "{:?}",
         snapshot.diagnostics("nodes/shot.xml")
+    );
+
+    let loaded = handle
+        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .await
+        .expect("load adopted pose")
+        .expect("adopted pose document");
+    assert_eq!(loaded.pose_id(), &symbol("pose_duo"));
+    assert_eq!(loaded.document().scene.subjects.len(), 2);
+    assert!(!loaded.document().compose_two_slot_sheet);
+    assert!(
+        loaded.document().scene.subjects[0]
+            .pins
+            .iter()
+            .any(|pin| pin.joint == SkeletonJoint::HandRight)
     );
 
     app.shutdown().await.expect("shutdown");
@@ -313,11 +330,12 @@ async fn pose_adoption_composes_two_slot_reference_sheet() {
     let scene = pose_scene_with_pin(&handle).await;
     assert!(scene.subjects[0].entity_reference.is_some());
     assert!(scene.subjects[1].entity_reference.is_some());
+    let custom_camera = OrbitCamera::default().orbit_by(24.0, 8.0);
     let request = PoseAdoptionRequest::new(
         symbol("pose_sheet"),
         "Sheet Pose",
         scene,
-        OrbitCamera::default(),
+        custom_camera,
         PreviewSize::new(384, 384).expect("export size"),
     )
     .with_target_image_node(symbol("shot"))
@@ -372,6 +390,15 @@ async fn pose_adoption_composes_two_slot_reference_sheet() {
         "{:?}",
         snapshot.diagnostics("nodes/shot.xml")
     );
+
+    let reloaded = handle
+        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .await
+        .expect("reload sheet pose")
+        .expect("sheet pose document");
+    assert_eq!(reloaded.pose_id(), &symbol("pose_sheet"));
+    assert!(reloaded.document().compose_two_slot_sheet);
+    assert_eq!(reloaded.document().camera, custom_camera);
 
     app.shutdown().await.expect("shutdown");
 }
@@ -487,6 +514,33 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
     assert!(!switched_xml.contains("role=\"reference-image\" target=\"linxiao\""));
     assert!(!switched_xml.contains("role=\"reference-image\" target=\"suqing\""));
     assert!(switched_xml.contains("role=\"style-reference\" target=\"linxiao\""));
+
+    let loaded_sheet = handle
+        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .await
+        .expect("reload switched sheet")
+        .expect("sheet document");
+    assert!(loaded_sheet.document().compose_two_slot_sheet);
+
+    let standard_again = PoseAdoptionRequest::new(
+        symbol("pose_repeat"),
+        "Repeat Pose",
+        pose_scene_with_pin(&handle).await,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"))
+    .with_composite_sheet(false);
+    handle
+        .pose_adopt_to_image_node(standard_again, CancellationToken::new())
+        .await
+        .expect("switch back to standard mode");
+    let loaded_standard = handle
+        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .await
+        .expect("reload switched standard")
+        .expect("standard document");
+    assert!(!loaded_standard.document().compose_two_slot_sheet);
 
     app.shutdown().await.expect("shutdown");
 }

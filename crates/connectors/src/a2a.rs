@@ -803,6 +803,18 @@ impl BoundedA2aTransport {
                 let source = state.source.as_mut()?;
                 match source.next().await {
                     Some(Ok(chunk)) => {
+                        let next_len = state.buffer.len().checked_add(chunk.len());
+                        if next_len.is_none_or(|len| len > RUN_LIMIT_BYTES) {
+                            mark_event_oversized(
+                                &state.oversized,
+                                state.event,
+                                next_len.unwrap_or(usize::MAX),
+                            );
+                            state.source = None;
+                            state.done = true;
+                            state.pending.push_back(Err(limit_error()));
+                            continue;
+                        }
                         state.buffer.extend_from_slice(&chunk);
                         while let Some((start, end)) =
                             event_boundary(&state.buffer, &mut state.search)

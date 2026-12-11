@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use project_model::{SymbolId, escape_xml_attribute, escape_xml_text};
 use scene::{
     CompiledPosePrompt, JointDragTarget, OrbitCamera, PhysicsSolveReport,
-    PoseInteractionProjection, PoseRenderChannel, PoseRenderer, PoseScene, PreviewFrame,
-    PreviewQuality, PreviewSize, SceneConfig, SceneContext, compose_color_coded_reference_sheet,
-    solve_pose_scene,
+    PoseInteractionProjection, PoseRenderChannel, PoseRenderer, PoseScene, PoseStudioDocument,
+    PreviewFrame, PreviewQuality, PreviewSize, SceneConfig, SceneContext,
+    compose_color_coded_reference_sheet, solve_pose_scene,
 };
 use types::CancellationToken;
 use workspace::WorkspacePath;
@@ -189,6 +189,23 @@ impl PoseAdoptionReceipt {
     }
 }
 
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct LoadedPoseDocument {
+    pose_id: SymbolId,
+    document: PoseStudioDocument,
+}
+
+impl LoadedPoseDocument {
+    pub fn pose_id(&self) -> &SymbolId {
+        &self.pose_id
+    }
+
+    pub fn document(&self) -> &PoseStudioDocument {
+        &self.document
+    }
+}
+
 impl AppHandle {
     #[expect(
         clippy::too_many_arguments,
@@ -364,7 +381,12 @@ impl AppHandle {
             let existing_json_revision =
                 read_current_revision(&workspace, &pose_json_path, &cancel).await?;
 
-            let pose_json_bytes = serde_json::to_vec_pretty(request.scene())
+            let pose_document = PoseStudioDocument::new(
+                request.scene().clone(),
+                request.camera(),
+                use_composite_sheet,
+            );
+            let pose_json_bytes = serde_json::to_vec_pretty(&pose_document)
                 .map_err(|_| app_error("scene.invalid_pose"))?;
 
             let mut patches = vec![
@@ -486,6 +508,73 @@ impl AppHandle {
                 entity_transaction,
                 node_binding_transaction,
             })
+        })
+        .await
+    }
+
+    pub async fn pose_load_for_image_node(
+        &self,
+        target_node: SymbolId,
+        cancel: CancellationToken,
+    ) -> Result<Option<LoadedPoseDocument>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let epoch = handle.project_epoch()?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let snapshot = semantic.snapshot();
+            let Some(row) = snapshot.row(target_node.as_str()) else {
+                return Ok(None);
+            };
+            if row.category() != project_model::SymbolCategory::GenerationNode
+                || row.root() != &target_node
+                || !row.members().is_empty()
+                || row.generation_kind() != Some(project_model::GenerationKind::Image)
+            {
+                return Ok(None);
+            }
+            let node_path = WorkspacePath::parse(row.file())?;
+            let content = match workspace.read(&node_path, &cancel).await {
+                Ok(content) => content,
+                Err(workspace::WorkspaceError::NotFound) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let (bytes, revision) = content.into_parts();
+            let source =
+                String::from_utf8(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
+            let parsed = project_model::parse_generation_node(&source, revision.as_str());
+            let Some(generation) = parsed.value() else {
+                return Ok(None);
+            };
+            let Some(pose_binding) = generation.inputs().iter().find(|binding| {
+                project_model::InputRole::parse(binding.role())
+                    == Some(project_model::InputRole::ControlPose)
+            }) else {
+                return Ok(None);
+            };
+            let Ok(pose_target) = project_model::Target::parse(pose_binding.target()) else {
+                return Ok(None);
+            };
+            let Some(pose_id) = pose_target.root().cloned() else {
+                return Ok(None);
+            };
+            let pose_json_path =
+                WorkspacePath::parse(&format!("media/imports/{}.pose.json", pose_id.as_str()))?;
+            let json_bytes = match workspace.read(&pose_json_path, &cancel).await {
+                Ok(content) => content.into_parts().0,
+                Err(workspace::WorkspaceError::NotFound) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let mut document =
+                PoseStudioDocument::parse_json(&json_bytes).map_err(AppError::from)?;
+            let sheet_target = format!("{}/sheet", pose_id.as_str());
+            let has_sheet_binding = generation.inputs().iter().any(|binding| {
+                project_model::InputRole::parse(binding.role())
+                    == Some(project_model::InputRole::ReferenceImage)
+                    && binding.target() == sheet_target
+            });
+            document.compose_two_slot_sheet = has_sheet_binding;
+            Ok(Some(LoadedPoseDocument { pose_id, document }))
         })
         .await
     }

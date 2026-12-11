@@ -78,7 +78,12 @@ impl AppHandle {
                 return Err(error);
             }
         };
+        if previous_id.is_some() {
+            self.close_history_hooks().await;
+        }
         if let Some(previous_id) = previous_id {
+            self.close_all_for_project(previous_id).await;
+            self.cancel_all_for_project(previous_id);
             self.invalidate_project_interactions(previous_id);
             self.0.agent.on_project_closed(previous_id).await;
             self.0.media.on_project_closed(previous_id).await;

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{Icon, Sizable as _, alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder;
@@ -79,14 +81,18 @@ impl RenderOnce for InlineAlert {
         let size = theme.style.default_size;
         let metrics = theme.style.size_metrics(size);
         let color = self.tone.color(theme);
+        let parent_id = Arc::new(self.id.clone());
         let alert = typography(
-            Alert::new("message", self.message)
-                .icon(
-                    Icon::new(status(self.tone))
-                        .with_size(metrics.icon)
-                        .text_color(color),
-                )
-                .when_some(self.title, |alert, title| alert.title(title)),
+            Alert::new(
+                ElementId::NamedChild(parent_id.clone(), "message".into()),
+                self.message,
+            )
+            .icon(
+                Icon::new(status(self.tone))
+                    .with_size(metrics.icon)
+                    .text_color(color),
+            )
+            .when_some(self.title, |alert, title| alert.title(title)),
             TypographyRole::Body,
             size,
             cx,
@@ -103,7 +109,7 @@ impl RenderOnce for InlineAlert {
             .flatten()
             .map(|on_close| {
                 icon_button(
-                    "close",
+                    ElementId::NamedChild(parent_id, "close".into()),
                     concept(Concept::Close),
                     rust_i18n::t!("shell.action.close"),
                     true,

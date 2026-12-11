@@ -205,6 +205,7 @@ async fn relocate_replaces_recent_entry_child() {
     let first = create_semantic_project(&handle, &root, "first").await;
     let first_canvas = initial_canvas(&first);
     let second = create_semantic_project(&handle, &root, "second").await;
+    let canonical_second = second.canonicalize().expect("canonical second project");
     handle.close_project().await.expect("close second project");
 
     let canonical_first = first.canonicalize().expect("canonical first project");
@@ -226,7 +227,11 @@ async fn relocate_replaces_recent_entry_child() {
             .iter()
             .any(|project| project.directory() == canonical_first.as_path())
     );
-    assert!(projects.iter().any(|project| project.directory() == second));
+    assert!(
+        projects
+            .iter()
+            .any(|project| project.directory() == canonical_second)
+    );
     handle
         .open_semantic_canvas(&WorkspacePath::parse(CANVAS).expect("canvas path"))
         .await

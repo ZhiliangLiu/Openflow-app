@@ -5,7 +5,7 @@ use types::CancellationToken;
 
 use crate::adapters::run_admission::RunRegistry;
 use crate::adapters::semantic_tools::{SemanticToolRun, build_semantic_tools};
-use crate::adapters::skill_tools::ReadSkillTool;
+use crate::adapters::skill_tools::{ReadSkillTool, ReadTemplateTool};
 use crate::{AppHandle, PortFuture, Shared};
 
 pub(crate) struct AppCanvasAndWorkspaceToolProvider {
@@ -72,6 +72,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
             ));
             let mut tools = build_semantic_tools(run);
             tools.push(Arc::new(ReadSkillTool::new(Weak::clone(&self.handle))));
+            tools.push(Arc::new(ReadTemplateTool::new(Weak::clone(&self.handle))));
             Ok(tools)
         })
     }

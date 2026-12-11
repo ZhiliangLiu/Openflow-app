@@ -428,6 +428,10 @@ impl ScriptCanvasLinkIndex {
         index
     }
 
+    pub fn anchors(&self) -> &[DocumentShotAnchor] {
+        &self.anchors
+    }
+
     pub fn nodes_for_cursor(&self, doc_path: &str, byte_offset: usize) -> Vec<&str> {
         self.anchors
             .iter()
@@ -451,10 +455,6 @@ impl ScriptCanvasLinkIndex {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    pub fn anchors(&self) -> &[DocumentShotAnchor] {
-        &self.anchors
     }
 }
 

@@ -733,9 +733,21 @@ impl ExecutionHost for ProjectExecutionHost {
             if context.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            let (handle, _, _, _) = self
+            let (handle, _, _, workspace) = self
                 .resolve_project(&request.workspace)
                 .map_err(ToolError::from)?;
+            let protected_canvases = collect_canvas_paths(&workspace, &context.cancel)
+                .await
+                .map_err(ToolError::from)?;
+            for change in &changes {
+                for path in std::iter::once(change.path()).chain(change.source_path()) {
+                    if is_protected_write_path(path, &protected_canvases)
+                        || is_managed_protected_path(path)
+                    {
+                        return Err(ToolError::Failed("project_model.protected_path".to_owned()));
+                    }
+                }
+            }
             let epoch = handle
                 .semantic_project()
                 .map_err(|_| {
@@ -851,10 +863,6 @@ impl ProjectExecutionHost {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "sandbox execution is macOS only")
-)]
 pub(crate) async fn collect_canvas_paths(
     workspace: &Workspace,
     cancel: &CancellationToken,
@@ -892,10 +900,6 @@ pub(crate) async fn collect_canvas_paths(
     Ok(found)
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "sandbox execution is macOS only")
-)]
 async fn is_canvas_file(
     workspace: &Workspace,
     path: &WorkspacePath,
@@ -914,10 +918,6 @@ async fn is_canvas_file(
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "sandbox execution is macOS only")
-)]
 fn is_skipped_scan_segment(path: &str) -> bool {
     path.split('/').any(|segment| {
         segment.eq_ignore_ascii_case(".agent")
@@ -927,10 +927,6 @@ fn is_skipped_scan_segment(path: &str) -> bool {
     })
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "sandbox execution is macOS only")
-)]
 pub(crate) fn is_protected_write_path(
     relative: &str,
     protected_canvases: &HashSet<String>,
@@ -942,7 +938,6 @@ pub(crate) fn is_protected_write_path(
     protected_canvases.contains(&lower)
 }
 
-#[cfg(target_os = "macos")]
 fn is_managed_protected_path(relative: &str) -> bool {
     if relative.eq_ignore_ascii_case(crate::semantic::MANIFEST_PATH_TEXT) {
         return true;

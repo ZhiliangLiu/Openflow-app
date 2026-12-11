@@ -493,13 +493,18 @@ impl RenderOnce for MediaGrid {
                     Ok(current) => current != width,
                     Err(_) => false,
                 };
-                if width_changed
-                    && let Err(error) = state.update(cx, |state, cx| {
-                        state.container_width = width;
-                        cx.notify();
-                    })
-                {
-                    logging::debug!(reason = %error, "grid width update dropped");
+                if width_changed {
+                    let state = state.clone();
+                    window.defer(cx, move |_, cx| {
+                        if let Err(error) = state.update(cx, |state, cx| {
+                            if state.container_width != width {
+                                state.container_width = width;
+                                cx.notify();
+                            }
+                        }) {
+                            logging::debug!(reason = %error, "grid width update dropped");
+                        }
+                    });
                 }
                 let scale = window.scale_factor();
                 let columns = match view {
@@ -830,8 +835,19 @@ impl RenderOnce for MediaGrid {
             MediaView::Rows => {
                 let row_state = state.read(cx).rows_scroll.clone();
                 let known_rows = row_state.item_count();
-                if known_rows != rows.len() {
-                    row_state.splice(0..known_rows, rows.len());
+                let row_count = rows.len();
+                if known_rows != row_count {
+                    let row_state_for_defer = row_state.clone();
+                    let state_for_defer = state.downgrade();
+                    window.defer(cx, move |_, cx| {
+                        let current = row_state_for_defer.item_count();
+                        if current != row_count {
+                            row_state_for_defer.splice(0..current, row_count);
+                            if let Some(state) = state_for_defer.upgrade() {
+                                state.update(cx, |_, cx| cx.notify());
+                            }
+                        }
+                    });
                 }
                 let items_for_render = items.clone();
                 let row_descriptors = rows.clone();

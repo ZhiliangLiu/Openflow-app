@@ -119,7 +119,7 @@ impl RenderOnce for HeroHeader {
             let theme = cx.global::<AppTheme>();
             (
                 theme.style.layout.rail_width * 2.0,
-                (self.wash && self.art.is_none()).then(|| theme.hero_wash()),
+                (self.wash && self.art.is_none()).then(|| theme.hero_atmosphere()),
             )
         };
 
@@ -216,6 +216,7 @@ impl RenderOnce for HeroHeader {
                 outer
                     .child(div().absolute().top_0().left_0().size_full().bg(layers[0]))
                     .child(div().absolute().top_0().left_0().size_full().bg(layers[1]))
+                    .child(div().absolute().top_0().left_0().size_full().bg(layers[2]))
             })
             .child(foreground)
     }

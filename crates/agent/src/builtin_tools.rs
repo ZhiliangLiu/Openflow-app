@@ -27,7 +27,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct PlanTool {
     pub(crate) inner: Weak<RuntimeInner>,
     pub(crate) state: Arc<SessionState>,
-    pub(crate) run_id: types::RunId,
 }
 
 impl crate::contracts::Tool for PlanTool {
@@ -131,7 +130,6 @@ impl crate::contracts::Tool for PlanTool {
                 .await
                 .map_err(|error| ToolError::Failed(error.code().to_owned()))?;
             self.state.publish(AgentEvent::Plan(plan_state));
-            let _ = self.run_id;
             Ok(crate::contracts::ToolOutput::text(
                 "用户已批准此计划，计划模式已关闭。请开始执行获批的计划。",
             ))
@@ -258,6 +256,7 @@ struct SubAgentTask {
     team: Option<String>,
     task_id: Option<String>,
     context_id: Option<String>,
+    background: bool,
 }
 
 #[derive(Clone)]
@@ -392,12 +391,18 @@ fn parse_spawn_task(arguments: &Value) -> Result<SubAgentTask, ToolError> {
     };
     let task_id = optional_string(object, "taskId", 512)?.map(str::to_owned);
     let context_id = optional_string(object, "contextId", 512)?.map(str::to_owned);
+    let background = match object.get("background") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(ToolError::InvalidArguments("background".to_owned())),
+    };
     Ok(SubAgentTask {
         name,
         task: task.to_owned(),
         team,
         task_id,
         context_id,
+        background,
     })
 }
 
@@ -436,7 +441,8 @@ impl crate::contracts::Tool for SpawnAgentTool {
                     "team": {"type": "string", "minLength": 1, "maxLength": 96},
                     "taskId": {"type": "string", "minLength": 1, "maxLength": 512},
                     "contextId": {"type": "string", "minLength": 1, "maxLength": 512},
-                    "name": {"type": "string", "minLength": 1, "maxLength": 80}
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "background": {"type": "boolean"}
                 },
                 "required": ["task"],
                 "additionalProperties": false
@@ -445,8 +451,8 @@ impl crate::contracts::Tool for SpawnAgentTool {
         .with_prompt_snippet("创建一个子 Agent 或团队入口成员执行任务")
         .with_guideline("简单任务直接完成；委派时提供必要背景和真实授权。并行任务不得修改同一文件或画布；需要交换信息时先约定协作方式。")
         .with_guideline("委派不扩大权限或消耗算力授权。远端团队会收到 task 文本，仅发送完成任务所需且获准分享的内容。")
-        .with_guideline("核验结果和 status；inputRequired 表示等待补充，应带原 taskId/contextId 继续该远端团队。需要等待多个子 Agent 时使用 wait_agent。错误、取消、达到限制均不等于完成，不自动重试可能已经产生副作用的任务。")
-        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+        .with_guideline("核验结果和 status；inputRequired 表示等待补充，应带原 taskId/contextId 继续该远端团队。需要后台并发派发多个子 Agent 时传入 background=true 并用 wait_agent 汇聚。错误、取消、达到限制均不等于完成，不自动重试可能已经产生副作用的任务。")
+        .with_execution_mode(crate::contracts::ExecutionMode::Parallel)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
     }
 
@@ -568,6 +574,7 @@ async fn execute_subagent_task(
                 prompt,
                 selection,
                 context,
+                task.background,
             )
             .await
             {
@@ -589,6 +596,7 @@ async fn execute_subagent_task(
                 task.task.clone(),
                 selection,
                 context,
+                task.background,
             )
             .await
             {
@@ -747,6 +755,7 @@ async fn run_child(
     prompt: String,
     selection: ModelSelection,
     context: ToolContext,
+    background: bool,
 ) -> Result<TaskOutcome, AgentError> {
     let workspace = parent_state.handle.workspace().clone();
     let parent_file = parent_state.handle.file().clone();
@@ -819,9 +828,7 @@ async fn run_child(
                         Ok(SessionDelivery::Event { event, .. }) => {
                             match &event {
                                 AgentEvent::Question(request) => {
-                                    if let Some(slot) = lock(&pending_question).as_mut() {
-                                        *slot = request.question.clone();
-                                    }
+                                    *lock(&pending_question) = Some(request.question.clone());
                                     context.progress(ToolUpdate::new(vec![ToolContent::Text(format!(
                                         "{result_name}：{}",
                                         request.question
@@ -912,6 +919,31 @@ async fn run_child(
         before_ids,
         started_ms,
     };
+    if background {
+        let file = run.handle.file().clone();
+        let result_name = run.result_name.clone();
+        let completion = run_handle.completion();
+        let forward_stop = forward_stop.clone();
+        tokio::spawn(async move {
+            let outcome = completion.await;
+            forward_stop.notify_one();
+            let outcome = finalize_child(run, outcome).await;
+            logging::debug!(
+                status = subagent_status_name(outcome.status),
+                "agent background subagent finished"
+            );
+        });
+        return Ok(TaskOutcome {
+            name: result_name,
+            file: Some(file),
+            run_id: Some(child_run_id),
+            status: SubAgentStatus::Running,
+            result: String::new(),
+            task_id: None,
+            context_id: None,
+            usage: providers::TokenUsage::default(),
+        });
+    }
     let question_wait = Box::pin(async move {
         question_notify.notified().await;
     });
@@ -2098,6 +2130,7 @@ impl crate::contracts::Tool for DelegateTool {
                             prompt,
                             selection,
                             context,
+                            false,
                         )
                         .await
                         {

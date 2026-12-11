@@ -17,12 +17,12 @@ A page can make a popup issue a top-level request outside the policy, with a win
 
 ## Suggested next steps
 
-1. Subscribe to `EventTargetCreated` in `browser.rs` and install the check immediately, implemented by [remediation `CN-7`](../docs/migration/tasks/remediation.md#cn-7); keep the residual window as an explicit decision in the specification.
+1. Subscribe to `EventTargetCreated` in `browser.rs` and install the check immediately, implemented by [remediation `CN-7`](../../docs/migration/tasks/remediation.md#cn-7); keep the residual window as an explicit decision in the specification.
 2. Closing condition: the fake-backend case in `cargo test -p connectors --locked --test browser` asserts installation as soon as the event arrives; `cargo test -p connectors --locked --test browser -- --ignored` passes on macOS, and the number of requests from the illegal popup page in the local server log matches the specification.
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#browser-and-live-view)
-- [connectors work order](../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
-- [remediation CN-7](../docs/migration/tasks/remediation.md#cn-7)
+- [connectors module specification](../../docs/migration/modules/connectors.md#browser-and-live-view)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
+- [remediation CN-7](../../docs/migration/tasks/remediation.md#cn-7)
 - `crates/connectors/src/browser.rs`

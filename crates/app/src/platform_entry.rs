@@ -462,14 +462,44 @@ impl AppHandle {
     }
 
     pub async fn reveal_storage_path(&self, path: PathBuf) -> Result<(), AppError> {
+        if path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(app_error("app.invalid_path"));
+        }
         let paths = self.storage_paths();
         if !path.starts_with(paths.data()) && !path.starts_with(paths.logs()) {
             return Err(app_error("app.invalid_path"));
         }
-        self.reveal_path(path).await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let canonical = tokio::fs::canonicalize(&path).await.map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    app_error("app.not_found")
+                } else {
+                    app_error("app.invalid_path")
+                }
+            })?;
+            let allowed_data = tokio::fs::canonicalize(paths.data())
+                .await
+                .is_ok_and(|root| canonical.starts_with(&root));
+            let allowed_logs = tokio::fs::canonicalize(paths.logs())
+                .await
+                .is_ok_and(|root| canonical.starts_with(&root));
+            if !allowed_data && !allowed_logs {
+                return Err(app_error("app.invalid_path"));
+            }
+            let port = handle.0.ports.file_manager().cloned();
+            file_manager::reveal(port.as_ref(), canonical).await
+        })
+        .await
     }
 
     pub async fn reveal_registered_project(&self, directory: &Path) -> Result<(), AppError> {
+        let directory = directory
+            .canonicalize()
+            .unwrap_or_else(|_| directory.to_path_buf());
         let registered = self
             .list_projects()
             .await?
@@ -478,7 +508,7 @@ impl AppHandle {
         if !registered {
             return Err(app_error("app.project_not_registered"));
         }
-        self.reveal_path(directory.to_path_buf()).await
+        self.reveal_path(directory).await
     }
 
     async fn reveal_path(&self, path: PathBuf) -> Result<(), AppError> {
@@ -673,7 +703,7 @@ fn deletion_affects(
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn absolute_path(root: &Path, path: &WorkspacePath) -> PathBuf {
+pub(crate) fn absolute_path(root: &Path, path: &WorkspacePath) -> PathBuf {
     path.as_str()
         .split('/')
         .filter(|segment| !segment.is_empty())
@@ -1245,7 +1275,7 @@ fn push_identity_part(target: &mut String, value: &str) {
     target.push('\n');
 }
 
-fn provider_connection_revision(
+pub(crate) fn provider_connection_revision(
     descriptor: &ProviderDescriptor,
     schema: &ModelParameterSchema,
 ) -> String {

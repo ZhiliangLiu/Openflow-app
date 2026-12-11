@@ -16,12 +16,17 @@ async fn overview_rename_and_create_canvas() {
         1,
     );
     std::fs::write(project.join("openflow.toml"), manifest).expect("manifest");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh manifest revision");
     let overview = handle.project_overview(&project).await.expect("overview");
     assert_eq!(overview.canvas_count(), 1);
-    assert_eq!(
-        overview.cover(),
-        Some(project.join("media/imports/cover.png").as_path())
-    );
+    let cover = project
+        .join("media/imports/cover.png")
+        .canonicalize()
+        .expect("cover");
+    assert_eq!(overview.cover(), Some(cover.as_path()));
     assert!(!overview.truncated());
 
     let renamed = handle

@@ -95,7 +95,26 @@ pub(crate) fn build_profile(policy: SandboxPolicy, environment: &ExecutionEnviro
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    if let Ok(resolved) = path.canonicalize() {
+        return resolved;
+    }
+    let normalized = crate::execution::normalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut current = normalized.as_path();
+    let mut tail = Vec::new();
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(resolved) = parent.canonicalize() {
+            let mut result = resolved;
+            for component in tail.into_iter().rev() {
+                result.push(component);
+            }
+            return result;
+        }
+        current = parent;
+    }
+    normalized
 }
 
 fn quote(path: &Path) -> String {
@@ -321,11 +340,19 @@ mod tests {
     #[test]
     fn workspace_profile_allows_root_and_protects_metadata() {
         let profile = build_profile(SandboxPolicy::WorkspaceWrite, &environment());
-        assert!(profile.contains("(subpath \"/tmp/openflow-root\")"));
-        assert!(profile.contains("(subpath \"/tmp/openflow-tmp\")"));
-        assert!(profile.contains("(deny file-write* (subpath \"/tmp/openflow-root/.agent\"))"));
-        assert!(
-            profile.contains("(deny file-write* (subpath \"/tmp/openflow-root/canvas.json\"))")
-        );
+        let root = canonical(Path::new("/tmp/openflow-root"));
+        let temporary = canonical(Path::new("/tmp/openflow-tmp"));
+        assert!(profile.contains(&format!("(subpath \"{}\")", root.display())));
+        assert!(profile.contains(&format!("(subpath \"{}\")", temporary.display())));
+        let agent = root.join(".agent");
+        let canvas = root.join("canvas.json");
+        assert!(profile.contains(&format!(
+            "(deny file-write* (subpath \"{}\"))",
+            agent.display()
+        )));
+        assert!(profile.contains(&format!(
+            "(deny file-write* (subpath \"{}\"))",
+            canvas.display()
+        )));
     }
 }

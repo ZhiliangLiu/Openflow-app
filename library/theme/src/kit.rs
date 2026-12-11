@@ -1,11 +1,14 @@
 use crate::AppTheme;
+use crate::ColorTokens;
 use crate::CubicBezier;
 use crate::Interaction;
 use crate::MotionTokens;
 use crate::ResolvedMode;
 use crate::SpringTokens;
 use crate::TypographyRole;
+use crate::color::contrast_ratio;
 use gpui_kit::App;
+use gpui_kit::Hsla;
 use gpui_kit::SharedString;
 use gpui_kit::base::Easing;
 use gpui_kit::base::Spring;
@@ -76,6 +79,9 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     let danger_hover = theme.state_layer(colors.status.danger, Interaction::Hover);
     let danger_pressed = theme.state_layer(colors.status.danger, Interaction::Pressed);
     let secondary_pressed = theme.state_layer(colors.state.pressed, Interaction::Hover);
+    let success_foreground = status_foreground(colors.status.success, colors);
+    let warning_foreground = status_foreground(colors.status.warning, colors);
+    let info_foreground = status_foreground(colors.status.info, colors);
 
     kit.mode = match theme.mode {
         ResolvedMode::Light => ThemeMode::Light,
@@ -101,15 +107,15 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.success = colors.status.success;
     kit.success_hover = colors.status.success;
     kit.success_active = colors.status.success;
-    kit.success_foreground = on_accent;
+    kit.success_foreground = success_foreground;
     kit.warning = colors.status.warning;
     kit.warning_hover = colors.status.warning;
     kit.warning_active = colors.status.warning;
-    kit.warning_foreground = on_accent;
+    kit.warning_foreground = warning_foreground;
     kit.info = colors.status.info;
     kit.info_hover = colors.status.info;
     kit.info_active = colors.status.info;
-    kit.info_foreground = on_accent;
+    kit.info_foreground = info_foreground;
     kit.accent = colors.accent.subtle;
     kit.accent_foreground = colors.accent.text;
     kit.secondary = colors.state.hover;
@@ -176,15 +182,15 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.button_success = colors.status.success;
     kit.button_success_hover = colors.status.success;
     kit.button_success_active = colors.status.success;
-    kit.button_success_foreground = on_accent;
+    kit.button_success_foreground = success_foreground;
     kit.button_warning = colors.status.warning;
     kit.button_warning_hover = colors.status.warning;
     kit.button_warning_active = colors.status.warning;
-    kit.button_warning_foreground = on_accent;
+    kit.button_warning_foreground = warning_foreground;
     kit.button_info = colors.status.info;
     kit.button_info_hover = colors.status.info;
     kit.button_info_active = colors.status.info;
-    kit.button_info_foreground = on_accent;
+    kit.button_info_foreground = info_foreground;
     kit.group_box = colors.surface.panel;
     kit.group_box_foreground = colors.text.primary;
     kit.description_list_label = colors.surface.sunken;
@@ -215,6 +221,24 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.shadow = true;
     kit.focus_ring = true;
     apply_motion(&style.motion, &mut kit.motion);
+}
+
+fn status_foreground(background: Hsla, colors: &ColorTokens) -> Hsla {
+    let mut best = gpui_kit::white();
+    let mut best_score = contrast_ratio(best, background);
+    for candidate in [
+        gpui_kit::black(),
+        colors.surface.canvas,
+        colors.text.primary,
+        colors.text.on_accent,
+    ] {
+        let score = contrast_ratio(candidate, background);
+        if score > best_score {
+            best = candidate;
+            best_score = score;
+        }
+    }
+    best
 }
 
 fn apply_motion(motion: &MotionTokens, kit: &mut KitMotionTokens) {

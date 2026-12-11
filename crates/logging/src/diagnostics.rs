@@ -33,7 +33,15 @@ fn same_entry(current: &Metadata, original: &Metadata) -> bool {
     return (current.dev(), current.ino()) == (original.dev(), original.ino())
         && current.created().ok() == original.created().ok();
     #[cfg(windows)]
-    return current.creation_time() == original.creation_time();
+    return {
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        current.creation_time() != 0
+            && current.creation_time() == original.creation_time()
+            && (current.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+            && current.file_attributes() == original.file_attributes()
+            && current.last_write_time() >= original.last_write_time()
+            && (!current.is_file() || current.file_size() >= original.file_size())
+    };
     #[cfg(not(any(unix, windows)))]
     return current
         .created()

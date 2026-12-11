@@ -190,7 +190,7 @@ impl AppHandle {
         decision: ApprovalDecision,
     ) -> Result<(), AppError> {
         if decision == ApprovalDecision::Abort {
-            let _ = self.peek_valid_approval_entry(id)?;
+            self.peek_valid_approval_entry(id)?;
             return Err(app_error("app.invalid_approval_decision"));
         }
         let entry = self.claim_valid_approval_entry(id)?;
@@ -232,53 +232,28 @@ impl AppHandle {
             return Err(app_error("app.invalid_approval_decision"));
         }
         if decision == ApprovalDecision::Deny {
-            let _ = self.claim_valid_approval_entry(&id)?;
-            self.remove_approval(&id);
-            logging::info!(approval = %id, decision = "deny", "connector approval resolved");
+            let claimed = self.claim_valid_approval_entry(&id)?;
+            self.remove_approval(claimed.approval.id());
+            logging::info!(
+                approval = %claimed.approval.id(),
+                decision = "deny",
+                "connector approval resolved"
+            );
             return Ok(());
         }
         let (value, _) = self.connector_settings_value()?;
-        let (_, _, _) = self.validate_grant(&entry, &value)?;
+        self.validate_grant(&entry, &value)?;
         if tokio::runtime::Handle::try_current().is_err() {
             return self
                 .0
                 .runtime
                 .block_on(self.resolve_connector_approval_inner(&id, decision));
         }
-        if self.0.runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-            let handle = self.clone();
-            return std::thread::scope(|scope| {
-                scope
-                    .spawn(move || {
-                        handle
-                            .0
-                            .runtime
-                            .block_on(handle.resolve_connector_approval_inner(&id, decision))
-                    })
-                    .join()
-                    .map_err(|_| app_error("app.worker_failed"))?
-            });
-        }
-        let _ = self.claim_valid_approval_entry(&id)?;
-        let handle = self.clone();
-        self.0.runtime.spawn(async move {
-            if let Err(error) = handle.persist_grant(&entry).await {
-                logging::warn!(
-                    approval = %id,
-                    error.code = %error.code(),
-                    "connector approval persistence failed"
-                );
-                if error.code().as_str() == "app.conflict" {
-                    handle.remove_approval(&id);
-                } else {
-                    handle.release_approval_claim(&id);
-                }
-                return;
-            }
-            handle.remove_approval(&id);
-            logging::info!(approval = %id, decision = "approve", "connector approval resolved");
-        });
-        Ok(())
+        logging::warn!(
+            approval = %id,
+            "synchronous connector approval called on async runtime; use resolve_connector_approval"
+        );
+        Err(app_error("app.connector_operation_unavailable"))
     }
 
     fn peek_valid_approval_entry(&self, id: &ApprovalId) -> Result<ApprovalEntry, AppError> {

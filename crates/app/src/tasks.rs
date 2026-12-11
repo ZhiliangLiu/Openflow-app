@@ -577,11 +577,7 @@ impl AppHandle {
             }
             let snapshot = record.snapshot.clone();
             state.emit(AppEvent::TaskChanged { task: snapshot });
-            let (questions, approvals) = if was_queued {
-                clear_execution_interactions(&mut state, execution_id)
-            } else {
-                (Vec::new(), Vec::new())
-            };
+            let (questions, approvals) = clear_execution_interactions(&mut state, execution_id);
             (Some(token), callback, questions, approvals)
         };
         if let Some(token) = token {

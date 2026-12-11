@@ -31,6 +31,7 @@ use gpui_kit::{
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::dialog::AppDialogWindowExt as _;
 use crate::design::icons::{Concept, asset_type as asset_type_icon, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -43,10 +44,11 @@ use crate::design::media::info::MediaInfo;
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppDialog, AppMenu, AppMenuItem, AppSplit, DialogActions, DialogSize, DialogVariant, DropZone,
-    EmptyState, EmptyStateVariant, FilterBar, HoldToConfirmButton, InlineAlert, OverlayPanel,
-    PageScaffold, PageWidth, Row, ScrollRegion, SearchField, SegmentedControl, SegmentedItem,
-    SelectionBar, SplitPanel, StatusTone, Surface, SurfaceVariant, action_button,
+    AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
+    DropZone, EmptyState, EmptyStateVariant, FilterBar, GenerativeArt, HoldToConfirmButton,
+    InlineAlert, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion, SearchField,
+    SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface, SurfaceVariant,
+    action_button,
 };
 use crate::format;
 use crate::i18n::localize_error;
@@ -3012,6 +3014,8 @@ impl AssetLibraryView {
                 t!("assets.empty"),
             )
             .variant(EmptyStateVariant::Page)
+            .artwork(empty_art_path(EmptyArtScene::Assets, theme.mode))
+            .art(Some(GenerativeArt::new(202).tone(ArtTone::Soft)))
             .description(t!("assets.empty.drop"))
             .action(
                 action_button("assets-empty-import", true, cx)
@@ -4849,19 +4853,21 @@ mod tests {
         );
         window.update(|window, cx| window.render_frame(cx));
         window.run_until_parked();
-        window.update(|window, _| {
-            let label = window
-                .try_find("toast-card")
-                .and_then(|card| card.label().map(str::to_owned));
-            assert_eq!(
-                label.as_deref(),
-                Some(
-                    rust_i18n::t!("assets.notice.retained_one", count = format::integer(1))
-                        .as_ref()
-                ),
-                "the retained notice names the count"
-            );
+        let label = window.update(|window, _| {
+            (0..8).find_map(|sequence| {
+                window
+                    .try_find(ElementId::NamedChild(
+                        Arc::new(ElementId::NamedInteger("toast".into(), sequence)),
+                        "toast-card".into(),
+                    ))
+                    .and_then(|card| card.label().map(str::to_owned))
+            })
         });
+        assert_eq!(
+            label.as_deref(),
+            Some(rust_i18n::t!("assets.notice.retained_one", count = format::integer(1)).as_ref()),
+            "the retained notice names the count"
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

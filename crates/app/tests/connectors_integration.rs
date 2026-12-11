@@ -1,5 +1,8 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use app::{
     App, AppConfig, AppHandle, ApprovalDecision, ApprovalRequest, ConnectorGrantScope,
@@ -75,21 +78,23 @@ fn write_settings(data: &Path, value: &Value) {
     .expect("settings file");
 }
 
-async fn start(root: &Path) -> (App, AppHandle, PathBuf) {
+async fn start(root: &Path) -> (App, AppHandle, PathBuf, Arc<common::MemoryCredentials>) {
     let data = root.join("data");
     let installation = root.join("installation");
     fs::create_dir_all(&data).expect("data directory");
     fs::create_dir_all(&installation).expect("installation directory");
+    let credentials = Arc::new(common::MemoryCredentials::default());
     let config = AppConfig::new(
         data.clone(),
         installation,
         LogConfig::new(root.join("logs"), "test").with_stderr(false),
-    );
+    )
+    .with_credential_store(credentials.clone());
     let app = App::start(config, PlatformPorts::default())
         .await
         .expect("app start");
     let handle = app.handle();
-    (app, handle, data)
+    (app, handle, data, credentials)
 }
 
 fn request_server(approval: &PendingApproval) -> Option<McpServerId> {
@@ -149,7 +154,7 @@ async fn starts_offline_with_inert_legacy_settings() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_stale_configuration_and_approval() {
     let root = tempfile::tempdir().expect("root");
-    let (mut app, handle, _data) = start(root.path()).await;
+    let (mut app, handle, _data, _credentials) = start(root.path()).await;
     let initial = handle.connector_settings().await.expect("settings");
     let first = config(
         vec![
@@ -257,9 +262,168 @@ async fn rejects_stale_configuration_and_approval() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_connector_save_keeps_existing_credentials() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, _data, credentials) = start(root.path()).await;
+    let initial = handle.connector_settings().await.expect("settings");
+    let mut server = stdio_server(SERVER_A, "alpha", "/bin/echo", &[]);
+    server["env"] = json!({"TOKEN": "top-secret"});
+    let applied = handle
+        .apply_connector_settings(
+            initial.revision().clone(),
+            ConnectorSettingsChange::new(config(vec![server], Vec::new())),
+        )
+        .await
+        .expect("apply");
+    assert!(credentials.contains_secret("top-secret"));
+    handle
+        .apply_connector_settings(
+            applied.revision().clone(),
+            ConnectorSettingsChange::new(json!({
+                "action": "replace_web_fetch",
+                "web_fetch": {"max_chars": 5000}
+            })),
+        )
+        .await
+        .expect("unrelated settings change");
+    let stale = handle
+        .apply_connector_settings(
+            applied.revision().clone(),
+            ConnectorSettingsChange::new(config(Vec::new(), Vec::new())),
+        )
+        .await
+        .expect_err("stale revision");
+    assert_eq!(error_code(&stale), "app.conflict");
+    assert!(credentials.contains_secret("top-secret"));
+    let current = handle.connector_settings().await.expect("settings");
+    assert_eq!(
+        current.settings()["mcp"]["servers"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_credential_write_keeps_settings_and_old_secret() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, data, credentials) = start(root.path()).await;
+    let initial = handle.connector_settings().await.expect("settings");
+    let mut server = stdio_server(SERVER_A, "alpha", "/bin/echo", &[]);
+    server["env"] = json!({"TOKEN": "top-secret"});
+    let applied = handle
+        .apply_connector_settings(
+            initial.revision().clone(),
+            ConnectorSettingsChange::new(config(vec![server], Vec::new())),
+        )
+        .await
+        .expect("apply");
+    let reference = SettingsStore::open(&data)
+        .await
+        .expect("settings store")
+        .get("connectors")
+        .and_then(|connectors| {
+            connectors
+                .pointer("/mcp/servers/0/env/TOKEN")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .expect("secret reference");
+    credentials.fail_sets();
+    let mut updated = stdio_server(SERVER_A, "alpha", "/bin/echo", &[]);
+    updated["env"] = json!({"TOKEN": "replacement-secret"});
+    let error = handle
+        .apply_connector_settings(
+            applied.revision().clone(),
+            ConnectorSettingsChange::new(config(vec![updated], Vec::new())),
+        )
+        .await
+        .expect_err("credential write failure");
+    assert_eq!(error_code(&error), "app.credential_store_unavailable");
+    let current = SettingsStore::open(&data)
+        .await
+        .expect("settings store")
+        .get("connectors")
+        .and_then(|connectors| {
+            connectors
+                .pointer("/mcp/servers/0/env/TOKEN")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .expect("secret reference");
+    assert_eq!(current, reference);
+    assert!(credentials.contains_secret("top-secret"));
+    assert!(!credentials.contains_secret("replacement-secret"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_credential_change_restores_the_previous_secret() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, data, credentials) = start(root.path()).await;
+    let initial = handle.connector_settings().await.expect("settings");
+    let mut server = stdio_server(SERVER_A, "alpha", "/bin/echo", &[]);
+    server["env"] = json!({"TOKEN": "top-secret"});
+    let applied = handle
+        .apply_connector_settings(
+            initial.revision().clone(),
+            ConnectorSettingsChange::new(config(vec![server], Vec::new())),
+        )
+        .await
+        .expect("apply");
+    let reference = SettingsStore::open(&data)
+        .await
+        .expect("settings store")
+        .get("connectors")
+        .and_then(|connectors| {
+            connectors
+                .pointer("/mcp/servers/0/env/TOKEN")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .expect("secret reference");
+    handle
+        .apply_connector_settings(
+            applied.revision().clone(),
+            ConnectorSettingsChange::new(json!({
+                "action": "replace_web_fetch",
+                "web_fetch": {"max_chars": 5000}
+            })),
+        )
+        .await
+        .expect("unrelated settings change");
+    let mut stale_server = stdio_server(SERVER_A, "alpha", "/bin/echo", &[]);
+    stale_server["env"] = json!({"TOKEN": "replacement-secret"});
+    let error = handle
+        .apply_connector_settings(
+            applied.revision().clone(),
+            ConnectorSettingsChange::new(config(vec![stale_server], Vec::new())),
+        )
+        .await
+        .expect_err("stale revision");
+    assert_eq!(error_code(&error), "app.conflict");
+    assert!(credentials.contains_secret("top-secret"));
+    assert!(!credentials.contains_secret("replacement-secret"));
+    let current = SettingsStore::open(&data)
+        .await
+        .expect("settings store")
+        .get("connectors")
+        .and_then(|connectors| {
+            connectors
+                .pointer("/mcp/servers/0/env/TOKEN")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .expect("secret reference");
+    assert_eq!(current, reference);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_switch_expires_connector_approvals() {
     let root = tempfile::tempdir().expect("root");
-    let (mut app, handle, _data) = start(root.path()).await;
+    let (mut app, handle, _data, _credentials) = start(root.path()).await;
     let project = root.path().join("project");
     fs::create_dir_all(&project).expect("project");
     handle
@@ -297,7 +461,7 @@ async fn project_switch_expires_connector_approvals() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_queue_accepts_one_writer_per_revision() {
     let root = tempfile::tempdir().expect("root");
-    let (mut app, handle, _data) = start(root.path()).await;
+    let (mut app, handle, _data, _credentials) = start(root.path()).await;
     let snapshot = handle.connector_settings().await.expect("settings");
     let alpha = config(
         vec![stdio_server(SERVER_A, "alpha", "/bin/echo", &["one"])],
@@ -337,7 +501,7 @@ async fn settings_queue_accepts_one_writer_per_revision() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn persists_grant_by_digest_and_invalidates_on_change() {
     let root = tempfile::tempdir().expect("root");
-    let (mut app, handle, data) = start(root.path()).await;
+    let (mut app, handle, data, _credentials) = start(root.path()).await;
     let server = stdio_server(SERVER_A, "alpha", "/bin/echo", &["one"]);
     let initial = handle.connector_settings().await.expect("settings");
     handle
@@ -637,7 +801,7 @@ async fn round_trips_opaque_settings_without_connecting() {
             }
         }),
     );
-    let (mut app, handle, data) = start(root.path()).await;
+    let (mut app, handle, data, credentials) = start(root.path()).await;
     let snapshot = handle.connector_settings().await.expect("settings");
     let projected = snapshot.settings().to_string();
     assert!(!projected.contains("token-value"));
@@ -671,22 +835,28 @@ async fn round_trips_opaque_settings_without_connecting() {
         .expect("connectors");
     assert_eq!(raw["future_connectors"], json!([1, 2]));
     assert_eq!(raw["mcp"]["future_section"], json!({"keep": true}));
-    assert_eq!(
-        raw["mcp"]["servers"][0]["env"]["TOKEN"],
-        json!("token-value")
-    );
+    let mcp_env = raw["mcp"]["servers"][0]["env"]["TOKEN"]
+        .as_str()
+        .expect("mcp env reference");
+    assert!(mcp_env.starts_with("keyring:v1:"));
+    assert_ne!(mcp_env, "token-value");
+    assert!(credentials.contains_secret("token-value"));
     assert_eq!(
         raw["mcp"]["servers"][0]["future_server"],
         json!({"keep": true})
     );
-    assert_eq!(
-        raw["a2a"]["remote_teams"]["team"]["token"],
-        json!("a2a-secret")
-    );
-    assert_eq!(
-        raw["web_search"]["deepseek_api_key"],
-        json!("search-secret")
-    );
+    let a2a_token = raw["a2a"]["remote_teams"]["team"]["token"]
+        .as_str()
+        .expect("a2a token reference");
+    assert!(a2a_token.starts_with("keyring:v1:"));
+    assert_ne!(a2a_token, "a2a-secret");
+    assert!(credentials.contains_secret("a2a-secret"));
+    let search_key = raw["web_search"]["deepseek_api_key"]
+        .as_str()
+        .expect("search key reference");
+    assert!(search_key.starts_with("keyring:v1:"));
+    assert_ne!(search_key, "search-secret");
+    assert!(credentials.contains_secret("search-secret"));
     assert_eq!(raw["web_fetch"]["max_chars"], json!(5000));
     assert_eq!(raw["web_fetch"]["future_fetch"], json!(1));
     let settings = SettingsStore::open(&data).await.expect("settings store");

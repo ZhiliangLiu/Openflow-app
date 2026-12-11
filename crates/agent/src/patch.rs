@@ -172,6 +172,11 @@ impl Patch {
         for file in &self.files {
             match file {
                 FilePatch::Add { path, lines } => {
+                    if let Some(parent) = path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        files.create_directory(parent.to_path_buf()).await?;
+                    }
                     let mut content = lines.join("\n");
                     if !content.is_empty() {
                         content.push('\n');
@@ -193,6 +198,11 @@ impl Patch {
                     let text = String::from_utf8(original)
                         .map_err(|_| AgentError::InvalidCommand("patch".to_owned()))?;
                     let updated = apply_hunks(&text, hunks)?;
+                    if let Some(parent) = to.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        files.create_directory(parent.to_path_buf()).await?;
+                    }
                     files.write(to.clone(), updated.into_bytes()).await?;
                     files.remove_file(from.clone()).await?;
                 }
@@ -216,6 +226,9 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
         if line == "*** End Patch" {
             ended = true;
             break;
+        }
+        if line == "*** End of File" {
+            continue;
         }
         if let Some(rest) = line.strip_prefix("*** Add File: ") {
             finish(&mut patch, &mut current);
@@ -412,19 +425,33 @@ fn apply_hunks_preserving(text: &str, hunks: &[Hunk]) -> Result<String, AgentErr
     Ok(output)
 }
 
-fn find_unique(lines: &[TextLine], expected: &[&str], from: usize) -> Result<usize, AgentError> {
-    if expected.is_empty() {
-        return Ok(from.min(lines.len()));
+#[derive(Clone, Copy)]
+enum LineMatchMode {
+    Exact,
+    TrimEnd,
+    TrimBoth,
+}
+
+fn lines_match(actual: &str, expected: &str, mode: LineMatchMode) -> bool {
+    match mode {
+        LineMatchMode::Exact => actual == expected,
+        LineMatchMode::TrimEnd => actual.trim_end() == expected.trim_end(),
+        LineMatchMode::TrimBoth => actual.trim() == expected.trim(),
     }
-    if lines.len() < expected.len() {
-        return Err(invalid());
-    }
+}
+
+fn find_unique_with_mode(
+    lines: &[TextLine],
+    expected: &[&str],
+    from: usize,
+    mode: LineMatchMode,
+) -> Result<Option<usize>, AgentError> {
     let mut found = None;
     for position in from..=lines.len() - expected.len() {
         let matches = expected.iter().enumerate().all(|(offset, value)| {
             lines
                 .get(position + offset)
-                .is_some_and(|line| line.content == *value)
+                .is_some_and(|line| lines_match(&line.content, value, mode))
         });
         if matches {
             if found.is_some() {
@@ -433,7 +460,26 @@ fn find_unique(lines: &[TextLine], expected: &[&str], from: usize) -> Result<usi
             found = Some(position);
         }
     }
-    found.ok_or_else(invalid)
+    Ok(found)
+}
+
+fn find_unique(lines: &[TextLine], expected: &[&str], from: usize) -> Result<usize, AgentError> {
+    if expected.is_empty() {
+        return Ok(from.min(lines.len()));
+    }
+    if lines.len() < expected.len() {
+        return Err(invalid());
+    }
+    for mode in [
+        LineMatchMode::Exact,
+        LineMatchMode::TrimEnd,
+        LineMatchMode::TrimBoth,
+    ] {
+        if let Some(position) = find_unique_with_mode(lines, expected, from, mode)? {
+            return Ok(position);
+        }
+    }
+    Err(invalid())
 }
 
 fn replacement_lines(
@@ -511,13 +557,19 @@ fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
                 HunkLine::Add(_) => None,
             })
             .collect();
-        let position = find(&lines, &old, cursor).ok_or_else(invalid)?;
+        let position = find_unique_strings(&lines, &old, cursor)?;
         let mut replacement = Vec::new();
+        let mut original = position;
         for line in &hunk.lines {
             match line {
-                HunkLine::Context(value) => replacement.push(value.clone()),
+                HunkLine::Context(_) => {
+                    if let Some(line) = lines.get(original) {
+                        replacement.push(line.clone());
+                    }
+                    original += 1;
+                }
+                HunkLine::Remove(_) => original += 1,
                 HunkLine::Add(value) => replacement.push(value.clone()),
-                HunkLine::Remove(_) => {}
             }
         }
         let mut next = Vec::new();
@@ -539,17 +591,41 @@ fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
     Ok(output)
 }
 
-fn find(lines: &[String], expected: &[&str], from: usize) -> Option<usize> {
+fn find_unique_strings(
+    lines: &[String],
+    expected: &[&str],
+    from: usize,
+) -> Result<usize, AgentError> {
     if expected.is_empty() {
-        return Some(from.min(lines.len()));
+        return Ok(from.min(lines.len()));
     }
-    (from..=lines.len().saturating_sub(expected.len())).find(|position| {
-        expected.iter().enumerate().all(|(offset, value)| {
-            lines
-                .get(position + offset)
-                .is_some_and(|line| line == value)
-        })
-    })
+    if lines.len() < expected.len() {
+        return Err(invalid());
+    }
+    for mode in [
+        LineMatchMode::Exact,
+        LineMatchMode::TrimEnd,
+        LineMatchMode::TrimBoth,
+    ] {
+        let mut found = None;
+        for position in from..=lines.len() - expected.len() {
+            let matches = expected.iter().enumerate().all(|(offset, value)| {
+                lines
+                    .get(position + offset)
+                    .is_some_and(|line| lines_match(line, value, mode))
+            });
+            if matches {
+                if found.is_some() {
+                    return Err(invalid());
+                }
+                found = Some(position);
+            }
+        }
+        if let Some(position) = found {
+            return Ok(position);
+        }
+    }
+    Err(invalid())
 }
 
 fn invalid() -> AgentError {
@@ -558,7 +634,7 @@ fn invalid() -> AgentError {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, Mutex};
 
     use futures::future::BoxFuture;
@@ -571,6 +647,7 @@ mod tests {
     #[derive(Default)]
     struct MemoryFiles {
         files: Mutex<HashMap<PathBuf, Vec<u8>>>,
+        directories: Mutex<HashSet<PathBuf>>,
     }
 
     impl WorkspaceFiles for MemoryFiles {
@@ -617,8 +694,14 @@ mod tests {
             })
         }
 
-        fn create_directory(&self, _path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
-            Box::pin(async { Ok(()) })
+        fn create_directory(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async move {
+                self.directories
+                    .lock()
+                    .map_err(|_| AgentError::SessionStoreIo)?
+                    .insert(path);
+                Ok(())
+            })
         }
 
         fn remove_file(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
@@ -670,6 +753,71 @@ mod tests {
         )
     }
 
+    #[test]
+    fn fuzzy_context_requires_a_unique_match() {
+        let lines = split_text_lines("  hello  \n hello \n");
+        let error = find_unique(&lines, &["hello"], 0).expect_err("ambiguous");
+        assert_eq!(error, invalid());
+    }
+
+    #[test]
+    fn legacy_apply_preserves_fuzzy_context_whitespace() {
+        let patch =
+            parse("*** Begin Patch\n*** Update File: note.txt\n@@\n hello\n+world\n*** End Patch")
+                .expect("parse");
+        let FilePatch::Update { hunks, .. } = &patch.files[0] else {
+            panic!("expected update");
+        };
+        let updated = apply_hunks("  hello  \n", hunks).expect("apply");
+        assert_eq!(updated, "  hello  \nworld\n");
+    }
+
+    #[test]
+    fn legacy_apply_rejects_ambiguous_fuzzy_context() {
+        let patch =
+            parse("*** Begin Patch\n*** Update File: note.txt\n@@\n hello\n+world\n*** End Patch")
+                .expect("parse");
+        let FilePatch::Update { hunks, .. } = &patch.files[0] else {
+            panic!("expected update");
+        };
+        let error = apply_hunks("  hello  \n hello \n", hunks).expect_err("ambiguous");
+        assert_eq!(error, invalid());
+    }
+
+    #[tokio::test]
+    async fn add_and_move_create_missing_parent_directories() {
+        let (root, files, memory) = files();
+        let nested = root.path().join("notes/scene/a.txt");
+        let add = parse(&format!(
+            "*** Begin Patch\n*** Add File: {}\n+one\n*** End Patch",
+            nested.display()
+        ))
+        .expect("parse add");
+        add.apply(&files).await.expect("apply add");
+        assert!(files.read(nested.clone()).await.is_ok());
+        {
+            let directories = memory.directories.lock().expect("directories");
+            assert!(directories.contains(&root.path().join("notes/scene")));
+        }
+        let moved = root.path().join("archive/2026/b.txt");
+        let move_patch = parse(&format!(
+            "*** Begin Patch\n*** Update File: {}\n*** Move to: {}\n@@\n one\n*** End Patch",
+            nested.display(),
+            moved.display()
+        ))
+        .expect("parse move");
+        move_patch.apply(&files).await.expect("apply move");
+        assert!(files.read(moved.clone()).await.is_ok());
+        assert!(files.read(nested).await.is_err());
+        assert!(
+            memory
+                .directories
+                .lock()
+                .expect("directories")
+                .contains(&root.path().join("archive/2026"))
+        );
+    }
+
     #[tokio::test]
     async fn add_update_delete_and_move_are_applied_in_order() {
         let (root, files, _) = files();
@@ -718,6 +866,19 @@ mod tests {
         ))
         .expect("parse protected");
         assert!(protected.apply(&files).await.is_err());
+    }
+
+    #[test]
+    fn end_of_file_marker_and_fuzzy_whitespace_context_apply() {
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: note.txt\n@@\n  hello  \n-world\n+openflow\n*** End of File\n*** End Patch",
+        )
+        .expect("parse");
+        let FilePatch::Update { hunks, .. } = &patch.files[0] else {
+            panic!("expected update");
+        };
+        let updated = apply_hunks_preserving("hello\nworld\n", hunks).expect("apply");
+        assert_eq!(updated, "hello\nopenflow\n");
     }
 
     #[test]

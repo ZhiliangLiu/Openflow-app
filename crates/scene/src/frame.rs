@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{SceneError, SceneErrorCode};
 use crate::math::Vec3;
+use crate::wgpu_renderer::WgpuPoseBackend;
 
 const MAX_PREVIEW_DIMENSION: u32 = 1920;
 const MAX_PREVIEW_PIXELS: usize = 2_073_600;
@@ -248,6 +249,29 @@ impl OrbitCamera {
         self.target + offset
     }
 
+    pub fn validate(self) -> Result<Self, SceneError> {
+        if !self.azimuth_degrees.is_finite()
+            || !self.elevation_degrees.is_finite()
+            || !self.distance.is_finite()
+            || !self.fov_degrees.is_finite()
+            || !self.target.x.is_finite()
+            || !self.target.y.is_finite()
+            || !self.target.z.is_finite()
+        {
+            return Err(SceneError::new(
+                SceneErrorCode::InvalidPose,
+                "orbit camera parameters must be finite",
+            ));
+        }
+        Ok(Self {
+            azimuth_degrees: normalize_azimuth(self.azimuth_degrees),
+            elevation_degrees: self.elevation_degrees.clamp(-85.0, 85.0),
+            distance: self.distance.clamp(0.8, 16.0),
+            target: self.target,
+            fov_degrees: self.fov_degrees.clamp(18.0, 110.0),
+        })
+    }
+
     pub fn basis(self) -> (Vec3, Vec3, Vec3) {
         let eye = self.position();
         let forward = (self.target - eye).normalize_or(Vec3::new(0.0, 0.0, -1.0));
@@ -270,6 +294,7 @@ pub struct SceneContext {
     config: SceneConfig,
     in_flight: Arc<AtomicUsize>,
     staging_bytes: Arc<AtomicUsize>,
+    wgpu_backend: Arc<tokio::sync::OnceCell<Option<Arc<WgpuPoseBackend>>>>,
 }
 
 impl SceneContext {
@@ -282,7 +307,26 @@ impl SceneContext {
             config,
             in_flight: Arc::new(AtomicUsize::new(0)),
             staging_bytes: Arc::new(AtomicUsize::new(0)),
+            wgpu_backend: Arc::new(tokio::sync::OnceCell::new()),
         }
+    }
+
+    pub(crate) async fn wgpu_backend(&self) -> Option<Arc<WgpuPoseBackend>> {
+        self.wgpu_backend
+            .get_or_init(|| async { WgpuPoseBackend::try_new().await.map(Arc::new) })
+            .await
+            .clone()
+    }
+
+    pub fn has_wgpu_backend(&self) -> bool {
+        self.wgpu_backend_name().is_some()
+    }
+
+    pub fn wgpu_backend_name(&self) -> Option<&str> {
+        self.wgpu_backend
+            .get()
+            .and_then(|backend| backend.as_ref())
+            .map(|backend| backend.backend_name())
     }
 
     pub(crate) fn acquire_readback_slot(&self, bytes: usize) -> Result<ReadbackLease, SceneError> {

@@ -1135,10 +1135,16 @@ pub struct Target {
 }
 
 pub(crate) fn media_address(path: &str) -> String {
-    match path.strip_prefix("media/") {
-        Some(relative) => format!("media:{relative}"),
-        None => format!("media:{path}"),
+    let relative = path.strip_prefix("media/").unwrap_or(path);
+    let mut output = String::with_capacity("media:".len() + relative.len());
+    output.push_str("media:");
+    for (index, segment) in relative.split('/').enumerate() {
+        if index > 0 {
+            output.push('/');
+        }
+        syntax::push_encoded_segment(&mut output, segment);
     }
+    output
 }
 
 impl Target {
@@ -1648,7 +1654,7 @@ pub(crate) struct SymbolDetails {
     pub(crate) media_source: Option<String>,
     pub(crate) media_type: Option<MediaType>,
     pub(crate) prompt: Option<String>,
-    pub(crate) prompt_range: Option<Range<usize>>,
+    pub(crate) prompt_ranges: Vec<Range<usize>>,
     pub(crate) params: Option<crate::schema::GenerationParams>,
     pub(crate) marker_time: Option<MarkerTime>,
     pub(crate) section_body: Option<Range<usize>>,
@@ -1960,6 +1966,8 @@ pub struct SemanticSnapshot {
     pub(crate) heading_candidates: ShardedMap<String, Vec<HeadingCandidate>>,
     pub(crate) file_usages: ShardedMap<String, Vec<Usage>>,
     pub(crate) usages_by_target: ShardedMap<String, Vec<Usage>>,
+    pub(crate) unresolved_targets_by_file: ShardedMap<String, Vec<String>>,
+    pub(crate) unresolved_files_by_target: ShardedMap<String, Vec<String>>,
     pub(crate) reference_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) cross_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) diagnostics: ShardedMap<String, Vec<Diagnostic>>,
@@ -1996,6 +2004,8 @@ impl SemanticSnapshot {
             heading_candidates: ShardedMap::new(),
             file_usages: ShardedMap::new(),
             usages_by_target: ShardedMap::new(),
+            unresolved_targets_by_file: ShardedMap::new(),
+            unresolved_files_by_target: ShardedMap::new(),
             reference_diagnostics: ShardedMap::new(),
             cross_diagnostics: ShardedMap::new(),
             diagnostics: ShardedMap::new(),
@@ -2178,9 +2188,35 @@ impl SemanticSnapshot {
             .is_some_and(|input| input.output() == OutputVerification::Mismatched)
     }
 
+    pub(crate) fn duplicate_root_rows(&self, root: &SymbolId) -> Vec<&SymbolRow> {
+        let Some(addresses) = self.duplicate_roots.get(root) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<&SymbolRow> = Vec::new();
+        for address in addresses {
+            if let Some(entries) = self.duplicate_rows.get(address) {
+                for entry in entries {
+                    if !rows
+                        .iter()
+                        .any(|row| row.file == entry.file && row.definition == entry.definition)
+                    {
+                        rows.push(entry);
+                    }
+                }
+            } else if let Some(row) = self.rows.get(address)
+                && !rows.iter().any(|existing| {
+                    existing.file == row.file && existing.definition == row.definition
+                })
+            {
+                rows.push(row);
+            }
+        }
+        rows
+    }
+
     pub(crate) fn runnable_conflict(&self, node: &SymbolId) -> Option<Diagnostic> {
         let row = self.rows.get(node.as_str())?;
-        if let Some(addresses) = self.duplicate_roots.get(node) {
+        if self.duplicate_roots.contains_key(node) {
             let mut diagnostic = Diagnostic::new(
                 DiagnosticCode::DUPLICATE_ID,
                 Severity::Error,
@@ -2189,17 +2225,15 @@ impl SemanticSnapshot {
             )
             .with_field("id")
             .with_expected("a unique id");
-            for address in addresses {
-                if address == &row.address {
+            for other in self.duplicate_root_rows(node) {
+                if other.file == row.file && other.definition == row.definition {
                     continue;
                 }
-                if let Some(other) = self.rows.get(address) {
-                    diagnostic = diagnostic.with_related(RelatedLocation::in_file(
-                        other.file.clone(),
-                        other.definition.clone(),
-                        other.revision.clone(),
-                    ));
-                }
+                diagnostic = diagnostic.with_related(RelatedLocation::in_file(
+                    other.file.clone(),
+                    other.definition.clone(),
+                    other.revision.clone(),
+                ));
             }
             return Some(diagnostic);
         }

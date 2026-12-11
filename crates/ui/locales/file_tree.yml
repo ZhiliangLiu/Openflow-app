@@ -80,3 +80,60 @@ file_tree.outline.empty:
 file_tree.tab.library:
   en: 'Library'
   zh-CN: '库'
+file_tree.tab.templates:
+  en: 'Templates'
+  zh-CN: '模板'
+file_tree.template.filter_placeholder:
+  en: 'Filter templates'
+  zh-CN: '筛选模板'
+file_tree.template.filter.all:
+  en: 'All'
+  zh-CN: '全部'
+file_tree.template.kind.drafting:
+  en: 'Drafting'
+  zh-CN: '起草'
+file_tree.template.kind.fragment:
+  en: 'Fragment'
+  zh-CN: '片段'
+file_tree.template.group.drafting:
+  en: 'Drafting templates'
+  zh-CN: '起草模板'
+file_tree.template.group.fragment:
+  en: 'Fragment templates'
+  zh-CN: '片段模板'
+file_tree.template.scope.builtin:
+  en: 'Built-in'
+  zh-CN: '内置'
+file_tree.template.scope.global:
+  en: 'Global'
+  zh-CN: '全局'
+file_tree.template.scope.project:
+  en: 'Project'
+  zh-CN: '项目'
+file_tree.template.loading:
+  en: 'Loading templates…'
+  zh-CN: '正在载入模板…'
+file_tree.template.empty:
+  en: 'No matching templates'
+  zh-CN: '没有匹配的模板'
+file_tree.template.preview_title:
+  en: 'Template'
+  zh-CN: '模板预览'
+file_tree.template.preview_empty:
+  en: 'Select a template to preview'
+  zh-CN: '选择一个模板以预览'
+file_tree.template.action.attach:
+  en: 'Attach to chat'
+  zh-CN: '引用到对话'
+file_tree.template.action.edit_external:
+  en: 'Edit in editor'
+  zh-CN: '在本地编辑器中编辑'
+file_tree.template.action.copy_and_edit:
+  en: 'Copy & edit locally'
+  zh-CN: '复制并在本地编辑器中编辑'
+file_tree.template.action.open_in_workspace:
+  en: 'Open in workspace'
+  zh-CN: '在工作区打开'
+file_tree.template.toast.opened_editor:
+  en: 'Opened %{location} in local editor'
+  zh-CN: '已在本地编辑器中打开 %{location}'

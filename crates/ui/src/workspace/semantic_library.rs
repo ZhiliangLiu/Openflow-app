@@ -542,6 +542,7 @@ pub struct SemanticLibrary {
     focus_handle: FocusHandle,
     create_focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    _thumbnails_subscription: Subscription,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -560,7 +561,7 @@ impl SemanticLibrary {
                 event,
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur
             ) {
-                this.selected = None;
+                this.clear_selection();
                 cx.notify();
             }
         });
@@ -596,6 +597,7 @@ impl SemanticLibrary {
         }
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|_| ThumbnailCache::new(handle, THUMBNAIL_BUDGET));
+        let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         let app_subscription = cx.observe(&app_state, |this, _, cx| {
             let version = this.app_state.read(cx).semantic_snapshot_version();
             if version != this.snapshot_version {
@@ -607,6 +609,7 @@ impl SemanticLibrary {
                 event,
                 AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
             ) {
+                this.reset_thumbnails(cx);
                 this.refresh(cx);
             }
         });
@@ -631,6 +634,7 @@ impl SemanticLibrary {
             focus_handle,
             create_focus,
             scroll: UniformListScrollHandle::new(),
+            _thumbnails_subscription: thumbnails_subscription,
             _subscriptions: vec![
                 search_subscription,
                 create_subscription,
@@ -654,17 +658,41 @@ impl SemanticLibrary {
             .as_ref()
             .map(|snapshot| entries_from_snapshot(snapshot))
             .unwrap_or_default();
+        let pending = self.pending_selection.as_deref();
+        self.selection.retain(|address| {
+            self.entries.iter().any(|entry| entry.address == *address)
+                || pending == Some(address.as_str())
+        });
+        if let Some(pending_address) = self.pending_selection.as_deref()
+            && self
+                .entries
+                .iter()
+                .any(|entry| entry.address == pending_address)
+        {
+            self.pending_selection = None;
+        }
         if let Some(selected) = self.selected.as_deref() {
-            let present = self.entries.iter().any(|entry| entry.address == selected);
-            let pending = self.pending_selection.as_deref() == Some(selected);
-            if !present && !pending {
-                self.selected = None;
+            if !self.selection.iter().any(|address| address == selected) {
+                self.selected = self.selection.last().cloned();
             }
-            if present && pending {
-                self.pending_selection = None;
-            }
+        } else if let Some(last) = self.selection.last().cloned() {
+            self.selected = Some(last);
         }
         cx.notify();
+    }
+
+    fn reset_thumbnails(&mut self, cx: &mut Context<Self>) {
+        self.thumbnails.update(cx, |cache, cx| cache.clear(cx));
+    }
+
+    fn clear_selection(&mut self) {
+        self.selected = None;
+        self.selection.clear();
+    }
+
+    fn set_single_selection(&mut self, address: String) {
+        self.selection = vec![address.clone()];
+        self.selected = Some(address);
     }
 
     pub fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -672,14 +700,14 @@ impl SemanticLibrary {
             input.set_value(query, window, cx);
             cx.emit(InputEvent::Change);
         });
-        self.selected = None;
+        self.clear_selection();
         cx.notify();
     }
 
     pub fn set_filter(&mut self, filter: LibraryFilter, cx: &mut Context<Self>) {
         if self.filter != filter {
             self.filter = filter;
-            self.selected = None;
+            self.clear_selection();
             cx.notify();
         }
     }
@@ -690,7 +718,7 @@ impl SemanticLibrary {
             cx.emit(InputEvent::Change);
         });
         self.filter = LibraryFilter::All;
-        self.selected = None;
+        self.clear_selection();
         cx.notify();
     }
 
@@ -776,9 +804,8 @@ impl SemanticLibrary {
     }
 
     pub fn select(&mut self, address: &str, cx: &mut Context<Self>) {
-        if self.selected.as_deref() != Some(address) {
-            self.selection = vec![address.to_owned()];
-            self.selected = Some(address.to_owned());
+        if self.selected.as_deref() != Some(address) || self.selection.len() != 1 {
+            self.set_single_selection(address.to_owned());
             cx.notify();
         }
     }
@@ -798,7 +825,7 @@ impl SemanticLibrary {
             None => 0,
         };
         if let Some(entry) = visible.get(index) {
-            self.selected = Some(entry.address.clone());
+            self.set_single_selection(entry.address.clone());
             self.scroll
                 .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
             cx.notify();
@@ -831,7 +858,7 @@ impl SemanticLibrary {
             None => 0,
         };
         if let Some(entry) = visible.get(index) {
-            self.selected = Some(entry.address.clone());
+            self.set_single_selection(entry.address.clone());
             self.scroll
                 .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
             cx.notify();
@@ -847,7 +874,7 @@ impl SemanticLibrary {
             .or_else(|| visible.first())
             .map(|entry| entry.address.clone());
         if let Some(address) = address {
-            self.selected = Some(address.clone());
+            self.set_single_selection(address.clone());
             cx.emit(SemanticLibraryEvent::Open { address });
         }
     }
@@ -976,7 +1003,7 @@ impl SemanticLibrary {
                         library.creating = false;
                         library.create_image = None;
                         library.create_error = None;
-                        library.selected = Some(address.clone());
+                        library.set_single_selection(address.clone());
                         library.pending_selection = Some(address.clone());
                         library.create_name.update(cx, |input, cx| {
                             input.set_value("", window, cx);
@@ -1037,7 +1064,7 @@ impl SemanticLibrary {
                             };
                             target.detail = Some(SharedString::from(address.clone()));
                             library.pending_selection = Some(address.clone());
-                            library.selected = Some(address);
+                            library.set_single_selection(address);
                         }
                         Err(error) => {
                             target.status = BatchImageStatus::Failed;
@@ -1095,7 +1122,7 @@ impl SemanticLibrary {
     }
 
     fn open_entry(&mut self, address: &str, cx: &mut Context<Self>) {
-        self.selected = Some(address.to_owned());
+        self.set_single_selection(address.to_owned());
         cx.emit(SemanticLibraryEvent::Open {
             address: address.to_owned(),
         });
@@ -1103,7 +1130,15 @@ impl SemanticLibrary {
     }
 
     fn begin_drag(&mut self, entry: &LibraryEntry, _window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = Some(entry.address.clone());
+        if self
+            .selection
+            .iter()
+            .any(|address| address == &entry.address)
+        {
+            self.selected = Some(entry.address.clone());
+        } else {
+            self.set_single_selection(entry.address.clone());
+        }
         cx.emit(SemanticLibraryEvent::DragStarted {
             address: entry.address.clone(),
         });
@@ -1711,10 +1746,27 @@ impl Render for SemanticLibrary {
                     .flex_1()
                     .min_h_0()
                     .track_focus(&self.focus_handle)
-                    .on_children_prepainted(move |_, window, cx| {
-                        interest_cache.update(cx, |cache, cx| {
-                            cache.replace_interest(interest.clone(), Vec::new(), window, cx);
-                        });
+                    .on_children_prepainted({
+                        let panel = panel.downgrade();
+                        move |_, window, cx| {
+                            let interest_cache = interest_cache.clone();
+                            let cache_id = interest_cache.entity_id();
+                            let interest = interest.clone();
+                            let panel = panel.clone();
+                            window.defer(cx, move |window, cx| {
+                                let still_current = panel
+                                    .read_with(cx, |library, _| {
+                                        library.thumbnails.entity_id() == cache_id
+                                    })
+                                    .unwrap_or(false);
+                                if !still_current {
+                                    return;
+                                }
+                                interest_cache.update(cx, |cache, cx| {
+                                    cache.replace_interest(interest, Vec::new(), window, cx);
+                                });
+                            });
+                        }
                     })
                     .id("semantic-library-grid")
                     .key_context("SemanticLibrary")

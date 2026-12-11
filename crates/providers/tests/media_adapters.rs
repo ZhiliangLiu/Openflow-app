@@ -45,7 +45,9 @@ impl TaskCheckpointSink for Sink {
 }
 
 fn media_client(registry: ProviderRegistry, sink: Arc<Sink>) -> MediaClient {
-    MediaClient::new(registry, sink).unwrap()
+    MediaClient::new(registry, sink)
+        .unwrap()
+        .with_loopback_downloads_for_tests()
 }
 
 async fn collect(

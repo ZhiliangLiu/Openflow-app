@@ -8,6 +8,7 @@ pub mod search;
 pub mod semantic_inspector;
 pub mod semantic_library;
 pub mod tabs;
+pub mod template_preview;
 #[expect(
     clippy::module_inception,
     reason = "module name follows the task file layout"

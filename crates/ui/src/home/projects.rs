@@ -14,6 +14,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
@@ -21,9 +22,9 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::{
-    AppMenu, AppMenuItem, CoverArt, EmptyState, EmptyStateVariant, FeatureRow, Field, FilterBar,
-    InlineAlert, InteractiveSurface, Row, SearchField, SectionHeader, SegmentedControl,
-    SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
+    AppMenu, AppMenuItem, ArtTone, CoverArt, EmptyState, EmptyStateVariant, FeatureRow, Field,
+    FilterBar, GenerativeArt, InlineAlert, InteractiveSurface, Row, SearchField, SectionHeader,
+    SegmentedControl, SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
@@ -144,7 +145,6 @@ pub struct ProjectsView {
     focus: FocusHandle,
     pending_details: VecDeque<PathBuf>,
     in_flight_details: usize,
-    details_scheduled: bool,
     registry_generation: u64,
     open_menu: Option<PathBuf>,
     initial_registry: InitialRegistry,
@@ -389,7 +389,6 @@ impl ProjectsView {
             focus: cx.focus_handle(),
             pending_details: VecDeque::new(),
             in_flight_details: 0,
-            details_scheduled: false,
             registry_generation: 0,
             open_menu: None,
             initial_registry,
@@ -525,7 +524,7 @@ impl ProjectsView {
         self.details.get(directory)
     }
 
-    fn ensure_detail(&mut self, directory: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn ensure_detail(&self, directory: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.details.contains_key(directory)
             || self
                 .pending_details
@@ -534,21 +533,29 @@ impl ProjectsView {
         {
             return;
         }
-        self.pending_details.push_back(directory.to_path_buf());
-        if self.details_scheduled {
-            return;
-        }
-        self.details_scheduled = true;
+        let directory = directory.to_path_buf();
         let view = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             if let Some(view) = view.upgrade() {
-                view.update(cx, |view, cx| view.pump_details(window, cx));
+                view.update(cx, |view, cx| view.enqueue_detail(directory, window, cx));
             }
         });
     }
 
+    fn enqueue_detail(&mut self, directory: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.details.contains_key(&directory)
+            || self
+                .pending_details
+                .iter()
+                .any(|pending| pending == &directory)
+        {
+            return;
+        }
+        self.pending_details.push_back(directory);
+        self.pump_details(window, cx);
+    }
+
     fn pump_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.details_scheduled = false;
         let handle = self.app_state.read(cx).handle().clone();
         while self.in_flight_details < MAX_IN_FLIGHT_DETAILS {
             let Some(directory) = self.pending_details.pop_front() else {
@@ -2194,6 +2201,8 @@ impl Render for ProjectsView {
                         t!("projects.empty.title"),
                     )
                     .variant(EmptyStateVariant::Page)
+                    .artwork(empty_art_path(EmptyArtScene::Projects, theme.mode))
+                    .art(Some(GenerativeArt::new(101).tone(ArtTone::Soft)))
                     .description(t!("projects.empty.body"))
                     .action(
                         action_button("projects-empty-open", true, cx)

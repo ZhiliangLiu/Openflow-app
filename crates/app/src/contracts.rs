@@ -54,10 +54,10 @@ pub use scene::{
     BodyProportions, CompiledPosePrompt, ContactPin, ContactPinTarget, DepthPlacement,
     HorizontalPlacement, JointDragTarget, MANNEQUIN_PALETTE, MAX_POSE_SUBJECTS,
     MannequinPaletteEntry, OrbitCamera, PhysicsSolveReport, PoseExportBundle,
-    PoseInteractionProjection, PosePreset, PoseRenderChannel, PoseScene, PoseSubject,
-    PoseSubjectMapping, PreviewFrame, PreviewQuality, PreviewSize, ProjectedGizmoAxes,
-    ProjectedJoint, SceneConfig, SceneContext, SceneError, SceneErrorCode, SceneProp,
-    SkeletonJoint, Vec2 as SceneVec2, Vec3 as SceneVec3, build_pose_prompt,
+    PoseInteractionProjection, PosePreset, PoseRenderBackend, PoseRenderChannel, PoseScene,
+    PoseStudioDocument, PoseSubject, PoseSubjectMapping, PreviewFrame, PreviewQuality, PreviewSize,
+    ProjectedGizmoAxes, ProjectedJoint, SceneConfig, SceneContext, SceneError, SceneErrorCode,
+    SceneProp, SkeletonJoint, Vec2 as SceneVec2, Vec3 as SceneVec3, build_pose_prompt,
     build_pose_prompt_with_slots, compose_color_coded_reference_sheet, palette_entry_for_index,
     solve_pose_scene,
 };
@@ -148,6 +148,7 @@ pub struct AppConfig {
     pub(crate) runtime: Option<tokio::runtime::Handle>,
     pub(crate) credential_store: Option<Arc<dyn CredentialStore>>,
     pub(crate) update_config: UpdateConfig,
+    pub(crate) media_loopback_downloads: bool,
 }
 
 impl AppConfig {
@@ -164,6 +165,7 @@ impl AppConfig {
             runtime: None,
             credential_store: None,
             update_config: UpdateConfig::from_build(),
+            media_loopback_downloads: false,
         }
     }
 
@@ -184,6 +186,12 @@ impl AppConfig {
 
     pub fn with_update_config(mut self, config: UpdateConfig) -> Self {
         self.update_config = config;
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_media_loopback_downloads_for_tests(mut self) -> Self {
+        self.media_loopback_downloads = true;
         self
     }
 
@@ -3170,6 +3178,8 @@ pub enum MentionCandidateRef {
     },
     Template {
         id: String,
+        kind: crate::template_catalog::TemplateKind,
+        scope: crate::template_catalog::TemplateScope,
     },
 }
 

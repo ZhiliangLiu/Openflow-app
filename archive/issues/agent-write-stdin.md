@@ -25,7 +25,7 @@ A model calling `write_stdin` gets a tool failure instead of command output; com
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
-- [agent work order](../docs/migration/tasks/agent.md)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
 - `crates/agent/src/codex_tools.rs`
 - `crates/agent/src/sandbox.rs`

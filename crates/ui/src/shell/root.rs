@@ -229,6 +229,7 @@ pub struct AppShell {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
     errors: Entity<ErrorCenter>,
+    window: AnyWindowHandle,
     route: Route,
     previous_route: Route,
     last_settings_section: SettingsSection,
@@ -302,7 +303,7 @@ impl AppShell {
                             return;
                         }
                         this.navigate(Route::Workspace, cx);
-                        this.route_view(window, cx);
+                        this.ensure_route_view(window, cx);
                         if let Some(workspace) = &this.workspace {
                             workspace.update(cx, |workspace, cx| {
                                 workspace.open_target(target.clone(), false, window, cx);
@@ -376,6 +377,7 @@ impl AppShell {
             app_state,
             prefs,
             errors,
+            window: window.window_handle(),
             route,
             previous_route: Route::Home,
             last_settings_section: SettingsSection::General,
@@ -428,6 +430,7 @@ impl AppShell {
             .read(cx)
             .handle()
             .take_refused_legacy_project();
+        shell.ensure_route_view(window, cx);
         if let Some(workspace) = workspace_argument {
             shell.open_project_directory(workspace, cx);
         } else if let Some(directory) = refused_legacy {
@@ -562,6 +565,23 @@ impl AppShell {
         logging::debug!(from = ?self.route, to = ?route, "route changed");
         self.previous_route = previous_route_after(self.route, self.previous_route);
         self.route = route;
+        if self.current_route_view().is_none() {
+            let shell = cx.weak_entity();
+            let window = self.window;
+            cx.defer(move |cx| {
+                let Some(shell) = shell.upgrade() else {
+                    return;
+                };
+                if let Err(error) = window.update(cx, |_, window, cx| {
+                    shell.update(cx, |shell, cx| {
+                        shell.ensure_route_view(window, cx);
+                        cx.notify();
+                    });
+                }) {
+                    logging::debug!(reason = ?error, "route view window unavailable");
+                }
+            });
+        }
         cx.notify();
     }
 
@@ -733,7 +753,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         self.navigate(overlay.route(), cx);
-        self.route_view(window, cx);
+        self.ensure_route_view(window, cx);
         match overlay {
             SnapshotOverlay::NewProject => {
                 crate::home::new_project::show_new_project_dialog(
@@ -995,7 +1015,20 @@ impl AppShell {
             .collect()
     }
 
-    fn route_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+    fn current_route_view(&self) -> Option<AnyView> {
+        match self.route {
+            Route::Home => self.home.clone().map(Into::into),
+            Route::Projects => self.projects.clone().map(Into::into),
+            Route::Assets => self.assets.clone().map(Into::into),
+            Route::Plugins => self.plugins.clone().map(Into::into),
+            Route::Previz => self.previz.clone().map(Into::into),
+            Route::Welcome => self.welcome.clone().map(Into::into),
+            Route::Workspace => self.workspace.clone().map(Into::into),
+            Route::Settings(_) => self.settings.clone().map(Into::into),
+        }
+    }
+
+    fn ensure_route_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let subscriptions = &mut self._subscriptions;
@@ -1340,7 +1373,18 @@ fn ensure_view<T: EventEmitter<Navigate> + Render>(
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let route_view = self.route_view(window, cx);
+        let route_view = self.current_route_view();
+        if route_view.is_none() {
+            let shell = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                if let Some(shell) = shell.upgrade() {
+                    shell.update(cx, |shell, cx| {
+                        shell.ensure_route_view(window, cx);
+                        cx.notify();
+                    });
+                }
+            });
+        }
         let error_banners = self.error_banners(cx);
         let shows_sidebar = self.route.shows_home_sidebar();
         let overlay_sidebar = shows_sidebar && self.window_narrow && !self.sidebar_collapsed;
@@ -1361,7 +1405,12 @@ impl Render for AppShell {
                 }),
             )
             .children(error_banners)
-            .child(route_view.cached(StyleRefinement::default().size_full()));
+            .child(match route_view {
+                Some(view) => view
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element(),
+                None => div().size_full().into_any_element(),
+            });
         let mut shell = h_flex()
             .items_stretch()
             .size_full()

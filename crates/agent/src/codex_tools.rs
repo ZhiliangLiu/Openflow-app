@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -23,6 +23,76 @@ use crate::session::now_iso;
 
 const DEFAULT_YIELD_MS: u64 = 10_000;
 const MAX_OUTPUT_CHARS: usize = 24_000;
+const MAX_CAPTURE_HEAD_BYTES: usize = 512 * 1024;
+const MAX_CAPTURE_TAIL_BYTES: usize = 512 * 1024;
+
+#[derive(Default)]
+pub(crate) struct BoundedOutput {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    truncated: bool,
+}
+
+impl BoundedOutput {
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let head_remaining = MAX_CAPTURE_HEAD_BYTES.saturating_sub(self.head.len());
+        let (head_slice, rest) = if head_remaining >= bytes.len() {
+            (bytes, &[][..])
+        } else {
+            bytes.split_at(head_remaining)
+        };
+        if !head_slice.is_empty() {
+            self.head.extend_from_slice(head_slice);
+        }
+        if rest.is_empty() {
+            return;
+        }
+        if rest.len() >= MAX_CAPTURE_TAIL_BYTES {
+            self.truncated = true;
+            self.tail.clear();
+            let start = rest.len() - MAX_CAPTURE_TAIL_BYTES;
+            self.tail.extend(&rest[start..]);
+            return;
+        }
+        let overflow = self
+            .tail
+            .len()
+            .saturating_add(rest.len())
+            .saturating_sub(MAX_CAPTURE_TAIL_BYTES);
+        if overflow > 0 {
+            self.truncated = true;
+            self.tail.drain(..overflow);
+        }
+        self.tail.extend(rest);
+    }
+
+    fn take_text(&mut self, limit: usize) -> String {
+        let head = std::mem::take(&mut self.head);
+        let tail: Vec<u8> = self.tail.drain(..).collect();
+        let was_truncated = std::mem::replace(&mut self.truncated, false);
+        if !was_truncated {
+            let mut combined = head;
+            combined.extend_from_slice(&tail);
+            return truncate(&String::from_utf8_lossy(&combined), limit);
+        }
+        let head_text = String::from_utf8_lossy(&head);
+        let tail_text = String::from_utf8_lossy(&tail);
+        let half = limit / 2;
+        let head_part: String = head_text.chars().take(half).collect();
+        let tail_part: String = tail_text
+            .chars()
+            .rev()
+            .take(half)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        format!("{head_part}\n\n[输出已截断]\n\n{tail_part}")
+    }
+}
 
 pub(crate) struct ExecCommandTool {
     host: Arc<dyn ExecutionHost>,
@@ -48,6 +118,8 @@ pub(crate) struct ApplyPatchTool {
 pub(crate) struct ViewImageTool {
     host: Arc<dyn ExecutionHost>,
     workspace: crate::contracts::WorkspaceId,
+    run_id: types::RunId,
+    scope: ToolScope,
 }
 
 pub(crate) struct ToolSearchTool {
@@ -61,10 +133,11 @@ pub(crate) struct UpdatePlanTool {
 
 pub(crate) struct CommandSession {
     child: Child,
-    stdout: Arc<Mutex<Vec<u8>>>,
-    stderr: Arc<Mutex<Vec<u8>>>,
+    stdout: Arc<Mutex<BoundedOutput>>,
+    stderr: Arc<Mutex<BoundedOutput>>,
     started: Instant,
     run_id: types::RunId,
+    sandboxed: bool,
 }
 
 pub(crate) type CommandSessions = Arc<tokio::sync::Mutex<HashMap<String, CommandSession>>>;
@@ -121,8 +194,15 @@ impl ViewImageTool {
     pub(crate) fn new(
         host: Arc<dyn ExecutionHost>,
         workspace: crate::contracts::WorkspaceId,
+        run_id: types::RunId,
+        scope: ToolScope,
     ) -> Self {
-        Self { host, workspace }
+        Self {
+            host,
+            workspace,
+            run_id,
+            scope,
+        }
     }
 }
 
@@ -210,6 +290,7 @@ impl Tool for ExecCommandTool {
                         working_directory.display().to_string(),
                     )
                     .with_unsandboxed(unsandboxed)
+                    .with_run_id(self.run_id.clone())
                     .with_optional_reason(
                         call.arguments
                             .get("justification")
@@ -274,8 +355,8 @@ impl Tool for ExecCommandTool {
                 .spawn()
                 .map_err(|_| ToolError::Failed("命令启动失败".to_owned()))?;
             let mut child = ChildGuard::new(child);
-            let stdout = Arc::new(Mutex::new(Vec::new()));
-            let stderr = Arc::new(Mutex::new(Vec::new()));
+            let stdout = Arc::new(Mutex::new(BoundedOutput::default()));
+            let stderr = Arc::new(Mutex::new(BoundedOutput::default()));
             capture(child.child_mut()?.stdout.take(), stdout.clone())?;
             capture(child.child_mut()?.stderr.take(), stderr.clone())?;
             let session_id = call.call_id.clone();
@@ -297,6 +378,8 @@ impl Tool for ExecCommandTool {
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
                 }
                 if Instant::now() >= deadline {
+                    let partial_stdout = take_text(&stdout, output_limit);
+                    let partial_stderr = take_text(&stderr, output_limit);
                     self.sessions.lock().await.insert(
                         session_id.clone(),
                         CommandSession {
@@ -307,12 +390,27 @@ impl Tool for ExecCommandTool {
                             stderr: stderr.clone(),
                             started: Instant::now(),
                             run_id: self.run_id.clone(),
+                            sandboxed: !unsandboxed,
                         },
                     );
-                    return Ok(
-                        ToolOutput::text(format!("命令仍在运行，session_id: {session_id}"))
-                            .with_details(json!({"sessionId": session_id, "running": true})),
+                    let mut output =
+                        command_output(None, &partial_stdout, &partial_stderr, false, !unsandboxed);
+                    output.details = Some(json!({
+                        "sessionId": session_id,
+                        "running": true,
+                        "sandboxed": !unsandboxed,
+                        "stdoutBytes": partial_stdout.len(),
+                        "stderrBytes": partial_stderr.len(),
+                    }));
+                    let body = format!(
+                        "命令仍在运行，session_id: {session_id}\n{}",
+                        output.text_content()
                     );
+                    return Ok(ToolOutput::text(body).with_details(
+                        output
+                            .details
+                            .unwrap_or_else(|| json!({"sessionId": session_id, "running": true})),
+                    ));
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
@@ -372,7 +470,8 @@ impl Tool for WriteStdinTool {
                 "properties": {
                     "session_id": {"type": "string", "minLength": 1},
                     "chars": {"type": "string"},
-                    "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 600000}
+                    "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 600000},
+                    "max_output_chars": {"type": "integer", "minimum": 256, "maximum": 200000}
                 },
                 "required": ["session_id"],
                 "additionalProperties": false
@@ -410,6 +509,28 @@ impl Tool for WriteStdinTool {
                 .and_then(Value::as_u64)
                 .map(|value| value.clamp(256, 200_000) as usize)
                 .unwrap_or(MAX_OUTPUT_CHARS);
+            if context.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            {
+                let mut sessions = self.sessions.lock().await;
+                let Some(session) = sessions.get_mut(session_id) else {
+                    return Ok(ToolOutput::failure("命令会话不存在"));
+                };
+                if session.run_id != context.run_id {
+                    return Ok(ToolOutput::failure("命令会话不存在"));
+                }
+                if !chars.is_empty()
+                    && let Some(stdin) = session.child.stdin.as_mut()
+                {
+                    stdin
+                        .write_all(chars.as_bytes())
+                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                    stdin
+                        .flush()
+                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                }
+            }
             let deadline = Instant::now() + yield_time;
             loop {
                 if context.cancel.is_cancelled() {
@@ -419,21 +540,27 @@ impl Tool for WriteStdinTool {
                 let Some(session) = sessions.get_mut(session_id) else {
                     return Ok(ToolOutput::failure("命令会话不存在"));
                 };
-                if !chars.is_empty()
-                    && let Some(stdin) = session.child.stdin.as_mut()
-                {
-                    stdin
-                        .write_all(chars.as_bytes())
-                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                if session.run_id != context.run_id {
+                    return Ok(ToolOutput::failure("命令会话不存在"));
                 }
                 match session.child.try_wait() {
                     Ok(Some(status)) => {
                         let stdout = take_text(&session.stdout, output_limit);
                         let stderr = take_text(&session.stderr, output_limit);
                         let elapsed = session.started.elapsed().as_millis() as u64;
+                        let sandboxed = session.sandboxed;
                         sessions.remove(session_id);
-                        return Ok(command_output(status.code(), &stdout, &stderr, false, true)
-                            .with_details(json!({"elapsedMs": elapsed})));
+                        let mut output =
+                            command_output(status.code(), &stdout, &stderr, false, sandboxed);
+                        output.details = Some(json!({
+                            "exitCode": status.code(),
+                            "timedOut": false,
+                            "sandboxed": sandboxed,
+                            "stdoutBytes": stdout.len(),
+                            "stderrBytes": stderr.len(),
+                            "elapsedMs": elapsed,
+                        }));
+                        return Ok(output);
                     }
                     Ok(None) => {}
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
@@ -441,8 +568,18 @@ impl Tool for WriteStdinTool {
                 if Instant::now() >= deadline {
                     let stdout = take_text(&session.stdout, output_limit);
                     let stderr = take_text(&session.stderr, output_limit);
-                    return Ok(command_output(None, &stdout, &stderr, false, true)
-                        .with_details(json!({"running": true, "sessionId": session_id})));
+                    let mut output =
+                        command_output(None, &stdout, &stderr, false, session.sandboxed);
+                    output.details = Some(json!({
+                        "exitCode": null,
+                        "timedOut": false,
+                        "sandboxed": session.sandboxed,
+                        "stdoutBytes": stdout.len(),
+                        "stderrBytes": stderr.len(),
+                        "running": true,
+                        "sessionId": session_id,
+                    }));
+                    return Ok(output);
                 }
                 drop(sessions);
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -491,8 +628,10 @@ impl Tool for ApplyPatchTool {
                 .map(|prepared| prepared.views.clone())
                 .unwrap_or_else(|| patch.views());
             if self.scope != ToolScope::Scheduled {
-                let approval =
-                    ApprovalRequest::Patch(PatchApproval::new(call.call_id.clone(), views.clone()));
+                let approval = ApprovalRequest::Patch(
+                    PatchApproval::new(call.call_id.clone(), views.clone())
+                        .with_run_id(self.run_id.clone()),
+                );
                 match self
                     .questions
                     .approve(approval, context.cancel.clone())
@@ -577,11 +716,18 @@ impl Tool for ViewImageTool {
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("path".to_owned()))?;
+            let request =
+                ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope);
+            let environment = self
+                .host
+                .environment(request, context.cancel.clone())
+                .await?;
             let files = self
                 .host
                 .files(self.workspace.clone(), context.cancel.clone())
                 .await?;
-            let bytes = files
+            let sandboxed = SandboxedFiles::new(files, environment);
+            let bytes = sandboxed
                 .read(PathBuf::from(path))
                 .await
                 .map_err(|_| ToolError::Failed("图片读取失败".to_owned()))?;
@@ -777,10 +923,11 @@ fn known_safe(argv: &[String]) -> bool {
     let argv = if argv.len() == 3 && argv[0] == "/bin/sh" && argv[1] == "-c" {
         let command = &argv[2];
         if command.chars().any(|character| {
-            matches!(
-                character,
-                '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`'
-            )
+            character.is_control()
+                || matches!(
+                    character,
+                    '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '\\'
+                )
         }) {
             return false;
         }
@@ -795,29 +942,254 @@ fn known_safe(argv: &[String]) -> bool {
         return false;
     };
     let program = program.to_string_lossy();
-    matches!(
-        program.as_ref(),
-        "ls" | "cat"
-            | "head"
-            | "tail"
-            | "wc"
-            | "pwd"
-            | "echo"
-            | "which"
-            | "stat"
-            | "file"
-            | "grep"
-            | "rg"
-            | "diff"
-    ) || (program == "git"
-        && argv
-            .get(1)
-            .is_some_and(|value| matches!(value.as_str(), "status" | "diff" | "log" | "show")))
+    match program.as_ref() {
+        "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "stat" | "file"
+        | "grep" | "diff" => true,
+        "rg" => safe_rg_args(&argv[1..]),
+        "git" => match argv.get(1).map(String::as_str) {
+            Some("status") => safe_git_readonly_args(&argv[2..]),
+            Some("log") => {
+                safe_git_readonly_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], false)
+            }
+            Some("show") => {
+                safe_git_readonly_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], true)
+            }
+            Some("diff") => {
+                safe_git_diff_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], true)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn safe_rg_args(args: &[String]) -> bool {
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--" {
+            return true;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            index += 1;
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (flag, has_value) = match long.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long, false),
+            };
+            match flag {
+                "ignore-case"
+                | "case-sensitive"
+                | "smart-case"
+                | "line-number"
+                | "no-line-number"
+                | "with-filename"
+                | "no-filename"
+                | "files-with-matches"
+                | "files-without-match"
+                | "count"
+                | "count-matches"
+                | "invert-match"
+                | "word-regexp"
+                | "line-regexp"
+                | "fixed-strings"
+                | "only-matching"
+                | "quiet"
+                | "hidden"
+                | "no-ignore"
+                | "files"
+                | "heading"
+                | "no-heading"
+                | "vimgrep"
+                | "json"
+                | "stats"
+                | "multiline"
+                | "follow"
+                | "text"
+                | "null"
+                | "no-messages"
+                | "column"
+                | "no-column" => {
+                    if has_value {
+                        return false;
+                    }
+                    index += 1;
+                }
+                "after-context" | "before-context" | "context" | "max-count" | "glob" | "iglob"
+                | "type" | "type-not" | "regexp" | "file" | "max-depth" | "max-columns"
+                | "color" | "sort" | "sortr" | "threads" => {
+                    index += if has_value { 1 } else { 2 };
+                }
+                _ => return false,
+            }
+            continue;
+        }
+        let short = &arg[1..];
+        let mut chars = short.chars().peekable();
+        let mut consumes_next = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                'i' | 's' | 'S' | 'n' | 'N' | 'H' | 'I' | 'l' | 'c' | 'v' | 'w' | 'x' | 'F'
+                | 'o' | 'q' | 'u' | 'a' | 'L' | 'p' | 'z' | '0' | 'U' => {}
+                'A' | 'B' | 'C' | 'm' | 'g' | 't' | 'T' | 'e' | 'f' | 'd' | 'M' | 'j' => {
+                    if chars.peek().is_none() {
+                        consumes_next = true;
+                    }
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        index += if consumes_next { 2 } else { 1 };
+    }
+    true
+}
+
+fn safe_git_readonly_args(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            return true;
+        }
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        if matches!(
+            flag,
+            "--output"
+                | "--ext-diff"
+                | "--textconv"
+                | "--exec"
+                | "--exec-path"
+                | "-c"
+                | "--upload-pack"
+                | "--no-index"
+                | "--paginate"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn safe_git_diff_args(args: &[String]) -> bool {
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--" {
+            return true;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            index += 1;
+            continue;
+        }
+        let (flag, has_value) = match arg.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (arg, false),
+        };
+        match flag {
+            "--stat"
+            | "--numstat"
+            | "--shortstat"
+            | "--summary"
+            | "--name-only"
+            | "--name-status"
+            | "--cached"
+            | "--staged"
+            | "--patch"
+            | "-p"
+            | "-u"
+            | "--no-patch"
+            | "-s"
+            | "--raw"
+            | "--check"
+            | "--compact-summary"
+            | "--no-color"
+            | "--ignore-space-change"
+            | "-b"
+            | "--ignore-all-space"
+            | "-w"
+            | "--ignore-blank-lines"
+            | "--ignore-cr-at-eol"
+            | "--no-ext-diff"
+            | "--no-textconv"
+            | "--no-renames"
+            | "--relative"
+            | "--full-index"
+            | "--binary"
+            | "--histogram"
+            | "--patience"
+            | "--minimal"
+            | "--pickaxe-regex"
+            | "--no-prefix"
+            | "--ita-invisible-in-index"
+            | "--base"
+            | "--ours"
+            | "--theirs"
+            | "-0"
+            | "-1"
+            | "-2"
+            | "-3" => {
+                if has_value {
+                    return false;
+                }
+                index += 1;
+            }
+            "--color"
+            | "--word-diff"
+            | "--unified"
+            | "--diff-filter"
+            | "--find-renames"
+            | "--find-copies"
+            | "--abbrev"
+            | "--src-prefix"
+            | "--dst-prefix"
+            | "--inter-hunk-context"
+            | "--function-context"
+            | "-W" => {
+                index += 1;
+            }
+            "-U" | "-S" | "-G" | "-M" | "-C" => {
+                index += if has_value { 1 } else { 2 };
+            }
+            _ if arg.starts_with("-U")
+                || arg.starts_with("-S")
+                || arg.starts_with("-G")
+                || arg.starts_with("-M")
+                || arg.starts_with("-C") =>
+            {
+                index += 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn safe_git_diff_drivers(args: &[String], default_patch: bool) -> bool {
+    let mut emits_patch = default_patch;
+    let mut no_ext_diff = false;
+    let mut no_textconv = false;
+    for arg in args {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        match flag {
+            "--no-ext-diff" => no_ext_diff = true,
+            "--no-textconv" => no_textconv = true,
+            "-s" | "--no-patch" => emits_patch = false,
+            "-p" | "--patch" | "-u" | "--stat" | "--numstat" | "--shortstat" | "--summary"
+            | "--name-only" | "--name-status" | "--raw" | "--word-diff" | "--dirstat"
+            | "--color-words" => emits_patch = true,
+            _ => {}
+        }
+    }
+    !emits_patch || (no_ext_diff && no_textconv)
 }
 
 fn capture<T: std::io::Read + Send + 'static>(
     stream: Option<T>,
-    buffer: Arc<Mutex<Vec<u8>>>,
+    buffer: Arc<Mutex<BoundedOutput>>,
 ) -> Result<(), ToolError> {
     let Some(mut stream) = stream else {
         return Ok(());
@@ -828,9 +1200,10 @@ fn capture<T: std::io::Read + Send + 'static>(
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(size) => {
-                    if let Ok(mut output) = buffer.lock() {
-                        output.extend_from_slice(&chunk[..size]);
-                    }
+                    let mut output = buffer
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    output.push(&chunk[..size]);
                 }
                 Err(_) => break,
             }
@@ -839,12 +1212,11 @@ fn capture<T: std::io::Read + Send + 'static>(
     Ok(())
 }
 
-fn take_text(buffer: &Arc<Mutex<Vec<u8>>>, limit: usize) -> String {
-    let bytes = buffer
+fn take_text(buffer: &Arc<Mutex<BoundedOutput>>, limit: usize) -> String {
+    let mut output = buffer
         .lock()
-        .map(|mut output| std::mem::take(&mut *output))
-        .unwrap_or_default();
-    truncate(&String::from_utf8_lossy(&bytes), limit)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    output.take_text(limit)
 }
 
 fn truncate(text: &str, limit: usize) -> String {
@@ -976,10 +1348,11 @@ mod tests {
             "call".to_owned(),
             CommandSession {
                 child,
-                stdout: Arc::new(Mutex::new(Vec::new())),
-                stderr: Arc::new(Mutex::new(Vec::new())),
+                stdout: Arc::new(Mutex::new(BoundedOutput::default())),
+                stderr: Arc::new(Mutex::new(BoundedOutput::default())),
                 started: Instant::now(),
                 run_id: types::RunId::new(),
+                sandboxed: true,
             },
         );
         kill_sessions_for_run(&sessions, &types::RunId::new()).await;
@@ -1000,6 +1373,53 @@ mod tests {
         let root = Path::new("/tmp/openflow-root");
         assert!(workdir(&json!({"workdir": "../outside"}), root).is_err());
         assert!(workdir(&json!({"workdir": "inside"}), root).is_ok());
+    }
+
+    #[test]
+    fn bounded_output_caps_memory_and_preserves_head_and_tail() {
+        let mut output = BoundedOutput::default();
+        output.push(&vec![b'A'; MAX_CAPTURE_HEAD_BYTES]);
+        output.push(&vec![b'M'; MAX_CAPTURE_TAIL_BYTES * 2]);
+        output.push(b"TAIL_MARKER");
+        let text = output.take_text(200);
+        assert!(text.starts_with("AAAA"));
+        assert!(text.contains("[输出已截断]"));
+        assert!(text.ends_with("TAIL_MARKER"));
+    }
+
+    #[test]
+    fn known_safe_rejects_unsafe_git_flags() {
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--output=/tmp/out".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "status".to_owned(),
+            "-c".to_owned(),
+            "core.pager=sh".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--ext-diff".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--exec-path=/tmp".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls\nbreak".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls back\\slash".to_owned()
+        ]));
     }
 
     #[test]
@@ -1025,6 +1445,81 @@ mod tests {
             "find".to_owned(),
             ".".to_owned(),
             "-delete".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls\ncat /etc/passwd".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls\rwhoami".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "rg".to_owned(),
+            "--pre".to_owned(),
+            "./hook".to_owned(),
+            "needle".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--output=outside".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--ext-diff".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "status".to_owned(),
+            "--output=outside".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "rg".to_owned(),
+            "-n".to_owned(),
+            "needle".to_owned(),
+            "src".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--stat".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned(),
+            "--stat".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "-p".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--oneline".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--no-ext-diff".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--no-patch".to_owned()
         ]));
     }
 
@@ -1115,8 +1610,15 @@ mod tests {
     }
 
     fn test_context(questions: Arc<dyn crate::contracts::QuestionSink>) -> ToolContext {
+        test_context_for_run(questions, types::RunId::new())
+    }
+
+    fn test_context_for_run(
+        questions: Arc<dyn crate::contracts::QuestionSink>,
+        run_id: types::RunId,
+    ) -> ToolContext {
         ToolContext::new(
-            types::RunId::new(),
+            run_id,
             crate::contracts::SessionHandle::new(
                 crate::contracts::WorkspaceId::new(),
                 crate::contracts::SessionFile::new(),
@@ -1164,6 +1666,146 @@ mod tests {
         assert!(!output.failed);
         assert!(output.text_content().contains("hi"));
         assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn exec_command_returns_partial_output_with_running_session() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let run_id = types::RunId::new();
+        let sessions = command_sessions();
+        let tool = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            run_id.clone(),
+            ToolScope::Main,
+            sessions.clone(),
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({
+                        "cmd": "printf early; sleep 2; printf late",
+                        "yield_time_ms": 800
+                    }),
+                },
+                test_context_for_run(questions.clone(), run_id.clone()),
+            )
+            .await
+            .expect("execute");
+        assert!(!output.failed);
+        assert!(output.text_content().contains("early"));
+        let details = output.details.expect("details");
+        assert_eq!(details["running"], true);
+        let session_id = details["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        let stdin = WriteStdinTool::new(sessions.clone());
+        let completed = stdin
+            .execute(
+                ToolInvocation {
+                    call_id: "stdin".to_owned(),
+                    name: "write_stdin".to_owned(),
+                    arguments: json!({"session_id": session_id, "chars": "", "yield_time_ms": 4000}),
+                },
+                test_context_for_run(questions, run_id.clone()),
+            )
+            .await
+            .expect("stdin");
+        assert!(completed.text_content().contains("late"));
+        kill_sessions_for_run(&sessions, &run_id).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn write_stdin_sends_pending_input_only_once() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let run_id = types::RunId::new();
+        let sessions = command_sessions();
+        let exec = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            run_id.clone(),
+            ToolScope::Main,
+            sessions.clone(),
+        );
+        let started = exec
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({"cmd": "cat", "yield_time_ms": 100}),
+                },
+                test_context_for_run(questions.clone(), run_id.clone()),
+            )
+            .await
+            .expect("execute");
+        let session_id = started.details.expect("details")["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        let stdin = WriteStdinTool::new(sessions.clone());
+        let first = stdin
+            .execute(
+                ToolInvocation {
+                    call_id: "stdin-1".to_owned(),
+                    name: "write_stdin".to_owned(),
+                    arguments: json!({
+                        "session_id": session_id,
+                        "chars": "first\n",
+                        "yield_time_ms": 600
+                    }),
+                },
+                test_context_for_run(questions.clone(), run_id.clone()),
+            )
+            .await
+            .expect("first");
+        assert_eq!(first.text_content().matches("first").count(), 1);
+        let second = stdin
+            .execute(
+                ToolInvocation {
+                    call_id: "stdin-2".to_owned(),
+                    name: "write_stdin".to_owned(),
+                    arguments: json!({
+                        "session_id": session_id,
+                        "chars": "second\n",
+                        "yield_time_ms": 600
+                    }),
+                },
+                test_context_for_run(questions, run_id.clone()),
+            )
+            .await
+            .expect("second");
+        assert_eq!(second.text_content().matches("second").count(), 1);
+        assert!(!second.text_content().contains("first"));
+        kill_sessions_for_run(&sessions, &run_id).await;
     }
 
     #[cfg(target_os = "macos")]

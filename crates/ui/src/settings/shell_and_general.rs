@@ -3546,7 +3546,14 @@ mod tests {
             }
             pump(&runtime, window, 1);
         }
-        assert_eq!(harness.ports().revealed_paths(), vec![data_directory]);
+        assert_eq!(
+            harness.ports().revealed_paths(),
+            vec![
+                data_directory
+                    .canonicalize()
+                    .expect("canonical data directory")
+            ]
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

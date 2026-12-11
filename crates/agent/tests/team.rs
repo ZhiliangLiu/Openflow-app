@@ -479,13 +479,20 @@ impl ModelStream for UsageModel {
     fn stream(
         &self,
         _selection: ModelSelection,
-        _request: providers::TextRequest,
+        request: providers::TextRequest,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
         let index = self.calls.fetch_add(1, Ordering::SeqCst);
+        let child_usage = if request_contains(&request, "first task") {
+            Some((10, 1))
+        } else if request_contains(&request, "second task") {
+            Some((20, 2))
+        } else {
+            None
+        };
         Box::pin(async move {
-            let events: ModelEvents = match index {
-                0 => Box::pin(stream::iter(vec![
+            let events: ModelEvents = match (index, child_usage) {
+                (0, _) => Box::pin(stream::iter(vec![
                     Ok(providers::TextEvent::ToolCallStarted {
                         block_id: "block-sub".to_owned(),
                         call_id: "call-sub".to_owned(),
@@ -510,19 +517,16 @@ impl ModelStream for UsageModel {
                         reason: providers::FinishReason::ToolCalls,
                     }),
                 ])),
-                1 | 2 => {
+                (_, Some((input, output))) => {
                     let usage = stream::once(async move {
                         Ok(providers::TextEvent::Usage(providers::TokenUsage::new(
-                            index * 10,
-                            index,
-                            0,
-                            0,
+                            input, output, 0, 0,
                         )))
                     });
                     let text = stream::once(async move {
                         Ok(providers::TextEvent::TextDelta {
-                            block_id: format!("child-{index}"),
-                            text: format!("child {index} result"),
+                            block_id: format!("child-{input}"),
+                            text: format!("child {input} result"),
                         })
                     });
                     let finished = stream::once(async {
@@ -532,7 +536,7 @@ impl ModelStream for UsageModel {
                     });
                     Box::pin(usage.chain(text).chain(finished))
                 }
-                _ => {
+                (_, None) => {
                     let text = stream::once(async {
                         Ok(providers::TextEvent::TextDelta {
                             block_id: "parent".to_owned(),
@@ -546,6 +550,79 @@ impl ModelStream for UsageModel {
                     });
                     Box::pin(text.chain(finished))
                 }
+            };
+            Ok(events)
+        })
+    }
+}
+
+struct BackgroundWaitModel {
+    parent_turns: AtomicU64,
+}
+
+impl BackgroundWaitModel {
+    fn new() -> Self {
+        Self {
+            parent_turns: AtomicU64::new(0),
+        }
+    }
+}
+
+impl ModelStream for BackgroundWaitModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        request: providers::TextRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        if request_contains(&request, "background child work") {
+            return Box::pin(async {
+                let text = stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    Ok(providers::TextEvent::TextDelta {
+                        block_id: "child".to_owned(),
+                        text: "background child done".to_owned(),
+                    })
+                });
+                let finished = stream::once(async {
+                    Ok(providers::TextEvent::Finished {
+                        reason: providers::FinishReason::Stop,
+                    })
+                });
+                let events: ModelEvents = Box::pin(text.chain(finished));
+                Ok(events)
+            });
+        }
+        let turn = self.parent_turns.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            let events: ModelEvents = match turn {
+                0 => Box::pin(stream::iter(
+                    tool_call(
+                        "block-spawn",
+                        "spawn-background",
+                        "spawn_agent",
+                        json!({
+                            "name": "background",
+                            "task": "background child work",
+                            "background": true
+                        }),
+                    )
+                    .into_iter()
+                    .map(Ok),
+                )),
+                1 => Box::pin(stream::iter(
+                    tool_call(
+                        "block-wait",
+                        "wait-background",
+                        "wait_agent",
+                        json!({"timeout_ms": 5000}),
+                    )
+                    .into_iter()
+                    .map(Ok),
+                )),
+                _ => Box::pin(stream::iter(
+                    text_events("parent finished").into_iter().map(Ok),
+                )),
             };
             Ok(events)
         })
@@ -716,6 +793,47 @@ async fn spawn_agent_runs_children_and_reports_usage() {
     assert_eq!(first["usage"]["output"], 1);
     assert_eq!(second["usage"]["input"], 20);
     assert_eq!(second["usage"]["output"], 2);
+}
+
+#[tokio::test]
+async fn spawn_agent_background_returns_running_and_wait_agent_converges() {
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(BackgroundWaitModel::new()),
+        Arc::new(StoryboardTeams::default()),
+        Arc::new(RemoteTeams::new(Vec::new())),
+        Arc::new(MemorySessions::new()),
+        Vec::new(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let outcome = drive(&runtime, &session, "start background work").await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let spawned: Value = serde_json::from_str(
+        tool_results(&snapshot, "spawn_agent")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(spawned["status"], "running");
+    assert!(spawned["runId"].as_str().is_some());
+    let child_file = spawned["file"].as_str().expect("child file").to_owned();
+    let waited: Value = serde_json::from_str(
+        tool_results(&snapshot, "wait_agent")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(waited["timedOut"], false);
+    let target = waited["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["file"] == child_file)
+        .expect("waited child");
+    assert_ne!(target["status"], "running");
 }
 
 #[tokio::test]

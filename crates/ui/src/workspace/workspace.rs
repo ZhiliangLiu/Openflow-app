@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use gpui_kit::TestSupportExt as _;
@@ -17,15 +18,18 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention};
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
 use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::ViewerOpenResult;
+use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, AppSplit, OverlayPanel, SplitPanel, StatusDot, StatusTone,
-    TaskCenterPopover, action_button, icon_button, tab_style, typography,
+    AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
+    OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, action_button, icon_button,
+    tab_style, typography,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
 use crate::home::asset_viewer::open_image_viewer;
@@ -49,6 +53,7 @@ use crate::workspace::semantic_library::{
 use crate::workspace::tabs::{
     CenterMode, TabStripModel, WorkspaceTabTarget, rekey_path, tab_file_name, tab_labels,
 };
+use crate::workspace::template_preview::{TemplatePreviewEvent, TemplatePreviewPanel};
 
 actions!(
     openflow_workspace,
@@ -102,6 +107,7 @@ const CENTER_WIDTH_MIN: f32 = 420.0;
 const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
 const HISTORY_PANEL_WIDTH: f32 = 440.0;
 const TRASH_PANEL_WIDTH: f32 = 420.0;
+const TEMPLATE_PREVIEW_WIDTH: f32 = 380.0;
 const STATUS_SEPARATOR: &str = " · ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,8 +237,10 @@ pub struct WorkspaceShell {
     history: Entity<ProjectHistoryPanel>,
     trash: Entity<ProjectTrashPanel>,
     creative_studio: Entity<CreativeStudioPanel>,
+    template_preview: Entity<TemplatePreviewPanel>,
     history_open: bool,
     trash_open: bool,
+    template_preview_open: bool,
     compact_left_visible: bool,
     compact_left_overlay: bool,
     compact_right_open: bool,
@@ -282,6 +290,7 @@ impl WorkspaceShell {
         let history = cx.new(|cx| ProjectHistoryPanel::new(app_state.clone(), window, cx));
         let trash = cx.new(|cx| ProjectTrashPanel::new(app_state.clone(), window, cx));
         let creative_studio = cx.new(|cx| CreativeStudioPanel::new(window, cx));
+        let template_preview = cx.new(|cx| TemplatePreviewPanel::new(app_state.clone(), cx));
         let search_for_subscription = search.clone();
         let mut shell = Self {
             app_state: app_state.clone(),
@@ -310,8 +319,10 @@ impl WorkspaceShell {
             history,
             trash,
             creative_studio,
+            template_preview,
             history_open: false,
             trash_open: false,
+            template_preview_open: false,
             compact_left_visible: true,
             compact_left_overlay: false,
             compact_right_open: false,
@@ -364,6 +375,15 @@ impl WorkspaceShell {
                 FileTreeEvent::InsertSkill(skill) => this.agent.update(cx, |agent, cx| {
                     agent.insert_skill_command(skill, window, cx);
                 }),
+                FileTreeEvent::PreviewTemplate(id) => {
+                    this.open_template_preview(id.clone(), cx);
+                }
+                FileTreeEvent::InsertTemplate(id) => {
+                    this.attach_template_to_chat(id, window, cx);
+                }
+                FileTreeEvent::EditTemplateExternal(id) => {
+                    this.edit_template_external(id.clone(), window, cx);
+                }
                 FileTreeEvent::TabChanged(key) => {
                     this.left_tab_changed(key, cx);
                 }
@@ -373,6 +393,27 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(tree_subscription);
+        let template_preview_sub = cx.subscribe_in(
+            &shell.template_preview,
+            window,
+            |this, _, event: &TemplatePreviewEvent, window, cx| match event {
+                TemplatePreviewEvent::Insert(id) => {
+                    this.attach_template_to_chat(id, window, cx);
+                }
+                TemplatePreviewEvent::OpenDocument(path) => {
+                    this.open_target(
+                        WorkspaceTabTarget::Document(path.clone()),
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+                TemplatePreviewEvent::TemplatesChanged => {
+                    this.refresh_templates(cx);
+                }
+            },
+        );
+        shell._subscriptions.push(template_preview_sub);
         let library_subscription = cx.subscribe_in(
             &shell.library,
             window,
@@ -512,8 +553,35 @@ impl WorkspaceShell {
                     Vec::new()
                 }
             };
+            let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+            let digests = local.adopted_digests();
             self.creative_studio.update(cx, |panel, cx| {
                 panel.set_project_studio_state(local.budget_ledger(), recipes, cx);
+                if let Some(snapshot) = snapshot.as_ref() {
+                    panel
+                        .state_mut()
+                        .refresh_staleness_from_snapshot(snapshot.core(), &digests);
+                    let mut documents = BTreeMap::new();
+                    let mut known_nodes = BTreeSet::new();
+                    for row in snapshot.core().symbols() {
+                        match row.category() {
+                            project_model::SymbolCategory::Document => {
+                                if let Some(text) = snapshot.core().text(row.file()) {
+                                    documents.insert(row.file().to_owned(), text.to_owned());
+                                }
+                            }
+                            project_model::SymbolCategory::GenerationNode => {
+                                known_nodes.insert(row.root().as_str().to_owned());
+                            }
+                            _ => {}
+                        }
+                    }
+                    panel.state_mut().script_canvas_index =
+                        app::CreativeWorkflowService::build_script_canvas_index(
+                            &documents,
+                            &known_nodes,
+                        );
+                }
             });
         }
         self.load_layout(cx);
@@ -1430,12 +1498,80 @@ impl WorkspaceShell {
         }
     }
 
+    fn open_template_preview(&mut self, id: String, cx: &mut Context<Self>) {
+        self.template_preview_open = true;
+        self.template_preview
+            .update(cx, |panel, cx| panel.open(id, cx));
+        cx.notify();
+    }
+
+    fn refresh_templates(&mut self, cx: &mut Context<Self>) {
+        self.left.update(cx, |left, cx| left.load_templates(cx));
+        self.agent
+            .update(cx, |agent, cx| agent.refresh_templates(cx));
+    }
+
+    fn attach_template_to_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_tab != WorkspaceRightTab::Assistant {
+            self.right_tab = WorkspaceRightTab::Assistant;
+            if self.is_compact() {
+                self.compact_right_open = true;
+                self.compact_left_overlay = false;
+            }
+            self.persist_local_state(cx);
+            self.reset_columns(cx);
+        }
+        self.agent.update(cx, |agent, cx| {
+            agent.attach_template(id, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn edit_template_external(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.open_template_in_editor(&id).await;
+            if let Err(error) = cx.update(|window, cx| match result {
+                Ok(entry) => {
+                    Toast::success(
+                        t!(
+                            "file_tree.template.toast.opened_editor",
+                            location = entry.location()
+                        )
+                        .into_owned(),
+                    )
+                    .push(window, cx);
+                    if let Some(workspace) = this.upgrade() {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.refresh_templates(cx);
+                            if workspace.template_preview_open {
+                                workspace
+                                    .template_preview
+                                    .update(cx, |panel, cx| panel.reload(cx));
+                            }
+                        });
+                    }
+                }
+                Err(error) => {
+                    ErrorCenter::report("templates.edit", error, cx);
+                }
+            }) {
+                logging::warn!(reason = ?error, "template external edit result dropped");
+            }
+        })
+        .detach();
+    }
+
     fn locate_mention(
         &mut self,
         mention: app::AgentMention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let app::MentionSource::Template { id, .. } = &mention.source {
+            self.open_template_preview(id.clone(), cx);
+            return;
+        }
         match mention_target(&mention.source) {
             Some(MentionTarget::Canvas(path, node)) => {
                 self.locate_canvas_node(path, node, window, cx)
@@ -2081,12 +2217,18 @@ impl WorkspaceShell {
                 .as_ref()
                 .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
                 .unwrap_or_else(|| {
-                    v_flex()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .child(Label::new(t!("canvas.empty.no_canvas")))
-                        .into_any_element()
+                    EmptyState::new(
+                        "canvas-no-canvas",
+                        Icon::new(concept(Concept::Canvas)),
+                        t!("canvas.empty.no_canvas"),
+                    )
+                    .variant(EmptyStateVariant::Page)
+                    .artwork(empty_art_path(
+                        EmptyArtScene::Canvas,
+                        cx.global::<AppTheme>().mode,
+                    ))
+                    .art(Some(GenerativeArt::new(303).tone(ArtTone::Soft)))
+                    .into_any_element()
                 }),
             CenterMode::Document => self
                 .document
@@ -2266,6 +2408,9 @@ impl WorkspaceShell {
                     .child(div().w(px(560.0)).child(inline_bar)),
             );
         }
+        if self.template_preview_open {
+            container = container.child(self.template_preview_overlay(cx));
+        }
         container.into_any_element()
     }
 
@@ -2354,7 +2499,7 @@ impl WorkspaceShell {
     fn handle_creative_studio_event(
         &mut self,
         event: &CreativeStudioEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -2432,6 +2577,354 @@ impl WorkspaceShell {
                         this.update(cx, |_this, cx| {
                             ErrorCenter::report("creative_studio.adopt", error, cx);
                         });
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::RenderRoughCutPreview => {
+                let Some(timeline) = self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .rough_cut
+                    .as_ref()
+                    .cloned()
+                else {
+                    return;
+                };
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    match handle.render_rough_cut_preview(&timeline).await {
+                        Ok(output_path) => {
+                            let display_path = output_path.display().to_string();
+                            if let Err(error) = this.update(cx, |workspace, cx| {
+                                workspace.creative_studio.update(cx, |panel, cx| {
+                                    panel.state_mut().last_preview_path =
+                                        Some(display_path.clone());
+                                    cx.notify();
+                                });
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "workspace released before preview update"
+                                );
+                            }
+                            let item = MediaItem::new(
+                                ElementId::Name("creative-studio-rough-cut-preview".into()),
+                                timeline.title.clone(),
+                                app::AssetType::Video,
+                                MediaSource::LocalFile(output_path),
+                            );
+                            if let Err(error) = cx.update(|window, cx| {
+                                open_image_viewer(handle.clone(), vec![item], 0, None, window, cx)
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "rough cut preview viewer update failed"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                                ErrorCenter::report("creative_studio.render_preview", error, cx);
+                            }) {
+                                logging::warn!(
+                                    reason = ?update_err,
+                                    "workspace released before preview error report"
+                                );
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::DispatchMatrixShoot => {
+                let Some(spec) = self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .active_matrix_spec
+                    .clone()
+                else {
+                    return;
+                };
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |this, cx| {
+                    match handle.dispatch_matrix_shoot(&spec, true).await {
+                        Ok(result) => {
+                            let ledger = handle.load_budget_ledger().ok();
+                            if let Err(error) = this.update(cx, |workspace, cx| {
+                                workspace.creative_studio.update(cx, |panel, cx| {
+                                    if let Some(ledger) = ledger {
+                                        panel.state_mut().budget_ledger = ledger;
+                                    }
+                                    panel.state_mut().status_message =
+                                        Some(result.created_nodes.join(", "));
+                                    cx.notify();
+                                });
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "workspace released before matrix dispatch update"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                                ErrorCenter::report("creative_studio.matrix_dispatch", error, cx);
+                            }) {
+                                logging::warn!(
+                                    reason = ?update_err,
+                                    "workspace released before matrix error report"
+                                );
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::RerunStaleUnlockedNodes => {
+                let stale_ids = self.creative_studio.read(cx).state().stale_node_ids();
+                let targets: Vec<project_model::SymbolId> = stale_ids
+                    .iter()
+                    .filter_map(|id| project_model::SymbolId::parse(id).ok())
+                    .collect();
+                if targets.is_empty() {
+                    return;
+                }
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |this, cx| {
+                    match handle.rerun_stale_unlocked_nodes(targets, 100, true).await {
+                        Ok(dispatch) => {
+                            let ledger = handle.load_budget_ledger().ok();
+                            if let Err(error) = this.update(cx, |workspace, cx| {
+                                workspace.creative_studio.update(cx, |panel, cx| {
+                                    if let Some(ledger) = ledger {
+                                        panel.state_mut().budget_ledger = ledger;
+                                    }
+                                    panel.state_mut().status_message =
+                                        Some(dispatch.launched_nodes.join(", "));
+                                    cx.notify();
+                                });
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "workspace released before cascade rerun update"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                                ErrorCenter::report("creative_studio.rerun_stale", error, cx);
+                            }) {
+                                logging::warn!(
+                                    reason = ?update_err,
+                                    "workspace released before cascade error report"
+                                );
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::InstantiateRecipe { recipe_id } => {
+                let Some(recipe) = self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .subgraph_recipes
+                    .iter()
+                    .find(|recipe| recipe.id == *recipe_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let prefix = format!("r_{}", recipe.id);
+                let Ok(instantiated) = app::CreativeWorkflowService::instantiate_recipe(
+                    &recipe,
+                    &prefix,
+                    &std::collections::BTreeMap::new(),
+                    0.0,
+                    0.0,
+                ) else {
+                    return;
+                };
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |this, cx| {
+                    if let Err(error) = handle.commit_instantiated_recipe(&instantiated).await
+                        && let Err(update_err) = this.update(cx, |_this, cx| {
+                            ErrorCenter::report("creative_studio.instantiate_recipe", error, cx);
+                        })
+                    {
+                        logging::warn!(
+                            reason = ?update_err,
+                            "workspace released before recipe error report"
+                        );
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::RunContinuityCheck {
+                node_id,
+                take_id,
+                media_path,
+                reference_entity,
+            } => {
+                let handle = self.app_state.read(cx).handle().clone();
+                let node_id = node_id.clone();
+                let take_id = take_id.clone();
+                let media_path = std::path::PathBuf::from(media_path);
+                let reference_entity = reference_entity.clone();
+                cx.spawn(async move |this, cx| {
+                    match handle
+                        .probe_and_check_continuity_with_reference(
+                            node_id,
+                            take_id.clone(),
+                            &media_path,
+                            None,
+                            None,
+                            reference_entity,
+                            project_model::ContinuityThresholds::default(),
+                        )
+                        .await
+                    {
+                        Ok(report) => {
+                            if let Err(error) = this.update(cx, |workspace, cx| {
+                                workspace.creative_studio.update(cx, |panel, cx| {
+                                    panel.state_mut().continuity_by_take.insert(take_id, report);
+                                    cx.notify();
+                                });
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "workspace released before continuity update"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                                ErrorCenter::report("creative_studio.continuity", error, cx);
+                            }) {
+                                logging::warn!(
+                                    reason = ?update_err,
+                                    "workspace released before continuity error report"
+                                );
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::SynthesizeScratchAudio => {
+                let Some(lines) = self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .audio_first
+                    .as_ref()
+                    .map(|plan| plan.dialogue_lines.clone())
+                else {
+                    return;
+                };
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |this, cx| {
+                    match handle
+                        .synthesize_scratch_audio_tracks(&lines, &std::collections::BTreeMap::new())
+                        .await
+                    {
+                        Ok(tracks) => {
+                            if let Err(error) = this.update(cx, |workspace, cx| {
+                                workspace.creative_studio.update(cx, |panel, cx| {
+                                    panel.state_mut().scratch_audio_tracks = tracks;
+                                    cx.notify();
+                                });
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "workspace released before scratch audio update"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                                ErrorCenter::report("creative_studio.scratch_audio", error, cx);
+                            }) {
+                                logging::warn!(
+                                    reason = ?update_err,
+                                    "workspace released before scratch audio error report"
+                                );
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::ExportDialogueSrt => {
+                let Some(lines) = self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .audio_first
+                    .as_ref()
+                    .map(|plan| plan.dialogue_lines.clone())
+                else {
+                    return;
+                };
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |this, cx| {
+                    let target = match handle.select_save_file("dialogue.srt".to_owned()).await {
+                        Ok(Some(target)) => target,
+                        Ok(None) => return,
+                        Err(error) => {
+                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                                ErrorCenter::report("creative_studio.export_srt", error, cx);
+                            }) {
+                                logging::warn!(
+                                    reason = ?update_err,
+                                    "workspace released before srt dialog error report"
+                                );
+                            }
+                            return;
+                        }
+                    };
+                    if let Err(error) = handle
+                        .export_dialogue_srt_to_path(&lines, target.path())
+                        .await
+                        && let Err(update_err) = this.update(cx, |_this, cx| {
+                            ErrorCenter::report("creative_studio.export_srt", error, cx);
+                        })
+                    {
+                        logging::warn!(
+                            reason = ?update_err,
+                            "workspace released before srt export error report"
+                        );
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioEvent::BindEntityDefaultVoice { entity_id } => {
+                let Ok(symbol) = project_model::SymbolId::parse(entity_id) else {
+                    return;
+                };
+                let voice = project_model::VoiceBinding {
+                    provider: "default".into(),
+                    voice_id: format!("voice_{}", symbol.as_str()),
+                    reference_audio: None,
+                    speech_rate: 1.0,
+                    pitch_semitones: 0.0,
+                    emotion_default: None,
+                };
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |this, cx| {
+                    if let Err(error) = handle.bind_entity_voice(&symbol, voice).await
+                        && let Err(update_err) = this.update(cx, |_this, cx| {
+                            ErrorCenter::report("creative_studio.bind_voice", error, cx);
+                        })
+                    {
+                        logging::warn!(
+                            reason = ?update_err,
+                            "workspace released before voice bind error report"
+                        );
                     }
                 })
                 .detach();
@@ -2523,6 +3016,33 @@ impl WorkspaceShell {
                     .min_h_0()
                     .p(padding)
                     .child(self.trash.clone().cached(full_size())),
+            )
+            .into_any_element()
+    }
+
+    fn template_preview_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let focus = self.template_preview.read(cx).focus_handle();
+        OverlayPanel::new("template-preview-overlay", Side::Left)
+            .width(px(TEMPLATE_PREVIEW_WIDTH))
+            .focus_handle(focus)
+            .restore_focus(self.main_focus.clone())
+            .on_dismiss(move |_, cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.template_preview_open = false;
+                    cx.notify();
+                });
+            })
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .p(padding)
+                    .child(self.template_preview.clone().cached(full_size())),
             )
             .into_any_element()
     }

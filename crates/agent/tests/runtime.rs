@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;
 struct MemorySessions {
     files: Arc<Mutex<StoredFiles>>,
     revision: Arc<AtomicU64>,
+    fail_replace: Arc<AtomicBool>,
 }
 
 impl MemorySessions {
@@ -22,7 +23,14 @@ impl MemorySessions {
         Self {
             files: Arc::new(Mutex::new(HashMap::new())),
             revision: Arc::new(AtomicU64::new(1)),
+            fail_replace: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn failing_replace() -> Self {
+        let sessions = Self::new();
+        sessions.fail_replace.store(true, Ordering::SeqCst);
+        sessions
     }
 
     fn next_revision(&self) -> SessionRevision {
@@ -99,6 +107,9 @@ impl SessionStore for MemorySessions {
         expected: SessionRevision,
         bytes: Vec<u8>,
     ) -> futures::future::BoxFuture<'_, Result<SessionRevision, AgentError>> {
+        if self.fail_replace.load(Ordering::SeqCst) {
+            return Box::pin(async { Err(AgentError::SessionWriteConflict) });
+        }
         let revision = self.next_revision();
         Box::pin(async move {
             let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
@@ -652,6 +663,33 @@ async fn collect_events(stream: &mut EventStream) -> Vec<AgentEvent> {
         }
     }
     events
+}
+
+#[tokio::test]
+async fn failed_commit_does_not_pollute_the_in_memory_document() {
+    let sessions = Arc::new(MemorySessions::failing_replace());
+    let runtime = AgentRuntime::new(dependencies_with_sessions(
+        Arc::new(ScriptedModel::new(Vec::new())),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.messages.is_empty());
+    let result = runtime
+        .apply(
+            &session,
+            AgentCommand::Rename {
+                name: "must not survive".to_owned(),
+                expected: None,
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(AgentError::SessionWriteConflict)));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.messages.is_empty());
+    runtime.close_session(&session).await.unwrap();
 }
 
 #[tokio::test]
