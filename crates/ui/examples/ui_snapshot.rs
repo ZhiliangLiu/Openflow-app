@@ -10,17 +10,21 @@ use app::playback::{
 };
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
-    AppError, AppHandle, AssetType, CanvasCommand, ModelConfig, NewConnection, NewProject, NodeId,
-    Point, Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType,
-    Settings, SettingsPatch, TextProviderChange, Viewport, WorkspacePath,
+    AppError, AppHandle, AssetType, CanvasCommand, CreativeDefaults, FileRevision,
+    MediaTrashCandidate, MediaTrashRequest, ModelConfig, NewConnection, NewProject,
+    NewSemanticProject, NodeId, Point, ProjectLocation, Protocol, ProviderConfig,
+    ProviderDescriptor, ProviderModel, ProviderModelType, Settings, SettingsPatch,
+    TextProviderChange, TrashReason, Viewport, WorkspacePath,
 };
+use gpui_kit::base::h_flex;
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, SharedString, TitlebarOptions,
-    WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Context, Entity, HeadlessAppContext, IntoElement,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PlatformInput, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, point, px, size,
 };
 use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode, StyleTheme};
@@ -35,6 +39,8 @@ use ui::shell::menu_and_window::sync_keymap_and_menus;
 use ui::shell::root::{AppShell, Route, SettingsSection};
 use ui::snapshot::SnapshotOverlay;
 use ui::state::{AppState, ErrorCenter, UiPreferences};
+use ui::workspace::project_history::ProjectHistoryPanel;
+use ui::workspace::project_trash::ProjectTrashPanel;
 
 const DEFAULT_WINDOW_SIZE: WindowSize = WindowSize {
     width: 1280,
@@ -67,6 +73,24 @@ const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
+const SEMANTIC_SAMPLE_DIRECTORY: &str = "openflow-semantic-sample";
+const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
+  <alias>Lin Xiao</alias>
+  <summary>主角，左眉尾有一道浅疤</summary>
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+    <media id="primary" src="media/imports/linxiao-portrait.png" name="正面照" />
+    <media id="costume" src="media/imports/linxiao-costume.png" name="服装设定" />
+  </variant>
+</entity>
+"#;
+const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name="客栈">
+  <summary>雨夜客栈</summary>
+  <variant id="default" name="夜景">
+    <desc>灯笼映着湿漉漉的石阶。</desc>
+  </variant>
+</entity>
+"#;
 const SAMPLE_PROJECT_NAME: &str = "Night Courier";
 const SAMPLE_CANVAS_FILE: &str = "画布1.json";
 const SAMPLE_DOCUMENT_FILE: &str = "script.md";
@@ -297,6 +321,8 @@ enum FixtureState {
     Plain,
     DeveloperUnlocked,
     LogsSeeded,
+    SemanticLibrary,
+    SemanticInspector,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -421,6 +447,21 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "settings-logs-seeded",
         aliases: &["settings-logsfixture"],
         fixture: FixtureState::LogsSeeded,
+    },
+];
+
+const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-library",
+        aliases: &[],
+        fixture: FixtureState::SemanticLibrary,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticInspector,
     },
 ];
 
@@ -588,9 +629,11 @@ fn parse_route_token(token: &str) -> Result<Vec<RouteSpec>, String> {
     }
     if let Some(spec) = ROUTE_SPECS
         .iter()
+        .chain(SEMANTIC_ROUTE_SPECS.iter())
+        .copied()
         .find(|spec| spec.slug == normalized || spec.aliases.contains(&normalized.as_str()))
     {
-        return Ok(vec![*spec]);
+        return Ok(vec![spec]);
     }
     Err(format!("unknown route: {token}"))
 }
@@ -1014,6 +1057,50 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
     Ok(())
 }
 
+async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
+    handle
+        .create_semantic_project(NewSemanticProject::new(
+            directory.to_path_buf(),
+            "Semantic Sample",
+        ))
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/linxiao.xml")?,
+            SEMANTIC_SAMPLE_ENTITY,
+            None,
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/inn.xml")?,
+            SEMANTIC_SAMPLE_LOCATION,
+            None,
+        )
+        .await?;
+    std::fs::create_dir_all(directory.join("media/imports")).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([92, 126, 158, 255]))
+        .save(directory.join("media/imports/linxiao-portrait.png"))
+        .map_err(|error| {
+            AppError::builder(app::ErrorCode::from_static("app.io"))
+                .source(error)
+                .build()
+        })?;
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([158, 122, 92, 255]))
+        .save(directory.join("media/imports/linxiao-costume.png"))
+        .map_err(|error| {
+            AppError::builder(app::ErrorCode::from_static("app.io"))
+                .source(error)
+                .build()
+        })?;
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
 fn sample_media_descriptor() -> ProviderDescriptor {
     let mut descriptor = ProviderDescriptor::new("snapshot-media", "Snapshot Media", "1.0.0");
     descriptor.models = vec![
@@ -1248,7 +1335,9 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::LegacyMigrationResult
         | SnapshotOverlay::MediaViewer
         | SnapshotOverlay::MediaViewerCompare
-        | SnapshotOverlay::TaskCenter => PointerGesture::None,
+        | SnapshotOverlay::TaskCenter
+        | SnapshotOverlay::WorkspaceVersionHistory
+        | SnapshotOverlay::WorkspaceTrash => PointerGesture::None,
     }
 }
 
@@ -1330,6 +1419,10 @@ fn capture_route(
     let slug = spec.slug;
     let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, slug);
     reset_overlays(window_handle, cx)?;
+    let semantic = matches!(
+        spec.fixture,
+        FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+    );
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
             preferences.update(cx, |preferences, cx| {
@@ -1348,6 +1441,34 @@ fn capture_route(
     });
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
+    if semantic {
+        cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let Some(workspace) = shell.workspace().cloned() else {
+                    return;
+                };
+                match spec.fixture {
+                    FixtureState::SemanticLibrary => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.close_inspector(cx);
+                            workspace.open_library(window, cx);
+                        });
+                    }
+                    FixtureState::SemanticInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("linxiao", window, cx);
+                        });
+                    }
+                    FixtureState::Plain
+                    | FixtureState::DeveloperUnlocked
+                    | FixtureState::LogsSeeded => {}
+                }
+            });
+        })
+        .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     if spec.route == Route::Settings(SettingsSection::Logs) {
         cx.update(|cx| {
             shell.update(cx, |shell, cx| {
@@ -1373,10 +1494,15 @@ fn capture_route(
     result
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Every overlay capture needs the window, shell, harness, runtime and snapshot options."
+)]
 fn capture_overlay(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
     harness: &TestAppHarness,
+    runtime: &tokio::runtime::Runtime,
     options: &SnapshotOptions,
     mode: ResolvedMode,
     overlay: SnapshotOverlay,
@@ -1384,6 +1510,18 @@ fn capture_overlay(
 ) -> Result<(), String> {
     let slug = overlay.slug();
     let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
+    if matches!(
+        overlay,
+        SnapshotOverlay::WorkspaceVersionHistory | SnapshotOverlay::WorkspaceTrash
+    ) {
+        if let Err(error) =
+            capture_workspace_panel(window_handle, harness, options, runtime, mode, overlay, cx)
+        {
+            eprintln!("skipped overlay {slug}: {error}");
+            remove_stale_capture(&output_path, slug);
+        }
+        return Ok(());
+    }
     reset_overlays(window_handle, cx)?;
     if overlay == SnapshotOverlay::TaskCenter {
         let result = capture_task_center(harness, options, mode, cx);
@@ -1483,12 +1621,17 @@ fn save_capture(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The snapshot driver threads its runtime through the per-mode capture calls."
+)]
 fn capture_all_snapshots(
     window_handle: AnyWindowHandle,
     shell: Entity<AppShell>,
     preferences: Entity<UiPreferences>,
     harness: &TestAppHarness,
     handle: &AppHandle,
+    runtime: &tokio::runtime::Runtime,
     options: SnapshotOptions,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
@@ -1526,6 +1669,7 @@ fn capture_all_snapshots(
                 window_handle,
                 &shell,
                 harness,
+                runtime,
                 &options,
                 *mode,
                 *overlay,
@@ -1768,6 +1912,291 @@ fn capture_task_center(
     save_capture(window_handle, &output_path, "task-center", cx)
 }
 
+const HISTORY_SAMPLE_DIRECTORY: &str = "history-sample";
+const HISTORY_PREVIEW_WIDTH: f32 = 440.0;
+const TRASH_PREVIEW_WIDTH: f32 = 420.0;
+
+enum SnapshotPanel {
+    History(Entity<ProjectHistoryPanel>),
+    Trash(Entity<ProjectTrashPanel>),
+}
+
+struct PanelPreview {
+    panel: SnapshotPanel,
+    width: f32,
+}
+
+impl PanelPreview {
+    fn history_panel(&self) -> Option<Entity<ProjectHistoryPanel>> {
+        match &self.panel {
+            SnapshotPanel::History(panel) => Some(panel.clone()),
+            SnapshotPanel::Trash(_) => None,
+        }
+    }
+
+    fn trash_panel(&self) -> Option<Entity<ProjectTrashPanel>> {
+        match &self.panel {
+            SnapshotPanel::History(_) => None,
+            SnapshotPanel::Trash(panel) => Some(panel.clone()),
+        }
+    }
+}
+
+impl Render for PanelPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<theme::AppTheme>().clone();
+        let content = match &self.panel {
+            SnapshotPanel::History(panel) => panel.clone().into_any_element(),
+            SnapshotPanel::Trash(panel) => panel.clone().into_any_element(),
+        };
+        h_flex()
+            .size_full()
+            .bg(theme.colors.surface.canvas)
+            .child(div().flex_1().h_full())
+            .child(
+                div()
+                    .w(px(self.width))
+                    .h_full()
+                    .min_h_0()
+                    .border_l(theme.style.border.width)
+                    .border_color(theme.colors.border.default)
+                    .bg(theme.colors.surface.panel)
+                    .p(theme.style.space.panel_padding)
+                    .child(content),
+            )
+    }
+}
+
+fn prepare_history_sample(
+    runtime: &tokio::runtime::Runtime,
+    handle: &AppHandle,
+    directory: &Path,
+) -> Result<(), String> {
+    if directory.join("openflow.toml").is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("failed to create history sample directory: {error}"))?;
+    runtime.block_on(async {
+        handle
+            .create_semantic_project(
+                NewSemanticProject::new(directory.to_path_buf(), "History Sample")
+                    .with_creative_defaults(CreativeDefaults::default()),
+            )
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        for (path, text) in [
+            ("docs/one.md", "# One\n"),
+            ("docs/two.md", "# Two\n"),
+            ("docs/three.md", "# Three\n"),
+        ] {
+            let path = WorkspacePath::parse(path).map_err(|error| format!("{error:?}"))?;
+            handle
+                .write_project_file(&path, text, None)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            if path.as_str() != "docs/three.md" {
+                let epoch = handle
+                    .project_epoch()
+                    .map_err(|error| format!("{error:?}"))?;
+                handle
+                    .checkpoint_before_agent_edit(epoch, Default::default())
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+            }
+        }
+        handle
+            .checkpoint_project("Milestone".to_owned())
+            .map_err(|error| format!("{error:?}"))?
+            .result()
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        let media_path =
+            WorkspacePath::parse("media/imports/old.png").map_err(|error| format!("{error:?}"))?;
+        let bytes = b"old cover bytes";
+        handle
+            .write_project_file(&media_path, "old cover bytes", None)
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        handle
+            .trash_media(
+                MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                    media_path,
+                    FileRevision::from_bytes(bytes),
+                    TrashReason::Replaced,
+                )),
+                Default::default(),
+            )
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        handle
+            .close_project()
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        Ok::<(), String>(())
+    })
+}
+
+fn reset_history_sessions(directory: &Path) -> Result<(), String> {
+    let sessions = directory.join(".agent").join("sessions");
+    match std::fs::remove_dir_all(&sessions) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("failed to reset history sessions: {error}")),
+    }
+}
+
+fn open_panel_preview_window(
+    handle: AppHandle,
+    overlay: SnapshotOverlay,
+    window_size: WindowSize,
+    cx: &mut HeadlessAppContext,
+) -> Result<(AnyWindowHandle, Entity<PanelPreview>), String> {
+    let history = overlay == SnapshotOverlay::WorkspaceVersionHistory;
+    cx.update(|cx| {
+        let options = snapshot_window_options("Openflow panel preview", window_size);
+        let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+            let state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let panel = if history {
+                let panel = cx.new(|cx| ProjectHistoryPanel::new(state, window, cx));
+                panel.update(cx, |panel, cx| panel.set_active(true, cx));
+                SnapshotPanel::History(panel)
+            } else {
+                let panel = cx.new(|cx| ProjectTrashPanel::new(state, window, cx));
+                panel.update(cx, |panel, cx| panel.set_active(true, cx));
+                SnapshotPanel::Trash(panel)
+            };
+            let width = if history {
+                HISTORY_PREVIEW_WIDTH
+            } else {
+                TRASH_PREVIEW_WIDTH
+            };
+            cx.new(|_| PanelPreview { panel, width })
+        })
+        .map_err(|error| format!("failed to open panel preview window: {error}"))?;
+        window_handle
+            .update(cx, |_, window, _| window.activate_window())
+            .map_err(|error| format!("failed to activate panel preview window: {error}"))?;
+        Ok((window_handle, view))
+    })
+}
+
+fn capture_workspace_panel(
+    main_window: AnyWindowHandle,
+    harness: &TestAppHarness,
+    options: &SnapshotOptions,
+    runtime: &tokio::runtime::Runtime,
+    mode: ResolvedMode,
+    overlay: SnapshotOverlay,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let slug = overlay.slug();
+    let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
+    let handle = harness.handle();
+    let history_directory = harness.data_directory().join(HISTORY_SAMPLE_DIRECTORY);
+    let sample_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
+    reset_history_sessions(&history_directory)?;
+    runtime
+        .block_on(handle.open_semantic_project(ProjectLocation::new(history_directory)))
+        .map_err(|error| format!("failed to open history sample: {error:?}"))?;
+    let (window_handle, view) =
+        open_panel_preview_window(handle.clone(), overlay, options.window_size, cx)?;
+    let mut result = pump_frames(window_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx);
+    if result.is_ok() {
+        settle(cx, ROUTE_SETTLE_DELAY);
+    }
+    if result.is_ok() && overlay == SnapshotOverlay::WorkspaceTrash {
+        for _ in 0..100 {
+            let count = cx.update(|cx| {
+                view.read(cx)
+                    .trash_panel()
+                    .map(|panel| panel.read(cx).entry_count())
+                    .unwrap_or(0)
+            });
+            if count > 0 {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            if let Err(error) = pump_frames(window_handle, 1, Some(POINTER_AWAY), cx) {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    if result.is_ok() && overlay == SnapshotOverlay::WorkspaceVersionHistory {
+        for _ in 0..100 {
+            let count = cx.update(|cx| {
+                view.read(cx)
+                    .history_panel()
+                    .map(|panel| panel.read(cx).entry_count())
+                    .unwrap_or(0)
+            });
+            if count >= 2 {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            if let Err(error) = pump_frames(window_handle, 1, Some(POINTER_AWAY), cx) {
+                result = Err(error);
+                break;
+            }
+        }
+        if result.is_ok()
+            && let Some(panel) = cx.update(|cx| view.read(cx).history_panel())
+        {
+            panel.update(cx, |panel, cx| panel.select_entry(1, cx));
+        }
+        for _ in 0..100 {
+            let ready = cx.update(|cx| {
+                view.read(cx)
+                    .history_panel()
+                    .map(|panel| panel.read(cx).plan().is_some())
+                    .unwrap_or(false)
+            });
+            if ready {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            if let Err(error) = pump_frames(window_handle, 1, Some(POINTER_AWAY), cx) {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+    if result.is_ok() {
+        settle(cx, ROUTE_SETTLE_DELAY);
+    }
+    if result.is_ok() {
+        cx.update(|cx| cx.refresh_windows());
+        result = pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx);
+    }
+    if result.is_ok() {
+        result = save_capture(window_handle, &output_path, slug, cx);
+    }
+    if let Err(error) = cx.update_window(window_handle, |_, window, _| window.remove_window()) {
+        logging::warn!(reason = %error, "panel preview window close failed");
+    }
+    if let Err(error) = runtime.block_on(handle.close_project()) {
+        logging::warn!(error.code = %error.code(), "history sample close failed");
+    }
+    runtime
+        .block_on(handle.open_project(ProjectLocation::new(sample_directory)))
+        .map_err(|error| format!("failed to reopen sample project: {error:?}"))?;
+    if let Err(error) = cx.update_window(main_window, |_, window, _| window.activate_window()) {
+        logging::warn!(reason = %error, "snapshot window activation failed");
+    }
+    if let Err(error) = pump_frames(main_window, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx) {
+        logging::warn!(reason = %error, "snapshot window restore failed");
+    }
+    settle(cx, ROUTE_SETTLE_DELAY);
+    result
+}
+
 fn compare_media_items() -> Result<(MediaItem, MediaItem), String> {
     let mut items = snapshot_media_items(2).into_iter();
     match (items.next(), items.next()) {
@@ -1876,6 +2305,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|error| format!("failed to build tokio runtime: {error}"))?;
+    ui::state::runtime::install(runtime.handle().clone());
     let harness = runtime
         .block_on(TestAppHarness::start_for_snapshot(
             "off,app::snapshot_fixture=debug",
@@ -1889,6 +2319,8 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         .map_err(|error| format!("failed to seed snapshot logs: {error:?}"))?;
     write_snapshot_media(harness.data_directory())?;
     let handle = harness.handle();
+    let history_directory = harness.data_directory().join(HISTORY_SAMPLE_DIRECTORY);
+    prepare_history_sample(&runtime, &handle, &history_directory)?;
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
         format!(
@@ -1896,9 +2328,40 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             project_directory.display()
         )
     })?;
-    runtime
-        .block_on(prepare_sample_project(&handle, &project_directory))
-        .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    let semantic_routes = options.routes.iter().any(|route| {
+        matches!(
+            route.fixture,
+            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+        )
+    });
+    let legacy_routes = options.routes.iter().any(|route| {
+        !matches!(
+            route.fixture,
+            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+        )
+    });
+    if semantic_routes && legacy_routes {
+        return Err(
+            "semantic routes cannot be captured with legacy routes in one run; run each set separately (see --help)"
+                .to_owned(),
+        );
+    }
+    if semantic_routes {
+        let semantic_directory = harness.data_directory().join(SEMANTIC_SAMPLE_DIRECTORY);
+        std::fs::create_dir_all(&semantic_directory).map_err(|error| {
+            format!(
+                "failed to create semantic sample directory {}: {error}",
+                semantic_directory.display()
+            )
+        })?;
+        runtime
+            .block_on(prepare_semantic_sample(&handle, &semantic_directory))
+            .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
+    } else {
+        runtime
+            .block_on(prepare_sample_project(&handle, &project_directory))
+            .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    }
     runtime
         .block_on(pin_sample_project_timestamps(&handle))
         .map_err(|error| format!("failed to pin sample project timestamps: {error:?}"))?;
@@ -1943,6 +2406,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
                 preferences,
                 &harness,
                 &capture_handle,
+                &runtime,
                 options,
                 &mut cx,
             )
@@ -1955,11 +2419,28 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn usage() -> &'static str {
+    "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
+     \n\
+     The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
+     Semantic routes and legacy routes cannot be captured in one run; run the example once per set.\n\
+     The semantic capture generates a separate sample project and does not include overlays."
+}
+
 fn main() -> ExitCode {
-    let options = match parse_arguments(std::env::args().skip(1)) {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments
+        .iter()
+        .any(|argument| argument == "--help" || argument == "-h")
+    {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    let options = match parse_arguments(arguments) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
+            eprintln!("{}", usage());
             return ExitCode::from(1);
         }
     };

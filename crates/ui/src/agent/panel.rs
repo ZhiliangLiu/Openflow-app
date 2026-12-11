@@ -120,6 +120,8 @@ impl AgentPanel {
                     | AppStateEvent::ExternalChange { .. }
                     | AppStateEvent::CapabilitiesChanged
                     | AppStateEvent::LocalModelsChanged
+                    | AppStateEvent::RepositoryChanged
+                    | AppStateEvent::TrashChanged
                     | AppStateEvent::UpdateChanged => {}
                 },
             );
@@ -310,6 +312,17 @@ impl AgentPanel {
         let text = skill_command_text(skill_name);
         self.composer.update(cx, |composer, cx| {
             composer.insert_text(&text, window, cx);
+        });
+    }
+
+    pub fn insert_reference_text(
+        &mut self,
+        reference: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer.update(cx, |composer, cx| {
+            composer.insert_text(reference, window, cx);
         });
     }
 

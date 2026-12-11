@@ -839,7 +839,9 @@ impl SettingsShell {
             | SnapshotOverlay::LegacyMigrationResult
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
-            | SnapshotOverlay::TaskCenter => {
+            | SnapshotOverlay::TaskCenter
+            | SnapshotOverlay::WorkspaceVersionHistory
+            | SnapshotOverlay::WorkspaceTrash => {
                 Err(format!("{} is not a settings overlay", overlay.slug()))
             }
         }

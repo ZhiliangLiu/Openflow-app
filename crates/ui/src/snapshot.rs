@@ -77,6 +77,8 @@ pub enum SnapshotOverlay {
     MediaViewer,
     MediaViewerCompare,
     TaskCenter,
+    WorkspaceVersionHistory,
+    WorkspaceTrash,
 }
 
 impl SnapshotOverlay {
@@ -104,6 +106,8 @@ impl SnapshotOverlay {
         SnapshotOverlay::MediaViewer,
         SnapshotOverlay::MediaViewerCompare,
         SnapshotOverlay::TaskCenter,
+        SnapshotOverlay::WorkspaceVersionHistory,
+        SnapshotOverlay::WorkspaceTrash,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -131,6 +135,8 @@ impl SnapshotOverlay {
             SnapshotOverlay::MediaViewer => "media-viewer",
             SnapshotOverlay::MediaViewerCompare => "media-viewer-compare",
             SnapshotOverlay::TaskCenter => "task-center",
+            SnapshotOverlay::WorkspaceVersionHistory => "workspace-version-history",
+            SnapshotOverlay::WorkspaceTrash => "workspace-trash",
         }
     }
 
@@ -170,7 +176,9 @@ impl SnapshotOverlay {
             | SnapshotOverlay::WorkspaceTabContextMenu
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
-            | SnapshotOverlay::TaskCenter => Route::Workspace,
+            | SnapshotOverlay::TaskCenter
+            | SnapshotOverlay::WorkspaceVersionHistory
+            | SnapshotOverlay::WorkspaceTrash => Route::Workspace,
         }
     }
 }

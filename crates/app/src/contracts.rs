@@ -68,6 +68,10 @@ pub use crate::project_library::{
     LegacyProjectInspection,
 };
 pub use crate::project_overview::project_export_file_name;
+pub use crate::semantic::{
+    BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest, SemanticRelinkRequest,
+    SemanticRelinkScope,
+};
 
 use crate::AppHandle;
 use crate::project_transaction::{ProjectEpoch, TransactionReceipt};
@@ -387,6 +391,9 @@ impl SaveTarget {
 pub trait Dialogs: Send + Sync {
     fn select_directory(&self) -> PortFuture<'_, Option<PathBuf>>;
     fn select_file(&self) -> PortFuture<'_, Option<PathBuf>>;
+    fn select_files(&self) -> PortFuture<'_, Option<Vec<PathBuf>>> {
+        Box::pin(async move { self.select_file().await.map(|path| vec![path]) })
+    }
     fn select_save_file(&self, file_name: String) -> PortFuture<'_, Option<SaveTarget>>;
     fn confirm(&self, request: ConfirmationRequest) -> PortFuture<'_, bool>;
 }
