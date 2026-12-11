@@ -13,6 +13,14 @@ use crate::physics::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum PoseRenderBackend {
+    Wgpu,
+    #[default]
+    CpuFallback,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PoseRenderChannel {
     #[default]
     Mannequin,
@@ -191,6 +199,18 @@ impl PoseRenderer {
         Self { context }
     }
 
+    pub fn active_backend(&self) -> PoseRenderBackend {
+        if self.context.has_wgpu_backend() {
+            PoseRenderBackend::Wgpu
+        } else {
+            PoseRenderBackend::CpuFallback
+        }
+    }
+
+    pub fn backend_name(&self) -> Option<&str> {
+        self.context.wgpu_backend_name()
+    }
+
     pub fn project_interaction(
         &self,
         scene: &PoseScene,
@@ -272,9 +292,39 @@ impl PoseRenderer {
         let _lease = self.context.acquire_readback_slot(byte_len)?;
 
         let projection = self.project_interaction(scene, camera, size)?;
+        let wgpu_backend = if channel == PoseRenderChannel::OpenPose {
+            None
+        } else {
+            self.context.wgpu_backend().await
+        };
         let scene_clone = scene.clone();
         let cancel_clone = cancel.clone();
         let rgba8 = tokio::task::spawn_blocking(move || {
+            if let Some(backend) = wgpu_backend
+                && let Ok(mut gpu_rgba) = backend.render_rgba8(
+                    &scene_clone,
+                    camera,
+                    effective_size,
+                    channel,
+                    &cancel_clone,
+                )
+            {
+                if channel == PoseRenderChannel::Mannequin {
+                    let badge_projection = CameraProjection::new(
+                        camera,
+                        effective_size.width(),
+                        effective_size.height(),
+                    );
+                    overlay_identity_badges(
+                        &mut gpu_rgba,
+                        effective_size.width(),
+                        effective_size.height(),
+                        &scene_clone,
+                        &badge_projection,
+                    );
+                }
+                return Ok(gpu_rgba);
+            }
             rasterize_pose_scene(&scene_clone, camera, effective_size, channel, &cancel_clone)
         })
         .await
@@ -847,30 +897,40 @@ fn rasterize_pose_scene(
         );
     }
 
-    if channel == PoseRenderChannel::Mannequin
-        && scene.show_identity_badges
-        && scene.subjects.len() > 1
-    {
-        for (index, subject) in scene.subjects.iter().enumerate() {
-            let head_pos = subject.joint_position(SkeletonJoint::Head) + Vec3::new(0.0, 0.24, 0.0);
-            let (screen_pos, _, visible) = projection.project_point(head_pos);
-            if visible {
-                let badge_radius = ((height as f32) * 0.026).clamp(10.0, 20.0) as i32;
-                draw_badge(
-                    &mut rgba,
-                    width,
-                    height,
-                    screen_pos.x.round() as i32,
-                    screen_pos.y.round() as i32,
-                    badge_radius,
-                    subject.color_rgb,
-                    index + 1,
-                );
-            }
-        }
+    if channel == PoseRenderChannel::Mannequin {
+        overlay_identity_badges(&mut rgba, width, height, scene, &projection);
     }
 
     Ok(rgba)
+}
+
+fn overlay_identity_badges(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    scene: &PoseScene,
+    projection: &CameraProjection,
+) {
+    if !scene.show_identity_badges || scene.subjects.len() <= 1 {
+        return;
+    }
+    for (index, subject) in scene.subjects.iter().enumerate() {
+        let head_pos = subject.joint_position(SkeletonJoint::Head) + Vec3::new(0.0, 0.24, 0.0);
+        let (screen_pos, _, visible) = projection.project_point(head_pos);
+        if visible {
+            let badge_radius = ((height as f32) * 0.026).clamp(10.0, 20.0) as i32;
+            draw_badge(
+                rgba,
+                width,
+                height,
+                screen_pos.x.round() as i32,
+                screen_pos.y.round() as i32,
+                badge_radius,
+                subject.color_rgb,
+                index + 1,
+            );
+        }
+    }
 }
 
 fn draw_ground_grid(rgba: &mut [u8], width: u32, height: u32, projection: &CameraProjection) {

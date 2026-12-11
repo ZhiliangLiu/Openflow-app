@@ -11,9 +11,11 @@ path = "src/scene.rs"
 [dependencies]
 image.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 types.workspace = true
+wgpu.workspace = true
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
