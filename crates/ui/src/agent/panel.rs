@@ -73,7 +73,7 @@ pub struct AgentPanel {
     mention_query_task: Option<Task<()>>,
     templates: Vec<app::TemplateEntry>,
     last_message: Option<LastMessage>,
-    pending_prompt: Option<String>,
+    pending_prompt: Option<LastMessage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -114,7 +114,11 @@ impl AgentPanel {
                 |this, _, event: &AppStateEvent, cx| match event {
                     AppStateEvent::ProjectChanged => {
                         this.pending_prompt = None;
+                        this.last_message = None;
+                        this.composer
+                            .update(cx, |composer, cx| composer.clear_pending_mentions(cx));
                         this.open_session(cx);
+                        this.load_templates(cx);
                     }
                     AppStateEvent::SnapshotReplaced => {
                         this.open_session(cx);
@@ -282,9 +286,9 @@ impl AgentPanel {
                     load.await;
                     if let Err(error) = this.update(cx, |panel, cx| {
                         if panel.generation == generation
-                            && let Some(prompt) = panel.pending_prompt.take()
+                            && let Some(pending) = panel.pending_prompt.take()
                         {
-                            panel.send(prompt, Vec::new(), None, cx);
+                            panel.send(pending.text, pending.mentions, pending.selection, cx);
                         }
                     }) {
                         logging::warn!(
@@ -558,7 +562,11 @@ impl AgentPanel {
             return;
         }
         let Some(session) = self.session.clone() else {
-            self.pending_prompt = Some(text);
+            self.pending_prompt = Some(LastMessage {
+                text,
+                mentions,
+                selection,
+            });
             self.open_session(cx);
             return;
         };
