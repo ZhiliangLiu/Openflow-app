@@ -444,6 +444,14 @@ impl TurnState {
         &self.active
     }
 
+    pub(crate) fn task_id(&self, run_id: &types::RunId) -> String {
+        if self.active.is_empty() {
+            format!("run:{run_id}")
+        } else {
+            self.active.clone()
+        }
+    }
+
     fn set(&mut self, message_id: String) {
         self.active = message_id;
     }
@@ -469,11 +477,7 @@ impl TurnState {
         let Some(port) = inner.dependencies.project_context().cloned() else {
             return;
         };
-        let message_id = if self.active.is_empty() {
-            format!("run:{run_id}")
-        } else {
-            self.active.clone()
-        };
+        let message_id = self.task_id(run_id);
         if self.last_finished.as_deref() == Some(message_id.as_str()) {
             return;
         }
@@ -1922,8 +1926,9 @@ impl RuntimeInner {
                     providers::FinishReason::ToolCalls
                         if turn.all_calls_complete() && !turn.calls.is_empty() =>
                     {
+                        let task_id = logical.task_id(run_id);
                         if let Some(outcome) = self
-                            .execute_tools(state, run_id, tools, &turn, cancel, logical.current())
+                            .execute_tools(state, run_id, tools, &turn, cancel, &task_id)
                             .await
                         {
                             return outcome;
@@ -2580,16 +2585,23 @@ fn builtin_tool(
         "write_stdin" if cfg!(target_os = "macos") => Some(Arc::new(WriteStdinTool::new(
             inner.command_sessions.clone(),
         ))),
-        "apply_patch" => host.map(|host| {
-            Arc::new(ApplyPatchTool::new(
-                host,
-                inner.dependencies.questions.clone(),
-                state.handle.workspace().clone(),
-                run_id.clone(),
-                scope,
-            )) as Arc<dyn crate::contracts::Tool>
-        }),
-        "view_image" => host.map(|host| {
+        "apply_patch"
+            if cfg!(target_os = "macos")
+                || host
+                    .as_ref()
+                    .is_some_and(|host| host.supports_managed_patch()) =>
+        {
+            host.map(|host| {
+                Arc::new(ApplyPatchTool::new(
+                    host,
+                    inner.dependencies.questions.clone(),
+                    state.handle.workspace().clone(),
+                    run_id.clone(),
+                    scope,
+                )) as Arc<dyn crate::contracts::Tool>
+            })
+        }
+        "view_image" if cfg!(target_os = "macos") => host.map(|host| {
             Arc::new(ViewImageTool::new(host, state.handle.workspace().clone()))
                 as Arc<dyn crate::contracts::Tool>
         }),
