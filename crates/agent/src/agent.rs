@@ -7,6 +7,7 @@ mod codex_tools;
 mod context;
 pub mod contracts;
 mod execution;
+mod memory;
 mod mentions;
 mod model_client;
 mod modes;

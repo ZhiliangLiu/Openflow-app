@@ -21,6 +21,7 @@ use crate::adapters::clock::SystemClock;
 use crate::adapters::execution_host::{
     ExecutionTemporaries, build_execution_host, refresh_open_canvases_after_command,
 };
+use crate::adapters::memory_store::AppMemoryStore;
 use crate::adapters::model_stream::{AppModelResolver, AppModelStream};
 use crate::adapters::question_sink::AppQuestionSink;
 use crate::adapters::session_store::{AgentLifecycle, ProjectStoreMode, WorkspaceSessionStore};
@@ -667,6 +668,8 @@ impl AgentManager {
                 dependencies = dependencies.with_execution_host(host);
             }
             dependencies = dependencies.with_project_context(handle.agent_project_context());
+            dependencies =
+                dependencies.with_memory_store(Arc::new(AppMemoryStore::new(Weak::clone(&weak))));
             let runtime = AgentRuntime::new(dependencies).map_err(AppError::from)?;
             Ok(Arc::new(Self {
                 handle: weak,

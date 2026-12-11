@@ -191,7 +191,11 @@ impl RuntimeInner {
 
     fn publish_retry(&self, state: &SessionState, turn_index: usize, task_id: &str) {
         logging::debug!(turn = turn_index, "agent request retry");
-        state.streaming.lock().expect("agent streaming lock").take();
+        state
+            .streaming
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
         state.publish(AgentEvent::Retry {
             block_prefix: format!("{turn_index}:"),
             reply_to: Some(task_id.to_owned()),
@@ -506,7 +510,10 @@ impl RuntimeInner {
         text: &str,
         done: bool,
     ) {
-        let mut streaming = state.streaming.lock().expect("agent streaming lock");
+        let mut streaming = state
+            .streaming
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let message = streaming.get_or_insert_with(|| StreamingMessage {
             run_id: run_id.clone(),
             reply_to: task_id.to_owned(),
@@ -582,7 +589,10 @@ impl RuntimeInner {
         status: ToolStatus,
         result: Option<String>,
     ) {
-        let mut streaming = state.streaming.lock().expect("agent streaming lock");
+        let mut streaming = state
+            .streaming
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let message = streaming.get_or_insert_with(|| StreamingMessage {
             run_id: run_id.clone(),
             reply_to: task_id.to_owned(),

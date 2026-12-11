@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -23,6 +23,76 @@ use crate::session::now_iso;
 
 const DEFAULT_YIELD_MS: u64 = 10_000;
 const MAX_OUTPUT_CHARS: usize = 24_000;
+const MAX_CAPTURE_HEAD_BYTES: usize = 512 * 1024;
+const MAX_CAPTURE_TAIL_BYTES: usize = 512 * 1024;
+
+#[derive(Default)]
+pub(crate) struct BoundedOutput {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    truncated: bool,
+}
+
+impl BoundedOutput {
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let head_remaining = MAX_CAPTURE_HEAD_BYTES.saturating_sub(self.head.len());
+        let (head_slice, rest) = if head_remaining >= bytes.len() {
+            (bytes, &[][..])
+        } else {
+            bytes.split_at(head_remaining)
+        };
+        if !head_slice.is_empty() {
+            self.head.extend_from_slice(head_slice);
+        }
+        if rest.is_empty() {
+            return;
+        }
+        if rest.len() >= MAX_CAPTURE_TAIL_BYTES {
+            self.truncated = true;
+            self.tail.clear();
+            let start = rest.len() - MAX_CAPTURE_TAIL_BYTES;
+            self.tail.extend(&rest[start..]);
+            return;
+        }
+        let overflow = self
+            .tail
+            .len()
+            .saturating_add(rest.len())
+            .saturating_sub(MAX_CAPTURE_TAIL_BYTES);
+        if overflow > 0 {
+            self.truncated = true;
+            self.tail.drain(..overflow);
+        }
+        self.tail.extend(rest);
+    }
+
+    fn take_text(&mut self, limit: usize) -> String {
+        let head = std::mem::take(&mut self.head);
+        let tail: Vec<u8> = self.tail.drain(..).collect();
+        let was_truncated = std::mem::replace(&mut self.truncated, false);
+        if !was_truncated {
+            let mut combined = head;
+            combined.extend_from_slice(&tail);
+            return truncate(&String::from_utf8_lossy(&combined), limit);
+        }
+        let head_text = String::from_utf8_lossy(&head);
+        let tail_text = String::from_utf8_lossy(&tail);
+        let half = limit / 2;
+        let head_part: String = head_text.chars().take(half).collect();
+        let tail_part: String = tail_text
+            .chars()
+            .rev()
+            .take(half)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        format!("{head_part}\n\n[输出已截断]\n\n{tail_part}")
+    }
+}
 
 pub(crate) struct ExecCommandTool {
     host: Arc<dyn ExecutionHost>,
@@ -61,10 +131,11 @@ pub(crate) struct UpdatePlanTool {
 
 pub(crate) struct CommandSession {
     child: Child,
-    stdout: Arc<Mutex<Vec<u8>>>,
-    stderr: Arc<Mutex<Vec<u8>>>,
+    stdout: Arc<Mutex<BoundedOutput>>,
+    stderr: Arc<Mutex<BoundedOutput>>,
     started: Instant,
     run_id: types::RunId,
+    sandboxed: bool,
 }
 
 pub(crate) type CommandSessions = Arc<tokio::sync::Mutex<HashMap<String, CommandSession>>>;
@@ -274,8 +345,8 @@ impl Tool for ExecCommandTool {
                 .spawn()
                 .map_err(|_| ToolError::Failed("命令启动失败".to_owned()))?;
             let mut child = ChildGuard::new(child);
-            let stdout = Arc::new(Mutex::new(Vec::new()));
-            let stderr = Arc::new(Mutex::new(Vec::new()));
+            let stdout = Arc::new(Mutex::new(BoundedOutput::default()));
+            let stderr = Arc::new(Mutex::new(BoundedOutput::default()));
             capture(child.child_mut()?.stdout.take(), stdout.clone())?;
             capture(child.child_mut()?.stderr.take(), stderr.clone())?;
             let session_id = call.call_id.clone();
@@ -297,6 +368,8 @@ impl Tool for ExecCommandTool {
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
                 }
                 if Instant::now() >= deadline {
+                    let partial_stdout = take_text(&stdout, output_limit);
+                    let partial_stderr = take_text(&stderr, output_limit);
                     self.sessions.lock().await.insert(
                         session_id.clone(),
                         CommandSession {
@@ -307,12 +380,27 @@ impl Tool for ExecCommandTool {
                             stderr: stderr.clone(),
                             started: Instant::now(),
                             run_id: self.run_id.clone(),
+                            sandboxed: !unsandboxed,
                         },
                     );
-                    return Ok(
-                        ToolOutput::text(format!("命令仍在运行，session_id: {session_id}"))
-                            .with_details(json!({"sessionId": session_id, "running": true})),
+                    let mut output =
+                        command_output(None, &partial_stdout, &partial_stderr, false, !unsandboxed);
+                    output.details = Some(json!({
+                        "sessionId": session_id,
+                        "running": true,
+                        "sandboxed": !unsandboxed,
+                        "stdoutBytes": partial_stdout.len(),
+                        "stderrBytes": partial_stderr.len(),
+                    }));
+                    let body = format!(
+                        "命令仍在运行，session_id: {session_id}\n{}",
+                        output.text_content()
                     );
+                    return Ok(ToolOutput::text(body).with_details(
+                        output
+                            .details
+                            .unwrap_or_else(|| json!({"sessionId": session_id, "running": true})),
+                    ));
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
@@ -372,7 +460,8 @@ impl Tool for WriteStdinTool {
                 "properties": {
                     "session_id": {"type": "string", "minLength": 1},
                     "chars": {"type": "string"},
-                    "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 600000}
+                    "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 600000},
+                    "max_output_chars": {"type": "integer", "minimum": 256, "maximum": 200000}
                 },
                 "required": ["session_id"],
                 "additionalProperties": false
@@ -411,6 +500,7 @@ impl Tool for WriteStdinTool {
                 .map(|value| value.clamp(256, 200_000) as usize)
                 .unwrap_or(MAX_OUTPUT_CHARS);
             let deadline = Instant::now() + yield_time;
+            let mut pending_input = !chars.is_empty();
             loop {
                 if context.cancel.is_cancelled() {
                     return Err(ToolError::Cancelled);
@@ -419,21 +509,33 @@ impl Tool for WriteStdinTool {
                 let Some(session) = sessions.get_mut(session_id) else {
                     return Ok(ToolOutput::failure("命令会话不存在"));
                 };
-                if !chars.is_empty()
-                    && let Some(stdin) = session.child.stdin.as_mut()
-                {
-                    stdin
-                        .write_all(chars.as_bytes())
-                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                if pending_input {
+                    pending_input = false;
+                    if let Some(stdin) = session.child.stdin.as_mut() {
+                        stdin
+                            .write_all(chars.as_bytes())
+                            .and_then(|()| stdin.flush())
+                            .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                    }
                 }
                 match session.child.try_wait() {
                     Ok(Some(status)) => {
                         let stdout = take_text(&session.stdout, output_limit);
                         let stderr = take_text(&session.stderr, output_limit);
                         let elapsed = session.started.elapsed().as_millis() as u64;
+                        let sandboxed = session.sandboxed;
                         sessions.remove(session_id);
-                        return Ok(command_output(status.code(), &stdout, &stderr, false, true)
-                            .with_details(json!({"elapsedMs": elapsed})));
+                        let mut output =
+                            command_output(status.code(), &stdout, &stderr, false, sandboxed);
+                        output.details = Some(json!({
+                            "exitCode": status.code(),
+                            "timedOut": false,
+                            "sandboxed": sandboxed,
+                            "stdoutBytes": stdout.len(),
+                            "stderrBytes": stderr.len(),
+                            "elapsedMs": elapsed,
+                        }));
+                        return Ok(output);
                     }
                     Ok(None) => {}
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
@@ -441,8 +543,18 @@ impl Tool for WriteStdinTool {
                 if Instant::now() >= deadline {
                     let stdout = take_text(&session.stdout, output_limit);
                     let stderr = take_text(&session.stderr, output_limit);
-                    return Ok(command_output(None, &stdout, &stderr, false, true)
-                        .with_details(json!({"running": true, "sessionId": session_id})));
+                    let mut output =
+                        command_output(None, &stdout, &stderr, false, session.sandboxed);
+                    output.details = Some(json!({
+                        "exitCode": null,
+                        "timedOut": false,
+                        "sandboxed": session.sandboxed,
+                        "stdoutBytes": stdout.len(),
+                        "stderrBytes": stderr.len(),
+                        "running": true,
+                        "sessionId": session_id,
+                    }));
+                    return Ok(output);
                 }
                 drop(sessions);
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -779,7 +891,7 @@ fn known_safe(argv: &[String]) -> bool {
         if command.chars().any(|character| {
             matches!(
                 character,
-                '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`'
+                '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '\n' | '\r' | '\0' | '\\'
             )
         }) {
             return false;
@@ -795,7 +907,7 @@ fn known_safe(argv: &[String]) -> bool {
         return false;
     };
     let program = program.to_string_lossy();
-    matches!(
+    if matches!(
         program.as_ref(),
         "ls" | "cat"
             | "head"
@@ -809,15 +921,27 @@ fn known_safe(argv: &[String]) -> bool {
             | "grep"
             | "rg"
             | "diff"
-    ) || (program == "git"
-        && argv
+    ) {
+        return true;
+    }
+    if program == "git" {
+        let safe_subcommand = argv
             .get(1)
-            .is_some_and(|value| matches!(value.as_str(), "status" | "diff" | "log" | "show")))
+            .is_some_and(|value| matches!(value.as_str(), "status" | "diff" | "log" | "show"));
+        let has_unsafe_flag = argv.iter().skip(2).any(|flag| {
+            flag == "-c"
+                || flag == "--ext-diff"
+                || flag.starts_with("--output")
+                || flag.starts_with("--exec-path")
+        });
+        return safe_subcommand && !has_unsafe_flag;
+    }
+    false
 }
 
 fn capture<T: std::io::Read + Send + 'static>(
     stream: Option<T>,
-    buffer: Arc<Mutex<Vec<u8>>>,
+    buffer: Arc<Mutex<BoundedOutput>>,
 ) -> Result<(), ToolError> {
     let Some(mut stream) = stream else {
         return Ok(());
@@ -828,9 +952,10 @@ fn capture<T: std::io::Read + Send + 'static>(
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(size) => {
-                    if let Ok(mut output) = buffer.lock() {
-                        output.extend_from_slice(&chunk[..size]);
-                    }
+                    let mut output = buffer
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    output.push(&chunk[..size]);
                 }
                 Err(_) => break,
             }
@@ -839,12 +964,11 @@ fn capture<T: std::io::Read + Send + 'static>(
     Ok(())
 }
 
-fn take_text(buffer: &Arc<Mutex<Vec<u8>>>, limit: usize) -> String {
-    let bytes = buffer
+fn take_text(buffer: &Arc<Mutex<BoundedOutput>>, limit: usize) -> String {
+    let mut output = buffer
         .lock()
-        .map(|mut output| std::mem::take(&mut *output))
-        .unwrap_or_default();
-    truncate(&String::from_utf8_lossy(&bytes), limit)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    output.take_text(limit)
 }
 
 fn truncate(text: &str, limit: usize) -> String {
@@ -976,10 +1100,11 @@ mod tests {
             "call".to_owned(),
             CommandSession {
                 child,
-                stdout: Arc::new(Mutex::new(Vec::new())),
-                stderr: Arc::new(Mutex::new(Vec::new())),
+                stdout: Arc::new(Mutex::new(BoundedOutput::default())),
+                stderr: Arc::new(Mutex::new(BoundedOutput::default())),
                 started: Instant::now(),
                 run_id: types::RunId::new(),
+                sandboxed: true,
             },
         );
         kill_sessions_for_run(&sessions, &types::RunId::new()).await;
@@ -1000,6 +1125,53 @@ mod tests {
         let root = Path::new("/tmp/openflow-root");
         assert!(workdir(&json!({"workdir": "../outside"}), root).is_err());
         assert!(workdir(&json!({"workdir": "inside"}), root).is_ok());
+    }
+
+    #[test]
+    fn bounded_output_caps_memory_and_preserves_head_and_tail() {
+        let mut output = BoundedOutput::default();
+        output.push(&vec![b'A'; MAX_CAPTURE_HEAD_BYTES]);
+        output.push(&vec![b'M'; MAX_CAPTURE_TAIL_BYTES * 2]);
+        output.push(b"TAIL_MARKER");
+        let text = output.take_text(200);
+        assert!(text.starts_with("AAAA"));
+        assert!(text.contains("[输出已截断]"));
+        assert!(text.ends_with("TAIL_MARKER"));
+    }
+
+    #[test]
+    fn known_safe_rejects_unsafe_git_flags() {
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--output=/tmp/out".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "status".to_owned(),
+            "-c".to_owned(),
+            "core.pager=sh".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--ext-diff".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--exec-path=/tmp".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls\nbreak".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls back\\slash".to_owned()
+        ]));
     }
 
     #[test]
@@ -1164,6 +1336,146 @@ mod tests {
         assert!(!output.failed);
         assert!(output.text_content().contains("hi"));
         assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn exec_command_returns_partial_output_with_running_session() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let run_id = types::RunId::new();
+        let sessions = command_sessions();
+        let tool = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            run_id.clone(),
+            ToolScope::Main,
+            sessions.clone(),
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({
+                        "cmd": "printf early; sleep 2; printf late",
+                        "yield_time_ms": 800
+                    }),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("execute");
+        assert!(!output.failed);
+        assert!(output.text_content().contains("early"));
+        let details = output.details.expect("details");
+        assert_eq!(details["running"], true);
+        let session_id = details["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        let stdin = WriteStdinTool::new(sessions.clone());
+        let completed = stdin
+            .execute(
+                ToolInvocation {
+                    call_id: "stdin".to_owned(),
+                    name: "write_stdin".to_owned(),
+                    arguments: json!({"session_id": session_id, "chars": "", "yield_time_ms": 4000}),
+                },
+                test_context(questions),
+            )
+            .await
+            .expect("stdin");
+        assert!(completed.text_content().contains("late"));
+        kill_sessions_for_run(&sessions, &run_id).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn write_stdin_sends_pending_input_only_once() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let run_id = types::RunId::new();
+        let sessions = command_sessions();
+        let exec = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            run_id.clone(),
+            ToolScope::Main,
+            sessions.clone(),
+        );
+        let started = exec
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({"cmd": "cat", "yield_time_ms": 100}),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("execute");
+        let session_id = started.details.expect("details")["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        let stdin = WriteStdinTool::new(sessions.clone());
+        let first = stdin
+            .execute(
+                ToolInvocation {
+                    call_id: "stdin-1".to_owned(),
+                    name: "write_stdin".to_owned(),
+                    arguments: json!({
+                        "session_id": session_id,
+                        "chars": "first\n",
+                        "yield_time_ms": 600
+                    }),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("first");
+        assert_eq!(first.text_content().matches("first").count(), 1);
+        let second = stdin
+            .execute(
+                ToolInvocation {
+                    call_id: "stdin-2".to_owned(),
+                    name: "write_stdin".to_owned(),
+                    arguments: json!({
+                        "session_id": session_id,
+                        "chars": "second\n",
+                        "yield_time_ms": 600
+                    }),
+                },
+                test_context(questions),
+            )
+            .await
+            .expect("second");
+        assert_eq!(second.text_content().matches("second").count(), 1);
+        assert!(!second.text_content().contains("first"));
+        kill_sessions_for_run(&sessions, &run_id).await;
     }
 
     #[cfg(target_os = "macos")]

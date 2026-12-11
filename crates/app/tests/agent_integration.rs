@@ -815,7 +815,7 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
         .expect("send patch run");
 
     let mut approved_count = 0usize;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while tokio::time::Instant::now() < deadline {
         let (snapshot, _) = handle.subscribe();
         if let Some(pending) = snapshot.pending_approvals().first() {

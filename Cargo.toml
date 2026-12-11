@@ -16,12 +16,8 @@ workspace = { path = "crates/workspace" }
 agent = { path = "crates/agent" }
 providers = { path = "crates/providers" }
 media = { path = "crates/media" }
-local-models = { path = "crates/local-models" }
 text = { path = "crates/text" }
 connectors = { path = "crates/connectors" }
-plugins = { path = "crates/plugins" }
-scene = { path = "crates/scene" }
-trumanmap = { path = "crates/trumanmap" }
 app = { path = "crates/app" }
 theme = { path = "library/theme" }
 node-graph = { path = "library/node-graph" }

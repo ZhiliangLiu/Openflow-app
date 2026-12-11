@@ -456,7 +456,13 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
         .await
         .expect("start migration");
     let (project, _session, task) = migration.into_parts();
-    assert_eq!(project.directory(), target.as_path());
+    assert_eq!(
+        project
+            .directory()
+            .canonicalize()
+            .expect("project directory"),
+        target.canonicalize().expect("target directory")
+    );
     let outcome = task.result().await.expect("migration outcome");
     assert_eq!(outcome.run(), &RunOutcome::Completed, "agent run completed");
     let validation = outcome.validation();

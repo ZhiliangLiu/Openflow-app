@@ -139,24 +139,27 @@ impl RuntimeInner {
         let plan_active = state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .plan_active();
         let scheduled = state
             .active
             .lock()
-            .expect("agent active lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .is_some_and(|active| active.scheduled);
         let subagent = state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .subagent_info()
             .is_some();
         let cheat_sheet = {
-            let document = state.document.lock().expect("agent document lock");
+            let document = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let contexts = stored_project_contexts_for_epoch(
                 &document.document,
                 state.handle.session_id().as_str(),
@@ -165,6 +168,27 @@ impl RuntimeInner {
             contexts
                 .get(task_id)
                 .map(|context| context.cheat_sheet().to_owned())
+        };
+        let memory_index = if let Some(store) = self.dependencies.memory_store() {
+            match store
+                .list(state.handle.workspace().clone(), None, cancel.clone())
+                .await
+            {
+                Ok(summaries) => {
+                    let rendered = crate::memory::render_memory_index(&summaries);
+                    if rendered.is_empty() {
+                        None
+                    } else {
+                        Some(rendered)
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(error.code = error.code(), "agent memory index unavailable");
+                    None
+                }
+            }
+        } else {
+            None
         };
         let system = build_system_prompt(
             &resources,
@@ -175,6 +199,7 @@ impl RuntimeInner {
             scheduled,
             subagent,
             cheat_sheet.as_deref(),
+            memory_index.as_deref(),
         );
         let messages = self
             .build_context(state, selection, task_id, cancel)
@@ -217,7 +242,10 @@ impl RuntimeInner {
             offloaded_thinking,
             project_contexts,
         ) = {
-            let loaded = state.document.lock().expect("agent document lock");
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let document = &loaded.document;
             let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
             let mut metadata = HashMap::new();
@@ -804,6 +832,7 @@ fn build_system_prompt(
     scheduled: bool,
     subagent: bool,
     cheat_sheet: Option<&str>,
+    memory_index: Option<&str>,
 ) -> String {
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     let mut guidelines = Vec::new();
@@ -874,6 +903,48 @@ fn build_system_prompt(
     prompt = prompt.replace("{{guidelines}}", &guideline_lines);
     prompt = prompt.replace("{{environment}}", &environment_json);
     let mut extras = vec![REPLY_LANGUAGE_INSTRUCTION.to_owned()];
+    if !resources.global_instructions.trim().is_empty() {
+        extras.push(format!(
+            "## 全局协作规范（AGENTS.md）\n{}",
+            resources.global_instructions
+        ));
+    }
+    if !resources.instructions.trim().is_empty() {
+        extras.push(resources.instructions.clone());
+    }
+    if skills_active {
+        let skill_lines = resources
+            .skills
+            .iter()
+            .filter(|skill| !skill.disable_model_invocation)
+            .map(|skill| {
+                format!(
+                    "- name: {} | description: {} | location: {}",
+                    skill.name,
+                    first_line(&skill.description),
+                    skill.location
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !skill_lines.is_empty() {
+            extras.push(format!(
+                "## 可用技能\n<available_skills>\n{skill_lines}\n</available_skills>"
+            ));
+        }
+    }
+    if let Some(index) = memory_index.filter(|text| !text.trim().is_empty()) {
+        extras.push(format!(
+            "## 长期记忆索引\n以下是当前项目与全局的持久记忆摘要；需要详情时用 memory_read 或 memory_search 按需读取，冲突时以用户本轮指令和项目文件真值为准。\n<memory_index>\n{index}\n</memory_index>"
+        ));
+    }
+    if let Some(memory) = &resources.memory
+        && !memory.trim().is_empty()
+    {
+        extras.push(format!(
+            "## 全局长期记忆\n以下是跨对话保存的偏好与事实，使用前核对适用项目，以用户本轮要求为准。\n<global_memory>\n{memory}\n</global_memory>"
+        ));
+    }
     if let Some(cheat_sheet) = cheat_sheet.filter(|text| !text.trim().is_empty()) {
         extras.push(format!(
             "## 项目编辑速查\n<project_cheat_sheet>\n{}\n</project_cheat_sheet>",
@@ -888,22 +959,6 @@ fn build_system_prompt(
     }
     if subagent {
         extras.push("## 子 Agent 职责\n你正在执行委派任务。遵守当前工作区规则与授权，用户可以进入此子会话补充要求。重要进展与最终结论使用 report 上报父 Agent。".to_owned());
-    }
-    if !resources.instructions.trim().is_empty() {
-        extras.push(resources.instructions.clone());
-    }
-    if !resources.global_instructions.trim().is_empty() {
-        extras.push(format!(
-            "## 全局协作规范（AGENTS.md）\n{}",
-            resources.global_instructions
-        ));
-    }
-    if let Some(memory) = &resources.memory
-        && !memory.trim().is_empty()
-    {
-        extras.push(format!(
-                "## 全局长期记忆\n以下是跨对话保存的偏好与事实，使用前核对适用项目，以用户本轮要求为准。\n<global_memory>\n{memory}\n</global_memory>"
-            ));
     }
     let mut prompt = format!("{prompt}\n\n{}", extras.join("\n\n"));
     if prompt.chars().count() > crate::contracts::MAX_SYSTEM_PROMPT_LENGTH {
