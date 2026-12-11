@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -297,7 +296,7 @@ impl LibraryEntry {
         self.group == LibraryEntryGroup::Entity && self.entity_kind.as_deref() == Some(kind)
     }
 
-    fn category_label(&self) -> SharedString {
+    pub fn category_label(&self) -> SharedString {
         match self.group {
             LibraryEntryGroup::Entity => {
                 EntityCategory::from_kind(self.entity_kind.as_deref()).label()
@@ -528,7 +527,7 @@ pub struct SemanticLibrary {
     create_kind: EntityCategory,
     create_error: Option<SharedString>,
     create_image: Option<PathBuf>,
-    saving_address: Option<String>,
+    saving: bool,
     batch: Vec<BatchImage>,
     batch_importing: bool,
     focus_handle: FocusHandle,
@@ -600,7 +599,7 @@ impl SemanticLibrary {
             create_kind: EntityCategory::default(),
             create_error: None,
             create_image: None,
-            saving_address: None,
+            saving: false,
             batch: Vec::new(),
             batch_importing: false,
             focus_handle,
@@ -781,7 +780,7 @@ impl SemanticLibrary {
     }
 
     pub fn cancel_create(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.creating || self.saving_address.is_some() {
+        if !self.creating || self.saving {
             return;
         }
         self.creating = false;
@@ -826,9 +825,18 @@ impl SemanticLibrary {
     pub fn choose_create_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = handle.select_file().await;
+            let result = handle.select_semantic_image_files().await;
             if let Err(error) = this.update_in(cx, |library, _window, cx| match result {
-                Ok(Some(path)) => library.set_create_image(path, cx),
+                Ok(Some(paths)) => match paths.len() {
+                    0 => {}
+                    1 => {
+                        if let Some(path) = paths.into_iter().next() {
+                            library.creating = true;
+                            library.set_create_image(path, cx);
+                        }
+                    }
+                    _ => library.queue_images(&paths, cx),
+                },
                 Ok(None) => {}
                 Err(error) => {
                     library.create_error = Some(crate::i18n::localize_error(&error).message.into());
@@ -842,7 +850,7 @@ impl SemanticLibrary {
     }
 
     pub fn submit_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving_address.is_some() {
+        if self.saving {
             return;
         }
         let name = self.create_name.read(cx).value().trim().to_owned();
@@ -856,43 +864,35 @@ impl SemanticLibrary {
             cx.notify();
             return;
         }
-        let occupied = self
-            .entries
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect::<BTreeSet<_>>();
-        let id = suggest_id(&name, &occupied);
         let kind = self.create_kind;
         let image = self.create_image.clone();
         let handle = self.app_state.read(cx).handle().clone();
-        let request = CreateEntityRequest {
-            id: id.clone(),
-            name,
-            kind,
-            image,
-        };
-        self.saving_address = Some(id.clone());
-        self.pending_selection = Some(id.clone());
+        let mut request = app::SemanticEntityRequest::new(name, kind.as_str());
+        if let Some(image) = image {
+            request = request.with_image(image);
+        }
+        self.saving = true;
         self.create_error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = create_entity(&handle, request).await;
+            let result = handle
+                .create_semantic_entity(request, Default::default())
+                .await;
             if let Err(error) = this.update_in(cx, |library, window, cx| {
-                library.saving_address = None;
+                library.saving = false;
                 match result {
                     Ok(created) => {
+                        let address = created.id().as_str().to_owned();
                         library.creating = false;
                         library.create_image = None;
                         library.create_error = None;
-                        library.selected = Some(created.address.clone());
-                        library.pending_selection = Some(created.address.clone());
+                        library.selected = Some(address.clone());
+                        library.pending_selection = Some(address.clone());
                         library.create_name.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
                         library.scroll.scroll_to_item(0, ScrollStrategy::Nearest);
-                        cx.emit(SemanticLibraryEvent::Created {
-                            address: created.address,
-                        });
+                        cx.emit(SemanticLibraryEvent::Created { address });
                     }
                     Err(error) => {
                         library.pending_selection = None;
@@ -918,13 +918,7 @@ impl SemanticLibrary {
         };
         let handle = self.app_state.read(cx).handle().clone();
         let kind = self.create_kind;
-        let occupied = self
-            .entries
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect::<BTreeSet<_>>();
-        let id = suggest_id(&item.name, &occupied);
-        let conflicted = id != suggest_id(&item.name, &BTreeSet::new());
+        let suggested = handle.suggest_semantic_id(&item.name, kind.as_str()).ok();
         self.batch_importing = true;
         if let Some(target) = self.batch.get_mut(index) {
             target.status = BatchImageStatus::Importing;
@@ -932,26 +926,28 @@ impl SemanticLibrary {
         }
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let request = CreateEntityRequest {
-                id,
-                name: item.name.clone(),
-                kind,
-                image: Some(item.path.clone()),
-            };
-            let result = create_entity(&handle, request).await;
+            let request = app::SemanticEntityRequest::new(item.name.clone(), kind.as_str())
+                .with_image(item.path.clone());
+            let result = handle
+                .create_semantic_entity(request, Default::default())
+                .await;
             if let Err(error) = this.update_in(cx, |library, window, cx| {
                 library.batch_importing = false;
                 if let Some(target) = library.batch.get_mut(index) {
                     match result {
                         Ok(created) => {
+                            let address = created.id().as_str().to_owned();
+                            let conflicted = suggested
+                                .as_ref()
+                                .is_some_and(|suggested| suggested.as_str() != address);
                             target.status = if conflicted {
                                 BatchImageStatus::Conflict
                             } else {
                                 BatchImageStatus::Created
                             };
-                            target.detail = Some(SharedString::from(created.address.clone()));
-                            library.pending_selection = Some(created.address.clone());
-                            library.selected = Some(created.address);
+                            target.detail = Some(SharedString::from(address.clone()));
+                            library.pending_selection = Some(address.clone());
+                            library.selected = Some(address);
                         }
                         Err(error) => {
                             target.status = BatchImageStatus::Failed;
@@ -1045,160 +1041,9 @@ impl SemanticLibrary {
     }
 }
 
-struct CreatedEntity {
-    address: String,
-}
-
-struct CreateEntityRequest {
-    id: String,
-    name: String,
-    kind: EntityCategory,
-    image: Option<PathBuf>,
-}
-
-async fn create_entity(
-    handle: &app::AppHandle,
-    request: CreateEntityRequest,
-) -> Result<CreatedEntity, app::AppError> {
-    let media_source = match request.image.as_ref() {
-        Some(path) => Some(import_entity_image(handle, &request.id, path).await?),
-        None => None,
-    };
-    let mut patches = Vec::new();
-    if let Some((attachment_path, media_path, revision)) = media_source {
-        patches.push(app::ProjectPatch::move_file(
-            attachment_path,
-            media_path.clone(),
-            revision,
-        ));
-        let entity_path = app::WorkspacePath::parse(&format!("entities/{}.xml", request.id))?;
-        let xml = entity_xml(
-            &request.id,
-            request.kind.as_str(),
-            &request.name,
-            Some(&media_path),
-        );
-        patches.push(app::ProjectPatch::write(
-            entity_path,
-            xml.into_bytes(),
-            None,
-        ));
-    } else {
-        let entity_path = app::WorkspacePath::parse(&format!("entities/{}.xml", request.id))?;
-        let xml = entity_xml(&request.id, request.kind.as_str(), &request.name, None);
-        patches.push(app::ProjectPatch::write(
-            entity_path,
-            xml.into_bytes(),
-            None,
-        ));
-    }
-    let epoch = handle.project_epoch()?;
-    let mut transaction = app::ProjectTransaction::new(epoch);
-    for patch in patches {
-        transaction = transaction.with_patch(patch);
-    }
-    handle
-        .commit_project_edit(transaction, Default::default())
-        .await?;
-    Ok(CreatedEntity {
-        address: request.id,
-    })
-}
-
-async fn import_entity_image(
-    handle: &app::AppHandle,
-    id: &str,
-    source: &std::path::Path,
-) -> Result<(app::WorkspacePath, app::WorkspacePath, app::FileRevision), app::AppError> {
-    let attachment = handle.import_attachment(source.to_path_buf()).await?;
-    let attachment_path = app::WorkspacePath::parse(attachment.path())?;
-    let bytes = handle.read_project_file(&attachment_path).await?;
-    let revision = app::FileRevision::from_bytes(&bytes);
-    let extension = attachment
-        .path()
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_owned())
-        .unwrap_or_else(|| "png".to_owned());
-    let media_path =
-        app::WorkspacePath::parse(&format!("media/imports/{}-primary.{extension}", id))?;
-    Ok((attachment_path, media_path, revision))
-}
-
-fn entity_xml(id: &str, kind: &str, name: &str, media: Option<&app::WorkspacePath>) -> String {
-    let escaped_name = escape_xml_attribute(name);
-    let media_element = media
-        .map(|media| {
-            format!(
-                "\n    <media id=\"primary\" src=\"{}\" name=\"{}\" />",
-                escape_xml_attribute(media.as_str()),
-                escaped_name
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        "<entity id=\"{id}\" kind=\"{kind}\" name=\"{escaped_name}\">\n  <variant id=\"default\" name=\"{escaped_name}\">\n    <desc />{media_element}\n  </variant>\n</entity>\n"
-    )
-}
-
-fn escape_xml_attribute(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
-fn suggest_id(name: &str, occupied: &BTreeSet<String>) -> String {
-    let mut base = String::new();
-    for word in name.split(|character: char| !character.is_alphanumeric()) {
-        let ascii = word
-            .chars()
-            .filter(|character| character.is_ascii_alphanumeric())
-            .collect::<String>()
-            .to_ascii_lowercase();
-        if ascii.is_empty() {
-            continue;
-        }
-        if !base.is_empty() {
-            base.push('-');
-        }
-        base.push_str(&ascii);
-    }
-    if base.is_empty() {
-        base.push_str("entity");
-    }
-    if !base
-        .chars()
-        .next()
-        .is_some_and(|character| character.is_ascii_lowercase())
-    {
-        base.insert_str(0, "entity-");
-    }
-    let base = base
-        .chars()
-        .take(app::SymbolId::MAX_BYTES)
-        .collect::<String>();
-    if !occupied.contains(&base) {
-        return base;
-    }
-    for index in 2..10_000 {
-        let suffix = format!("-{index}");
-        let prefix = base
-            .chars()
-            .take(app::SymbolId::MAX_BYTES.saturating_sub(suffix.len()))
-            .collect::<String>();
-        let candidate = format!("{prefix}{suffix}");
-        if !occupied.contains(&candidate) {
-            return candidate;
-        }
-    }
-    base
-}
-
 fn library_card(
     entry: &LibraryEntry,
     selected: bool,
-    saving: bool,
     thumbnails: &Entity<ThumbnailCache>,
     panel: Entity<SemanticLibrary>,
     window: &Window,
@@ -1303,15 +1148,13 @@ fn library_card(
                 .child(
                     typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
                         .text_color(theme.colors.text.muted)
-                        .child(entry.category_label()),
+                        .child(entry.id.clone()),
                 )
-                .when(saving, |row| {
-                    row.child(
-                        typography(div(), TypographyRole::Caption, Size::Small, cx)
-                            .text_color(theme.colors.accent.text)
-                            .child(t!("workspace.library.saving")),
-                    )
-                }),
+                .child(
+                    typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(entry.category_label()),
+                ),
         )
         .on_click(move |event, _, cx| {
             let address = click_entry.address.clone();
@@ -1367,7 +1210,6 @@ impl Render for SemanticLibrary {
         let scroll = self.scroll.clone();
         let panel = cx.entity();
         let selected = self.selected.clone();
-        let saving = self.saving_address.clone();
         let filter = self.filter;
         let has_entries = !self.entries.is_empty();
         let thumbnails = self.thumbnails.clone();
@@ -1469,8 +1311,7 @@ impl Render for SemanticLibrary {
                 .child(zone)
                 .into_any_element()
         };
-        let can_submit =
-            self.saving_address.is_none() && !self.create_name.read(cx).value().trim().is_empty();
+        let can_submit = !self.saving && !self.create_name.read(cx).value().trim().is_empty();
         let create_row = self.creating.then(|| {
             v_flex()
                 .id("semantic-library-create")
@@ -1497,7 +1338,7 @@ impl Render for SemanticLibrary {
                                     .w_full()
                                     .aria_label(t!("workspace.library.create_name").into_owned()),
                                 size,
-                                self.saving_address.is_none(),
+                                !self.saving,
                                 self.create_name
                                     .read(cx)
                                     .focus_handle(cx)
@@ -1520,7 +1361,7 @@ impl Render for SemanticLibrary {
                                 "semantic-library-create-cancel",
                                 Icon::new(concept(Concept::Close)),
                                 t!("workspace.library.create_cancel"),
-                                self.saving_address.is_none(),
+                                !self.saving,
                                 cx,
                             )
                             .xsmall()
@@ -1539,7 +1380,7 @@ impl Render for SemanticLibrary {
                             .child(error),
                     )
                 })
-                .when(self.saving_address.is_some(), |row| {
+                .when(self.saving, |row| {
                     row.child(
                         div()
                             .id("semantic-library-saving")
@@ -1808,7 +1649,6 @@ impl Render for SemanticLibrary {
                                 let entries = entries.clone();
                                 let panel = panel.clone();
                                 let selected = selected.clone();
-                                let saving = saving.clone();
                                 let thumbnails = thumbnails.clone();
                                 move |range, window, cx| {
                                     range
@@ -1823,16 +1663,9 @@ impl Render for SemanticLibrary {
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            .when(
-                                                                saving.as_deref()
-                                                                    == Some(entry.address.as_str()),
-                                                                |card| card.opacity(0.7),
-                                                            )
                                                             .child(library_card(
                                                                 entry,
                                                                 is_selected,
-                                                                saving.as_deref()
-                                                                    == Some(entry.address.as_str()),
                                                                 &thumbnails,
                                                                 panel.clone(),
                                                                 window,
@@ -1877,7 +1710,7 @@ fn is_image_path(path: &std::path::Path) -> bool {
         .unwrap_or_default();
     matches!(
         extension.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "heic" | "tif" | "tiff"
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "avif" | "tif" | "tiff"
     )
 }
 

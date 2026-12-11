@@ -1439,7 +1439,10 @@ fn capture_route(
                 };
                 match spec.fixture {
                     FixtureState::SemanticLibrary => {
-                        workspace.update(cx, |workspace, cx| workspace.open_library(window, cx));
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.close_inspector(cx);
+                            workspace.open_library(window, cx);
+                        });
                     }
                     FixtureState::SemanticInspector => {
                         workspace.update(cx, |workspace, cx| {
@@ -2017,7 +2020,10 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         )
     });
     if semantic_routes && legacy_routes {
-        return Err("semantic routes cannot be captured with legacy routes in one run".to_owned());
+        return Err(
+            "semantic routes cannot be captured with legacy routes in one run; run each set separately (see --help)"
+                .to_owned(),
+        );
     }
     if semantic_routes {
         let semantic_directory = harness.data_directory().join(SEMANTIC_SAMPLE_DIRECTORY);
@@ -2091,11 +2097,28 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn usage() -> &'static str {
+    "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
+     \n\
+     The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
+     Semantic routes and legacy routes cannot be captured in one run; run the example once per set.\n\
+     The semantic capture generates a separate sample project and does not include overlays."
+}
+
 fn main() -> ExitCode {
-    let options = match parse_arguments(std::env::args().skip(1)) {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments
+        .iter()
+        .any(|argument| argument == "--help" || argument == "-h")
+    {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    let options = match parse_arguments(arguments) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
+            eprintln!("{}", usage());
             return ExitCode::from(1);
         }
     };

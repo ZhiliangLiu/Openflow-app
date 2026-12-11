@@ -434,3 +434,90 @@ workspace.inspector.undo:
 workspace.inspector.project_id:
   en: 'Project ID %{id}'
   zh-CN: '项目 ID %{id}'
+workspace.inspector.saved:
+  en: 'Saved'
+  zh-CN: '已保存'
+workspace.inspector.modified_by_assistant:
+  en: 'Changed by the assistant'
+  zh-CN: '已被助手修改'
+workspace.inspector.conflict_title:
+  en: 'The assistant changed this file'
+  zh-CN: '助手修改了这个文件'
+workspace.inspector.conflict_file:
+  en: 'Latest disk version of %{file}'
+  zh-CN: '磁盘上的最新版本：%{file}'
+workspace.inspector.conflict_unavailable:
+  en: 'The changed field could not be located in the disk version.'
+  zh-CN: '在磁盘版本中找不到被修改的字段。'
+workspace.inspector.compare:
+  en: 'Compare'
+  zh-CN: '比较'
+workspace.inspector.hide_comparison:
+  en: 'Hide comparison'
+  zh-CN: '收起比较'
+workspace.inspector.keep_mine:
+  en: 'Keep mine'
+  zh-CN: '保留我的'
+workspace.inspector.take_disk:
+  en: 'Use disk version'
+  zh-CN: '采用磁盘版本'
+workspace.inspector.media_actions:
+  en: 'Media actions'
+  zh-CN: '媒体操作'
+workspace.inspector.media_selected:
+  en: '%{count} selected'
+  zh-CN: '已选 %{count} 项'
+workspace.inspector.media_deselect:
+  en: 'Deselect'
+  zh-CN: '取消选择'
+workspace.inspector.media_move_up:
+  en: 'Move up'
+  zh-CN: '上移'
+workspace.inspector.media_move_down:
+  en: 'Move down'
+  zh-CN: '下移'
+workspace.inspector.set_primary_media:
+  en: 'Set as primary image'
+  zh-CN: '设为主图'
+workspace.inspector.media_order_unavailable:
+  en: 'The media order could not be updated.'
+  zh-CN: '无法更新媒体顺序。'
+workspace.inspector.broken_links:
+  en: 'Broken links'
+  zh-CN: '断开的引用'
+workspace.inspector.relink:
+  en: 'Relink'
+  zh-CN: '重新链接'
+workspace.inspector.relink_search:
+  en: 'Search by name, pinyin or ID'
+  zh-CN: '按名称、拼音或 ID 搜索'
+workspace.inspector.relink_no_candidates:
+  en: 'No matching objects to link to.'
+  zh-CN: '没有可链接的对象。'
+workspace.inspector.relink_target:
+  en: 'Link to %{name} (%{id})'
+  zh-CN: '链接到 %{name}（%{id}）'
+workspace.inspector.relink_card:
+  en: 'Change only this card'
+  zh-CN: '只改这张卡'
+workspace.inspector.relink_all:
+  en: 'Change all references'
+  zh-CN: '改所有引用'
+workspace.inspector.relink_cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+workspace.inspector.relink_group_entities:
+  en: 'Entities'
+  zh-CN: '实体'
+workspace.inspector.relink_group_nodes:
+  en: 'Nodes'
+  zh-CN: '节点'
+workspace.inspector.relink_group_docs:
+  en: 'Docs'
+  zh-CN: '文档'
+workspace.inspector.copy_path:
+  en: 'Copy path'
+  zh-CN: '复制路径'
+workspace.inspector.unsaved:
+  en: 'Unsaved changes'
+  zh-CN: '未保存'

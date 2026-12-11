@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::Duration;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -9,7 +11,7 @@ use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, Elevation, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -17,11 +19,13 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::toast::Toast;
 use crate::design::{
     EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, ScrollRegion,
-    StatusTone, Surface, SurfaceVariant, action_button, check_menu_item, icon_button, input_style,
-    tab_style, textarea_style, typography,
+    SearchField, StatusTone, Surface, SurfaceVariant, action_button, check_menu_item, icon_button,
+    input_style, tab_style, textarea_style, typography,
 };
 use crate::state::{AppState, ErrorCenter};
-use crate::workspace::semantic_library::EntityCategory;
+use crate::workspace::semantic_library::{
+    EntityCategory, LibraryEntry, LibraryEntryGroup, entries_from_snapshot, search_entries,
+};
 
 const DESCRIPTION_DEBOUNCE: Duration = Duration::from_millis(300);
 const THUMBNAIL_BUDGET: usize = 33_554_432;
@@ -33,21 +37,110 @@ pub enum SemanticInspectorEvent {
     SendToAssistant { reference: String },
 }
 
+enum PendingEdit {
+    Name {
+        name: String,
+    },
+    Aliases {
+        aliases: Vec<String>,
+    },
+    Category {
+        category: EntityCategory,
+    },
+    VariantName {
+        variant: String,
+        name: String,
+    },
+    Description {
+        variant: String,
+        description: String,
+    },
+    DeleteVariant {
+        variant: String,
+    },
+    MediaOrder {
+        variant: String,
+        order: Vec<String>,
+    },
+}
+
+struct ConflictState {
+    file: String,
+    latest: String,
+    mine: String,
+    pending: PendingEdit,
+}
+
+enum DiffLine {
+    Context(String),
+    Removed(String),
+    Added(String),
+}
+
+const DIFF_LINE_LIMIT: usize = 80;
+
+fn line_diff(before: &str, after: &str) -> Vec<DiffLine> {
+    let before_lines = before.lines().collect::<Vec<_>>();
+    let after_lines = after.lines().collect::<Vec<_>>();
+    let mut prefix = 0;
+    while prefix < before_lines.len()
+        && prefix < after_lines.len()
+        && before_lines[prefix] == after_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < before_lines.len().saturating_sub(prefix)
+        && suffix < after_lines.len().saturating_sub(prefix)
+        && before_lines[before_lines.len() - suffix - 1]
+            == after_lines[after_lines.len() - suffix - 1]
+    {
+        suffix += 1;
+    }
+    let mut lines = Vec::new();
+    for line in &before_lines[..prefix] {
+        lines.push(DiffLine::Context((*line).to_owned()));
+    }
+    for line in &before_lines[prefix..before_lines.len() - suffix] {
+        lines.push(DiffLine::Removed((*line).to_owned()));
+    }
+    for line in &after_lines[prefix..after_lines.len() - suffix] {
+        lines.push(DiffLine::Added((*line).to_owned()));
+    }
+    for line in &before_lines[before_lines.len() - suffix..] {
+        lines.push(DiffLine::Context((*line).to_owned()));
+    }
+    if lines.len() > DIFF_LINE_LIMIT {
+        lines.truncate(DIFF_LINE_LIMIT);
+        lines.push(DiffLine::Context("…".to_owned()));
+    }
+    lines
+}
+
 pub struct SemanticInspector {
     app_state: Entity<AppState>,
     selected: Option<String>,
     selected_variant: Option<String>,
-    selected_media: Option<String>,
+    selected_media: BTreeSet<String>,
     name_input: Entity<InputState>,
     alias_input: Entity<InputState>,
     variant_name_input: Entity<InputState>,
     description_input: Entity<TextareaState>,
     rename_input: Entity<InputState>,
+    relink_search: Entity<InputState>,
     thumbnails: Entity<ThumbnailCache>,
     last_saved_name: String,
     last_saved_aliases: Vec<String>,
     last_saved_description: String,
     last_saved_variant_name: String,
+    broken_references: Vec<app::BrokenSemanticReference>,
+    relinking: Option<usize>,
+    relink_group: Option<LibraryEntryGroup>,
+    relink_target: Option<String>,
+    relink_candidates: Vec<LibraryEntry>,
+    conflict: Option<ConflictState>,
+    conflict_compare: bool,
+    pending_selection: Option<String>,
     snapshot_version: Option<u64>,
     description_timer: Option<Task<()>>,
     updating_inputs: bool,
@@ -80,6 +173,10 @@ impl SemanticInspector {
         let rename_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("workspace.inspector.new_id_placeholder").into_owned())
+        });
+        let relink_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.inspector.relink_search").into_owned())
         });
         let name_subscription = cx.subscribe_in(
             &name_input,
@@ -129,6 +226,17 @@ impl SemanticInspector {
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         );
+        let relink_subscription = cx.subscribe_in(
+            &relink_search,
+            window,
+            |this, _, event, _window, cx| match event {
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {
+                    this.relink_target = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => cx.notify(),
+            },
+        );
         let state_subscription = cx.subscribe_in(
             &app_state,
             window,
@@ -165,17 +273,26 @@ impl SemanticInspector {
             app_state,
             selected: None,
             selected_variant: None,
-            selected_media: None,
+            selected_media: BTreeSet::new(),
             name_input,
             alias_input,
             variant_name_input,
             description_input,
             rename_input,
+            relink_search,
             thumbnails,
             last_saved_name: String::new(),
             last_saved_aliases: Vec::new(),
             last_saved_description: String::new(),
             last_saved_variant_name: String::new(),
+            broken_references: Vec::new(),
+            relinking: None,
+            relink_group: None,
+            relink_target: None,
+            relink_candidates: Vec::new(),
+            conflict: None,
+            conflict_compare: false,
+            pending_selection: None,
             snapshot_version: None,
             description_timer: None,
             updating_inputs: false,
@@ -190,6 +307,7 @@ impl SemanticInspector {
                 variant_name_subscription,
                 description_subscription,
                 rename_subscription,
+                relink_subscription,
                 state_subscription,
                 observed,
             ],
@@ -203,14 +321,35 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         let address = address.into();
+        if self.selected.as_deref() == Some(address.as_str()) {
+            return;
+        }
+        if self.conflict.is_some() {
+            return;
+        }
+        if self.description_dirty(cx) {
+            self.pending_selection = Some(address);
+            self.commit_description(window, cx);
+            return;
+        }
+        self.select_now(address, window, cx);
+    }
+
+    fn select_now(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
         let variant = self
             .app_state
             .read(cx)
             .semantic_snapshot()
             .and_then(|snapshot| default_variant(snapshot, &address));
+        self.pending_selection = None;
         self.selected = Some(address);
         self.selected_variant = variant;
-        self.selected_media = None;
+        self.selected_media.clear();
+        self.relinking = None;
+        self.relink_group = None;
+        self.relink_target = None;
+        self.conflict = None;
+        self.conflict_compare = false;
         self.error = None;
         self.renaming = false;
         self.rename_error = None;
@@ -218,10 +357,25 @@ impl SemanticInspector {
         cx.notify();
     }
 
+    fn description_dirty(&self, cx: &App) -> bool {
+        self.selected.is_some()
+            && self.selected_variant.is_some()
+            && !self.updating_inputs
+            && self.description_input.read(cx).value().to_string().trim()
+                != self.last_saved_description.trim()
+    }
+
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
         self.selected_variant = None;
-        self.selected_media = None;
+        self.selected_media.clear();
+        self.broken_references.clear();
+        self.relinking = None;
+        self.relink_group = None;
+        self.relink_target = None;
+        self.conflict = None;
+        self.conflict_compare = false;
+        self.pending_selection = None;
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
@@ -358,6 +512,281 @@ impl SemanticInspector {
         });
     }
 
+    pub fn begin_relink(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reference) = self.broken_references.get(index) else {
+            return;
+        };
+        self.relinking = Some(index);
+        self.relink_target = None;
+        self.relink_candidates = match self.app_state.read(cx).semantic_snapshot() {
+            Some(snapshot) => entries_from_snapshot(snapshot)
+                .into_iter()
+                .filter(|entry| Some(entry.address()) != self.selected.as_deref())
+                .collect(),
+            None => Vec::new(),
+        };
+        self.relink_group = match reference.owner_category() {
+            app::SymbolCategory::Entity => Some(LibraryEntryGroup::Entity),
+            app::SymbolCategory::GenerationNode => Some(LibraryEntryGroup::GenerationNode),
+            app::SymbolCategory::Document => Some(LibraryEntryGroup::Document),
+            app::SymbolCategory::Project
+            | app::SymbolCategory::Variant
+            | app::SymbolCategory::Media
+            | app::SymbolCategory::Section
+            | app::SymbolCategory::TimeMarker => None,
+            _ => None,
+        };
+        self.relink_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.relink_search
+            .update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
+        cx.notify();
+    }
+
+    fn cancel_relink(&mut self, cx: &mut Context<Self>) {
+        self.relinking = None;
+        self.relink_target = None;
+        cx.notify();
+    }
+
+    fn set_relink_group(&mut self, group: Option<LibraryEntryGroup>, cx: &mut Context<Self>) {
+        if self.relink_group != group {
+            self.relink_group = group;
+            self.relink_target = None;
+            cx.notify();
+        }
+    }
+
+    pub fn choose_relink_target(&mut self, address: String, cx: &mut Context<Self>) {
+        self.relink_target = Some(address);
+        cx.notify();
+    }
+
+    pub fn apply_relink(
+        &mut self,
+        scope: app::SemanticRelinkScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(index), Some(target)) = (self.relinking, self.relink_target.as_deref()) else {
+            return;
+        };
+        let Some(reference) = self.broken_references.get(index).cloned() else {
+            self.relinking = None;
+            return;
+        };
+        let Ok(to) = app::SymbolId::parse(target) else {
+            self.error = Some(t!("workspace.inspector.invalid_id").into());
+            cx.notify();
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let request = app::SemanticRelinkRequest::new(
+            reference.path().clone(),
+            reference.revision().clone(),
+            reference.range().clone(),
+            reference.expected().to_owned(),
+            to,
+        )
+        .with_scope(scope);
+        self.saving = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .relink_semantic_reference(request, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.saving = false;
+                match result {
+                    Ok(_) => {
+                        inspector.relinking = None;
+                        inspector.relink_target = None;
+                        inspector.error = None;
+                    }
+                    Err(error) => {
+                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector relink update failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn select_media(&mut self, media_id: &str, extend: bool, cx: &mut Context<Self>) {
+        if extend {
+            if !self.selected_media.remove(media_id) {
+                self.selected_media.insert(media_id.to_owned());
+            }
+        } else {
+            self.selected_media.clear();
+            self.selected_media.insert(media_id.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub fn clear_media_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_media.is_empty() {
+            self.selected_media.clear();
+            cx.notify();
+        }
+    }
+
+    fn move_media_before(
+        &mut self,
+        dragged: &str,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.media_ids(cx);
+        let Some(dragged_index) = order.iter().position(|id| id == dragged) else {
+            return;
+        };
+        let Some(target_index) = order.iter().position(|id| id == target) else {
+            return;
+        };
+        if dragged == target {
+            return;
+        }
+        let mut next = order
+            .iter()
+            .filter(|id| id.as_str() != dragged)
+            .cloned()
+            .collect::<Vec<_>>();
+        if let Some(index) = next.iter().position(|id| id == target) {
+            let insertion = if dragged_index < target_index {
+                index + 1
+            } else {
+                index
+            };
+            next.insert(insertion.min(next.len()), dragged.to_owned());
+            self.reorder_media(next, window, cx);
+        }
+    }
+
+    pub fn move_selected_media(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.media_ids(cx);
+        let mut selected = self
+            .selected_media
+            .iter()
+            .filter_map(|id| order.iter().position(|candidate| candidate == id))
+            .collect::<Vec<_>>();
+        selected.sort_unstable();
+        let (Some(first), Some(last)) = (selected.first().copied(), selected.last().copied())
+        else {
+            return;
+        };
+        let block = order
+            .iter()
+            .filter(|id| self.selected_media.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut remaining = order
+            .iter()
+            .filter(|id| !self.selected_media.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let insertion = if delta < 0 {
+            if first == 0 {
+                return;
+            }
+            first - 1
+        } else {
+            if last + 1 >= order.len() {
+                return;
+            }
+            last + 1 - block.len()
+        };
+        let insertion = insertion.min(remaining.len());
+        remaining.splice(insertion..insertion, block);
+        self.reorder_media(remaining, window, cx);
+    }
+
+    pub fn set_primary_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.media_ids(cx);
+        let block = order
+            .iter()
+            .filter(|id| self.selected_media.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if block.is_empty() {
+            return;
+        }
+        let mut next = block;
+        next.extend(
+            order
+                .into_iter()
+                .filter(|id| !self.selected_media.contains(id)),
+        );
+        self.reorder_media(next, window, cx);
+    }
+
+    fn media_ids(&self, cx: &App) -> Vec<String> {
+        let (Some(snapshot), Some(address), Some(variant)) = (
+            self.app_state.read(cx).semantic_snapshot(),
+            self.selected.as_deref(),
+            self.selected_variant.as_deref(),
+        ) else {
+            return Vec::new();
+        };
+        media_rows(snapshot, address, variant)
+            .into_iter()
+            .map(|media| media.id)
+            .collect()
+    }
+
+    fn reorder_media(&mut self, order: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.conflict.is_some() {
+            return;
+        }
+        if self.media_ids(cx) == order {
+            return;
+        }
+        let Some(variant) = self.selected_variant.clone() else {
+            return;
+        };
+        let Some(row) = self.selected_row(cx) else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
+            return;
+        };
+        let Some((range, replacement)) = media_reorder_replacement(&source, &variant, &order)
+        else {
+            self.error = Some(t!("workspace.inspector.media_order_unavailable").into());
+            cx.notify();
+            return;
+        };
+        let Some(expected) = source.get(range.clone()).map(str::to_owned) else {
+            return;
+        };
+        self.commit_patch(
+            row.file(),
+            range,
+            expected,
+            replacement,
+            PendingEdit::MediaOrder {
+                variant: variant.clone(),
+                order,
+            },
+            window,
+            cx,
+        );
+    }
+
     pub fn restore_media(
         &mut self,
         media_id: &str,
@@ -407,9 +836,7 @@ impl SemanticInspector {
             }
         })
         .detach();
-        if let Some(media) = self.selected_media.as_deref()
-            && media == media_id
-        {
+        if self.selected_media.contains(&media_id) {
             cx.notify();
         }
     }
@@ -529,6 +956,26 @@ impl SemanticInspector {
         }
         self.last_saved_name = name;
         self.last_saved_aliases = aliases;
+        let handle = self.app_state.read(cx).handle().clone();
+        match handle.broken_semantic_references(&address) {
+            Ok(references) => self.broken_references = references,
+            Err(error) => {
+                logging::warn!(reason = ?error, "inspector broken references failed");
+                self.broken_references.clear();
+            }
+        }
+        if self.relinking.is_some() {
+            self.relink_candidates = entries_from_snapshot(&snapshot)
+                .into_iter()
+                .filter(|entry| Some(entry.address()) != self.selected.as_deref())
+                .collect();
+        }
+        if let Some(index) = self.relinking
+            && index >= self.broken_references.len()
+        {
+            self.relinking = None;
+            self.relink_target = None;
+        }
         self.sync_variant_inputs(&snapshot, &address, variant.as_deref(), window, cx);
         cx.notify();
     }
@@ -623,16 +1070,12 @@ impl SemanticInspector {
             return;
         };
         let replacement = escape_xml_attribute(&name);
-        let outcome = PatchOutcome::Name {
-            name: name.clone(),
-            aliases: self.last_saved_aliases.clone(),
-        };
         self.commit_patch(
             row.file(),
             range,
             expected,
             replacement,
-            outcome,
+            PendingEdit::Name { name },
             window,
             cx,
         );
@@ -669,16 +1112,12 @@ impl SemanticInspector {
         let Some(expected) = source.get(range.clone()).map(str::to_owned) else {
             return;
         };
-        let outcome = PatchOutcome::Aliases {
-            name: self.last_saved_name.clone(),
-            aliases,
-        };
         self.commit_patch(
             row.file(),
             range,
             expected,
             replacement,
-            outcome,
+            PendingEdit::Aliases { aliases },
             window,
             cx,
         );
@@ -712,16 +1151,12 @@ impl SemanticInspector {
         let Some(expected) = source.get(range.clone()).map(str::to_owned) else {
             return;
         };
-        let outcome = PatchOutcome::Aliases {
-            name: self.last_saved_name.clone(),
-            aliases,
-        };
         self.commit_patch(
             row.file(),
             range,
             expected,
             replacement,
-            outcome,
+            PendingEdit::Aliases { aliases },
             window,
             cx,
         );
@@ -758,7 +1193,7 @@ impl SemanticInspector {
             range,
             expected,
             escape_xml_attribute(category.as_str()),
-            PatchOutcome::None,
+            PendingEdit::Category { category },
             window,
             cx,
         );
@@ -799,7 +1234,7 @@ impl SemanticInspector {
             range,
             expected,
             escape_xml_attribute(&name),
-            PatchOutcome::VariantName { name },
+            PendingEdit::VariantName { variant, name },
             window,
             cx,
         );
@@ -828,6 +1263,7 @@ impl SemanticInspector {
         if self.description_input.read(cx).value().to_string().trim()
             == self.last_saved_description.trim()
         {
+            self.finish_pending_selection(window, cx);
             return;
         }
         let Some(row) = self.selected_row(cx) else {
@@ -860,8 +1296,9 @@ impl SemanticInspector {
             range,
             expected,
             replacement,
-            PatchOutcome::Description {
-                description: description.clone(),
+            PendingEdit::Description {
+                variant,
+                description,
             },
             window,
             cx,
@@ -878,12 +1315,51 @@ impl SemanticInspector {
         range: Range<usize>,
         expected: String,
         replacement: String,
-        outcome: PatchOutcome,
+        pending: PendingEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conflict.is_some() {
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let Some(source) = snapshot.text(file).map(str::to_owned) else {
+            return;
+        };
+        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        self.commit_text_patch(
+            file.to_owned(),
+            revision,
+            range,
+            source,
+            expected,
+            replacement,
+            pending,
+            window,
+            cx,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The inspector commits one text patch with the state it updates."
+    )]
+    fn commit_text_patch(
+        &mut self,
+        file: String,
+        revision: app::FileRevision,
+        range: Range<usize>,
+        source: String,
+        expected: String,
+        replacement: String,
+        pending: PendingEdit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let handle = self.app_state.read(cx).handle().clone();
-        let path = match app::WorkspacePath::parse(file) {
+        let path = match app::WorkspacePath::parse(&file) {
             Ok(path) => path,
             Err(error) => {
                 ErrorCenter::report("workspace.inspector", error.into(), cx);
@@ -895,13 +1371,8 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
-            return;
-        };
-        let Some(source) = snapshot.text(file) else {
-            return;
-        };
-        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        let mine = apply_local_edit(&source, range.clone(), &replacement);
+        let path_for_read = path.clone();
         let transaction = app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::text(
             path,
             revision,
@@ -917,13 +1388,33 @@ impl SemanticInspector {
             let result = handle
                 .commit_project_edit(transaction, Default::default())
                 .await;
+            let latest = match &result {
+                Err(error) if is_revision_conflict(error) => handle
+                    .read_project_file(&path_for_read)
+                    .await
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok()),
+                Err(_) | Ok(_) => None,
+            };
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
                 inspector.saving = false;
                 match result {
-                    Ok(_) => inspector.apply_outcome(outcome),
-                    Err(error) => {
-                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                    Ok(_) => {
+                        inspector.conflict = None;
+                        inspector.conflict_compare = false;
+                        inspector.apply_pending(pending);
+                        inspector.finish_pending_selection(window, cx);
                     }
+                    Err(error) => match latest {
+                        Some(latest) => {
+                            inspector.enter_conflict(file, latest, mine, pending);
+                        }
+                        None => {
+                            inspector.pending_selection = None;
+                            inspector.error =
+                                Some(crate::i18n::localize_error(&error).message.into());
+                        }
+                    },
                 }
                 window.refresh();
                 cx.notify();
@@ -934,30 +1425,96 @@ impl SemanticInspector {
         .detach();
     }
 
-    fn apply_outcome(&mut self, outcome: PatchOutcome) {
-        match outcome {
-            PatchOutcome::Name { name, aliases } => {
+    fn apply_pending(&mut self, pending: PendingEdit) {
+        match pending {
+            PendingEdit::Name { name } => {
                 self.last_saved_name = name;
+            }
+            PendingEdit::Aliases { aliases } => {
                 self.last_saved_aliases = aliases;
             }
-            PatchOutcome::Aliases { name, aliases } => {
-                self.last_saved_name = name;
-                self.last_saved_aliases = aliases;
-            }
-            PatchOutcome::VariantName { name } => {
+            PendingEdit::VariantName { name, .. } => {
                 self.last_saved_variant_name = name;
             }
-            PatchOutcome::Description { description } => {
+            PendingEdit::Description { description, .. } => {
                 self.last_saved_description = description;
             }
-            PatchOutcome::None => {}
+            PendingEdit::Category { .. }
+            | PendingEdit::DeleteVariant { .. }
+            | PendingEdit::MediaOrder { .. } => {}
         }
+    }
+
+    fn finish_pending_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(address) = self.pending_selection.take() {
+            self.select_now(address, window, cx);
+        }
+    }
+
+    fn enter_conflict(&mut self, file: String, latest: String, mine: String, pending: PendingEdit) {
+        self.pending_selection = None;
+        self.conflict = Some(ConflictState {
+            file,
+            latest,
+            mine,
+            pending,
+        });
+        self.conflict_compare = false;
+    }
+
+    fn keep_conflict_mine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conflict) = self.conflict.take() else {
+            return;
+        };
+        let Some((range, expected, replacement)) =
+            pending_replacement(&conflict.latest, &conflict.pending)
+        else {
+            self.error = Some(t!("workspace.inspector.conflict_unavailable").into());
+            self.conflict = Some(conflict);
+            cx.notify();
+            return;
+        };
+        let revision = app::FileRevision::from_bytes(conflict.latest.as_bytes());
+        self.commit_text_patch(
+            conflict.file.clone(),
+            revision,
+            range,
+            conflict.latest.clone(),
+            expected,
+            replacement,
+            conflict.pending,
+            window,
+            cx,
+        );
+    }
+
+    fn take_conflict_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conflict = None;
+        self.conflict_compare = false;
+        self.pending_selection = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.refresh_semantic_snapshot().await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                match result {
+                    Ok(_) => inspector.sync_from_snapshot(window, cx),
+                    Err(error) => {
+                        inspector.error = Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector conflict reload failed");
+            }
+        })
+        .detach();
     }
 
     fn select_variant(&mut self, variant: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_variant.as_deref() != Some(variant.as_str()) {
             self.selected_variant = Some(variant);
-            self.selected_media = None;
+            self.selected_media.clear();
             let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
             let selected_variant = self.selected_variant.clone();
             if let (Some(snapshot), Some(address)) = (snapshot, self.selected.clone()) {
@@ -1049,17 +1606,18 @@ impl SemanticInspector {
         let Some(expected) = source.get(range.clone()).map(str::to_owned) else {
             return;
         };
-        let outcome = PatchOutcome::None;
         self.commit_patch(
             row.file(),
             range,
             expected,
             String::new(),
-            outcome,
+            PendingEdit::DeleteVariant {
+                variant: variant.clone(),
+            },
             window,
             cx,
         );
-        self.selected_variant = None;
+        self.selected_media.clear();
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1098,7 +1656,7 @@ impl SemanticInspector {
                     Ok(_) => {
                         inspector.selected = None;
                         inspector.selected_variant = None;
-                        inspector.selected_media = None;
+                        inspector.selected_media.clear();
                         let undo_handle = handle.clone();
                         Toast::success(t!("workspace.inspector.deleted", name = name.clone()))
                             .action(t!("workspace.inspector.undo"), move |_, cx| {
@@ -1126,12 +1684,54 @@ impl SemanticInspector {
     }
 }
 
-enum PatchOutcome {
-    Name { name: String, aliases: Vec<String> },
-    Aliases { name: String, aliases: Vec<String> },
-    VariantName { name: String },
-    Description { description: String },
-    None,
+fn is_revision_conflict(error: &app::AppError) -> bool {
+    matches!(
+        error.code().as_str(),
+        "project_model.revision_conflict" | "workspace.revision_conflict"
+    )
+}
+
+fn apply_local_edit(source: &str, range: Range<usize>, replacement: &str) -> String {
+    if range.start > range.end || source.get(range.clone()).is_none() {
+        return source.to_owned();
+    }
+    let mut updated = String::with_capacity(source.len() + replacement.len());
+    updated.push_str(&source[..range.start]);
+    updated.push_str(replacement);
+    updated.push_str(&source[range.end..]);
+    updated
+}
+
+fn pending_replacement(
+    source: &str,
+    pending: &PendingEdit,
+) -> Option<(Range<usize>, String, String)> {
+    let (range, replacement) = match pending {
+        PendingEdit::Name { name } => {
+            (entity_name_value_range(source)?, escape_xml_attribute(name))
+        }
+        PendingEdit::Aliases { aliases } => alias_replacement(source, aliases)?,
+        PendingEdit::Category { category } => (
+            entity_attribute_value_range(source, "kind")?,
+            escape_xml_attribute(category.as_str()),
+        ),
+        PendingEdit::VariantName { variant, name } => {
+            let (range, _) = variant_name_attribute(source, variant)?;
+            (range, escape_xml_attribute(name))
+        }
+        PendingEdit::Description {
+            variant,
+            description,
+        } => description_replacement(source, variant, description)?,
+        PendingEdit::DeleteVariant { variant } => {
+            (variant_element_range(source, variant)?, String::new())
+        }
+        PendingEdit::MediaOrder { variant, order } => {
+            media_reorder_replacement(source, variant, order)?
+        }
+    };
+    let expected = source.get(range.clone())?.to_owned();
+    Some((range, expected, replacement))
 }
 
 fn entity_kind_label(row: &app::SymbolRow) -> SharedString {
@@ -1408,23 +2008,101 @@ impl Render for SemanticInspector {
                 .into_any_element()
         };
         let selected_media = self.selected_media.clone();
+        let media_count = media.len();
         let media_cards = media
             .iter()
             .enumerate()
-            .map(|(index, media)| self.media_card(media, index, &selected_media, window, cx))
+            .map(|(index, media)| {
+                self.media_card(media, index, media_count, &selected_media, window, cx)
+            })
             .collect::<Vec<_>>();
+        let media_selection = if self.selected_media.is_empty() {
+            None
+        } else {
+            let positions = media
+                .iter()
+                .enumerate()
+                .filter(|(_, media)| self.selected_media.contains(&media.id))
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            let can_up = positions.first().is_some_and(|index| *index > 0);
+            let can_down = positions
+                .last()
+                .is_some_and(|index| index + 1 < media.len());
+            let count = self.selected_media.len();
+            let bar = h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    typography(div(), TypographyRole::Caption, Size::Small, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(t!("workspace.inspector.media_selected", count = count)),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            action_button("semantic-media-selection-deselect", true, cx)
+                                .xsmall()
+                                .ghost()
+                                .label(t!("workspace.inspector.media_deselect"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_media_selection(cx);
+                                })),
+                        )
+                        .child(
+                            action_button("semantic-media-selection-up", can_up, cx)
+                                .xsmall()
+                                .ghost()
+                                .label(t!("workspace.inspector.media_move_up"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.move_selected_media(-1, window, cx);
+                                })),
+                        )
+                        .child(
+                            action_button("semantic-media-selection-down", can_down, cx)
+                                .xsmall()
+                                .ghost()
+                                .label(t!("workspace.inspector.media_move_down"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.move_selected_media(1, window, cx);
+                                })),
+                        )
+                        .when(positions.first().is_some_and(|index| *index > 0), |row| {
+                            row.child(
+                                action_button("semantic-media-selection-primary", true, cx)
+                                    .xsmall()
+                                    .ghost()
+                                    .label(t!("workspace.inspector.set_primary_media"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_primary_media(window, cx);
+                                    })),
+                            )
+                        }),
+                );
+            Some(bar)
+        };
         let media_list = if media_cards.is_empty() {
             typography(div(), TypographyRole::Caption, size, cx)
                 .text_color(theme.colors.text.muted)
                 .child(t!("workspace.inspector.no_media"))
                 .into_any_element()
         } else {
-            div()
-                .grid()
-                .grid_cols(2)
+            v_flex()
                 .w_full()
                 .gap_2()
-                .children(media_cards)
+                .when_some(media_selection, |list, bar| list.child(bar))
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .w_full()
+                        .gap_2()
+                        .children(media_cards),
+                )
                 .into_any_element()
         };
         let diagnostics_view = h_flex()
@@ -1456,6 +2134,255 @@ impl Render for SemanticInspector {
                 .into_any_element()
             }))
             .into_any_element();
+        let relink_candidates = if self.relinking.is_some() {
+            let filtered = self
+                .relink_candidates
+                .iter()
+                .filter(|entry| self.relink_group.is_none_or(|group| entry.group() == group))
+                .cloned()
+                .collect::<Vec<_>>();
+            let query = self.relink_search.read(cx).value().to_owned();
+            search_entries(&filtered, &query)
+                .into_iter()
+                .filter_map(|index| filtered.get(index).cloned())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let relink_target_label = self.relink_target.as_deref().and_then(|target| {
+            self.relink_candidates
+                .iter()
+                .find(|entry| entry.address() == target)
+                .map(|entry| (entry.name().to_owned(), entry.id().to_owned()))
+        });
+        let mut relink_panel = self.relinking.map(|_| {
+            let group_chip =
+                |id: &'static str, group: Option<LibraryEntryGroup>, label: SharedString| {
+                    let active = self.relink_group == group;
+                    let mut button = action_button(id, true, cx).xsmall().label(label);
+                    button = if active {
+                        button.secondary()
+                    } else {
+                        button.ghost()
+                    };
+                    button
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_relink_group(group, cx);
+                        }))
+                        .into_any_element()
+                };
+            let candidate_rows = relink_candidates
+                .iter()
+                .take(12)
+                .map(|entry| {
+                    let selected = self.relink_target.as_deref() == Some(entry.address());
+                    let address = entry.address().to_owned();
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .padding(theme.style.space.control_gap)
+                        .interactive(SharedString::from(format!(
+                            "semantic-relink-candidate-{}",
+                            entry.address()
+                        )))
+                        .selected(selected)
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(
+                                    typography(div().truncate(), TypographyRole::Body, size, cx)
+                                        .child(entry.name().to_owned()),
+                                )
+                                .child(
+                                    typography(
+                                        div().truncate(),
+                                        TypographyRole::Caption,
+                                        Size::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(format!(
+                                        "{} · {}",
+                                        entry.id(),
+                                        entry.category_label()
+                                    )),
+                                ),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_relink_target(address.clone(), cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .p(theme.style.space.control_gap)
+                .rounded(theme.style.radius.md)
+                .bg(theme.colors.surface.sunken)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            div().w_full().min_w_0().child(
+                                SearchField::new(&self.relink_search).with_size(Size::XSmall),
+                            ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap_1()
+                                .child(group_chip(
+                                    "semantic-relink-group-all",
+                                    None,
+                                    t!("workspace.library.filter.all").into_owned().into(),
+                                ))
+                                .child(group_chip(
+                                    "semantic-relink-group-entities",
+                                    Some(LibraryEntryGroup::Entity),
+                                    t!("workspace.inspector.relink_group_entities")
+                                        .into_owned()
+                                        .into(),
+                                ))
+                                .child(group_chip(
+                                    "semantic-relink-group-nodes",
+                                    Some(LibraryEntryGroup::GenerationNode),
+                                    t!("workspace.inspector.relink_group_nodes")
+                                        .into_owned()
+                                        .into(),
+                                ))
+                                .child(group_chip(
+                                    "semantic-relink-group-docs",
+                                    Some(LibraryEntryGroup::Document),
+                                    t!("workspace.inspector.relink_group_docs")
+                                        .into_owned()
+                                        .into(),
+                                )),
+                        ),
+                )
+                .when(candidate_rows.is_empty(), |panel| {
+                    panel.child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("workspace.inspector.relink_no_candidates")),
+                    )
+                })
+                .children(candidate_rows)
+                .when_some(relink_target_label, |panel, (name, id)| {
+                    panel
+                        .child(
+                            typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(t!(
+                                    "workspace.inspector.relink_target",
+                                    name = name,
+                                    id = id
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .child(
+                                    action_button("semantic-relink-card", !self.saving, cx)
+                                        .xsmall()
+                                        .label(t!("workspace.inspector.relink_card"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.apply_relink(
+                                                app::SemanticRelinkScope::Card,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    action_button("semantic-relink-all", !self.saving, cx)
+                                        .xsmall()
+                                        .outline()
+                                        .label(t!("workspace.inspector.relink_all"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.apply_relink(
+                                                app::SemanticRelinkScope::AllReferences,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    action_button("semantic-relink-cancel", true, cx)
+                                        .xsmall()
+                                        .ghost()
+                                        .label(t!("workspace.inspector.relink_cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_relink(cx);
+                                        })),
+                                ),
+                        )
+                })
+                .into_any_element()
+        });
+        let broken_links = if self.broken_references.is_empty() {
+            None
+        } else {
+            Some(
+                v_flex().w_full().min_w_0().gap_2().children(
+                    self.broken_references
+                        .iter()
+                        .enumerate()
+                        .map(|(index, reference)| {
+                            let active = self.relinking == Some(index);
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            typography(
+                                                div().flex_1().min_w_0().truncate(),
+                                                TypographyRole::Code,
+                                                Size::Small,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.status.warning)
+                                            .child(reference.braced().to_owned()),
+                                        )
+                                        .child(
+                                            action_button(
+                                                SharedString::from(format!(
+                                                    "semantic-relink-{index}"
+                                                )),
+                                                !self.saving,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .label(t!("workspace.inspector.relink"))
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.begin_relink(index, window, cx);
+                                                }),
+                                            ),
+                                        ),
+                                )
+                                .when(active, |row| {
+                                    row.when_some(relink_panel.take(), |row, panel| {
+                                        row.child(panel)
+                                    })
+                                })
+                                .into_any_element()
+                        }),
+                ),
+            )
+        };
         let variant_name = selected_variant_name.unwrap_or_default();
         let has_variant = selected_variant.is_some();
         let selected_variant_value = selected_variant.clone().unwrap_or_default();
@@ -1554,6 +2481,22 @@ impl Render for SemanticInspector {
                     .child(row.root().as_str().to_owned()),
                 )
                 .child(
+                    icon_button(
+                        "semantic-inspector-copy-path",
+                        Icon::new(concept(Concept::Copy)),
+                        t!("workspace.inspector.copy_path"),
+                        true,
+                        cx,
+                    )
+                    .xsmall()
+                    .on_click({
+                        let path = row.file().to_owned();
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                        }
+                    }),
+                )
+                .child(
                     action_button("semantic-inspector-rename", !self.saving, cx)
                         .xsmall()
                         .outline()
@@ -1569,6 +2512,101 @@ impl Render for SemanticInspector {
             .filter_map(|media| self.media_request(media, window))
             .collect::<Vec<_>>();
         let interest_cache = self.thumbnails.clone();
+        let save_state = if self.conflict.is_some() {
+            (
+                t!("workspace.inspector.modified_by_assistant"),
+                theme.colors.status.warning,
+            )
+        } else if self.saving {
+            (t!("workspace.inspector.saving"), theme.colors.text.muted)
+        } else if self.description_dirty(cx) {
+            (
+                t!("workspace.inspector.unsaved"),
+                theme.colors.status.warning,
+            )
+        } else {
+            (t!("workspace.inspector.saved"), theme.colors.text.muted)
+        };
+        let conflict_view = self.conflict.as_ref().map(|conflict| {
+            let compare_label = if self.conflict_compare {
+                t!("workspace.inspector.hide_comparison")
+            } else {
+                t!("workspace.inspector.compare")
+            };
+            let comparison =
+                self.conflict_compare.then(|| {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .rounded(theme.style.radius.sm)
+                        .bg(theme.colors.surface.sunken)
+                        .p(theme.style.space.control_gap)
+                        .children(line_diff(&conflict.mine, &conflict.latest).into_iter().map(
+                            |line| {
+                                let (text, color) = match line {
+                                    DiffLine::Context(text) => (text, theme.colors.text.muted),
+                                    DiffLine::Removed(text) => (text, theme.colors.status.danger),
+                                    DiffLine::Added(text) => (text, theme.colors.status.success),
+                                };
+                                typography(div().w_full(), TypographyRole::Code, Size::Small, cx)
+                                    .text_color(color)
+                                    .child(text)
+                                    .into_any_element()
+                            },
+                        ))
+                        .into_any_element()
+                });
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    InlineAlert::new(
+                        "semantic-inspector-conflict",
+                        t!("workspace.inspector.conflict_title"),
+                    )
+                    .tone(StatusTone::Warning)
+                    .detail(t!(
+                        "workspace.inspector.conflict_file",
+                        file = conflict.file.clone()
+                    )),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            action_button("semantic-conflict-compare", true, cx)
+                                .xsmall()
+                                .ghost()
+                                .label(compare_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.conflict_compare = !this.conflict_compare;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            action_button("semantic-conflict-keep", !self.saving, cx)
+                                .xsmall()
+                                .label(t!("workspace.inspector.keep_mine"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.keep_conflict_mine(window, cx);
+                                })),
+                        )
+                        .child(
+                            action_button("semantic-conflict-disk", true, cx)
+                                .xsmall()
+                                .outline()
+                                .label(t!("workspace.inspector.take_disk"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.take_conflict_disk(window, cx);
+                                })),
+                        ),
+                )
+                .when_some(comparison, |panel, comparison| panel.child(comparison))
+                .into_any_element()
+        });
         let inspector = v_flex()
             .on_children_prepainted(move |_, window, cx| {
                 interest_cache.update(cx, |cache, cx| {
@@ -1578,6 +2616,23 @@ impl Render for SemanticInspector {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        typography(div().truncate(), TypographyRole::SectionTitle, size, cx)
+                            .child(row.display_name().to_owned()),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(save_state.1)
+                            .child(save_state.0),
+                    ),
+            )
+            .when_some(conflict_view, |panel, conflict| panel.child(conflict))
             .child(
                 Field::new(t!("workspace.inspector.name")).child(input_style(
                     Input::new(&self.name_input)
@@ -1689,6 +2744,9 @@ impl Render for SemanticInspector {
                     )
             })
             .child(Field::new(t!("workspace.inspector.media")).child(media_list))
+            .when_some(broken_links, |panel, links| {
+                panel.child(Field::new(t!("workspace.inspector.broken_links")).child(links))
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -1790,7 +2848,8 @@ impl SemanticInspector {
         &self,
         media: &MediaEntry,
         index: usize,
-        selected_media: &Option<String>,
+        total: usize,
+        selected_media: &BTreeSet<String>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1804,9 +2863,74 @@ impl SemanticInspector {
             .as_ref()
             .map(|presentation| presentation.state() == &MediaState::Missing)
             .unwrap_or(false);
-        let selected = selected_media.as_deref() == Some(media.id.as_str());
+        let selected = selected_media.contains(&media.id);
         let media_id = media.id.clone();
         let panel = cx.entity();
+        let menu_panel = panel.downgrade();
+        let menu_id = media.id.clone();
+        let menu = icon_button(
+            SharedString::from(format!("semantic-media-menu-{}", media.id)),
+            Icon::new(concept(Concept::More)),
+            t!("workspace.inspector.media_actions"),
+            !self.saving,
+            cx,
+        )
+        .xsmall()
+        .dropdown_menu(move |menu, _, cx| {
+            let mut menu = menu;
+            if index > 0 {
+                let panel = menu_panel.clone();
+                let id = menu_id.clone();
+                menu = menu.item(
+                    check_menu_item(t!("workspace.inspector.media_move_up"), false, None, cx)
+                        .on_click(move |_, window, cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                let id = id.clone();
+                                panel.update(cx, |inspector, cx| {
+                                    inspector.selected_media.clear();
+                                    inspector.selected_media.insert(id);
+                                    inspector.move_selected_media(-1, window, cx);
+                                });
+                            }
+                        }),
+                );
+            }
+            if index + 1 < total {
+                let panel = menu_panel.clone();
+                let id = menu_id.clone();
+                menu = menu.item(
+                    check_menu_item(t!("workspace.inspector.media_move_down"), false, None, cx)
+                        .on_click(move |_, window, cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                let id = id.clone();
+                                panel.update(cx, |inspector, cx| {
+                                    inspector.selected_media.clear();
+                                    inspector.selected_media.insert(id);
+                                    inspector.move_selected_media(1, window, cx);
+                                });
+                            }
+                        }),
+                );
+            }
+            if index > 0 {
+                let panel = menu_panel.clone();
+                let id = menu_id.clone();
+                menu = menu.item(
+                    check_menu_item(t!("workspace.inspector.set_primary_media"), false, None, cx)
+                        .on_click(move |_, window, cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                let id = id.clone();
+                                panel.update(cx, |inspector, cx| {
+                                    inspector.selected_media.clear();
+                                    inspector.selected_media.insert(id);
+                                    inspector.set_primary_media(window, cx);
+                                });
+                            }
+                        }),
+                );
+            }
+            menu
+        });
         let preview = match source {
             Some(path) => MediaFrame::new(
                 SharedString::from(format!("semantic-inspector-frame-{}", media.id)),
@@ -1867,7 +2991,9 @@ impl SemanticInspector {
             .into_any_element()
         });
         let primary = index == 0;
-        Surface::new()
+        let card_panel = panel.clone();
+        let card_id = media.id.clone();
+        let card = Surface::new()
             .variant(SurfaceVariant::Card)
             .padding(theme.style.space.control_gap)
             .interactive(SharedString::from(format!(
@@ -1897,9 +3023,17 @@ impl SemanticInspector {
                     }),
             )
             .child(
-                typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                    .text_color(theme.colors.text.muted)
-                    .child(media.source.clone()),
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(
+                        typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(media.source.clone()),
+                    )
+                    .child(menu),
             )
             .when(missing, |card| {
                 card.child(
@@ -1917,11 +3051,61 @@ impl SemanticInspector {
                         .when_some(replace, |row, replace| row.child(replace)),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected_media = Some(media_id.clone());
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let extend = event.modifiers().secondary(cx) || event.modifiers().shift;
+                this.select_media(&card_id, extend, cx);
+            }));
+        let drag_entry_panel = card_panel.clone();
+        let drag_target = media.id.clone();
+        let payload = MediaDrag {
+            id: media.id.clone(),
+            name: media.name.clone(),
+        };
+        div()
+            .id(SharedString::from(format!(
+                "semantic-media-drag-{}",
+                media.id
+            )))
+            .w_full()
+            .min_w_0()
+            .child(card)
+            .on_drag(payload, move |value: &MediaDrag, _, _, cx| {
+                cx.new(|_| MediaDragPreview {
+                    name: value.name.clone(),
+                })
+            })
+            .on_drop(move |value: &MediaDrag, window, cx| {
+                drag_entry_panel.update(cx, |inspector, cx| {
+                    inspector.move_media_before(&value.id, &drag_target, window, cx);
+                });
+            })
             .into_any_element()
+    }
+}
+
+struct MediaDrag {
+    id: String,
+    name: String,
+}
+
+struct MediaDragPreview {
+    name: String,
+}
+
+impl Render for MediaDragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        div()
+            .px_3()
+            .py_1p5()
+            .rounded(theme.style.radius.md)
+            .bg(theme.colors.surface.raised)
+            .shadow(theme.floating_shadow(Elevation::Popover))
+            .child(
+                typography(div(), TypographyRole::Control, theme.style.default_size, cx)
+                    .text_color(theme.colors.text.primary)
+                    .child(self.name.clone()),
+            )
     }
 }
 
@@ -2173,6 +3357,114 @@ fn variant_element_range(source: &str, variant: &str) -> Option<Range<usize>> {
     Some(start..end)
 }
 
+fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
+    let Some((_, open_end, close_end)) = variant_element(source, variant) else {
+        return Vec::new();
+    };
+    let close_start = close_end.saturating_sub("</variant>".len());
+    let mut elements = Vec::new();
+    let mut cursor = open_end;
+    while cursor < close_start {
+        let Some(offset) = source
+            .get(cursor..close_start)
+            .and_then(|rest| rest.find("<media"))
+        else {
+            break;
+        };
+        let start = cursor + offset;
+        let Some(tag_end) = source
+            .get(start..close_start)
+            .and_then(|rest| rest.find('>'))
+            .map(|offset| start + offset + 1)
+        else {
+            break;
+        };
+        let end = if source
+            .get(start..tag_end)
+            .is_some_and(|tag| tag.trim_end().ends_with("/>"))
+        {
+            tag_end
+        } else {
+            let Some(close_offset) = source
+                .get(tag_end..close_start)
+                .and_then(|rest| rest.find("</media>"))
+            else {
+                break;
+            };
+            tag_end + close_offset + "</media>".len()
+        };
+        let id = attribute_value_range(source, start, tag_end, "id")
+            .and_then(|range| source.get(range))
+            .map(str::to_owned)
+            .unwrap_or_default();
+        elements.push((id, start..end));
+        cursor = end;
+    }
+    elements
+}
+
+fn media_reorder_replacement(
+    source: &str,
+    variant: &str,
+    order: &[String],
+) -> Option<(Range<usize>, String)> {
+    let elements = media_elements(source, variant);
+    if elements.is_empty() || elements.len() != order.len() {
+        return None;
+    }
+    let mut unique = BTreeSet::new();
+    for id in order {
+        if !unique.insert(id.clone()) {
+            return None;
+        }
+    }
+    if !elements.iter().all(|(id, _)| unique.contains(id)) {
+        return None;
+    }
+    for pair in elements.windows(2) {
+        let between = source.get(pair[0].1.end..pair[1].1.start)?;
+        if !between.chars().all(char::is_whitespace) {
+            return None;
+        }
+    }
+    let first = elements.first()?.1.start;
+    let last = elements.last()?.1.end;
+    let values = elements
+        .iter()
+        .map(|(id, range)| {
+            (
+                id.clone(),
+                source
+                    .get(range.clone())
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let line_start = source
+        .get(..first)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(0);
+    let indent = source
+        .get(line_start..first)?
+        .chars()
+        .take_while(|character| *character == ' ' || *character == '\t')
+        .collect::<String>();
+    let separator = if source.get(first..last)?.contains('\n') {
+        format!("\n{indent}")
+    } else {
+        " ".to_owned()
+    };
+    let mut ordered = Vec::with_capacity(order.len());
+    for id in order {
+        let (_, text) = values.iter().find(|(candidate, _)| candidate == id)?;
+        ordered.push(text.clone());
+    }
+    Some((first..last, ordered.join(&separator)))
+}
+
 fn media_source_attribute(source: &str, media_id: &str) -> Option<(Range<usize>, String)> {
     let mut search_from = 0;
     while let Some(offset) = source.get(search_from..)?.find("<media") {
@@ -2310,7 +3602,8 @@ fn escape_xml_attribute(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        alias_replacement, description_replacement, entity_name_value_range, escape_xml_attribute,
+        DiffLine, PendingEdit, alias_replacement, description_replacement, entity_name_value_range,
+        escape_xml_attribute, line_diff, media_reorder_replacement, pending_replacement,
         variant_element_range, variant_name_attribute,
     };
 
@@ -2380,6 +3673,47 @@ mod tests {
         );
         assert!(updated.contains("<desc>New</desc>"));
         assert!(updated.contains("<desc>Keep</desc>"));
+    }
+
+    #[test]
+    fn media_reorder_moves_the_requested_element_first() {
+        let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n    <media id=\"primary\" src=\"media/imports/a.png\" name=\"A\" />\n    <media id=\"costume\" src=\"media/imports/b.png\" name=\"B\" />\n  </variant>\n</entity>";
+        let order = vec!["costume".to_owned(), "primary".to_owned()];
+        let (range, replacement) =
+            media_reorder_replacement(source, "default", &order).expect("reorder");
+        let updated = format!(
+            "{}{}{}",
+            &source[..range.start],
+            replacement,
+            &source[range.end..]
+        );
+        let costume = updated.find("id=\"costume\"").expect("costume");
+        let primary = updated.find("id=\"primary\"").expect("primary");
+        assert!(costume < primary);
+        assert!(updated.contains("media/imports/a.png"));
+        assert!(updated.contains("media/imports/b.png"));
+    }
+
+    #[test]
+    fn pending_replacement_recomputes_a_name_after_the_disk_version_moves() {
+        let source =
+            "<entity id=\"a\" kind=\"character\" name=\"Old\">\n  <alias>One</alias>\n</entity>";
+        let pending = PendingEdit::Name {
+            name: "New".to_owned(),
+        };
+        let (range, expected, replacement) =
+            pending_replacement(source, &pending).expect("name replacement");
+        assert_eq!(expected, "Old");
+        assert_eq!(replacement, "New");
+        assert_eq!(&source[range], "Old");
+    }
+
+    #[test]
+    fn line_diff_marks_only_the_changed_lines() {
+        let lines = line_diff("one\ntwo\n", "one\nthree\n");
+        assert!(matches!(lines.first(), Some(DiffLine::Context(line)) if line.as_str() == "one"));
+        assert!(matches!(lines.get(1), Some(DiffLine::Removed(line)) if line.as_str() == "two"));
+        assert!(matches!(lines.get(2), Some(DiffLine::Added(line)) if line.as_str() == "three"));
     }
 
     #[test]

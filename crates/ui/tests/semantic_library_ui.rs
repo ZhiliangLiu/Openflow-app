@@ -385,6 +385,107 @@ fn sending_to_the_assistant_emits_the_canonical_reference(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn quick_create_uses_the_project_pinyin_id(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (library, window) =
+        cx.add_window_view(|window, cx| SemanticLibrary::new(state, window, cx));
+    window.update(|window, cx| {
+        library.update(cx, |library, cx| {
+            library.begin_create(window, cx);
+            library.set_create_name("林霄", window, cx);
+            library.submit_create(window, cx);
+        });
+    });
+    let text = wait_for_file(&handle, &runtime, window, "entities/linxiao.xml");
+    assert!(text.contains("name=\"林霄\""));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn relinking_a_broken_reference_repairs_one_card_or_all_references(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    write_entity(
+        &handle,
+        &runtime,
+        "entities/inn.xml",
+        "<entity id=\"inn\" kind=\"location\" name=\"Inn\"><variant id=\"default\" name=\"Night\"><desc>@{missing}</desc></variant></entity>",
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("inn", window, cx);
+            inspector.begin_relink(0, window, cx);
+            inspector.choose_relink_target("linxiao".to_owned(), cx);
+            inspector.apply_relink(app::SemanticRelinkScope::Card, window, cx);
+        });
+    });
+    let repaired = wait_for_text(&handle, &runtime, window, "entities/inn.xml", "@{linxiao}");
+    assert!(!repaired.contains("@{missing}"));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn setting_a_primary_media_moves_it_first(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(
+        &handle,
+        &runtime,
+        "entities/linxiao.xml",
+        "<entity id=\"linxiao\" kind=\"character\" name=\"Lin\"><variant id=\"default\" name=\"Base\"><desc /><media id=\"primary\" src=\"media/imports/a.png\" name=\"A\" /><media id=\"costume\" src=\"media/imports/b.png\" name=\"B\" /></variant></entity>",
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("linxiao", window, cx);
+            inspector.select_media("costume", false, cx);
+            inspector.set_primary_media(window, cx);
+        });
+    });
+    for _ in 0..200 {
+        window.run_until_parked();
+        if let Ok(bytes) = runtime.block_on(
+            handle.read_project_file(&WorkspacePath::parse("entities/linxiao.xml").expect("path")),
+        ) {
+            let text = String::from_utf8_lossy(&bytes);
+            let costume = text.find("id=\"costume\"");
+            let primary = text.find("id=\"primary\"");
+            if let (Some(costume), Some(primary)) = (costume, primary)
+                && costume < primary
+            {
+                runtime.block_on(harness.shutdown()).expect("test shutdown");
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("costume media never became primary");
+}
+
+#[gpui_kit::test]
 fn quick_create_suffixes_an_existing_id(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");

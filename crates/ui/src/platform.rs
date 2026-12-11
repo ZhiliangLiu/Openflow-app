@@ -98,6 +98,10 @@ impl Dialogs for DesktopDialogs {
         })
     }
 
+    fn select_files(&self) -> PortFuture<'_, Option<Vec<PathBuf>>> {
+        Box::pin(DesktopDialogs::select_files(self))
+    }
+
     fn select_save_file(&self, file_name: String) -> PortFuture<'_, Option<SaveTarget>> {
         Box::pin(async move {
             let dialog = AsyncFileDialog::new().set_file_name(&file_name);

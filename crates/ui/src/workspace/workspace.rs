@@ -845,6 +845,24 @@ impl WorkspaceShell {
         cx.notify();
     }
 
+    pub fn close_inspector(&mut self, cx: &mut Context<Self>) {
+        if self.right_tab != WorkspaceRightTab::Inspector {
+            return;
+        }
+        if self.is_compact() {
+            self.layout.right_collapsed = true;
+        } else {
+            self.right_tab = WorkspaceRightTab::Assistant;
+            self.layout.right_collapsed = false;
+        }
+        self.library_overlay = false;
+        self.compact_open = None;
+        self.left_auto_collapsed = false;
+        self.persist_local_state(cx);
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
     pub fn show_inspector(&mut self, cx: &mut Context<Self>) {
         self.right_tab = WorkspaceRightTab::Inspector;
         self.layout.right_collapsed = false;
