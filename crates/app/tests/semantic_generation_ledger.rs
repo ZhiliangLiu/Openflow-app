@@ -1375,6 +1375,7 @@ async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
         )
         .await
         .expect("text generation");
+    assert_eq!(takes.len(), 1);
     let launched_version = handle.semantic_snapshot().expect("snapshot").version();
     handle
         .commit_project_edit(
@@ -1408,6 +1409,103 @@ async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
     assert_eq!(
         std::fs::read_to_string(directory.join("results/line.md")).expect("text result"),
         "the written line"
+    );
+    harness.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn checked_adoption_rejects_a_changed_output_baseline() {
+    let harness = TestAppHarness::start().await.expect("start harness");
+    let handle = harness.handle();
+    let scripted = Arc::new(ScriptedTextProvider::new());
+    scripted.push_step(ScriptedTextStep::events(vec![
+        TextEvent::TextDelta {
+            block_id: "block-1".to_owned(),
+            text: "the first line".to_owned(),
+        },
+        TextEvent::Finished {
+            reason: FinishReason::Stop,
+        },
+    ]));
+    scripted.push_step(ScriptedTextStep::events(vec![
+        TextEvent::TextDelta {
+            block_id: "block-1".to_owned(),
+            text: "the second line".to_owned(),
+        },
+        TextEvent::Finished {
+            reason: FinishReason::Stop,
+        },
+    ]));
+    harness.install_text_provider(scripted);
+    let temp = tempfile::tempdir().expect("temp");
+    let (directory, _) = create_project(&handle, &temp, "output-baseline").await;
+    write_text_node(&handle, "line").await;
+    let node = SymbolId::parse("line").expect("node");
+    let first_takes = handle
+        .semantic_generation_execute_text_for_test(
+            node.clone(),
+            TaskId::new(),
+            "write a line".to_owned(),
+            "scripted-text".to_owned(),
+            "text-1".to_owned(),
+        )
+        .await
+        .expect("first text generation");
+    assert_eq!(first_takes.len(), 1);
+    handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                first_takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("first adoption");
+    let first_result = std::fs::read(directory.join("results/line.md")).expect("first result");
+    let second_takes = handle
+        .semantic_generation_execute_text_for_test(
+            node.clone(),
+            TaskId::new(),
+            "write another line".to_owned(),
+            "scripted-text".to_owned(),
+            "text-1".to_owned(),
+        )
+        .await
+        .expect("second text generation");
+    assert_eq!(second_takes.len(), 1);
+    std::fs::write(directory.join("results/line.md"), b"external result").expect("change output");
+    let stale = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                second_takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a changed output baseline rejects checked adoption");
+    assert_eq!(stale.code().as_str(), "project_model.stale_plan");
+    std::fs::write(directory.join("results/line.md"), &first_result).expect("restore output");
+    handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                second_takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("restored output baseline adopts");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("results/line.md")).expect("second result"),
+        "the second line"
     );
     harness.shutdown().await.expect("shutdown");
 }
