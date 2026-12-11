@@ -109,29 +109,34 @@ fn write_entity(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
         .expect("snapshot refreshed");
 }
 
-fn tree_files(root: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files = Vec::new();
-    collect_tree(root, root, &mut files);
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    files
+fn canonical_directory(directory: &Path) -> PathBuf {
+    std::fs::canonicalize(directory).expect("canonical directory")
 }
 
-fn collect_tree(root: &Path, directory: &Path, files: &mut Vec<(String, Vec<u8>)>) {
-    let entries = std::fs::read_dir(directory).expect("tree directory");
-    for entry in entries {
+fn tree_entries(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut entries = Vec::new();
+    collect_tree(root, root, &mut entries);
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries
+}
+
+fn collect_tree(root: &Path, directory: &Path, entries: &mut Vec<(String, Option<Vec<u8>>)>) {
+    let listing = std::fs::read_dir(directory).expect("tree directory");
+    for entry in listing {
         let entry = entry.expect("tree entry");
         let file_type = entry.file_type().expect("tree entry type");
         let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .expect("tree path inside root")
+            .display()
+            .to_string();
         if file_type.is_dir() {
-            collect_tree(root, &path, files);
+            entries.push((format!("{relative}/"), None));
+            collect_tree(root, &path, entries);
         } else if file_type.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .expect("tree path inside root")
-                .display()
-                .to_string();
             let bytes = std::fs::read(&path).expect("tree file");
-            files.push((relative, bytes));
+            entries.push((relative, Some(bytes)));
         }
     }
 }
@@ -203,12 +208,22 @@ fn project_is_open(
     window: &mut VisualTestContext,
     directory: &Path,
 ) -> bool {
+    let directory = canonical_directory(directory);
     window.update(|_, cx| {
         app_state
             .read(cx)
             .project()
-            .is_some_and(|project| project.directory() == directory)
+            .is_some_and(|project| project.directory() == directory.as_path())
     })
+}
+
+fn registered_directories(runtime: &tokio::runtime::Runtime, handle: &AppHandle) -> Vec<PathBuf> {
+    runtime
+        .block_on(handle.list_projects())
+        .expect("projects")
+        .iter()
+        .map(|project| project.directory().to_path_buf())
+        .collect()
 }
 
 fn route_is(shell: &Entity<AppShell>, window: &mut VisualTestContext, route: Route) -> bool {
@@ -242,8 +257,9 @@ fn welcome_resume_offers_legacy_migration_once_without_side_effects(cx: &mut Tes
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
     let legacy = legacy_directory();
-    let before = tree_files(legacy.path());
+    let before = tree_entries(legacy.path());
     seed_recents(&runtime, &handle, &[(legacy.path(), "Legacy Storyboard")]);
+    let registered_before = registered_directories(&runtime, &handle);
     let (app_state, _errors, shell, window) = open_shell(cx, &handle, None, None);
 
     window.update(|_, cx| shell.update(cx, |shell, cx| shell.navigate(Route::Welcome, cx)));
@@ -273,14 +289,11 @@ fn welcome_resume_offers_legacy_migration_once_without_side_effects(cx: &mut Tes
     );
     assert!(window.update(|_, cx| app_state.read(cx).project().is_none()));
     assert_eq!(
-        runtime
-            .block_on(handle.list_projects())
-            .expect("projects")
-            .len(),
-        1,
-        "the refused legacy folder must not register a project"
+        registered_directories(&runtime, &handle),
+        registered_before,
+        "the refused legacy folder must not change the project registry"
     );
-    assert_eq!(tree_files(legacy.path()), before);
+    assert_eq!(tree_entries(legacy.path()), before);
     assert!(!legacy.path().join(".openflow").exists());
 
     window.update(|window, cx| {
@@ -290,13 +303,17 @@ fn welcome_resume_offers_legacy_migration_once_without_side_effects(cx: &mut Tes
     pump(&runtime, window, 5);
     assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
     assert!(window.update(|_, cx| app_state.read(cx).project().is_none()));
-    assert_eq!(tree_files(legacy.path()), before);
+    assert_eq!(tree_entries(legacy.path()), before);
 
     std::fs::remove_file(legacy.path().join("storyboard.json")).expect("remove legacy canvas");
     create_project(&handle, &runtime, legacy.path());
     pump_until(&runtime, window, 200, |window| {
         project_is_open(&app_state, window, legacy.path())
     });
+    assert_eq!(
+        registered_directories(&runtime, &handle),
+        vec![canonical_directory(legacy.path())]
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -306,7 +323,7 @@ fn launch_with_a_legacy_workspace_offers_migration_once(cx: &mut TestAppContext)
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
     let legacy = legacy_directory();
-    let before = tree_files(legacy.path());
+    let before = tree_entries(legacy.path());
     let args = ui::cli::CliArgs::parse_from([
         "--workspace",
         legacy.path().to_str().expect("legacy workspace path"),
@@ -323,13 +340,8 @@ fn launch_with_a_legacy_workspace_offers_migration_once(cx: &mut TestAppContext)
         "a launch workspace must present exactly one migration offer"
     );
     assert!(window.update(|_, cx| app_state.read(cx).project().is_none()));
-    assert!(
-        runtime
-            .block_on(handle.list_projects())
-            .expect("projects")
-            .is_empty()
-    );
-    assert_eq!(tree_files(legacy.path()), before);
+    assert!(registered_directories(&runtime, &handle).is_empty());
+    assert_eq!(tree_entries(legacy.path()), before);
     assert!(!legacy.path().join(".openflow").exists());
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -356,6 +368,10 @@ fn launch_with_a_semantic_workspace_opens_the_project(cx: &mut TestAppContext) {
             && route_is(&shell, window, Route::Workspace)
     });
     assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(
+        registered_directories(&runtime, &handle),
+        vec![canonical_directory(directory.path())]
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -365,7 +381,7 @@ fn second_instance_launch_uses_the_shared_open_handler(cx: &mut TestAppContext) 
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
     let legacy = legacy_directory();
-    let before = tree_files(legacy.path());
+    let before = tree_entries(legacy.path());
     let (sender, receiver) = tokio::sync::mpsc::channel(8);
     let (app_state, _errors, shell, window) = open_shell(cx, &handle, None, Some(receiver));
 
@@ -383,7 +399,8 @@ fn second_instance_launch_uses_the_shared_open_handler(cx: &mut TestAppContext) 
         1
     );
     assert!(window.update(|_, cx| app_state.read(cx).project().is_none()));
-    assert_eq!(tree_files(legacy.path()), before);
+    assert!(registered_directories(&runtime, &handle).is_empty());
+    assert_eq!(tree_entries(legacy.path()), before);
     window.update(|window, cx| {
         window.render_frame(cx);
         window.click("project-legacy-migration-cancel", cx);
@@ -405,6 +422,10 @@ fn second_instance_launch_uses_the_shared_open_handler(cx: &mut TestAppContext) 
         project_is_open(&app_state, window, directory.path())
             && route_is(&shell, window, Route::Workspace)
     });
+    assert_eq!(
+        registered_directories(&runtime, &handle),
+        vec![canonical_directory(directory.path())]
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -414,7 +435,7 @@ fn the_folder_picker_offers_migration_for_a_legacy_directory(cx: &mut TestAppCon
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
     let legacy = legacy_directory();
-    let before = tree_files(legacy.path());
+    let before = tree_entries(legacy.path());
     let (app_state, _errors, _shell, window) = open_shell(cx, &handle, None, None);
 
     window.update(|window, cx| {
@@ -433,13 +454,8 @@ fn the_folder_picker_offers_migration_for_a_legacy_directory(cx: &mut TestAppCon
         1
     );
     assert!(window.update(|_, cx| app_state.read(cx).project().is_none()));
-    assert!(
-        runtime
-            .block_on(handle.list_projects())
-            .expect("projects")
-            .is_empty()
-    );
-    assert_eq!(tree_files(legacy.path()), before);
+    assert!(registered_directories(&runtime, &handle).is_empty());
+    assert_eq!(tree_entries(legacy.path()), before);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -451,7 +467,7 @@ fn a_plain_directory_is_refused_without_a_migration_offer(cx: &mut TestAppContex
     let directory = tempfile::tempdir().expect("plain directory");
     let notes = directory.path().join("notes.json");
     std::fs::write(&notes, br#"{"version":2}"#).expect("plain file");
-    let before = tree_files(directory.path());
+    let before = tree_entries(directory.path());
     let (app_state, errors, _shell, window) = open_shell(cx, &handle, None, None);
 
     window.update(|window, cx| {
@@ -470,13 +486,8 @@ fn a_plain_directory_is_refused_without_a_migration_offer(cx: &mut TestAppContex
         "an unsupported directory must not offer migration or a copy"
     );
     assert!(window.update(|_, cx| app_state.read(cx).project().is_none()));
-    assert!(
-        runtime
-            .block_on(handle.list_projects())
-            .expect("projects")
-            .is_empty()
-    );
-    assert_eq!(tree_files(directory.path()), before);
+    assert!(registered_directories(&runtime, &handle).is_empty());
+    assert_eq!(tree_entries(directory.path()), before);
     assert!(!directory.path().join(".openflow").exists());
 
     std::fs::remove_file(&notes).expect("remove plain file");
@@ -512,6 +523,10 @@ fn the_menu_open_picker_opens_a_semantic_project(cx: &mut TestAppContext) {
             && route_is(&shell, window, Route::Workspace)
     });
     assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(
+        registered_directories(&runtime, &handle),
+        vec![canonical_directory(directory.path())]
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -526,7 +541,7 @@ fn identity_conflicts_keep_the_dialog_and_relocate_resumes_the_project(cx: &mut 
     let copy = tempfile::tempdir().expect("copy directory");
     let copy_directory = copy.path().join("relocated");
     copy_tree(original.path(), &copy_directory);
-    let copy_before = tree_files(&copy_directory);
+    let copy_before = tree_entries(&copy_directory);
     let (app_state, _errors, shell, window) = open_shell(cx, &handle, None, None);
     pump_until(&runtime, window, 200, |window| {
         project_is_open(&app_state, window, original.path())
@@ -556,13 +571,11 @@ fn identity_conflicts_keep_the_dialog_and_relocate_resumes_the_project(cx: &mut 
         1
     );
     assert!(project_is_open(&app_state, window, original.path()));
-    let registered = runtime.block_on(handle.list_projects()).expect("projects");
-    assert_eq!(registered.len(), 1);
     assert_eq!(
-        registered.first().map(|entry| entry.directory()),
-        Some(original.path())
+        registered_directories(&runtime, &handle),
+        vec![canonical_directory(original.path())]
     );
-    assert_eq!(tree_files(&copy_directory), copy_before);
+    assert_eq!(tree_entries(&copy_directory), copy_before);
 
     window.update(|window, cx| {
         window.render_frame(cx);
@@ -571,7 +584,7 @@ fn identity_conflicts_keep_the_dialog_and_relocate_resumes_the_project(cx: &mut 
     pump(&runtime, window, 5);
     assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
     assert!(project_is_open(&app_state, window, original.path()));
-    assert_eq!(tree_files(&copy_directory), copy_before);
+    assert_eq!(tree_entries(&copy_directory), copy_before);
 
     open_copy(window);
     window.update(|window, cx| {
@@ -583,11 +596,9 @@ fn identity_conflicts_keep_the_dialog_and_relocate_resumes_the_project(cx: &mut 
             && route_is(&shell, window, Route::Workspace)
     });
     assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
-    let registered = runtime.block_on(handle.list_projects()).expect("projects");
-    assert_eq!(registered.len(), 1);
     assert_eq!(
-        registered.first().map(|entry| entry.directory()),
-        Some(copy_directory.as_path())
+        registered_directories(&runtime, &handle),
+        vec![canonical_directory(&copy_directory)]
     );
     runtime
         .block_on(handle.refresh_semantic_snapshot())
@@ -608,5 +619,49 @@ fn identity_conflicts_keep_the_dialog_and_relocate_resumes_the_project(cx: &mut 
         original.path().join("entities/linxiao.xml").exists(),
         "relocating must leave the previous directory untouched"
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn window_close_confirms_a_document_save_conflict(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let (_app_state, _errors, _shell, window) = open_shell(cx, &handle, None, None);
+    assert!(
+        window.simulate_close(),
+        "a window without document conflicts must close without confirmation"
+    );
+
+    let path = WorkspacePath::parse("docs/conflict.md").expect("document path");
+    runtime
+        .block_on(handle.create_project_file(&path))
+        .expect("document created");
+    let document = runtime
+        .block_on(handle.open_document(&path))
+        .expect("document opened");
+    std::fs::write(directory.path().join("docs/conflict.md"), b"external edit")
+        .expect("external edit");
+    let conflict =
+        runtime.block_on(handle.save_document(document.id(), "local edit".to_owned(), None));
+    assert!(
+        conflict.is_err(),
+        "the external edit must conflict with the local save"
+    );
+
+    assert!(
+        !window.simulate_close(),
+        "a document save conflict must require confirmation"
+    );
+    assert!(dialog_visible(window, "window-close-primary"));
+    assert!(window.update(|window, _| window.try_find("close-discard").is_some()));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("window-close-cancel", cx);
+    });
+    pump(&runtime, window, 5);
+    assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
