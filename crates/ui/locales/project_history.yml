@@ -134,6 +134,9 @@ project_history.restore.file_body:
 project_history.restore.action:
   en: 'Restore'
   zh-CN: '恢复'
+project_history.restore.loading:
+  en: 'Restoring…'
+  zh-CN: '正在恢复…'
 project_history.restore.done:
   en: 'Project restored to %{commit}.'
   zh-CN: '项目已恢复到 %{commit}。'
@@ -200,6 +203,9 @@ project_trash.days_left_one:
 project_trash.expires_today:
   en: 'Less than a day left'
   zh-CN: '剩余不到 1 天'
+project_trash.expired:
+  en: 'Expired'
+  zh-CN: '已过期'
 project_trash.restore_action:
   en: 'Restore'
   zh-CN: '恢复'

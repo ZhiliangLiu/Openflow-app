@@ -23,11 +23,11 @@ fn handle() -> Option<Handle> {
         .or_else(|| Handle::try_current().ok())
 }
 
-pub fn unavailable() -> AppError {
+pub(crate) fn runtime_unavailable() -> AppError {
     AppError::new(ErrorCode::from_static("app.runtime_unavailable"))
 }
 
-pub fn spawn<T: Send + 'static>(
+pub(crate) fn spawn<T: Send + 'static>(
     future: impl Future<Output = T> + Send + 'static,
 ) -> oneshot::Receiver<T> {
     let (sender, receiver) = oneshot::channel();
@@ -47,7 +47,7 @@ pub fn spawn<T: Send + 'static>(
     receiver
 }
 
-pub fn run_task<T: Send + 'static>(
+pub(crate) fn run_task<T: Send + 'static>(
     start: Result<TaskHandle<T>, AppError>,
 ) -> oneshot::Receiver<Result<T, AppError>> {
     match start {

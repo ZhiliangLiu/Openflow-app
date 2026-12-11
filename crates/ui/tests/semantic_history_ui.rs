@@ -362,6 +362,87 @@ fn history_restores_a_checkpoint_and_can_checkpoint_the_restore(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn history_restores_a_single_selected_file(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    ui::state::runtime::install(runtime.handle().clone());
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(&handle, &runtime, "entities/inn.xml", ENTITY_V1);
+    manual_checkpoint(&handle, &runtime, "Before rewrite");
+    overwrite_file(
+        &handle,
+        &runtime,
+        directory.path(),
+        "entities/inn.xml",
+        ENTITY_V2,
+    );
+    manual_checkpoint(&handle, &runtime, "After rewrite");
+    install_test_theme(cx);
+    let (shell, window) = open_shell(&handle, cx);
+    window.update(|window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+        shell.update(cx, |shell, cx| shell.open_version_history(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| {
+            shell
+                .read(cx)
+                .project_history_panel()
+                .read(cx)
+                .entry_count()
+                >= 2
+        })
+    });
+    window.update(|_, cx| {
+        shell.update(cx, |shell, cx| {
+            shell
+                .project_history_panel()
+                .update(cx, |panel, cx| panel.select_entry(1, cx));
+        });
+    });
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| {
+            shell
+                .read(cx)
+                .project_history_panel()
+                .read(cx)
+                .plan()
+                .is_some()
+        })
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("project-history-change-restore-entities/inn.xml", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+    });
+    activate_button(window, "project-history-restore-file-primary");
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| {
+            shell
+                .read(cx)
+                .project_history_panel()
+                .read(cx)
+                .is_restored()
+        })
+    });
+    let path = WorkspacePath::parse("entities/inn.xml").expect("entity path");
+    let restored = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("entity read");
+    assert_eq!(String::from_utf8_lossy(&restored), ENTITY_V1);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn trash_restores_an_entry_and_purge_requires_confirmation(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     ui::state::runtime::install(runtime.handle().clone());

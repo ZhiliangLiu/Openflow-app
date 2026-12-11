@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use app::TrashEntry;
 use app::TrashId;
 use app::TrashPurgeApproval;
@@ -20,11 +22,15 @@ use crate::design::{
     EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusTone, action_button,
     typography,
 };
-use crate::i18n::localize_count;
+use crate::i18n::{localize_count, localize_error};
+use crate::state::runtime::{run_task, runtime_unavailable};
 use crate::state::{AppState, AppStateEvent};
+
+const SECONDS_PER_DAY: i64 = 86_400;
 
 pub struct ProjectTrashPanel {
     app_state: Entity<AppState>,
+    project: Option<PathBuf>,
     entries: Vec<TrashEntry>,
     used_bytes: u64,
     digest: String,
@@ -42,8 +48,13 @@ pub struct ProjectTrashPanel {
 impl ProjectTrashPanel {
     pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let project = app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
         let mut panel = Self {
             app_state: app_state.clone(),
+            project,
             entries: Vec::new(),
             used_bytes: 0,
             digest: String::new(),
@@ -58,6 +69,7 @@ impl ProjectTrashPanel {
             _subscriptions: Vec::new(),
         };
         let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
+            this.sync_project(cx);
             if this.active
                 && matches!(
                     event,
@@ -71,7 +83,6 @@ impl ProjectTrashPanel {
             cx.notify();
         });
         panel._subscriptions.push(subscription);
-        panel.refresh(cx);
         panel
     }
 
@@ -91,15 +102,24 @@ impl ProjectTrashPanel {
         }
     }
 
+    fn sync_project(&mut self, cx: &App) {
+        let project = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        if project != self.project {
+            self.project = project;
+            self.clear_project_state();
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
-        if self.app_state.read(cx).project().is_none() {
-            self.entries.clear();
-            self.used_bytes = 0;
-            self.digest.clear();
-            self.selected = None;
-            self.loading = false;
+        self.sync_project(cx);
+        if self.project.is_none() {
+            self.clear_project_state();
             cx.notify();
             return;
         }
@@ -107,10 +127,10 @@ impl ProjectTrashPanel {
         self.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let receiver = crate::state::runtime::run_task(handle.project_trash(TrashQuery::new()));
+            let receiver = run_task(handle.project_trash(TrashQuery::new()));
             let result = match receiver.await {
                 Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::unavailable()),
+                Err(_) => Err(runtime_unavailable()),
             };
             if let Err(error) = this.update(cx, |panel, cx| {
                 if panel.load_generation != generation {
@@ -130,7 +150,7 @@ impl ProjectTrashPanel {
                         }
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -139,6 +159,17 @@ impl ProjectTrashPanel {
             }
         })
         .detach();
+    }
+
+    fn clear_project_state(&mut self) {
+        self.entries.clear();
+        self.used_bytes = 0;
+        self.digest.clear();
+        self.selected = None;
+        self.loading = false;
+        self.busy = false;
+        self.notice = None;
+        self.error = None;
     }
 
     pub fn entry_count(&self) -> usize {
@@ -195,6 +226,7 @@ impl ProjectTrashPanel {
         };
         let path = entry.original_path().as_str().to_owned();
         let handle = self.app_state.read(cx).handle().clone();
+        let project = self.project.clone();
         self.busy = true;
         self.error = None;
         self.notice = None;
@@ -202,6 +234,9 @@ impl ProjectTrashPanel {
         cx.spawn(async move |this, cx| {
             let result = handle.restore_trashed_media(id).await;
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.project != project {
+                    return;
+                }
                 panel.busy = false;
                 match result {
                     Ok(_) => {
@@ -213,7 +248,7 @@ impl ProjectTrashPanel {
                         panel.refresh(cx);
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -248,8 +283,18 @@ impl ProjectTrashPanel {
             ));
         }
         let panel = cx.entity();
+        let panel_project = self.project.clone();
+        let digest = self.digest.clone();
+        let entries = self
+            .entries
+            .iter()
+            .map(|entry| entry.id().clone())
+            .collect::<Vec<_>>();
         window.open_app_dialog(cx, move |_, _| {
             let panel = panel.clone();
+            let panel_project = panel_project.clone();
+            let digest = digest.clone();
+            let entries = entries.clone();
             AppDialog::new("project-trash-purge")
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
@@ -261,42 +306,53 @@ impl ProjectTrashPanel {
                         .primary(t!("project_trash.purge.action")),
                 )
                 .on_confirm(move |_, _, cx| {
-                    panel.update(cx, |panel, cx| panel.purge_all(cx));
+                    panel.update(cx, |panel, cx| {
+                        panel.purge_entries(
+                            panel_project.clone(),
+                            entries.clone(),
+                            digest.clone(),
+                            cx,
+                        )
+                    });
                     true
                 })
         });
     }
 
-    fn purge_all(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.entries.is_empty() {
+    fn purge_entries(
+        &mut self,
+        panel_project: Option<PathBuf>,
+        entries: Vec<TrashId>,
+        digest: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || entries.is_empty() || self.project != panel_project {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
         let project = match handle.project_epoch() {
             Ok(epoch) => epoch.project().clone(),
             Err(error) => {
-                self.error = Some(crate::i18n::localize_error(&error).message.into());
+                self.error = Some(localize_error(&error).message.into());
                 cx.notify();
                 return;
             }
         };
-        let entries = self
-            .entries
-            .iter()
-            .map(|entry| entry.id().clone())
-            .collect::<Vec<_>>();
-        let approval = TrashPurgeApproval::new(project, entries, self.digest.clone());
+        let approval = TrashPurgeApproval::new(project, entries, digest);
         self.busy = true;
         self.error = None;
         self.notice = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let receiver = crate::state::runtime::run_task(handle.purge_project_trash(approval));
+            let receiver = run_task(handle.purge_project_trash(approval));
             let result = match receiver.await {
                 Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::unavailable()),
+                Err(_) => Err(runtime_unavailable()),
             };
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.project != panel_project {
+                    return;
+                }
                 panel.busy = false;
                 match result {
                     Ok(report) => {
@@ -317,7 +373,7 @@ impl ProjectTrashPanel {
                         panel.refresh(cx);
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -342,12 +398,23 @@ fn reason_label(reason: TrashReason) -> SharedString {
     }
 }
 
-fn expiry_label(entry: &TrashEntry) -> String {
-    let days = (entry.expires_at() - Utc::now()).num_days();
-    if days > 0 {
-        localize_count("project_trash.days_left", days as usize)
+fn remaining_days(expires_at: chrono::DateTime<Utc>, now: chrono::DateTime<Utc>) -> i64 {
+    let seconds = (expires_at - now).num_seconds();
+    if seconds <= 0 {
+        seconds / SECONDS_PER_DAY
     } else {
+        seconds.saturating_add(SECONDS_PER_DAY - 1) / SECONDS_PER_DAY
+    }
+}
+
+fn expiry_label(entry: &TrashEntry) -> String {
+    let days = remaining_days(entry.expires_at(), Utc::now());
+    if days <= 0 {
+        t!("project_trash.expired").into_owned()
+    } else if days == 1 {
         t!("project_trash.expires_today").into_owned()
+    } else {
+        localize_count("project_trash.days_left", days as usize)
     }
 }
 
@@ -529,5 +596,29 @@ impl ProjectTrashPanel {
             self.selected = Some(id);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::DateTime;
+    use chrono::Duration;
+
+    use super::remaining_days;
+
+    #[test]
+    fn remaining_days_rounds_partial_days_up() {
+        let now = DateTime::from_timestamp(0, 0).expect("timestamp");
+        assert_eq!(remaining_days(now + Duration::days(7), now), 7);
+        assert_eq!(
+            remaining_days(now + Duration::seconds(7 * 86_400 - 1), now),
+            7
+        );
+        assert_eq!(remaining_days(now + Duration::seconds(86_400 + 1), now), 2);
+        assert_eq!(remaining_days(now + Duration::seconds(86_400), now), 1);
+        assert_eq!(remaining_days(now, now), 0);
+        assert_eq!(remaining_days(now - Duration::seconds(1), now), 0);
+        assert_eq!(remaining_days(now - Duration::days(1), now), -1);
+        assert_eq!(remaining_days(now - Duration::days(8), now), -8);
     }
 }

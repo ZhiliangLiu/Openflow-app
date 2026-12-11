@@ -1818,6 +1818,13 @@ impl PanelPreview {
             SnapshotPanel::Trash(_) => None,
         }
     }
+
+    fn trash_panel(&self) -> Option<Entity<ProjectTrashPanel>> {
+        match &self.panel {
+            SnapshotPanel::History(_) => None,
+            SnapshotPanel::Trash(panel) => Some(panel.clone()),
+        }
+    }
 }
 
 impl Render for PanelPreview {
@@ -1915,6 +1922,15 @@ fn prepare_history_sample(
     })
 }
 
+fn reset_history_sessions(directory: &Path) -> Result<(), String> {
+    let sessions = directory.join(".agent").join("sessions");
+    match std::fs::remove_dir_all(&sessions) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("failed to reset history sessions: {error}")),
+    }
+}
+
 fn open_panel_preview_window(
     handle: AppHandle,
     overlay: SnapshotOverlay,
@@ -1927,9 +1943,13 @@ fn open_panel_preview_window(
         let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
             let state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let panel = if history {
-                SnapshotPanel::History(cx.new(|cx| ProjectHistoryPanel::new(state, window, cx)))
+                let panel = cx.new(|cx| ProjectHistoryPanel::new(state, window, cx));
+                panel.update(cx, |panel, cx| panel.set_active(true, cx));
+                SnapshotPanel::History(panel)
             } else {
-                SnapshotPanel::Trash(cx.new(|cx| ProjectTrashPanel::new(state, window, cx)))
+                let panel = cx.new(|cx| ProjectTrashPanel::new(state, window, cx));
+                panel.update(cx, |panel, cx| panel.set_active(true, cx));
+                SnapshotPanel::Trash(panel)
             };
             let width = if history {
                 HISTORY_PREVIEW_WIDTH
@@ -1960,6 +1980,7 @@ fn capture_workspace_panel(
     let handle = harness.handle();
     let history_directory = harness.data_directory().join(HISTORY_SAMPLE_DIRECTORY);
     let sample_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
+    reset_history_sessions(&history_directory)?;
     runtime
         .block_on(handle.open_semantic_project(ProjectLocation::new(history_directory)))
         .map_err(|error| format!("failed to open history sample: {error:?}"))?;
@@ -1968,6 +1989,26 @@ fn capture_workspace_panel(
     let mut result = pump_frames(window_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx);
     if result.is_ok() {
         settle(cx, ROUTE_SETTLE_DELAY);
+    }
+    if result.is_ok() && overlay == SnapshotOverlay::WorkspaceTrash {
+        for _ in 0..100 {
+            let count = cx.update(|cx| {
+                view.read(cx)
+                    .trash_panel()
+                    .map(|panel| panel.read(cx).entry_count())
+                    .unwrap_or(0)
+            });
+            if count > 0 {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            if let Err(error) = pump_frames(window_handle, 1, Some(POINTER_AWAY), cx) {
+                result = Err(error);
+                break;
+            }
+        }
     }
     if result.is_ok() && overlay == SnapshotOverlay::WorkspaceVersionHistory {
         for _ in 0..100 {

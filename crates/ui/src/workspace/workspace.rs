@@ -877,7 +877,6 @@ impl WorkspaceShell {
         });
         self.trash
             .update(cx, |trash, cx| trash.set_active(false, cx));
-        self.reset_columns(cx);
         cx.notify();
     }
 
@@ -892,7 +891,6 @@ impl WorkspaceShell {
         });
         self.history
             .update(cx, |history, cx| history.set_active(false, cx));
-        self.reset_columns(cx);
         cx.notify();
     }
 
@@ -2077,7 +2075,6 @@ impl WorkspaceShell {
                 workspace.update(cx, |workspace, cx| {
                     workspace.history_open = false;
                     workspace.deactivate_history(cx);
-                    workspace.reset_columns(cx);
                     cx.notify();
                 });
             })
@@ -2106,7 +2103,6 @@ impl WorkspaceShell {
                 workspace.update(cx, |workspace, cx| {
                     workspace.trash_open = false;
                     workspace.deactivate_trash(cx);
-                    workspace.reset_columns(cx);
                     cx.notify();
                 });
             })
@@ -2519,14 +2515,12 @@ impl Render for WorkspaceShell {
                 if this.history_open {
                     this.history_open = false;
                     this.deactivate_history(cx);
-                    this.reset_columns(cx);
                     cx.stop_propagation();
                     return;
                 }
                 if this.trash_open {
                     this.trash_open = false;
                     this.deactivate_trash(cx);
-                    this.reset_columns(cx);
                     cx.stop_propagation();
                     return;
                 }

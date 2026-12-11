@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
+use std::str::from_utf8;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -29,12 +31,16 @@ use crate::design::{
     EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusTone, action_button,
     icon_button, input_style, typography,
 };
-use crate::i18n::localize_count;
+use crate::format::date_time;
+use crate::i18n::{localize_count, localize_error};
+use crate::state::runtime::{run_task, runtime_unavailable};
 use crate::state::{AppState, AppStateEvent};
 
 const HISTORY_PAGE_LIMIT: usize = 50;
 const MAX_DIFF_LINES: usize = 80;
+const MAX_DIFF_LINE_CHARS: usize = 400;
 const MAX_DIFF_SCAN_LINES: usize = 4000;
+const MAX_AUTHOR_CHARS: usize = 24;
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -162,6 +168,7 @@ impl DiffPreview {
 
 pub struct ProjectHistoryPanel {
     app_state: Entity<AppState>,
+    project: Option<PathBuf>,
     entries: Vec<HistoryEntry>,
     next: Option<CommitId>,
     expanded_runs: HashSet<CommitId>,
@@ -191,8 +198,13 @@ impl ProjectHistoryPanel {
                 .placeholder(t!("project_history.checkpoint.placeholder").into_owned())
         });
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let project = app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
         let mut panel = Self {
             app_state: app_state.clone(),
+            project,
             entries: Vec::new(),
             next: None,
             expanded_runs: HashSet::new(),
@@ -215,6 +227,7 @@ impl ProjectHistoryPanel {
             _subscriptions: Vec::new(),
         };
         let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
+            this.sync_project(cx);
             if this.active
                 && matches!(
                     event,
@@ -228,7 +241,6 @@ impl ProjectHistoryPanel {
             cx.notify();
         });
         panel._subscriptions.push(subscription);
-        panel.refresh(cx);
         panel
     }
 
@@ -248,18 +260,23 @@ impl ProjectHistoryPanel {
         }
     }
 
+    fn sync_project(&mut self, cx: &App) {
+        let project = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        if project != self.project {
+            self.project = project;
+            self.clear_project_state();
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load_generation = self.load_generation.wrapping_add(1);
-        if self.app_state.read(cx).project().is_none() {
-            self.entries.clear();
-            self.next = None;
-            self.selected = None;
-            self.plan = None;
-            self.selected_change = None;
-            self.diff = None;
-            self.loading = false;
-            self.previewing = false;
-            self.preview_generation = self.preview_generation.wrapping_add(1);
+        self.sync_project(cx);
+        if self.project.is_none() {
+            self.clear_project_state();
             cx.notify();
             return;
         }
@@ -269,12 +286,10 @@ impl ProjectHistoryPanel {
         self.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let receiver = crate::state::runtime::run_task(
-                handle.project_history(HistoryQuery::new(HISTORY_PAGE_LIMIT)),
-            );
+            let receiver = run_task(handle.project_history(HistoryQuery::new(HISTORY_PAGE_LIMIT)));
             let result = match receiver.await {
                 Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::unavailable()),
+                Err(_) => Err(runtime_unavailable()),
             };
             if let Err(error) = this.update(cx, |panel, cx| {
                 if panel.load_generation != generation {
@@ -284,7 +299,7 @@ impl ProjectHistoryPanel {
                 match result {
                     Ok(page) => panel.apply_page(&page),
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -293,6 +308,24 @@ impl ProjectHistoryPanel {
             }
         })
         .detach();
+    }
+
+    fn clear_project_state(&mut self) {
+        self.entries.clear();
+        self.next = None;
+        self.selected = None;
+        self.plan = None;
+        self.selected_change = None;
+        self.diff = None;
+        self.expanded_runs.clear();
+        self.restored = None;
+        self.notice = None;
+        self.error = None;
+        self.loading = false;
+        self.previewing = false;
+        self.restoring = false;
+        self.saving_checkpoint = false;
+        self.preview_generation = self.preview_generation.wrapping_add(1);
     }
 
     fn apply_page(&mut self, page: &app::HistoryPage) {
@@ -315,21 +348,29 @@ impl ProjectHistoryPanel {
     }
 
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
         let Some(after) = self.next.clone() else {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.load_generation;
+        let project = self.project.clone();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let receiver = crate::state::runtime::run_task(
+            let receiver = run_task(
                 handle.project_history(HistoryQuery::new(HISTORY_PAGE_LIMIT).with_after(after)),
             );
             let result = match receiver.await {
                 Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::unavailable()),
+                Err(_) => Err(runtime_unavailable()),
             };
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.load_generation != generation || panel.project != project {
+                    return;
+                }
                 panel.loading = false;
                 match result {
                     Ok(page) => {
@@ -337,7 +378,7 @@ impl ProjectHistoryPanel {
                         panel.next = page.next().cloned();
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -469,10 +510,10 @@ impl ProjectHistoryPanel {
         let handle = self.app_state.read(cx).handle().clone();
         let target = RestoreTarget::project(commit);
         cx.spawn(async move |this, cx| {
-            let receiver = crate::state::runtime::run_task(handle.preview_project_restore(target));
+            let receiver = run_task(handle.preview_project_restore(target));
             let result = match receiver.await {
                 Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::unavailable()),
+                Err(_) => Err(runtime_unavailable()),
             };
             if let Err(error) = this.update(cx, |panel, cx| {
                 if panel.preview_generation != generation {
@@ -482,7 +523,7 @@ impl ProjectHistoryPanel {
                 match result {
                     Ok(plan) => panel.plan = Some(plan),
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -509,18 +550,21 @@ impl ProjectHistoryPanel {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
+        let project = self.project.clone();
         self.saving_checkpoint = true;
         self.notice = None;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let receiver =
-                crate::state::runtime::run_task(handle.checkpoint_project(title.clone()));
+            let receiver = run_task(handle.checkpoint_project(title.clone()));
             let result = match receiver.await {
                 Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::unavailable()),
+                Err(_) => Err(runtime_unavailable()),
             };
             if let Err(error) = this.update_in(cx, |panel, window, cx| {
+                if panel.project != project {
+                    return;
+                }
                 panel.saving_checkpoint = false;
                 match result {
                     Ok(Some(_)) => {
@@ -542,7 +586,7 @@ impl ProjectHistoryPanel {
                         );
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -562,6 +606,7 @@ impl ProjectHistoryPanel {
         }
         let handle = self.app_state.read(cx).handle().clone();
         let commit = plan.target().clone();
+        let project = self.project.clone();
         self.restoring = true;
         self.error = None;
         self.notice = None;
@@ -569,6 +614,9 @@ impl ProjectHistoryPanel {
         cx.spawn(async move |this, cx| {
             let result = handle.restore_project(plan, Default::default()).await;
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.project != project {
+                    return;
+                }
                 panel.restoring = false;
                 match result {
                     Ok(_) => {
@@ -587,7 +635,7 @@ impl ProjectHistoryPanel {
                         panel.refresh(cx);
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -608,9 +656,11 @@ impl ProjectHistoryPanel {
             return;
         };
         let panel = cx.entity();
+        let project = self.project.clone();
         let dialog_path = path.clone();
         window.open_app_dialog(cx, move |_, _| {
             let panel = panel.clone();
+            let project = project.clone();
             let commit = commit.clone();
             let path = dialog_path.clone();
             let title = t!(
@@ -630,36 +680,46 @@ impl ProjectHistoryPanel {
                 )
                 .on_confirm(move |_, _, cx| {
                     panel.update(cx, |panel, cx| {
-                        panel.restore_file(commit.clone(), path.clone(), cx)
+                        panel.restore_file(project.clone(), commit.clone(), path.clone(), cx)
                     });
                     true
                 })
         });
     }
 
-    fn restore_file(&mut self, commit: CommitId, path: WorkspacePath, cx: &mut Context<Self>) {
-        if self.restoring {
+    fn restore_file(
+        &mut self,
+        project: Option<PathBuf>,
+        commit: CommitId,
+        path: WorkspacePath,
+        cx: &mut Context<Self>,
+    ) {
+        if self.restoring || self.project != project || self.selected_commit() != Some(&commit) {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
         let restored_commit = commit.clone();
+        let task_project = project.clone();
         self.restoring = true;
         self.error = None;
         self.notice = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = async {
-                let receiver = crate::state::runtime::run_task(
+                let receiver = run_task(
                     handle.preview_project_restore(RestoreTarget::paths(commit, vec![path])),
                 );
                 let plan = match receiver.await {
                     Ok(result) => result?,
-                    Err(_) => return Err(crate::state::runtime::unavailable()),
+                    Err(_) => return Err(runtime_unavailable()),
                 };
                 handle.restore_project(plan, Default::default()).await
             }
             .await;
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.project != task_project {
+                    return;
+                }
                 panel.restoring = false;
                 match result {
                     Ok(_) => {
@@ -678,7 +738,7 @@ impl ProjectHistoryPanel {
                         panel.refresh(cx);
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -697,15 +757,19 @@ impl ProjectHistoryPanel {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
+        let project = self.project.clone();
         self.saving_checkpoint = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let receiver = crate::state::runtime::run_task(handle.checkpoint_after_restore(commit));
+            let receiver = run_task(handle.checkpoint_after_restore(commit));
             let result = match receiver.await {
                 Ok(result) => result,
-                Err(_) => Err(crate::state::runtime::unavailable()),
+                Err(_) => Err(runtime_unavailable()),
             };
             if let Err(error) = this.update_in(cx, |panel, _, cx| {
+                if panel.project != project {
+                    return;
+                }
                 panel.saving_checkpoint = false;
                 match result {
                     Ok(Some(summary)) => {
@@ -729,7 +793,7 @@ impl ProjectHistoryPanel {
                         panel.restored = None;
                     }
                     Err(error) => {
-                        panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        panel.error = Some(localize_error(&error).message.into());
                     }
                 }
                 cx.notify();
@@ -789,22 +853,35 @@ fn system_time_seconds(time: SystemTime) -> u64 {
 }
 
 fn time_label(time: SystemTime) -> String {
-    crate::format::date_time(
+    date_time(
         system_time_seconds(time),
         system_time_seconds(SystemTime::now()),
     )
 }
 
+fn author_label(name: &str) -> SharedString {
+    let mut characters = name.chars();
+    let label = characters
+        .by_ref()
+        .take(MAX_AUTHOR_CHARS)
+        .collect::<String>();
+    if characters.next().is_some() {
+        SharedString::from(format!("{label}…"))
+    } else {
+        SharedString::from(label)
+    }
+}
+
 fn preview_diff(change: &app::RestoreChange) -> DiffPreview {
     let before = match change.before_bytes() {
-        Some(bytes) => match std::str::from_utf8(bytes) {
+        Some(bytes) => match from_utf8(bytes) {
             Ok(text) => Some(text),
             Err(_) => return DiffPreview::binary(),
         },
         None => None,
     };
     let after = match change.after_bytes() {
-        Some(bytes) => match std::str::from_utf8(bytes) {
+        Some(bytes) => match from_utf8(bytes) {
             Ok(text) => Some(text),
             Err(_) => return DiffPreview::binary(),
         },
@@ -820,6 +897,23 @@ fn preview_diff(change: &app::RestoreChange) -> DiffPreview {
     preview.truncated |=
         before_lines.len() > MAX_DIFF_SCAN_LINES || after_lines.len() > MAX_DIFF_SCAN_LINES;
     preview
+}
+
+fn clip_diff_line(line: &str) -> (String, bool) {
+    match line.char_indices().nth(MAX_DIFF_LINE_CHARS) {
+        Some((index, _)) => (line[..index].to_owned(), true),
+        None => (line.to_owned(), false),
+    }
+}
+
+fn push_diff_line(lines: &mut Vec<DiffLine>, tone: DiffLineTone, text: &str, truncated: &mut bool) {
+    if lines.len() >= MAX_DIFF_LINES {
+        *truncated = true;
+        return;
+    }
+    let (text, clipped) = clip_diff_line(text);
+    *truncated |= clipped;
+    lines.push(DiffLine { tone, text });
 }
 
 fn diff_lines(before: &[&str], after: &[&str]) -> DiffPreview {
@@ -843,42 +937,26 @@ fn diff_lines(before: &[&str], after: &[&str]) -> DiffPreview {
     if prefix > 0
         && let Some(line) = before.get(prefix - 1)
     {
-        lines.push(DiffLine {
-            tone: DiffLineTone::Context,
-            text: (*line).to_owned(),
-        });
+        push_diff_line(&mut lines, DiffLineTone::Context, line, &mut truncated);
     }
     for line in removed {
         if lines.len() >= MAX_DIFF_LINES {
             truncated = true;
             break;
         }
-        lines.push(DiffLine {
-            tone: DiffLineTone::Removed,
-            text: (*line).to_owned(),
-        });
+        push_diff_line(&mut lines, DiffLineTone::Removed, line, &mut truncated);
     }
     for line in added {
         if lines.len() >= MAX_DIFF_LINES {
             truncated = true;
             break;
         }
-        lines.push(DiffLine {
-            tone: DiffLineTone::Added,
-            text: (*line).to_owned(),
-        });
+        push_diff_line(&mut lines, DiffLineTone::Added, line, &mut truncated);
     }
     if suffix > 0
         && let Some(line) = after.get(after.len() - suffix)
     {
-        if lines.len() < MAX_DIFF_LINES {
-            lines.push(DiffLine {
-                tone: DiffLineTone::Context,
-                text: (*line).to_owned(),
-            });
-        } else {
-            truncated = true;
-        }
+        push_diff_line(&mut lines, DiffLineTone::Context, line, &mut truncated);
     }
     DiffPreview {
         lines,
@@ -1042,9 +1120,11 @@ impl Render for ProjectHistoryPanel {
                             .text_color(theme.colors.text.secondary)
                             .child(t!("project_history.checkpoint.title")),
                     )
-                    .child(h_flex().items_center().gap_2().child(
-                        div().flex_1().min_w_0().child(
-                            input_style(
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(input_style(
                                 Input::new(&self.checkpoint_title).w_full().aria_label(
                                     t!("project_history.checkpoint.title").into_owned(),
                                 ),
@@ -1053,25 +1133,22 @@ impl Render for ProjectHistoryPanel {
                                 false,
                                 false,
                                 cx,
+                            )))
+                            .child(
+                                icon_button(
+                                    "project-history-checkpoint",
+                                    concept(Concept::Add),
+                                    checkpoint_hint.clone(),
+                                    checkpoint_enabled,
+                                    cx,
+                                )
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.create_checkpoint(window, cx);
+                                    },
+                                )),
                             ),
-                        ),
-                    ))
-                    .child(
-                        h_flex().w_full().justify_end().child(
-                            icon_button(
-                                "project-history-checkpoint",
-                                concept(Concept::Add),
-                                checkpoint_hint.clone(),
-                                checkpoint_enabled,
-                                cx,
-                            )
-                            .xsmall()
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.create_checkpoint(window, cx);
-                                },
-                            )),
-                        ),
                     ),
             )
             .when_some(error, |panel, error| {
@@ -1092,105 +1169,129 @@ impl Render for ProjectHistoryPanel {
                     .child(
                         v_flex()
                             .w_full()
-                            .gap_1()
-                            .when(self.loading && entry_count == 0, |list| {
-                                list.child(
-                                    typography(div(), TypographyRole::Caption, size, cx)
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("project_history.history.loading")),
-                                )
-                            })
-                            .when(!self.loading && entry_count == 0, |list| {
-                                list.child(
-                                    EmptyState::new(
-                                        "project-history-empty",
-                                        Icon::new(concept(Concept::AssetLibrary)),
-                                        t!("project_history.history.empty_title"),
-                                    )
-                                    .variant(EmptyStateVariant::Inline)
-                                    .description(t!("project_history.history.empty_body")),
-                                )
-                            })
-                            .when(row_count > 0, |list| {
-                                list.children(list_rows).when(has_more, |list| {
-                                    list.child(
-                                        action_button(
-                                            "project-history-load-more",
-                                            !self.loading,
-                                            cx,
-                                        )
-                                        .ghost()
-                                        .xsmall()
-                                        .label(t!("project_history.history.load_more"))
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.load_more(cx);
-                                            }),
-                                        ),
-                                    )
-                                })
-                            }),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_2()
+                            .gap_3()
                             .child(
-                                typography(div(), TypographyRole::SectionTitle, size, cx)
-                                    .text_color(theme.colors.text.primary)
-                                    .child(t!("project_history.history.preview_heading")),
-                            )
-                            .when(
-                                selected.is_none() || (!previewing && !has_plan && !has_restored),
-                                |detail| {
-                                    detail.child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(
                                         typography(div(), TypographyRole::Caption, size, cx)
-                                            .text_color(theme.colors.text.muted)
-                                            .child(t!("project_history.history.select_hint")),
+                                            .text_color(theme.colors.text.secondary)
+                                            .child(t!("project_history.history.heading")),
                                     )
-                                },
-                            )
-                            .when(previewing, |detail| {
-                                detail.child(
-                                    typography(div(), TypographyRole::Caption, size, cx)
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("project_history.history.preview_loading")),
-                                )
-                            })
-                            .when_some(plan.clone(), |detail, plan| {
-                                detail
-                                    .child(render_plan(&plan, restoring, cx))
-                                    .when(!changes.is_empty(), |detail| detail.children(changes))
-                                    .when_some(diff.clone(), |detail, diff| {
-                                        detail.child(render_diff(&diff, cx))
-                                    })
-                            })
-                            .when_some(restored.clone(), |detail, commit| {
-                                detail.child(
-                                    InlineAlert::new(
-                                        "project-history-restored",
-                                        t!(
-                                            "project_history.restore.done",
-                                            commit = commit.short().to_owned()
-                                        ),
-                                    )
-                                    .tone(StatusTone::Success)
-                                    .action(
-                                        action_button(
-                                            "project-history-restore-checkpoint",
-                                            !saving_checkpoint,
-                                            cx,
+                                    .when(self.loading && entry_count == 0, |list| {
+                                        list.child(
+                                            typography(div(), TypographyRole::Caption, size, cx)
+                                                .text_color(theme.colors.text.muted)
+                                                .child(t!("project_history.history.loading")),
                                         )
-                                        .xsmall()
-                                        .label(t!("project_history.restore.checkpoint_action"))
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.create_restore_checkpoint(window, cx);
-                                            }),
-                                        ),
-                                    ),
-                                )
-                            }),
+                                    })
+                                    .when(!self.loading && entry_count == 0, |list| {
+                                        list.child(
+                                            EmptyState::new(
+                                                "project-history-empty",
+                                                Icon::new(IconName::Clock),
+                                                t!("project_history.history.empty_title"),
+                                            )
+                                            .variant(EmptyStateVariant::Inline)
+                                            .description(t!("project_history.history.empty_body")),
+                                        )
+                                    })
+                                    .when(row_count > 0, |list| {
+                                        list.children(list_rows).when(has_more, |list| {
+                                            list.child(
+                                                action_button(
+                                                    "project-history-load-more",
+                                                    !self.loading,
+                                                    cx,
+                                                )
+                                                .ghost()
+                                                .xsmall()
+                                                .label(t!("project_history.history.load_more"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.load_more(cx);
+                                                })),
+                                            )
+                                        })
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(theme.style.border.divider_width)
+                                    .bg(theme.colors.border.subtle),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(
+                                        typography(div(), TypographyRole::SectionTitle, size, cx)
+                                            .text_color(theme.colors.text.primary)
+                                            .child(t!("project_history.history.preview_heading")),
+                                    )
+                                    .when(
+                                        selected.is_none()
+                                            || (!previewing && !has_plan && !has_restored),
+                                        |detail| {
+                                            detail.child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.muted)
+                                                .child(t!("project_history.history.select_hint")),
+                                            )
+                                        },
+                                    )
+                                    .when(previewing, |detail| {
+                                        detail.child(
+                                            typography(div(), TypographyRole::Caption, size, cx)
+                                                .text_color(theme.colors.text.muted)
+                                                .child(t!(
+                                                    "project_history.history.preview_loading"
+                                                )),
+                                        )
+                                    })
+                                    .when_some(plan.clone(), |detail, plan| {
+                                        detail
+                                            .child(render_plan(&plan, restoring, cx))
+                                            .when(!changes.is_empty(), |detail| {
+                                                detail.children(changes)
+                                            })
+                                            .when_some(diff.clone(), |detail, diff| {
+                                                detail.child(render_diff(&diff, cx))
+                                            })
+                                    })
+                                    .when_some(restored.clone(), |detail, commit| {
+                                        detail.child(
+                                            InlineAlert::new(
+                                                "project-history-restored",
+                                                t!(
+                                                    "project_history.restore.done",
+                                                    commit = commit.short().to_owned()
+                                                ),
+                                            )
+                                            .tone(StatusTone::Success)
+                                            .action(
+                                                action_button(
+                                                    "project-history-restore-checkpoint",
+                                                    !saving_checkpoint,
+                                                    cx,
+                                                )
+                                                .xsmall()
+                                                .label(t!(
+                                                    "project_history.restore.checkpoint_action"
+                                                ))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.create_restore_checkpoint(window, cx);
+                                                })),
+                                            ),
+                                        )
+                                    }),
+                            ),
                     ),
             )
     }
@@ -1290,6 +1391,13 @@ fn render_plan(
             )
         })
         .child(h_flex().w_full().child(restore))
+        .when(restoring, |detail| {
+            detail.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("project_history.restore.loading")),
+            )
+        })
         .into_any_element()
 }
 
@@ -1358,6 +1466,11 @@ fn history_entry_row(
                     .child(t!("project_history.history.head")),
             )
         })
+        .child(
+            typography(div(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(author_label(entry.commit().author().name())),
+        )
         .child(
             typography(div(), TypographyRole::Caption, size, cx)
                 .text_color(theme.colors.text.muted)
@@ -1497,5 +1610,29 @@ mod tests {
         let preview = diff_lines(&before, &after);
         assert!(preview.truncated);
         assert!(preview.lines.len() <= super::MAX_DIFF_LINES);
+    }
+
+    #[test]
+    fn diff_clips_a_long_line_to_the_character_cap() {
+        let long = "x".repeat(super::MAX_DIFF_LINE_CHARS + 20);
+        let preview = diff_lines(&[long.as_str()], &[]);
+        assert!(preview.truncated);
+        assert_eq!(preview.lines.len(), 1);
+        assert_eq!(
+            preview.lines[0].text.chars().count(),
+            super::MAX_DIFF_LINE_CHARS
+        );
+    }
+
+    #[test]
+    fn diff_clipping_keeps_unicode_lines_on_character_boundaries() {
+        let long = "🎬".repeat(super::MAX_DIFF_LINE_CHARS + 10);
+        let preview = diff_lines(&[], &[long.as_str()]);
+        assert!(preview.truncated);
+        assert_eq!(preview.lines.len(), 1);
+        assert_eq!(
+            preview.lines[0].text.chars().count(),
+            super::MAX_DIFF_LINE_CHARS
+        );
     }
 }
