@@ -213,10 +213,12 @@ fn library_tab_width_memory_is_saved_per_project(cx: &mut TestAppContext) {
     install_test_theme(cx);
     let state = app_state(&handle, cx);
     let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
-    let (shell, window) = cx.add_window_view(|window, cx| {
+    let viewport = Viewport::new(10.0, 20.0, 1.5).expect("viewport");
+    let (_shell, window) = cx.add_window_view(|window, cx| {
         let mut shell = WorkspaceShell::new(state, prefs, window, cx);
         shell.open_library(window, cx);
         shell.set_panel_width(WorkspacePanel::Library, 312., cx);
+        shell.set_canvas_viewport("main", viewport, cx);
         shell
     });
     window.update(|window, cx| {
@@ -225,21 +227,21 @@ fn library_tab_width_memory_is_saved_per_project(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
-    let viewport = Viewport::new(10.0, 20.0, 1.5).expect("viewport");
-    shell.update(cx, |shell, cx| {
-        shell.set_canvas_viewport("main", viewport, cx);
-    });
-    let state = shell
-        .read_with(cx, |shell, cx| shell.local_project_state(cx))
-        .expect("local project state");
-    assert_eq!(
-        state.viewport("main").map(|viewport| viewport.zoom()),
-        Some(1.5)
-    );
-    runtime
-        .block_on(handle.save_local_project_state(state))
-        .expect("local state saved");
-    let stored = handle.local_project_state().expect("stored local state");
+    let mut stored = None;
+    for _ in 0..600 {
+        window.run_until_parked();
+        let state = handle.local_project_state().expect("stored local state");
+        if state.panel_width("library") == Some(312)
+            && state.viewport("main").map(|viewport| viewport.zoom()) == Some(1.5)
+        {
+            stored = Some(state);
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    let stored = stored.expect("local state persisted");
     assert_eq!(stored.panel_width("library"), Some(312));
     assert_eq!(stored.panel_tab("left"), Some("library"));
     assert_eq!(
