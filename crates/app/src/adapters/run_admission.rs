@@ -19,7 +19,7 @@ use crate::adapters::automation_store::WorkspaceAutomationStore;
 use crate::adapters::canvas_tools::AppCanvasAndWorkspaceToolProvider;
 use crate::adapters::clock::SystemClock;
 use crate::adapters::execution_host::{
-    ExecutionTemporaries, build_execution_host, refresh_open_canvases_after_command,
+    ExecutionTemporaries, build_execution_host, refresh_project_after_command,
 };
 use crate::adapters::model_stream::{AppModelResolver, AppModelStream};
 use crate::adapters::question_sink::AppQuestionSink;
@@ -45,7 +45,6 @@ pub(crate) struct ActiveRunBinding {
     pub(crate) task_id: TaskId,
     pub(crate) execution_id: u64,
     pub(crate) session: SessionHandle,
-    pub(crate) canvas: Option<CanvasId>,
     pub(crate) scope: ToolScope,
     pub(crate) migration_source: Option<Arc<LegacyMigrationSource>>,
 }
@@ -451,7 +450,7 @@ impl RunAdmission for AppRunAdmission {
                 return Err(AgentError::Cancelled);
             };
             let run_session = run.session.file().clone();
-            let (project_id, project_summary, canvas, scope, migration_source) = {
+            let (project_id, project_summary, scope, migration_source) = {
                 let state = handle.state();
                 if state.available().is_err() {
                     return Err(AgentError::Cancelled);
@@ -476,7 +475,6 @@ impl RunAdmission for AppRunAdmission {
                         (
                             parent.project_id,
                             parent.project_summary,
-                            parent.canvas,
                             child_scope,
                             parent.migration_source,
                         )
@@ -493,7 +491,6 @@ impl RunAdmission for AppRunAdmission {
                         (
                             project.id,
                             project.summary.clone(),
-                            None,
                             ToolScope::Scheduled,
                             None,
                         )
@@ -507,7 +504,6 @@ impl RunAdmission for AppRunAdmission {
                         (
                             project.id,
                             project.summary.clone(),
-                            None,
                             ToolScope::Main,
                             self.runs.migration_source_for(&run_session),
                         )
@@ -537,7 +533,6 @@ impl RunAdmission for AppRunAdmission {
                 task_id: registration.task_id.clone(),
                 execution_id: registration.execution_id,
                 session: run.session,
-                canvas,
                 scope,
                 migration_source,
             });
@@ -767,7 +762,6 @@ impl AgentManager {
         project_id: u64,
         project_summary: ProjectSummary,
         session: SessionHandle,
-        canvas: Option<CanvasId>,
         run_handle: RunHandle,
     ) -> Result<TaskHandle<AgentOutput>, AppError> {
         let handle = self.app_handle()?;
@@ -805,7 +799,6 @@ impl AgentManager {
             task_id: registration.task_id.clone(),
             execution_id: registration.execution_id,
             session: session.clone(),
-            canvas,
             scope: ToolScope::Main,
             migration_source,
         });
@@ -997,7 +990,7 @@ async fn watch_command_tool_completions(
                     if (call.name == "exec_command" || call.name == "write_stdin")
                         && is_completed_tool_status(call.status) =>
                 {
-                    refresh_open_canvases_after_command(&handle, project_id).await;
+                    refresh_project_after_command(&handle, project_id).await;
                 }
                 AgentEvent::Done {
                     run_id: done_run_id,
@@ -1008,7 +1001,7 @@ async fn watch_command_tool_completions(
                 _ => {}
             },
             SessionDelivery::ResyncRequired => {
-                refresh_open_canvases_after_command(&handle, project_id).await;
+                refresh_project_after_command(&handle, project_id).await;
                 break;
             }
             _ => {}
@@ -1180,7 +1173,6 @@ impl AppHandle {
                             project_id,
                             project_summary,
                             request.session().clone(),
-                            request.canvas().copied(),
                             run_handle,
                         )
                         .await
@@ -1236,7 +1228,7 @@ impl AppHandle {
                 }
                 CommandOutcome::Prepared(run_handle) => {
                     let task = manager
-                        .bind_and_start_run(project_id, project_summary, session, None, run_handle)
+                        .bind_and_start_run(project_id, project_summary, session, run_handle)
                         .await?;
                     Ok(AgentCommandResult::Started(task))
                 }

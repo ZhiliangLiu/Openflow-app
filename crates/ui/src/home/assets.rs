@@ -1241,16 +1241,17 @@ impl AssetLibraryView {
         let handle = self.app_state.read(cx).handle().clone();
         let path = entry.path().clone();
         let directory = entry.asset_type() == AssetType::Directory;
-        let assets_root = self
+        let media_root = self
             .app_state
             .read(cx)
-            .handle()
-            .storage_paths()
-            .data()
-            .join("assets");
+            .project()
+            .map(|project| project.directory().join("media"));
         cx.spawn(async move |_this, cx| {
             let target = if directory {
-                assets_root.join(path.as_str())
+                let Some(media_root) = media_root else {
+                    return;
+                };
+                media_root.join(path.as_str())
             } else {
                 match handle.asset_file_source(&path).await {
                     Ok(source) => source.absolute_path().to_path_buf(),
@@ -1390,11 +1391,20 @@ impl AssetLibraryView {
         .detach();
     }
 
+    fn active_canvas_path(&self, cx: &App) -> Option<app::WorkspacePath> {
+        let state = self.app_state.read(cx);
+        state.local_project_state().and_then(|state| {
+            state
+                .last_canvas()
+                .and_then(|path| app::WorkspacePath::parse(path).ok())
+        })
+    }
+
     fn can_add_single(&self, entry: &app::AssetEntry, cx: &App) -> (bool, SharedString) {
         if entry.asset_type() == AssetType::Directory {
             return (false, t!("assets.detail.file_required").into_owned().into());
         }
-        if self.app_state.read(cx).snapshot().canvases().is_empty() {
+        if self.active_canvas_path(cx).is_none() {
             return (false, t!("assets.detail.no_canvas").into_owned().into());
         }
         (true, SharedString::default())
@@ -1409,14 +1419,7 @@ impl AssetLibraryView {
         if paths.is_empty() {
             return;
         }
-        let Some(canvas) = self
-            .app_state
-            .read(cx)
-            .snapshot()
-            .canvases()
-            .first()
-            .map(|state| *state.canvas())
-        else {
+        let Some(canvas) = self.active_canvas_path(cx) else {
             return;
         };
         let Ok(position) = app::Point::new(0.0, 0.0) else {
@@ -1434,14 +1437,16 @@ impl AssetLibraryView {
                     } else {
                         t!("assets.notice.added")
                     };
-                    if report.change().is_some() {
+                    if failed > 0 {
+                        Toast::error(message).push(window, cx);
+                    } else {
                         let undo_handle = handle.clone();
                         let toast = Toast::success(message).action(
                             t!("assets.action.undo"),
                             move |_, cx| {
                                 let handle = undo_handle.clone();
                                 cx.spawn(async move |_cx| {
-                                    if let Err(error) = handle.undo(&canvas).await {
+                                    if let Err(error) = handle.undo_project().await {
                                         logging::warn!(
                                             reason = ?error,
                                             "canvas undo after adding an asset failed"
@@ -1452,8 +1457,6 @@ impl AssetLibraryView {
                             },
                         );
                         toast.push(window, cx);
-                    } else if failed > 0 {
-                        Toast::error(message).push(window, cx);
                     }
                 }
                 Err(error) => {
@@ -2164,7 +2167,7 @@ impl AssetLibraryView {
                 .all(|entry| entry.asset_type() != AssetType::Directory);
         let bulk_add = all_files
             && selected.iter().all(|entry| supports_bulk_canvas(entry))
-            && !self.app_state.read(cx).snapshot().canvases().is_empty();
+            && self.active_canvas_path(cx).is_some();
         let compare =
             selected.len() == 2 && images.len() == 2 && images[0].path() != images[1].path();
         let delete = all_files.then(|| {

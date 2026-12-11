@@ -156,11 +156,6 @@ impl AppHandle {
             .map(|value| value.trim().to_lowercase())
             .unwrap_or_default();
         match query.scope {
-            MentionScope::CurrentCanvas { canvas } => {
-                let path = self.current_semantic_canvas_path(&canvas)?;
-                self.mention_canvas_file(&path, &text, limit, query.cursor.as_ref())
-                    .await
-            }
             MentionScope::ProjectCanvases => {
                 self.mention_project_canvases(&text, limit, query.cursor.as_ref())
                     .await
@@ -211,25 +206,6 @@ impl AppHandle {
                 Ok(MentionPage { items, next })
             }
         }
-    }
-
-    fn current_semantic_canvas_path(&self, canvas: &CanvasId) -> Result<WorkspacePath, AppError> {
-        let slot_path = {
-            let state = self.state();
-            let project = state.project()?;
-            project.canvases.get(canvas).map(|slot| slot.path.clone())
-        };
-        if let Some(path) = slot_path {
-            return Ok(path);
-        }
-        if let Some(path) = self
-            .local_project_state()
-            .ok()
-            .and_then(|state| state.last_canvas().map(str::to_owned))
-        {
-            return WorkspacePath::parse(&path).map_err(|_| app_error("app.not_found"));
-        }
-        Err(app_error("app.not_found"))
     }
 
     async fn mention_project_canvases(

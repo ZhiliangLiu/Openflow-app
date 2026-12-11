@@ -1492,9 +1492,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp");
         let (_app, handle) = test_app(&temp).await;
         let task_id = TaskId::new();
-        let descriptor = TaskDescriptor::new(TaskType::CanvasRun)
-            .named("Canvas")
-            .with_source(TaskSource::default().with_canvas(CanvasId(4)));
+        let descriptor = TaskDescriptor::new(TaskType::CanvasRun).named("Canvas");
         let first =
             handle.register_task_with(task_id.clone(), None, TaskState::Running, descriptor, None);
         handle.finish_task_execution(&task_id, first.execution_id, TaskState::Interrupted);
@@ -1502,7 +1500,6 @@ mod tests {
         let snapshot = handle.task(&task_id).expect("resumed task");
         assert_eq!(snapshot.name(), "Canvas");
         assert_eq!(snapshot.task_type(), TaskType::CanvasRun);
-        assert_eq!(snapshot.source().canvas, Some(CanvasId(4)));
         assert!(!snapshot.retryable());
         handle.cancel(&task_id).expect("cancel resumed");
         assert!(second.execution_id > first.execution_id);

@@ -1,8 +1,6 @@
 mod adapters;
 mod agent_queries;
 mod asset_library;
-mod canvas_run;
-mod canvas_slot;
 pub mod contracts;
 mod credentials;
 mod directories;
@@ -22,7 +20,6 @@ mod project_transaction;
 mod project_trash;
 mod provider_settings;
 mod runtime;
-mod save;
 mod semantic;
 mod semantic_canvas;
 mod semantic_run;
@@ -57,8 +54,6 @@ pub use semantic_run::{
 };
 pub use startup::App;
 
-pub(crate) use canvas::CanvasSession;
-pub(crate) use canvas_slot::CanvasSlot;
 pub(crate) use documents::DocumentSlot;
 pub(crate) use logging::LogGuard;
 pub(crate) use runtime::{Project, Shared, State, app_error, join_error};

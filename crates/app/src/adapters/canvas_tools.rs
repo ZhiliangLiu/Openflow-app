@@ -40,16 +40,11 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                 if request.workspace.as_str() != expected {
                     return Ok(Vec::new());
                 }
-                let default_canvas_path = self
-                    .runs
-                    .get(&request.run_id)
-                    .and_then(|binding| binding.canvas)
-                    .and_then(|canvas| {
-                        project
-                            .canvases
-                            .get(&canvas)
-                            .map(|slot| slot.path.as_str().to_owned())
-                    });
+                drop(project);
+                let default_canvas_path = handle
+                    .local_project_state()
+                    .ok()
+                    .and_then(|state| state.last_canvas().map(str::to_owned));
                 Some((project.id, default_canvas_path))
             }) else {
                 return Ok(Vec::new());

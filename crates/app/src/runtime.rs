@@ -59,9 +59,7 @@ pub(crate) struct Project {
     pub(crate) case_insensitive_root: bool,
     pub(crate) workspace: Workspace,
     pub(crate) summary: ProjectSummary,
-    pub(crate) canvases: HashMap<CanvasId, Arc<CanvasSlot>>,
     pub(crate) documents: HashMap<DocumentId, Arc<crate::documents::DocumentSlot>>,
-    pub(crate) node_runs: crate::canvas_run::NodeRunStates,
     pub(crate) semantic: Option<Arc<crate::semantic::SemanticProject>>,
     pub(crate) watcher: Option<tokio::task::AbortHandle>,
     pub(crate) watch_revision: u64,
@@ -105,13 +103,6 @@ impl State {
             .ok_or_else(|| app_error("app.no_project"))
     }
 
-    pub(crate) fn canvas(&self, id: &CanvasId) -> Result<&Arc<CanvasSlot>, AppError> {
-        self.project()?
-            .canvases
-            .get(id)
-            .ok_or_else(|| app_error("app.not_found"))
-    }
-
     pub(crate) fn document(&self, id: &DocumentId) -> Result<&Arc<DocumentSlot>, AppError> {
         self.project()?
             .documents
@@ -147,12 +138,6 @@ impl AppHandle {
     pub fn subscribe(&self) -> (AppSnapshot, AppEvents) {
         let mut pending_approvals = self.connector_pending_approvals();
         let state = self.state();
-        let canvases = state
-            .project
-            .iter()
-            .flat_map(|project| &project.canvases)
-            .map(|(_, canvas)| canvas.save_state())
-            .collect();
         let documents = state
             .project
             .iter()
@@ -167,7 +152,6 @@ impl AppHandle {
                 .project
                 .as_ref()
                 .map(|project| project.summary.clone()),
-            canvases,
             unavailable: state.unavailable.clone(),
             tasks: state.tasks.snapshots(),
             pending_questions: state.tasks.pending_questions(),
@@ -180,22 +164,8 @@ impl AppHandle {
         )
     }
 
-    pub fn canvas_view(&self, id: &CanvasId) -> Result<CanvasView, AppError> {
-        let slot = {
-            let state = self.state();
-            Arc::clone(state.canvas(id)?)
-        };
-        Ok((*slot.shared_view()).clone())
-    }
-
-    pub fn canvas_save_state(&self, id: &CanvasId) -> Result<CanvasSaveState, AppError> {
-        let slot = self.canvas_slot(id)?;
-        Ok(slot.save_state())
-    }
-
-    pub(crate) fn canvas_slot(&self, id: &CanvasId) -> Result<Arc<CanvasSlot>, AppError> {
-        let state = self.state();
-        Ok(Arc::clone(state.canvas(id)?))
+    pub(crate) fn cancel_all_for_project(&self, project_id: u64) {
+        self.cancel_project_tasks(project_id);
     }
 
     #[cfg(feature = "test-support")]

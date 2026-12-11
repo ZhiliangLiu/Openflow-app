@@ -48,12 +48,11 @@ impl AppHandle {
             relocate_from: relocate_from.clone(),
             ..plan
         };
-        let ids = self.freeze_project();
+        self.freeze_project();
         let previous_id = self.state().project.as_ref().map(|project| project.id);
         let runtime_id = self.state().id();
         let result: Result<(ProjectSummary, crate::semantic::SemanticOpen), AppError> = async {
             self.settle_project_operations().await?;
-            self.flush_canvases(ids).await?;
             if previous_id.is_some() {
                 self.close_history_hooks().await;
             }
@@ -111,9 +110,7 @@ impl AppHandle {
                 case_insensitive_root,
                 workspace,
                 summary: summary.clone(),
-                canvases: HashMap::new(),
                 documents: HashMap::new(),
-                node_runs: HashMap::new(),
                 semantic: Some(semantic.clone()),
                 watcher,
                 watch_revision: 0,
@@ -214,15 +211,10 @@ impl AppHandle {
         if !shutdown && discard_unsaved && self.state().project.is_none() {
             return Ok(());
         }
-        let ids = self.freeze_project();
+        self.freeze_project();
         let result = async {
             self.settle_project_operations().await?;
-            if discard_unsaved {
-                self.discard_canvases(ids).await?;
-            } else {
-                self.flush_canvases(ids).await?;
-                self.close_history_hooks().await;
-            }
+            self.close_history_hooks().await;
             let directory = self
                 .state()
                 .project
@@ -290,130 +282,12 @@ impl AppHandle {
         Ok(())
     }
 
-    fn freeze_project(&self) -> Vec<CanvasId> {
-        let mut state = self.state();
-        state.closing = true;
-        let Some(project) = &mut state.project else {
-            return Vec::new();
-        };
-        for canvas in project.canvases.values() {
-            canvas.cancel_timer();
-        }
-        project.canvases.keys().copied().collect()
+    fn freeze_project(&self) {
+        self.state().closing = true;
     }
 
     fn resume_project(&self) {
-        let mut state = self.state();
-        state.closing = false;
-        let canvases = state
-            .project
-            .as_ref()
-            .map(|project| {
-                project
-                    .canvases
-                    .values()
-                    .filter(|canvas| canvas.is_modified() && canvas.save().save_error.is_none())
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        drop(state);
-        for canvas in canvases {
-            self.schedule_save(canvas);
-        }
-    }
-
-    async fn flush_canvases(&self, ids: Vec<CanvasId>) -> Result<(), AppError> {
-        for id in ids {
-            let slot = self.canvas_slot(&id)?;
-            self.save_inner(slot, None, true).await?;
-        }
-        Ok(())
-    }
-
-    async fn discard_canvases(&self, ids: Vec<CanvasId>) -> Result<(), AppError> {
-        for id in ids {
-            let slot = self.canvas_slot(&id)?;
-            let lane = Arc::clone(&slot.lane);
-            let _lane = lane.lock().await;
-            slot.cancel_timer();
-            let mut session = slot.session.lock().await;
-            let revision = session.edit_revision();
-            session.mark_saved(revision);
-            slot.publish(&session);
-            drop(session);
-            let mut save = slot.save();
-            save.conflict = false;
-            save.save_error = None;
-        }
-        Ok(())
-    }
-
-    pub async fn open_canvas(&self, path: &WorkspacePath) -> Result<CanvasView, AppError> {
-        let handle = self.clone();
-        let path = path.clone();
-        self.on_runtime(async move { handle.open_canvas_inner(path).await })
-            .await
-    }
-
-    async fn open_canvas_inner(&self, path: WorkspacePath) -> Result<CanvasView, AppError> {
-        let (project_id, watch_revision, workspace) = {
-            let state = self.state();
-            state.available()?;
-            let project = state.project()?;
-            if let Some((_, canvas)) = project
-                .canvases
-                .iter()
-                .find(|(_, canvas)| canvas.path == path)
-            {
-                return Ok(canvas.view());
-            }
-            (
-                project.id,
-                project.watch_revision,
-                project.workspace.clone(),
-            )
-        };
-        let snapshot = workspace.read(&path, &CancellationToken::default()).await?;
-        let path = snapshot.path().clone();
-        let entry = snapshot.entry_key().clone();
-        let (bytes, revision) = snapshot.into_parts();
-        let document = tokio::task::spawn_blocking(move || CanvasDocument::parse(&bytes))
-            .await
-            .map_err(join_error)?;
-        let mut state = self.state();
-        state.available()?;
-        let project = state.project()?;
-        if project.id != project_id {
-            return Err(app_error("app.not_found"));
-        }
-        if let Some((_, canvas)) = project
-            .canvases
-            .iter()
-            .find(|(_, canvas)| canvas.entry == entry || canvas.path == path)
-        {
-            return Ok(canvas.view());
-        }
-        let needs_check = project.watch_revision != watch_revision;
-        let id = CanvasId(state.id());
-        let canvas = CanvasSlot::new(id, path, entry, revision, document?);
-        let view = canvas.view();
-        if let Some(project) = &mut state.project {
-            project.canvases.insert(id, canvas);
-        }
-        state.emit(AppEvent::CanvasOpened { canvas: id });
-        drop(state);
-        let handle = self.clone();
-        self.0
-            .runtime
-            .spawn(async move { handle.resume_pending_node_tasks(id).await });
-        if needs_check {
-            let handle = self.clone();
-            self.0
-                .runtime
-                .spawn(async move { handle.refresh_external_change(id).await });
-        }
-        Ok(view)
+        self.state().closing = false;
     }
 }
 

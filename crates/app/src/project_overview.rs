@@ -326,7 +326,6 @@ impl AppHandle {
                     project.id,
                     project.root.path().to_path_buf(),
                     project.workspace.clone(),
-                    project.canvases.keys().copied().collect::<Vec<_>>(),
                 )
             })
         };
@@ -338,11 +337,11 @@ impl AppHandle {
         });
         let is_current = current
             .as_ref()
-            .is_some_and(|(_, path, _, _)| path == directory);
+            .is_some_and(|(_, path, _)| path == directory);
         if !registered && !is_current {
             return Err(app_error("app.not_found"));
         }
-        let project_id = current.as_ref().map(|(id, _, _, _)| *id);
+        let project_id = current.as_ref().map(|(id, _, _)| *id);
         let registration = self.register_task_with(
             TaskId::new(),
             project_id,
@@ -357,7 +356,7 @@ impl AppHandle {
         let cancel = registration.cancel.clone();
         let app = self.clone();
         let directory = directory.to_path_buf();
-        let current_workspace = current.map(|(_, _, workspace, canvases)| (workspace, canvases));
+        let current_workspace = current.map(|(_, _, workspace)| workspace);
         self.0.runtime.spawn(async move {
             let outcome = async {
                 if cancel.is_cancelled()
@@ -366,12 +365,7 @@ impl AppHandle {
                     return Err(app_error("app.cancelled"));
                 }
                 let workspace = match current_workspace {
-                    Some((workspace, canvases)) => {
-                        for canvas in canvases {
-                            app.save_canvas(&canvas, None).await?;
-                        }
-                        workspace
-                    }
+                    Some(workspace) => workspace,
                     None => {
                         let root = WorkspaceRoot::open(&directory).await?;
                         Workspace::new(root)

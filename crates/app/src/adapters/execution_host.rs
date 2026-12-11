@@ -581,24 +581,20 @@ pub(crate) fn build_execution_host(
     )))
 }
 
-pub(crate) async fn refresh_open_canvases_after_command(handle: &AppHandle, project_id: u64) {
-    let canvas_ids = {
+pub(crate) async fn refresh_project_after_command(handle: &AppHandle, project_id: u64) {
+    let current = {
         let state = handle.state();
-        match &state.project {
-            Some(project) if project.id == project_id => {
-                project.canvases.keys().copied().collect::<Vec<_>>()
-            }
-            _ => return,
-        }
+        state
+            .project
+            .as_ref()
+            .is_some_and(|project| project.id == project_id)
     };
-    let semantic = handle.semantic_project().is_ok();
-    for canvas_id in canvas_ids {
-        handle.refresh_external_change(canvas_id).await;
+    if !current {
+        return;
     }
-    if semantic
-        && let Err(error) = handle
-            .semantic_watch(&WorkspaceChange::RescanRequired)
-            .await
+    if let Err(error) = handle
+        .semantic_watch(&WorkspaceChange::RescanRequired)
+        .await
     {
         logging::warn!(
             error.code = %error.code(),
@@ -633,22 +629,13 @@ impl ProjectExecutionHost {
     fn resolve_project(
         &self,
         workspace_id: &WorkspaceId,
-    ) -> Result<
-        (
-            AppHandle,
-            WorkspaceRoot,
-            bool,
-            Workspace,
-            Vec<WorkspacePath>,
-        ),
-        AgentError,
-    > {
+    ) -> Result<(AppHandle, WorkspaceRoot, bool, Workspace), AgentError> {
         let handle = self
             .handle
             .upgrade()
             .map(AppHandle)
             .ok_or(AgentError::SandboxUnavailable)?;
-        let (root, case_insensitive_root, workspace, open_canvases) = {
+        let (root, case_insensitive_root, workspace) = {
             let state = handle.state();
             let project = state
                 .project
@@ -658,25 +645,13 @@ impl ProjectExecutionHost {
             if workspace_id.as_str() != expected {
                 return Err(AgentError::SandboxUnavailable);
             }
-            let open_canvases = project
-                .canvases
-                .values()
-                .map(|slot| slot.path.clone())
-                .collect();
             (
                 project.root.clone(),
                 project.case_insensitive_root,
                 project.workspace.clone(),
-                open_canvases,
             )
         };
-        Ok((
-            handle,
-            root,
-            case_insensitive_root,
-            workspace,
-            open_canvases,
-        ))
+        Ok((handle, root, case_insensitive_root, workspace))
     }
 }
 
@@ -721,7 +696,7 @@ impl ExecutionHost for ProjectExecutionHost {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            let (handle, _, _, workspace, _) = self.resolve_project(&request.workspace)?;
+            let (handle, _, _, workspace) = self.resolve_project(&request.workspace)?;
             if !project_is_semantic(&handle) {
                 return Ok(None);
             }
@@ -758,7 +733,7 @@ impl ExecutionHost for ProjectExecutionHost {
             if context.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            let (handle, _, _, _, _) = self
+            let (handle, _, _, _) = self
                 .resolve_project(&request.workspace)
                 .map_err(ToolError::from)?;
             let epoch = handle
@@ -803,12 +778,8 @@ impl ProjectExecutionHost {
         }
         self.runs
             .record_execution(request.run_id.clone(), request.scope);
-        let (handle, root, _, workspace, open_canvases) =
-            self.resolve_project(&request.workspace)?;
-        let mut protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
-        for path in &open_canvases {
-            protected_relative.insert(path.as_str().to_ascii_lowercase());
-        }
+        let (handle, root, _, workspace) = self.resolve_project(&request.workspace)?;
+        let protected_relative = collect_canvas_paths(&workspace, &cancel).await?;
         let mut protected_paths = vec![root.path().join(".agent")];
         if project_is_semantic(&handle) {
             for reserved in [".git", ".openflow", "results"] {
@@ -818,9 +789,6 @@ impl ProjectExecutionHost {
         }
         for relative in protected_relative {
             protected_paths.push(root.path().join(relative));
-        }
-        for path in open_canvases {
-            protected_paths.push(root.path().join(path.as_str()));
         }
         protected_paths.sort();
         protected_paths.dedup();
@@ -851,12 +819,9 @@ impl ProjectExecutionHost {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let (handle, root, case_insensitive_root, workspace, open_canvases) =
+        let (handle, root, case_insensitive_root, workspace) =
             self.resolve_project(&workspace_id)?;
-        let mut protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
-        for path in open_canvases {
-            protected_canvases.insert(path.as_str().to_ascii_lowercase());
-        }
+        let protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
         Ok(Arc::new(AppWorkspaceFiles {
             root,
             case_insensitive_root,

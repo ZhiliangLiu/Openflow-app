@@ -162,13 +162,18 @@ pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>,
         let modified = state
             .read(cx)
             .snapshot()
-            .canvases()
+            .documents()
             .iter()
-            .any(|canvas| canvas.is_modified());
+            .any(|document| {
+                document.save_error().is_some() || document.external_change().is_some()
+            });
         if !modified {
             return true;
         }
-        logging::info!(reason = "unsaved_canvas", "window close needs confirmation");
+        logging::info!(
+            reason = "document_conflict",
+            "window close needs confirmation"
+        );
         let handle = state.read(cx).handle().clone();
         let confirmed = confirmed.clone();
         let dialog_id = "window-close";
