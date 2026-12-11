@@ -14,6 +14,9 @@ use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
+use crate::canvas::nodes::generation::{
+    GenerationCardState, GenerationOutput, semantic_card_state,
+};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
@@ -21,8 +24,8 @@ use crate::design::toast::Toast;
 use crate::design::{
     EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ScrollRegion, SearchField, StatusBadge, StatusTone, Surface,
-    SurfaceVariant, action_button, apply_mention, check_menu_item, icon_button, input_style,
-    reference_addresses, reference_catalog_for, tab_style, textarea_style, typography,
+    SurfaceVariant, action_button, apply_mention, check_menu_item, diagnostic_message, icon_button,
+    input_style, reference_addresses, reference_catalog_for, tab_style, textarea_style, typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::semantic_library::{
@@ -272,31 +275,22 @@ impl SemanticInspector {
             &provider_input,
             window,
             |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.commit_generation_model(window, cx)
-                }
-                InputEvent::Change | InputEvent::Focus => cx.notify(),
+                InputEvent::PressEnter { .. } => this.commit_generation_model(window, cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         );
         let model_subscription = cx.subscribe_in(
             &model_input,
             window,
             |this, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.commit_generation_model(window, cx)
-                }
-                InputEvent::Change | InputEvent::Focus => cx.notify(),
+                InputEvent::PressEnter { .. } => this.commit_generation_model(window, cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         );
         let params_subscription = cx.subscribe_in(
             &params_input,
             window,
-            |this, _, event, window, cx| match event {
-                InputEvent::Blur => this.commit_generation_params(window, cx),
-                InputEvent::Change | InputEvent::Focus | InputEvent::PressEnter { .. } => {
-                    cx.notify()
-                }
-            },
+            |_this, _, _event: &InputEvent, _window, cx| cx.notify(),
         );
         let state_subscription = cx.subscribe_in(
             &app_state,
@@ -462,19 +456,7 @@ impl SemanticInspector {
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
         self.last_saved_variant_name.clear();
-        self.generation_node = None;
-        self.generation_recipe = None;
-        self.generation_preview = None;
-        self.generation_schema = None;
-        self.generation_param_inputs.clear();
-        self.generation_schema_loading = false;
-        self.generation_schema_error = None;
-        self.generation_busy = false;
-        self.generation_error = None;
-        self.incompatible_params.clear();
-        self.prompt_mention.clear();
-        self.prompt_editor = None;
-        self.prompt_subscription = None;
+        self.reset_generation_form();
         self.error = None;
         self.renaming = false;
         self.rename_error = None;
@@ -489,6 +471,22 @@ impl SemanticInspector {
         });
         self.set_description("", window, cx);
         cx.notify();
+    }
+
+    fn reset_generation_form(&mut self) {
+        self.generation_node = None;
+        self.generation_recipe = None;
+        self.generation_preview = None;
+        self.generation_schema = None;
+        self.generation_param_inputs.clear();
+        self.generation_schema_loading = false;
+        self.generation_schema_error = None;
+        self.generation_busy = false;
+        self.generation_error = None;
+        self.incompatible_params.clear();
+        self.prompt_mention.clear();
+        self.prompt_editor = None;
+        self.prompt_subscription = None;
     }
 
     pub fn selected_address(&self) -> Option<&str> {
@@ -2092,7 +2090,7 @@ impl Render for SemanticInspector {
         };
         let is_generation = row.category() == app::SymbolCategory::GenerationNode;
         let category = if is_generation {
-            SharedString::from(t!(generation_kind_key(&row)).into_owned())
+            SharedString::from(t!(generation_output_key(&row)).into_owned())
         } else {
             entity_kind_label(&row)
         };
@@ -2963,20 +2961,22 @@ impl SemanticInspector {
             return;
         };
         if row.category() != app::SymbolCategory::GenerationNode {
-            self.generation_node = None;
-            self.generation_recipe = None;
-            self.generation_preview = None;
-            self.incompatible_params.clear();
-            if self.prompt_editor.take().is_some() {
-                self.prompt_subscription = None;
-            }
-            self.prompt_mention.clear();
+            self.reset_generation_form();
             return;
         }
         let Some(source) = snapshot.text(row.file()) else {
+            self.reset_generation_form();
+            self.generation_node = Some(address.to_owned());
+            self.generation_error = Some(
+                t!("workspace.inspector.diagnostic_source_unavailable")
+                    .into_owned()
+                    .into(),
+            );
             return;
         };
         let Some(recipe) = parse_generation_recipe(source) else {
+            self.reset_generation_form();
+            self.generation_node = Some(address.to_owned());
             self.generation_error = Some(
                 t!("workspace.inspector.generation.parse_failed")
                     .into_owned()
@@ -3056,6 +3056,14 @@ impl SemanticInspector {
         }) {
             return;
         }
+        let node_address = self.generation_node.clone();
+        let provider = recipe.provider.clone();
+        let model = recipe.model.clone();
+        if self.generation_schema.is_some() {
+            self.generation_schema = None;
+            self.generation_param_inputs.clear();
+            self.incompatible_params.clear();
+        }
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema_loading = true;
         self.generation_schema_error = None;
@@ -3069,6 +3077,15 @@ impl SemanticInspector {
             };
             if let Err(error) = this.update_in(cx, |inspector, window, cx| {
                 inspector.generation_schema_loading = false;
+                let still_current = inspector.generation_node == node_address
+                    && inspector
+                        .generation_recipe
+                        .as_ref()
+                        .is_some_and(|recipe| recipe.provider == provider && recipe.model == model);
+                if !still_current {
+                    inspector.refresh_generation_schema(window, cx);
+                    return;
+                }
                 match result {
                     Ok(schema) => {
                         inspector.generation_schema = Some(schema);
@@ -3078,8 +3095,7 @@ impl SemanticInspector {
                     Err(error) => {
                         inspector.generation_schema = None;
                         inspector.generation_param_inputs.clear();
-                        inspector.generation_schema_error =
-                            Some(crate::i18n::localize_error(&error).message.into());
+                        inspector.generation_schema_error = Some(generation_error_text(&error));
                     }
                 }
                 window.refresh();
@@ -3102,6 +3118,7 @@ impl SemanticInspector {
             prompt: String::new(),
             params_range: 0..0,
             prompt_range: 0..0,
+            prompt_self_closing: false,
         });
         let mut inputs = BTreeMap::new();
         let mut incompatible = BTreeSet::new();
@@ -3150,19 +3167,18 @@ impl SemanticInspector {
             .iter()
             .filter_map(|field| {
                 let input = self.generation_param_inputs.get(field.key())?;
-                let value = input.read(cx).value().to_string();
-                (!value.trim().is_empty()).then(|| (field.key().to_owned(), value))
+                let value = input.read(cx).value().trim().to_owned();
+                (!value.is_empty()).then(|| (field.key().to_owned(), value))
             })
             .collect::<Vec<_>>();
-        if schema.allow_unknown_parameters()
-            && let Some(recipe) = self.generation_recipe.as_ref()
-        {
+        if let Some(recipe) = self.generation_recipe.as_ref() {
             for (name, value) in &recipe.params {
                 if !schema.parameters().iter().any(|field| field.key() == name) {
                     params.push((name.clone(), value.clone()));
                 }
             }
         }
+        params.retain(|(name, _)| !matches!(name.as_str(), "provider" | "model"));
         params
     }
 
@@ -3244,30 +3260,30 @@ impl SemanticInspector {
         self.commit_generation_recipe(recipe.with_model(&provider, &model), window, cx);
     }
 
-    fn commit_generation_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_generation_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.generation_busy {
+            return;
+        }
         let Some(recipe) = self.generation_recipe.clone() else {
             return;
         };
+        let provider = self.provider_input.read(cx).value().to_string();
+        let model = self.model_input.read(cx).value().to_string();
         let params = self.schema_params(cx);
-        let next = recipe.with_params(params);
-        if next.params == recipe.params {
+        let mut next = recipe.with_model(&provider, &model).with_params(params);
+        if let Some(editor) = self.prompt_editor.as_ref() {
+            next = next.with_prompt(editor.read(cx).source_text());
+        }
+        if next == recipe {
             return;
         }
-        self.commit_generation_recipe(next, window, cx);
-    }
-
-    fn commit_generation_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(recipe), Some(editor)) =
-            (self.generation_recipe.clone(), self.prompt_editor.clone())
-        else {
-            return;
-        };
-        let prompt = editor.read(cx).source_text().to_owned();
-        if prompt == recipe.prompt {
-            return;
+        if next.provider != recipe.provider || next.model != recipe.model {
+            self.generation_schema = None;
+            self.generation_param_inputs.clear();
+            self.incompatible_params.clear();
         }
         self.prompt_mention.clear();
-        self.commit_generation_recipe(recipe.with_prompt(&prompt), window, cx);
+        self.commit_generation_recipe(next, window, cx);
     }
 
     fn fix_incompatible_params(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3290,7 +3306,14 @@ impl SemanticInspector {
                     input.set_value(value, window, cx);
                 });
             }
-            let params = self.schema_params(cx);
+            let params = self
+                .schema_params(cx)
+                .into_iter()
+                .filter(|(name, _)| {
+                    !self.incompatible_params.contains(name)
+                        || schema.parameters().iter().any(|field| field.key() == name)
+                })
+                .collect::<Vec<_>>();
             self.incompatible_params.clear();
             self.commit_generation_recipe(recipe.with_params(params), window, cx);
             return;
@@ -3373,8 +3396,7 @@ impl SemanticInspector {
                         inspector.preview_generation(window, cx);
                     }
                     Err(error) => {
-                        inspector.generation_error =
-                            Some(crate::i18n::localize_error(&error).message.into());
+                        inspector.generation_error = Some(generation_error_text(&error));
                     }
                 }
                 window.refresh();
@@ -3430,8 +3452,7 @@ impl SemanticInspector {
                     }
                     Err(error) => {
                         inspector.generation_preview = None;
-                        inspector.generation_error =
-                            Some(crate::i18n::localize_error(&error).message.into());
+                        inspector.generation_error = Some(generation_error_text(&error));
                     }
                     Ok(_) => {
                         inspector.generation_preview = None;
@@ -3540,19 +3561,26 @@ impl SemanticInspector {
             event.keystroke.modifiers.control
         };
         if command && event.keystroke.key == "enter" && !event.keystroke.modifiers.shift {
-            self.commit_generation_prompt(window, cx);
+            self.apply_generation_edits(window, cx);
             return true;
         }
         false
     }
 }
 
-fn generation_kind_key(row: &app::SymbolRow) -> &'static str {
-    match row.generation_kind().map(|kind| kind.tag_name()) {
-        Some("image-gen") => "node.generation.type.image",
-        Some("video-gen") => "node.generation.type.video",
-        Some("audio-gen") => "node.generation.type.audio",
-        _ => "node.generation.type.text",
+fn generation_output_key(row: &app::SymbolRow) -> &'static str {
+    match row.generation_kind() {
+        Some(kind) => GenerationOutput::from_tag_name(kind.tag_name()).label_key(),
+        None => "node.generation.type.text",
+    }
+}
+
+fn generation_error_text(error: &app::AppError) -> SharedString {
+    let code = error.code().as_str();
+    if code.starts_with("project_model.") {
+        SharedString::from(diagnostic_message(code))
+    } else {
+        SharedString::from(crate::i18n::localize_error(error).message)
     }
 }
 
@@ -3566,7 +3594,7 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let state = crate::canvas::nodes::generation::semantic_card_state(
+        let state = semantic_card_state(
             snapshot.freshness(row.root()).as_ref(),
             row.generation_locked(),
         );
@@ -3674,10 +3702,7 @@ impl SemanticInspector {
                             diagnostic.code().as_str(),
                             diagnostic.range().start
                         )),
-                        t!(
-                            "workspace.inspector.diagnostic",
-                            code = diagnostic.code().as_str()
-                        ),
+                        diagnostic_message(diagnostic.code().as_str()),
                     )
                     .tone(if diagnostic.has_error() {
                         StatusTone::Danger
@@ -3952,7 +3977,7 @@ impl SemanticInspector {
                                             .gap(theme.style.space.control_gap)
                                             .child(
                                                 action_button(
-                                                    "generation-edit-params",
+                                                    "generation-apply-recipe",
                                                     !self.saving && !self.generation_busy,
                                                     cx,
                                                 )
@@ -3962,16 +3987,14 @@ impl SemanticInspector {
                                                 .on_click(cx.listener(
                                                     |inspector, _, window, cx| {
                                                         inspector
-                                                            .commit_generation_params(window, cx);
-                                                        inspector
-                                                            .commit_generation_prompt(window, cx);
+                                                            .apply_generation_edits(window, cx);
                                                     },
                                                 )),
                                             )
                                             .child(
                                                 action_button(
                                                     "generation-preview",
-                                                    !self.generation_busy,
+                                                    !self.saving && !self.generation_busy,
                                                     cx,
                                                 )
                                                 .xsmall()
@@ -3987,16 +4010,13 @@ impl SemanticInspector {
                             .when_some(preview, |panel, preview| panel.child(preview)),
                     ),
             )
-            .when(
-                state == crate::canvas::nodes::generation::GenerationCardState::Stale,
-                |panel| {
-                    panel.child(
-                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                            .text_color(theme.colors.status.warning)
-                            .child(t!("node.generation.stale_hint")),
-                    )
-                },
-            )
+            .when(state == GenerationCardState::Stale, |panel| {
+                panel.child(
+                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                        .text_color(theme.colors.status.warning)
+                        .child(t!("node.generation.stale_hint")),
+                )
+            })
             .when(self.generation_busy, |panel| {
                 panel.child(
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
@@ -4902,6 +4922,7 @@ pub struct GenerationRecipe {
     prompt: String,
     params_range: Range<usize>,
     prompt_range: Range<usize>,
+    prompt_self_closing: bool,
 }
 
 impl GenerationRecipe {
@@ -4972,7 +4993,12 @@ pub fn parse_parameter_lines(text: &str) -> Vec<(String, String)> {
             continue;
         };
         let name = name.trim();
-        if name.is_empty() || matches!(name, "provider" | "model") {
+        if name.is_empty()
+            || matches!(name, "provider" | "model")
+            || !name.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
+            })
+        {
             continue;
         }
         let value = value.trim();
@@ -5034,24 +5060,74 @@ fn parameter_attributes(text: &str) -> Vec<(String, String)> {
 }
 
 fn xml_unescape(value: &str) -> String {
-    value
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut result = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(index) = rest.find('&') {
+        result.push_str(&rest[..index]);
+        let after = &rest[index + 1..];
+        let Some(end) = after.find(';') else {
+            result.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        match decoded {
+            Some(character) => {
+                result.push(character);
+                rest = &after[end + 1..];
+            }
+            None => {
+                result.push('&');
+                rest = after;
+            }
+        }
+    }
+    result.push_str(rest);
+    result
 }
 
-fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn tag_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut index = start;
+    let mut quote = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(open) => {
+                if byte == open {
+                    quote = None;
+                }
+            }
+            None => match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'>' => return Some(index + 1),
+                _ => {}
+            },
+        }
+        index += 1;
+    }
+    None
 }
 
 pub fn parse_generation_recipe(source: &str) -> Option<GenerationRecipe> {
     let params_tag = source.find("<params")?;
-    let params_end = source[params_tag..].find('>')? + params_tag + 1;
+    let params_end = tag_end(source, params_tag)?;
     let params_range = params_tag..params_end;
     let attributes = parameter_attributes(&source[params_tag + "<params".len()..params_end - 1]);
     let provider = attributes
@@ -5075,12 +5151,16 @@ pub fn parse_generation_recipe(source: &str) -> Option<GenerationRecipe> {
         .trim_end_matches('>')
         .ends_with('/');
     let prompt_range = if self_closing {
-        open_end..open_end
+        prompt_open..open_end
     } else {
         let close = source[open_end..].find("</prompt>")? + open_end;
         open_end..close
     };
-    let prompt = xml_unescape(&source[prompt_range.clone()]);
+    let prompt = if self_closing {
+        String::new()
+    } else {
+        xml_unescape(&source[prompt_range.clone()])
+    };
     Some(GenerationRecipe {
         provider,
         model,
@@ -5088,14 +5168,18 @@ pub fn parse_generation_recipe(source: &str) -> Option<GenerationRecipe> {
         prompt,
         params_range,
         prompt_range,
+        prompt_self_closing: self_closing,
     })
 }
 
 fn render_params_element(provider: &str, model: &str, params: &[(String, String)]) -> String {
-    let mut entries = vec![
-        ("provider".to_owned(), provider.to_owned()),
-        ("model".to_owned(), model.to_owned()),
-    ];
+    let mut entries = Vec::new();
+    if !provider.is_empty() {
+        entries.push(("provider".to_owned(), provider.to_owned()));
+    }
+    if !model.is_empty() {
+        entries.push(("model".to_owned(), model.to_owned()));
+    }
     entries.extend(params.iter().cloned());
     entries.sort_by(|left, right| {
         let rank = |name: &str| match name {
@@ -5109,7 +5193,7 @@ fn render_params_element(provider: &str, model: &str, params: &[(String, String)
     });
     let attributes = entries
         .into_iter()
-        .map(|(name, value)| format!("{name}=\"{}\"", xml_escape(&value)))
+        .map(|(name, value)| format!("{name}=\"{}\"", escape_xml_attribute(&value)))
         .collect::<Vec<_>>()
         .join(" ");
     if attributes.is_empty() {
@@ -5120,12 +5204,18 @@ fn render_params_element(provider: &str, model: &str, params: &[(String, String)
 }
 
 pub fn render_generation_recipe(source: &str, recipe: &GenerationRecipe) -> Option<String> {
+    let prompt = escape_xml_text(&recipe.prompt);
+    let prompt_replacement = if recipe.prompt_self_closing {
+        format!("<prompt>{prompt}</prompt>")
+    } else {
+        prompt
+    };
     let mut edits = vec![
         (
             recipe.params_range.clone(),
             render_params_element(&recipe.provider, &recipe.model, &recipe.params),
         ),
-        (recipe.prompt_range.clone(), xml_escape(&recipe.prompt)),
+        (recipe.prompt_range.clone(), prompt_replacement),
     ];
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.0.start));
     let mut updated = source.to_owned();
@@ -5167,7 +5257,7 @@ mod tests {
         DiffLine, PendingEdit, alias_replacement, description_replacement, entity_name_value_range,
         escape_xml_attribute, line_diff, media_reorder_replacement, parse_generation_recipe,
         parse_parameter_lines, pending_replacement, render_generation_recipe,
-        variant_element_range, variant_name_attribute,
+        variant_element_range, variant_name_attribute, xml_unescape,
     };
 
     #[test]
@@ -5305,9 +5395,62 @@ mod tests {
     }
 
     #[test]
+    fn generation_recipe_escapes_attribute_and_prompt_values() {
+        let source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"m\" />\n  <prompt>old</prompt>\n</image-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        let updated = render_generation_recipe(
+            source,
+            &recipe
+                .with_params_text("note=say \"hi\" & <bye>")
+                .with_prompt("a < b & c"),
+        )
+        .expect("rendered");
+        assert!(updated.contains("note=\"say &quot;hi&quot; &amp; &lt;bye&gt;\""));
+        assert!(updated.contains("<prompt>a &lt; b &amp; c</prompt>"));
+        let reparsed = parse_generation_recipe(&updated).expect("reparsed");
+        assert_eq!(reparsed.prompt(), "a < b & c");
+        assert_eq!(
+            reparsed.params(),
+            &[("note".to_owned(), "say \"hi\" & <bye>".to_owned())]
+        );
+        assert_eq!(xml_unescape("&amp;lt; &#x4E2D; &apos;"), "&lt; 中 '");
+    }
+
+    #[test]
+    fn generation_recipe_keeps_an_inherited_model_pair_unwritten() {
+        let source =
+            "<text-gen id=\"a\" name=\"A\">\n  <params />\n  <prompt>old</prompt>\n</text-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        assert_eq!(recipe.provider(), "");
+        assert_eq!(recipe.model(), "");
+        let updated =
+            render_generation_recipe(source, &recipe.with_prompt("new")).expect("rendered");
+        assert!(updated.contains("<params />"));
+        assert!(!updated.contains("provider="));
+        assert!(!updated.contains("model="));
+    }
+
+    #[test]
+    fn generation_recipe_expands_a_self_closing_prompt() {
+        let source = "<text-gen id=\"a\" name=\"A\">\n  <params provider=\"p\" model=\"m\" />\n  <prompt />\n</text-gen>\n";
+        let recipe = parse_generation_recipe(source).expect("recipe");
+        assert_eq!(recipe.prompt(), "");
+        let updated =
+            render_generation_recipe(source, &recipe.with_prompt("hello")).expect("rendered");
+        assert!(updated.contains("<prompt>hello</prompt>"));
+        assert!(!updated.contains("<prompt />"));
+        assert_eq!(
+            parse_generation_recipe(&updated)
+                .expect("reparsed")
+                .prompt(),
+            "hello"
+        );
+    }
+
+    #[test]
     fn parameter_lines_ignore_empty_and_reserved_names() {
         let params = parse_parameter_lines(
-            "size=1024\n\nquality = high\nprovider=nope\nmodel=no\nsize=2048",
+            "size=1024\n\nquality = high\nprovider=nope\nmodel=no\nsize=2048\nbad name=x",
         );
         assert_eq!(
             params,

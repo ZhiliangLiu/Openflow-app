@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -10,7 +11,8 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::design::{
-    InlineAlert, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, typography,
+    InlineAlert, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
+    diagnostic_message, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -91,6 +93,7 @@ pub struct RunBarEntry {
     pub reason: RunBarReason,
     pub price: Option<SharedString>,
     pub waiting_for_upstream: bool,
+    pub detail: Option<SharedString>,
     pub diagnostics: usize,
 }
 
@@ -118,22 +121,17 @@ pub struct RunBarOutcome {
     pub adopted: bool,
 }
 
-pub fn reason_label(reason: app::RunQuoteReason) -> (RunBarReason, bool) {
+pub fn reason_label(reason: app::RunQuoteReason) -> RunBarReason {
     match reason {
-        app::RunQuoteReason::Scheduled { prerequisite } => {
-            (RunBarReason::Scheduled { prerequisite }, false)
-        }
-        app::RunQuoteReason::Reused { locked: true } => (RunBarReason::Locked, false),
-        app::RunQuoteReason::Reused { locked: false } => (RunBarReason::Reused, false),
-        app::RunQuoteReason::Skipped { reason } => {
-            let mapped = match reason {
-                app::SkipReason::Locked => RunBarReason::Locked,
-                app::SkipReason::FreshOutput => RunBarReason::FreshOutput,
-                _ => RunBarReason::Skipped,
-            };
-            (mapped, true)
-        }
-        _ => (RunBarReason::Skipped, true),
+        app::RunQuoteReason::Scheduled { prerequisite } => RunBarReason::Scheduled { prerequisite },
+        app::RunQuoteReason::Reused { locked: true } => RunBarReason::Locked,
+        app::RunQuoteReason::Reused { locked: false } => RunBarReason::Reused,
+        app::RunQuoteReason::Skipped { reason } => match reason {
+            app::SkipReason::Locked => RunBarReason::Locked,
+            app::SkipReason::FreshOutput => RunBarReason::FreshOutput,
+            _ => RunBarReason::Skipped,
+        },
+        _ => RunBarReason::Skipped,
     }
 }
 
@@ -148,18 +146,23 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
     let mut scheduled: BTreeMap<app::SymbolId, RunBarEntry> = BTreeMap::new();
     let mut plan = RunBarPlan::default();
     for entry in quote.entries() {
-        let (reason, is_skip) = reason_label(entry.reason());
+        let reason = reason_label(entry.reason());
         let price = entry
             .quote()
             .price()
             .map(|price| SharedString::from(price.price.clone()));
         let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
+        let detail = entry
+            .diagnostics()
+            .first()
+            .map(|diagnostic| diagnostic_message(diagnostic.code().as_str()));
         let row = RunBarEntry {
             node: entry.node().clone(),
             name: name(entry.node()),
             reason,
-            price: price.clone(),
+            price,
             waiting_for_upstream,
+            detail: detail.map(SharedString::from),
             diagnostics: entry.diagnostics().len(),
         };
         match reason {
@@ -170,17 +173,10 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
             | RunBarReason::Reused
             | RunBarReason::FreshOutput
             | RunBarReason::Skipped => {
-                if price.is_some() {
-                    plan.quoted = plan.quoted.saturating_add(1);
-                } else if waiting_for_upstream {
-                    plan.unknown = plan.unknown.saturating_add(1);
-                }
                 if !entry.diagnostics().is_empty() {
                     plan.unavailable = plan.unavailable.saturating_add(1);
                 }
-                if is_skip || matches!(reason, RunBarReason::Locked) {
-                    plan.skipped.push(row);
-                }
+                plan.skipped.push(row);
             }
         }
     }
@@ -190,7 +186,7 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
             if let Some(entry) = scheduled.remove(node) {
                 if entry.price.is_some() {
                     plan.quoted = plan.quoted.saturating_add(1);
-                } else if entry.waiting_for_upstream {
+                } else {
                     plan.unknown = plan.unknown.saturating_add(1);
                 }
                 if entry.diagnostics > 0 {
@@ -239,6 +235,8 @@ impl RunBarRequote {
     }
 }
 
+type LocateHandler = Rc<dyn Fn(&app::SymbolId, &mut Window, &mut App)>;
+
 pub struct RunBar {
     app_state: Entity<AppState>,
     targets: Vec<app::SymbolId>,
@@ -251,6 +249,7 @@ pub struct RunBar {
     outcomes: Vec<RunBarOutcome>,
     error: Option<SharedString>,
     last_mode: app::CascadeMode,
+    locate: Option<LocateHandler>,
     focus_handle: FocusHandle,
     _subscription: Subscription,
     _observed: Subscription,
@@ -264,9 +263,13 @@ impl RunBar {
                 AppStateEvent::TasksUpdated | AppStateEvent::PendingInteractionsUpdated
             ) {
                 this.sync_pending(cx);
+                cx.notify();
             }
         });
-        let observed = cx.observe(&app_state, |this, _, cx| this.sync_pending(cx));
+        let observed = cx.observe(&app_state, |this, _, cx| {
+            this.sync_pending(cx);
+            cx.notify();
+        });
         Self {
             app_state,
             targets: Vec::new(),
@@ -279,6 +282,7 @@ impl RunBar {
             outcomes: Vec::new(),
             error: None,
             last_mode: app::CascadeMode::Automatic,
+            locate: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscription: subscription,
             _observed: observed,
@@ -319,6 +323,15 @@ impl RunBar {
 
     pub fn last_mode(&self) -> app::CascadeMode {
         self.last_mode
+    }
+
+    pub fn set_locate_handler(
+        &mut self,
+        handler: impl Fn(&app::SymbolId, &mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.locate = Some(Rc::new(handler));
+        cx.notify();
     }
 
     pub fn set_targets(&mut self, targets: Vec<app::SymbolId>, cx: &mut Context<Self>) {
@@ -639,96 +652,88 @@ impl RunBar {
     }
 }
 
-fn entry_row(entry: &RunBarEntry, cx: &App) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    let reason = t!(entry.reason.label_key()).into_owned();
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .items_center()
-        .justify_between()
-        .gap(theme.style.space.control_gap)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    typography(
-                        div().truncate(),
-                        TypographyRole::Body,
-                        ComponentSize::Small,
-                        cx,
+impl RunBar {
+    fn entry_row(&self, entry: &RunBarEntry, cx: &App) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let reason = t!(entry.reason.label_key()).into_owned();
+        let locate = self.locate.clone();
+        let node = entry.node.clone();
+        h_flex()
+            .id(ElementId::Name(
+                format!("run-bar-entry-{}", entry.node.as_str()).into(),
+            ))
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(theme.style.space.control_gap)
+            .when_some(locate, |row, locate| {
+                row.on_click(move |_, window, cx| locate(&node, window, cx))
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        typography(
+                            div().truncate(),
+                            TypographyRole::Body,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .child(entry.name.clone()),
                     )
-                    .child(entry.name.clone()),
-                )
-                .child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(reason),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(theme.style.space.control_gap)
-                .when_some(entry.price.clone(), |row, price| {
-                    row.child(
-                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .child(price),
-                    )
-                })
-                .when(entry.waiting_for_upstream, |row| {
-                    row.child(
+                    .child(
                         typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
                             .text_color(theme.colors.text.muted)
-                            .child(t!("node.run_bar.cost.pending")),
+                            .child(reason),
                     )
-                })
-                .when(entry.diagnostics > 0, |row| {
-                    row.child(StatusBadge::new(
-                        StatusTone::Danger,
-                        t!(
-                            "node.run_bar.diagnostics",
-                            count = crate::format::integer(entry.diagnostics as i64)
-                        ),
-                    ))
-                }),
-        )
-        .into_any_element()
-}
-
-fn plan_body(plan: &RunBarPlan, cx: &App) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(theme.style.space.control_gap)
-        .children(plan.layers.iter().enumerate().map(|(index, layer)| {
-            Surface::new()
-                .variant(SurfaceVariant::Inset)
-                .w_full()
-                .min_w_0()
-                .child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(theme.style.space.control_gap)
-                        .child(
+                    .when_some(entry.detail.clone(), |column, detail| {
+                        column.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(detail),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .when_some(entry.price.clone(), |row, price| {
+                        row.child(
                             typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
                                 .text_color(theme.colors.text.secondary)
-                                .child(t!(
-                                    "node.run_bar.layer",
-                                    layer = crate::format::integer(index as i64 + 1),
-                                    count = crate::format::integer(layer.len() as i64)
-                                )),
+                                .child(price),
                         )
-                        .children(layer.iter().map(|entry| entry_row(entry, cx))),
-                )
-                .into_any_element()
-        }))
-        .when(!plan.skipped.is_empty(), |body| {
-            body.child(
+                    })
+                    .when(entry.waiting_for_upstream, |row| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("node.run_bar.cost.pending")),
+                        )
+                    })
+                    .when(entry.diagnostics > 0, |row| {
+                        row.child(StatusBadge::new(
+                            StatusTone::Danger,
+                            t!(
+                                "node.run_bar.diagnostics",
+                                count = crate::format::integer(entry.diagnostics as i64)
+                            ),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn plan_body(&self, plan: &RunBarPlan, cx: &App) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .children(plan.layers.iter().enumerate().map(|(index, layer)| {
                 Surface::new()
                     .variant(SurfaceVariant::Inset)
                     .w_full()
@@ -747,40 +752,72 @@ fn plan_body(plan: &RunBarPlan, cx: &App) -> AnyElement {
                                 )
                                 .text_color(theme.colors.text.secondary)
                                 .child(t!(
-                                    "node.run_bar.skipped",
-                                    count = crate::format::integer(plan.skipped.len() as i64)
+                                    "node.run_bar.layer",
+                                    layer = crate::format::integer(index as i64 + 1),
+                                    count = crate::format::integer(layer.len() as i64)
                                 )),
                             )
-                            .children(plan.skipped.iter().map(|entry| entry_row(entry, cx))),
-                    ),
-            )
-        })
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(theme.style.space.control_gap)
-                .child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.text.secondary)
-                        .child(t!(
-                            "node.run_bar.cost.summary",
-                            quoted = crate::format::integer(plan.quoted as i64),
-                            unknown = crate::format::integer(plan.unknown as i64)
-                        )),
-                )
-                .when(plan.unavailable > 0, |row| {
-                    row.child(StatusBadge::new(
-                        StatusTone::Danger,
-                        t!(
-                            "node.run_bar.unavailable",
-                            count = crate::format::integer(plan.unavailable as i64)
+                            .children(layer.iter().map(|entry| self.entry_row(entry, cx))),
+                    )
+                    .into_any_element()
+            }))
+            .when(!plan.skipped.is_empty(), |body| {
+                body.child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(t!(
+                                        "node.run_bar.skipped",
+                                        count = crate::format::integer(plan.skipped.len() as i64)
+                                    )),
+                                )
+                                .children(
+                                    plan.skipped.iter().map(|entry| self.entry_row(entry, cx)),
+                                ),
                         ),
-                    ))
-                }),
-        )
-        .into_any_element()
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!(
+                                "node.run_bar.cost.summary",
+                                quoted = crate::format::integer(plan.quoted as i64),
+                                unknown = crate::format::integer(plan.unknown as i64)
+                            )),
+                    )
+                    .when(plan.unavailable > 0, |row| {
+                        row.child(StatusBadge::new(
+                            StatusTone::Danger,
+                            t!(
+                                "node.run_bar.unavailable",
+                                count = crate::format::integer(plan.unavailable as i64)
+                            ),
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for RunBar {
@@ -790,7 +827,7 @@ impl Render for RunBar {
         let planned_body = self
             .phase
             .eq(&RunBarPhase::Planned)
-            .then(|| self.plan.as_ref().map(|plan| plan_body(plan, cx)))
+            .then(|| self.plan.as_ref().map(|plan| self.plan_body(plan, cx)))
             .flatten();
         let progress = self.task_progress(cx);
         let outcomes = self
@@ -890,50 +927,51 @@ impl Render for RunBar {
                 )
             })
             .when(self.phase == RunBarPhase::Running, |bar| {
-                bar.when_some(progress, |bar, (label, progress)| {
-                    bar.child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                typography(
-                                    div(),
-                                    TypographyRole::Caption,
-                                    ComponentSize::Small,
-                                    cx,
-                                )
-                                .text_color(theme.colors.text.secondary)
-                                .child(label),
-                            )
-                            .when_some(progress, |panel, progress| {
-                                panel.child(
+                bar.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .when_some(progress, |panel, (label, progress)| {
+                            panel
+                                .child(
                                     typography(
                                         div(),
                                         TypographyRole::Caption,
                                         ComponentSize::Small,
                                         cx,
                                     )
-                                    .text_color(theme.colors.text.muted)
-                                    .child(t!(
-                                        "node.run_bar.progress",
-                                        percent = crate::format::percentage(
-                                            (progress * 100.0).round() as u32
-                                        )
-                                    )),
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(label),
                                 )
-                            })
-                            .child(
-                                action_button("run-bar-cancel", true, cx)
-                                    .xsmall()
-                                    .danger()
-                                    .label(t!("node.run_bar.cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel(cx);
-                                    })),
-                            ),
-                    )
-                })
+                                .when_some(progress, |panel, progress| {
+                                    panel.child(
+                                        typography(
+                                            div(),
+                                            TypographyRole::Caption,
+                                            ComponentSize::Small,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.muted)
+                                        .child(t!(
+                                            "node.run_bar.progress",
+                                            percent = crate::format::percentage(
+                                                (progress * 100.0).round() as u32
+                                            )
+                                        )),
+                                    )
+                                })
+                        })
+                        .child(
+                            action_button("run-bar-cancel", true, cx)
+                                .xsmall()
+                                .danger()
+                                .label(t!("node.run_bar.cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel(cx);
+                                })),
+                        ),
+                )
             })
             .when(self.phase == RunBarPhase::Gate, |bar| {
                 bar.when_some(self.gate.as_ref(), |bar, gate| {
@@ -985,7 +1023,7 @@ impl Render for RunBar {
                                 count = crate::format::integer(requoted.scheduled_count() as i64)
                             )),
                     )
-                    .child(plan_body(&requoted, cx))
+                    .child(self.plan_body(&requoted, cx))
                     .child(
                         h_flex()
                             .w_full()
