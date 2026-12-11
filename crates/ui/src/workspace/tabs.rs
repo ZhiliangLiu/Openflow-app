@@ -251,11 +251,44 @@ impl TabStripModel {
         self.active = Some(to);
     }
 
+    pub fn rekey_paths(&mut self, from: &str, to: &str) {
+        for tab in &mut self.tabs {
+            tab.target = rekey_target(&tab.target, from, to);
+        }
+        for target in &mut self.closed {
+            *target = rekey_target(target, from, to);
+        }
+    }
+
     fn push_closed(&mut self, target: WorkspaceTabTarget) {
         self.closed.push(target);
         if self.closed.len() > 20 {
             self.closed.remove(0);
         }
+    }
+}
+
+fn rekey_target(target: &WorkspaceTabTarget, from: &str, to: &str) -> WorkspaceTabTarget {
+    match target {
+        WorkspaceTabTarget::Canvas(path) => WorkspaceTabTarget::Canvas(rekey_path(path, from, to)),
+        WorkspaceTabTarget::Document(path) => {
+            WorkspaceTabTarget::Document(rekey_path(path, from, to))
+        }
+    }
+}
+
+pub(crate) fn rekey_path(path: &WorkspacePath, from: &str, to: &str) -> WorkspacePath {
+    let text = path.as_str();
+    let rekeyed = if text == from {
+        Some(to.to_owned())
+    } else {
+        text.strip_prefix(from)
+            .filter(|rest| rest.starts_with('/'))
+            .map(|rest| format!("{to}{rest}"))
+    };
+    match rekeyed {
+        Some(rekeyed) => WorkspacePath::parse(&rekeyed).unwrap_or_else(|_| path.clone()),
+        None => path.clone(),
     }
 }
 
@@ -266,6 +299,10 @@ mod tests {
 
     fn target(name: &str) -> WorkspaceTabTarget {
         WorkspaceTabTarget::Document(WorkspacePath::parse(name).expect("path"))
+    }
+
+    fn canvas_target(name: &str) -> WorkspaceTabTarget {
+        WorkspaceTabTarget::Canvas(WorkspacePath::parse(name).expect("path"))
     }
 
     #[test]
@@ -329,5 +366,26 @@ mod tests {
         assert_eq!(tabs.closed_count(), 20);
         assert!(tabs.reopen_closed().is_some());
         assert_eq!(tabs.len(), 1);
+    }
+    #[test]
+    fn renaming_a_path_rekeys_open_and_closed_tabs() {
+        let mut tabs = TabStripModel::new();
+        tabs.open_pinned(canvas_target("canvases/main.json"));
+        tabs.open_pinned(target("docs/notes.md"));
+        tabs.close(&target("docs/notes.md"));
+        tabs.rekey_paths("canvases/main.json", "canvases/story.json");
+        assert!(matches!(
+            tabs.active_target(),
+            Some(WorkspaceTabTarget::Canvas(path)) if path.as_str() == "canvases/story.json"
+        ));
+        assert!(
+            tabs.reopen_closed()
+                .is_some_and(|target| target.path().as_str() == "docs/notes.md")
+        );
+        tabs.rekey_paths("docs", "writing");
+        assert_eq!(
+            tabs.active_target().map(|target| target.path().as_str()),
+            Some("writing/notes.md")
+        );
     }
 }

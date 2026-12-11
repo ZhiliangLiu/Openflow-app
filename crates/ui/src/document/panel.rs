@@ -146,10 +146,7 @@ impl DocumentPanel {
                 }
                 AppStateEvent::ProjectChanged
                 | AppStateEvent::ProjectsListChanged
-                | AppStateEvent::CanvasChanged { .. }
-                | AppStateEvent::CanvasSaveStateChanged { .. }
                 | AppStateEvent::DocumentChanged
-                | AppStateEvent::NodeRunBatchUpdated { .. }
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged

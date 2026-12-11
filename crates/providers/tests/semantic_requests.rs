@@ -614,33 +614,6 @@ fn frames_and_reference_media_cannot_be_combined() {
 }
 
 #[test]
-fn declared_plugin_models_render_via_the_legacy_generic_schema() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let registry = plugin_registry(calls);
-    let schema = registry.model_schema("declared", "declared-image").unwrap();
-    assert_eq!(schema.family, "declared");
-
-    let rendered = render_generation(
-        &schema,
-        MediaSelection::new("declared", "declared-image"),
-        NeutralRequest::new()
-            .with_part(PromptPart::text("portrait"))
-            .with_part(PromptPart::media(
-                ReferenceRole::ReferenceImage,
-                image("reference"),
-            ))
-            .with_negative_prompt("blurry")
-            .with_override("guidance", json!(7)),
-    )
-    .unwrap();
-    let MediaRequest::Image(request) = rendered.request else {
-        panic!("expected an image request");
-    };
-    assert_eq!(request.negative_prompt.as_deref(), Some("blurry"));
-    assert_eq!(request.selection.other.get("guidance"), Some(&json!(7)));
-}
-
-#[test]
 fn video_durations_accept_every_whole_second_in_range() {
     let registry = builtin_registry();
     let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
@@ -1157,7 +1130,7 @@ fn bytes_asset() -> GeneratedMedia {
 }
 
 #[test]
-fn strict_schema_lookup_requires_a_declared_schema_while_legacy_lookup_stays_permissive() {
+fn schema_lookup_requires_a_declared_schema() {
     let calls = Arc::new(AtomicUsize::new(0));
     let registry = plugin_registry(calls);
     let strict = registry
@@ -1165,9 +1138,11 @@ fn strict_schema_lookup_requires_a_declared_schema_while_legacy_lookup_stays_per
         .unwrap_err();
     assert_eq!(strict.code, SchemaDiagnosticCode::SchemaUnavailable);
     assert_eq!(strict.location, "model_defaults.model");
-    let legacy = registry.model_schema("declared", "declared-image").unwrap();
-    assert_eq!(legacy.family, "declared");
-    assert!(legacy.allow_unknown_parameters);
+    let direct = registry
+        .model_schema("declared", "declared-image")
+        .unwrap_err();
+    assert_eq!(direct.code, SchemaDiagnosticCode::SchemaUnavailable);
+    assert_eq!(direct.location, "model_defaults.model");
     let strict_render = registry
         .render_generation(
             MediaSelection::new("declared", "declared-image"),

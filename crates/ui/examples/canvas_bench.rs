@@ -1,32 +1,30 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CanvasCommand, CanvasId, NewConnection, NewProject, Point, Viewport,
-    WorkspacePath,
+    AppError, AppHandle, CreativeDefaults, NewSemanticProject, ProjectLocation, SemanticCanvasView,
+    Viewport, WorkspacePath,
 };
 use gpui_kit::*;
-use ui::bench_fixtures::build_dense_canvas_fixture;
-use ui::canvas::panel::CanvasPanel;
-use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
-use ui::state::{AppState, UiPreferences};
+use theme::{ThemePreference, ThemeRegistry};
+use ui::bench_fixtures::{
+    DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, build_dense_semantic_fixture,
+};
+use ui::canvas::nodes::semantic::SemanticCanvasPanel;
+use ui::perf::{BudgetResult, FrameTimer};
+use ui::state::AppState;
 
 const WINDOW_WIDTH: f32 = 1280.0;
 const WINDOW_HEIGHT: f32 = 800.0;
-const GRID_COLUMNS: usize = 40;
-const COLUMN_SPACING: f64 = 160.0;
-const ROW_SPACING: f64 = 120.0;
-const IMAGE_RATIO: f64 = 0.10;
 const FIRST_FRAME_BUDGET_MS: f64 = 500.0;
 const FRAME_P95_BUDGET_MS: f64 = 16.7;
 const FRAME_P99_BUDGET_MS: f64 = 33.0;
 
 struct BenchView {
-    canvas: Entity<CanvasPanel>,
+    canvas: Entity<SemanticCanvasPanel>,
 }
 
 impl Render for BenchView {
@@ -35,8 +33,43 @@ impl Render for BenchView {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BudgetVerdict {
+    Pass,
+    Fail,
+    SkippedSoftware,
+}
+
+impl BudgetVerdict {
+    fn new(software: bool, passed: bool) -> Self {
+        if software {
+            Self::SkippedSoftware
+        } else if passed {
+            Self::Pass
+        } else {
+            Self::Fail
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::SkippedSoftware => "skipped-software",
+        }
+    }
+
+    fn failed(self) -> bool {
+        match self {
+            Self::Pass | Self::SkippedSoftware => false,
+            Self::Fail => true,
+        }
+    }
+}
+
 struct BenchState {
     frames: usize,
+    requested_edges: usize,
     recorded: usize,
     warmup: usize,
     started: Instant,
@@ -50,7 +83,7 @@ fn schedule_frame(
     window: &mut Window,
     _cx: &mut App,
     state: Rc<RefCell<BenchState>>,
-    canvas: Entity<CanvasPanel>,
+    canvas: Entity<SemanticCanvasPanel>,
 ) {
     window.on_next_frame(move |window, cx| {
         let now = Instant::now();
@@ -80,62 +113,53 @@ fn schedule_frame(
         if let Some((recorded, first_frame_ms, percentiles, check)) = finished {
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
-            let success = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
+            let passed = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
+            let gpu_specs = window.gpu_specs();
+            let software = gpu_specs
+                .as_ref()
+                .is_some_and(|specs| specs.is_software_emulated);
+            let verdict = BudgetVerdict::new(software, passed);
+            let renderer = match &gpu_specs {
+                Some(specs) => format!(
+                    "{} device={:?}",
+                    renderer_kind(specs.is_software_emulated),
+                    specs.device_name
+                ),
+                None => "unknown".to_owned(),
+            };
+            let projection = canvas.read(cx).projection();
+            let requested_edges = state.borrow().requested_edges;
+            let projected_edges = projection.lines().len();
             println!(
-                "canvas-real-window frames={recorded} nodes={} edges={} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={}",
-                canvas.read(cx).node_count(),
-                canvas.read(cx).edge_count(),
+                "canvas-real-window frames={recorded} nodes={} edges={projected_edges} requested_edges={requested_edges} renderer={renderer} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={} first_budget={FIRST_FRAME_BUDGET_MS:.1}ms p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms",
+                projection.cards().len(),
                 percentiles.p50_ms,
                 percentiles.p95_ms,
                 percentiles.p99_ms,
                 percentiles.max_ms,
-                if success { "pass" } else { "fail" }
+                verdict.slug(),
             );
-            std::process::exit(if check && !success { 1 } else { 0 });
+            let projection_mismatch = projected_edges != requested_edges;
+            if projection_mismatch {
+                println!(
+                    "canvas-bench note=\"projected edges do not match requested edges\" requested_edges={requested_edges} projected_edges={projected_edges}"
+                );
+            }
+            if software {
+                println!(
+                    "canvas-bench renderer=software note=\"frame budget checks are not enforced on a software renderer; run --check-budget on a hardware renderer\" p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms"
+                );
+            }
+            let enforce = check && !software;
+            std::process::exit(if (enforce && verdict.failed()) || (check && projection_mismatch) {
+                1
+            } else {
+                0
+            });
         }
         canvas.update(cx, |_, cx| cx.notify());
         schedule_frame(window, cx, state, canvas);
     });
-}
-
-fn build_canvas_commands(nodes: usize, edges: usize) -> (Vec<CanvasCommand>, f64) {
-    let document = build_dense_canvas_fixture(nodes, edges, IMAGE_RATIO);
-    let mut commands = Vec::new();
-    for (index, node) in document.nodes().iter().enumerate() {
-        let x = (index % GRID_COLUMNS) as f64 * COLUMN_SPACING;
-        let y = (index / GRID_COLUMNS) as f64 * ROW_SPACING;
-        let Ok(position) = Point::new(x, y) else {
-            continue;
-        };
-        commands.push(CanvasCommand::AddNode {
-            id: Some(node.id().clone()),
-            node_type: node.node_type().unwrap_or("remote-textNode").to_owned(),
-            position,
-            data: node.data().cloned().unwrap_or_default(),
-            parent: None,
-        });
-    }
-    let mut connections = Vec::new();
-    for edge in document.edges() {
-        let Ok(connection) = NewConnection::new(
-            edge.source().clone(),
-            "output".to_owned(),
-            edge.target().clone(),
-            "input".to_owned(),
-        ) else {
-            continue;
-        };
-        connections.push(connection);
-    }
-    let rows = nodes.div_ceil(GRID_COLUMNS).max(1);
-    let width = GRID_COLUMNS as f64 * COLUMN_SPACING;
-    let height = rows as f64 * ROW_SPACING;
-    let zoom = fit_zoom(width, height);
-    commands.push(CanvasCommand::Connect { connections });
-    if let Ok(viewport) = Viewport::new(0.0, 0.0, zoom) {
-        commands.push(CanvasCommand::SetViewport { viewport });
-    }
-    (commands, zoom)
 }
 
 fn fit_zoom(width: f64, height: f64) -> f64 {
@@ -147,23 +171,62 @@ fn fit_zoom(width: f64, height: f64) -> f64 {
         .clamp(0.2, 1.0)
 }
 
+fn renderer_kind(software: bool) -> &'static str {
+    if software { "software" } else { "hardware" }
+}
+
+async fn write_fixture(handle: &AppHandle, path: &str, text: &str) -> Result<(), AppError> {
+    let path = WorkspacePath::parse(path)?;
+    handle.write_project_file(&path, text, None).await?;
+    Ok(())
+}
+
 async fn prepare_project(
     handle: &AppHandle,
     directory: &Path,
     nodes: usize,
     edges: usize,
-) -> Result<(CanvasId, f64), AppError> {
+) -> Result<(SemanticCanvasView, f64), AppError> {
     handle
-        .create_project(NewProject::new(directory.to_path_buf()))
+        .create_semantic_project(
+            NewSemanticProject::new(directory.to_path_buf(), "Canvas Bench")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
         .await?;
-    let canvas_path = WorkspacePath::parse("画布1.json")?;
-    let view = handle.open_canvas(&canvas_path).await?;
-    let canvas_id = *view.id();
-    let (commands, zoom) = build_canvas_commands(nodes, edges);
+    let fixture = build_dense_semantic_fixture(nodes, edges)?;
+    for (path, text) in &fixture.files {
+        write_fixture(handle, path, text).await?;
+    }
+    let canvas_bytes = fixture.canvas.to_bytes().map_err(AppError::from)?;
+    let canvas_text = String::from_utf8(canvas_bytes).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    let canvas_path = WorkspacePath::parse("canvases/main.json")?;
+    let canvas_revision = handle.semantic_source_revision(&canvas_path)?;
     handle
-        .apply_canvas(&canvas_id, CanvasCommand::Batch { commands })
+        .write_project_file(&canvas_path, &canvas_text, canvas_revision)
         .await?;
-    Ok((canvas_id, zoom))
+    handle
+        .open_semantic_project(ProjectLocation::new(directory.to_path_buf()))
+        .await?;
+    handle.refresh_semantic_snapshot().await?;
+    let path = WorkspacePath::parse("canvases/main.json")?;
+    let viewport = Viewport::new(0.0, 0.0, grid_zoom(nodes))?;
+    handle
+        .set_semantic_canvas_viewport(path.clone(), viewport)
+        .await?;
+    let view = handle.open_semantic_canvas(&path).await?;
+    Ok((view, grid_zoom(nodes)))
+}
+
+fn grid_zoom(nodes: usize) -> f64 {
+    let rows = nodes.div_ceil(DENSE_GRID_COLUMNS).max(1);
+    fit_zoom(
+        DENSE_GRID_COLUMNS as f64 * DENSE_COLUMN_SPACING,
+        rows as f64 * DENSE_ROW_SPACING,
+    )
 }
 
 fn main() {
@@ -225,16 +288,13 @@ fn main() {
         eprintln!("canvas-bench project directory unavailable: {error}");
         std::process::exit(1);
     }
-    let (canvas_id, zoom) =
-        match runtime.block_on(prepare_project(&handle, &directory, nodes, edges)) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                eprintln!("canvas-bench project preparation failed: {error:?}");
-                std::process::exit(1);
-            }
-        };
-    let settings = runtime.block_on(handle.settings()).ok();
-    let counters = Arc::new(WorkloadCounters::new());
+    let (view, zoom) = match runtime.block_on(prepare_project(&handle, &directory, nodes, edges)) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            eprintln!("canvas-bench project preparation failed: {error:?}");
+            std::process::exit(1);
+        }
+    };
     let handle_for_window = handle.clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -247,34 +307,28 @@ fn main() {
         .with_assets(ui::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
             cx.activate(true);
             let app_state = cx.new(|cx| AppState::new(handle_for_window.clone(), cx));
-            let prefs =
-                cx.new(|cx| UiPreferences::new(handle_for_window.clone(), settings.clone(), cx));
-            let counters = counters.clone();
             let started = Instant::now();
             let opened = gpui_kit::open_window(options, cx, move |_, cx| {
-                let canvas = cx.new(|cx| {
-                    CanvasPanel::new(
-                        canvas_id,
-                        app_state.clone(),
-                        prefs.clone(),
-                        counters.clone(),
-                        cx,
-                    )
-                });
+                let canvas = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
                 cx.new(|_| BenchView { canvas })
             });
-            let Ok((handle, view)) = opened else {
+            let Ok((handle, window_view)) = opened else {
                 logging::error!("failed to open benchmark window");
                 std::process::exit(1);
             };
             if bench {
                 println!("canvas-bench nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}");
             }
-            let canvas = view.read(cx).canvas.clone();
+            let canvas = window_view.read(cx).canvas.clone();
             let state = Rc::new(RefCell::new(BenchState {
                 frames,
+                requested_edges: edges,
                 recorded: 0,
                 warmup: 5,
                 started,
@@ -294,14 +348,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{COLUMN_SPACING, GRID_COLUMNS, ROW_SPACING, fit_zoom};
+    use super::{
+        BudgetVerdict, DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, fit_zoom,
+    };
 
     #[test]
     fn fits_a_thousand_node_grid_into_the_window() {
-        let rows = 1000usize.div_ceil(GRID_COLUMNS);
+        let rows = 1000usize.div_ceil(DENSE_GRID_COLUMNS);
         let zoom = fit_zoom(
-            GRID_COLUMNS as f64 * COLUMN_SPACING,
-            rows as f64 * ROW_SPACING,
+            DENSE_GRID_COLUMNS as f64 * DENSE_COLUMN_SPACING,
+            rows as f64 * DENSE_ROW_SPACING,
         );
         assert!((zoom - 0.2).abs() < 1e-9);
     }
@@ -310,5 +366,20 @@ mod tests {
     fn keeps_a_small_canvas_at_natural_zoom_and_rejects_a_degenerate_size() {
         assert!((fit_zoom(100.0, 100.0) - 1.0).abs() < 1e-9);
         assert!((fit_zoom(0.0, 0.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn software_renderers_report_the_budget_as_skipped() {
+        assert_eq!(
+            BudgetVerdict::new(true, true).slug(),
+            "skipped-software",
+            "a software renderer never reports a pass"
+        );
+        assert_eq!(BudgetVerdict::new(true, false).slug(), "skipped-software");
+        assert!(!BudgetVerdict::new(true, false).failed());
+        assert_eq!(BudgetVerdict::new(false, true).slug(), "pass");
+        assert!(!BudgetVerdict::new(false, true).failed());
+        assert_eq!(BudgetVerdict::new(false, false).slug(), "fail");
+        assert!(BudgetVerdict::new(false, false).failed());
     }
 }

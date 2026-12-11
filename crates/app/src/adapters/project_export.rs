@@ -58,17 +58,25 @@ pub(crate) async fn save_as(
     target: &SaveTarget,
     cancel: CancellationToken,
 ) -> Result<(), AppError> {
-    let destination = prepare_target(target)?;
     let content = workspace
         .read_limited(path, MAX_SAVE_BYTES, &cancel)
         .await?;
     let (bytes, _) = content.into_parts();
+    save_bytes_as(&bytes, target, cancel).await
+}
+
+pub(crate) async fn save_bytes_as(
+    bytes: &[u8],
+    target: &SaveTarget,
+    cancel: CancellationToken,
+) -> Result<(), AppError> {
+    let destination = prepare_target(target)?;
     let root = WorkspaceRoot::open(&destination.parent).await?;
     let target_workspace = Workspace::new(root);
     target_workspace
         .write_with_options(
             &destination.file_name,
-            &bytes,
+            bytes,
             WriteMode::Overwrite { expected: None },
             WriteOptions::default().with_cancel(cancel),
         )

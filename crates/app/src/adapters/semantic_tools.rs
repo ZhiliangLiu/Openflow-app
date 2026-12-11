@@ -130,20 +130,20 @@ impl SemanticToolRun {
             return Err(ToolError::Denied("agent.plan_readonly".to_owned()));
         }
         let handle = self.app_handle()?;
-        let state = handle.state();
-        let current = state
-            .project
-            .as_ref()
-            .map(|project| project.id)
-            .ok_or_else(|| ToolError::Failed("app.no_project".to_owned()))?;
+        let current = {
+            let state = handle.state();
+            state
+                .project
+                .as_ref()
+                .map(|project| project.id)
+                .ok_or_else(|| ToolError::Failed("app.no_project".to_owned()))?
+        };
         if current != self.project_id {
             return Err(ToolError::Denied("app.project_changed".to_owned()));
         }
-        let project = state
-            .project
-            .as_ref()
-            .and_then(|project| project.semantic.as_ref())
-            .ok_or_else(|| ToolError::Denied("app.semantic_project_unavailable".to_owned()))?;
+        let project = handle
+            .semantic_project()
+            .map_err(|_| ToolError::Denied("app.semantic_project_unavailable".to_owned()))?;
         if project.epoch() != &self.epoch {
             return Err(ToolError::Denied("project_model.stale_plan".to_owned()));
         }

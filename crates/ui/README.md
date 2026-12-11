@@ -74,9 +74,9 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 
 | Slug | What it captures | Opened by |
 | --- | --- | --- |
-| `canvas-context-menu` | Canvas right-click menu (add node, undo, redo) | Right click on empty canvas |
-| `canvas-node-context-menu` | Node right-click menu (duplicate, delete) | Right click on a node card |
-| `canvas-add-node-menu` | Add-node picker popover | Double click on empty canvas |
+| `canvas-context-menu` | Canvas background menu with the New entity category list | Right click on empty canvas |
+| `canvas-node-context-menu` | Node card menu (remove from canvas, copy address) | Right click on a node card |
+| `canvas-add-node-menu` | Add-node menu with the New entity category list | Double click on empty canvas |
 | `workspace-file-tree-context-menu` | File tree row menu (new file, rename, delete, reveal, refresh) | Right click on a file tree row |
 | `workspace-tab-context-menu` | Tab menu (close, close others, close all, reopen) | Right click on a tab |
 | `workspace-file-rename` | File rename dialog | File menu rename action |

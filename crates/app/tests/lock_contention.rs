@@ -5,9 +5,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use app::{
-    App, AppConfig, CanvasCommand, CanvasDocument, PlatformPorts, ProjectLocation, Viewport,
+    App, AppConfig, AppHandle, CanvasNode, CanvasNodeData, NewSemanticProject, NoteContent,
+    PlatformPorts, Point, ProjectLocation, SemanticCanvasEdit, ViewPatch,
 };
 use logging::LogConfig;
+use types::CancellationToken;
 use workspace::WorkspacePath;
 
 const CHILD_MODE: &str = "OPENFLOW_APP_LOCK_TEST";
@@ -17,14 +19,13 @@ const RELEASE: &str = "holder-release";
 const CLOSED: &str = "holder-closed";
 const SHARED: &str = "shared";
 const OWN: &str = "own";
-const CANVAS: &str = "Canvas.json";
+const CANVAS: &str = "canvases/main.json";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[test]
-fn lock_contention_across_instances() {
+#[tokio::test]
+async fn lock_contention_across_instances() {
     let root = tempfile::tempdir().expect("temporary root");
-    project(root.path(), SHARED);
-    project(root.path(), OWN);
+    prepare_projects(root.path()).await;
     for directory in [
         root.path().join("home"),
         root.path().join("local"),
@@ -45,6 +46,33 @@ fn lock_contention_across_instances() {
         root.path().join(CLOSED).exists(),
         "holder did not close the shared project"
     );
+}
+
+async fn prepare_projects(root: &Path) {
+    let data = root.join("setup-data");
+    let installation = root.join("setup-installation");
+    for directory in [&data, &installation] {
+        fs::create_dir_all(directory).expect("setup directory");
+    }
+    let mut app = App::start(
+        AppConfig::new(
+            data.clone(),
+            installation,
+            LogConfig::new(data.join("logs"), "test").with_stderr(false),
+        ),
+        PlatformPorts::default(),
+    )
+    .await
+    .expect("setup app");
+    for name in [SHARED, OWN] {
+        let directory = root.join(name);
+        fs::create_dir(&directory).expect("project directory");
+        app.handle()
+            .create_semantic_project(NewSemanticProject::new(directory, name))
+            .await
+            .expect("prepare semantic project");
+    }
+    app.shutdown().await.expect("setup shutdown");
 }
 
 fn spawn_child(mode: &str, test: &str, root: &Path) -> Child {
@@ -112,16 +140,6 @@ fn child_root(mode: &str) -> Option<PathBuf> {
     ))
 }
 
-fn project(root: &Path, name: &str) {
-    let directory = root.join(name);
-    fs::create_dir(&directory).expect("project directory");
-    fs::write(
-        directory.join(CANVAS),
-        CanvasDocument::new().to_bytes().expect("empty canvas"),
-    )
-    .expect("project canvas");
-}
-
 async fn start_app(root: &Path, role: &str) -> App {
     let data = root.join(format!("{role}-data"));
     let installation = root.join(format!("{role}-installation"));
@@ -138,6 +156,37 @@ async fn start_app(root: &Path, role: &str) -> App {
     )
     .await
     .expect("start app")
+}
+
+fn note_node(text: &str) -> CanvasNode {
+    CanvasNode::new(
+        app::NodeId::new(),
+        CanvasNodeData::Note(NoteContent::new(text.to_owned())),
+        Point::new(32.0, 24.0).expect("point"),
+    )
+}
+
+async fn edit_canvas(handle: &AppHandle, path: &WorkspacePath) -> u64 {
+    let view = handle
+        .open_semantic_canvas(path)
+        .await
+        .expect("open own canvas");
+    handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(path.clone())
+                .expected_revision(view.revision().clone())
+                .with_patch(ViewPatch::AddNode {
+                    index: 0,
+                    node: note_node("lease"),
+                }),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("edit own canvas");
+    handle
+        .semantic_snapshot()
+        .expect("semantic snapshot")
+        .version()
 }
 
 #[tokio::test]
@@ -181,23 +230,8 @@ async fn lock_contender_child() {
         .open_project(ProjectLocation::new(root.join(OWN)))
         .await
         .expect("open own project");
-    let canvas = handle
-        .open_canvas(&WorkspacePath::parse(CANVAS).expect("canvas path"))
-        .await
-        .expect("open own canvas");
-    handle
-        .apply_canvas(
-            canvas.id(),
-            CanvasCommand::SetViewport {
-                viewport: Viewport::new(32.0, 0.0, 1.0).expect("viewport"),
-            },
-        )
-        .await
-        .expect("edit own canvas");
-    let revision = handle
-        .canvas_view(canvas.id())
-        .expect("own session")
-        .edit_revision();
+    let canvas = WorkspacePath::parse(CANVAS).expect("canvas path");
+    let snapshot_version = edit_canvas(&handle, &canvas).await;
 
     let error = handle
         .open_project(ProjectLocation::new(root.join(SHARED)))
@@ -211,10 +245,10 @@ async fn lock_contender_child() {
     );
     assert_eq!(
         handle
-            .canvas_view(canvas.id())
-            .expect("retained canvas")
-            .edit_revision(),
-        revision
+            .semantic_snapshot()
+            .expect("retained snapshot")
+            .version(),
+        snapshot_version
     );
     assert!(
         !handle

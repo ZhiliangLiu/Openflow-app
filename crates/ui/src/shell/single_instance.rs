@@ -198,6 +198,7 @@ fn same_user(_stream: &IpcStream) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
     #[test]
     fn stale_socket_from_a_dead_listener_is_overwritten() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -222,6 +223,36 @@ mod tests {
                 .is_err()
         );
         let listener = overwrite_stale_listener(name).map_err(std::io::Error::other)?;
+        drop(listener);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn dropped_abstract_listener_name_is_immediately_reusable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        let name = format!(
+            "openflow-ui-reusable-{}-{}",
+            std::process::id(),
+            elapsed.as_nanos()
+        )
+        .to_ns_name::<GenericNamespaced>()?;
+        drop(
+            ListenerOptions::new()
+                .name(name.clone())
+                .reclaim_name(false)
+                .create_sync()?,
+        );
+        let listener = ListenerOptions::new()
+            .name(name.clone())
+            .reclaim_name(false)
+            .create_sync()?;
+        drop(listener);
+        let listener = ListenerOptions::new()
+            .name(name)
+            .reclaim_name(false)
+            .create_sync()?;
         drop(listener);
         Ok(())
     }

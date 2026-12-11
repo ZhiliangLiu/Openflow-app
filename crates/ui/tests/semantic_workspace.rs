@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use app::test_support::TestAppHarness;
-use app::{AppHandle, CreativeDefaults, ModelTask, NewSemanticProject, Viewport, WorkspacePath};
+use app::{
+    AppHandle, CreativeDefaults, ModelTask, NewSemanticProject, SemanticCanvasCreation, Viewport,
+    WorkspacePath,
+};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
@@ -13,7 +16,7 @@ use ui::workspace::semantic_library::{
     LibraryEntry, LibraryEntryGroup, SemanticLibrary, entries_from_snapshot, search_entries,
 };
 use ui::workspace::workspace::workspace_key_bindings;
-use ui::workspace::{WorkspacePanel, WorkspaceRightTab, WorkspaceShell};
+use ui::workspace::{WorkspacePanel, WorkspaceRightTab, WorkspaceShell, WorkspaceTabTarget};
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="客栈">
   <alias>The Inn</alias>
@@ -213,10 +216,12 @@ fn library_tab_width_memory_is_saved_per_project(cx: &mut TestAppContext) {
     install_test_theme(cx);
     let state = app_state(&handle, cx);
     let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
-    let (shell, window) = cx.add_window_view(|window, cx| {
+    let viewport = Viewport::new(10.0, 20.0, 1.5).expect("viewport");
+    let (_shell, window) = cx.add_window_view(|window, cx| {
         let mut shell = WorkspaceShell::new(state, prefs, window, cx);
         shell.open_library(window, cx);
         shell.set_panel_width(WorkspacePanel::Library, 312., cx);
+        shell.set_canvas_viewport("main", viewport, cx);
         shell
     });
     window.update(|window, cx| {
@@ -225,21 +230,21 @@ fn library_tab_width_memory_is_saved_per_project(cx: &mut TestAppContext) {
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
-    let viewport = Viewport::new(10.0, 20.0, 1.5).expect("viewport");
-    shell.update(cx, |shell, cx| {
-        shell.set_canvas_viewport("main", viewport, cx);
-    });
-    let state = shell
-        .read_with(cx, |shell, cx| shell.local_project_state(cx))
-        .expect("local project state");
-    assert_eq!(
-        state.viewport("main").map(|viewport| viewport.zoom()),
-        Some(1.5)
-    );
-    runtime
-        .block_on(handle.save_local_project_state(state))
-        .expect("local state saved");
-    let stored = handle.local_project_state().expect("stored local state");
+    let mut stored = None;
+    for _ in 0..600 {
+        window.run_until_parked();
+        let state = handle.local_project_state().expect("stored local state");
+        if state.panel_width("library") == Some(312)
+            && state.viewport("main").map(|viewport| viewport.zoom()) == Some(1.5)
+        {
+            stored = Some(state);
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    let stored = stored.expect("local state persisted");
     assert_eq!(stored.panel_width("library"), Some(312));
     assert_eq!(stored.panel_tab("left"), Some("library"));
     assert_eq!(
@@ -403,5 +408,193 @@ fn inspector_alias_edit_is_undoable(cx: &mut TestAppContext) {
         .expect("undo request");
     let text = wait_for_entity_text(&runtime, &handle, window, "<alias>The Inn</alias>");
     assert!(!text.contains("<alias>Innkeeper</alias>"));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn opening_a_project_falls_back_when_the_last_canvas_is_invalid(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let broken = WorkspacePath::parse("canvases/broken.json").expect("broken path");
+    runtime
+        .block_on(handle.write_project_file(&broken, r#"{"openflowCanvas":true,"nodes":[]}"#, None))
+        .expect("broken canvas written");
+    let mut local = handle.local_project_state().expect("local state");
+    local.set_last_canvas(Some(broken.as_str()));
+    runtime
+        .block_on(handle.save_local_project_state(local))
+        .expect("local state saved");
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
+    let mut restored = None;
+    for _ in 0..600 {
+        window.run_until_parked();
+        if let Some(path) = window.update(|_, cx| {
+            shell
+                .read(cx)
+                .semantic_canvas_panel()
+                .map(|panel| panel.read(cx).path().as_str().to_owned())
+        }) {
+            restored = Some(path);
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert_eq!(restored.as_deref(), Some("canvases/main.json"));
+    assert_eq!(
+        window.update(|_, cx| shell.read(cx).last_canvas().map(str::to_owned)),
+        Some("canvases/main.json".to_owned())
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let story = WorkspacePath::parse("canvases/story.json").expect("story path");
+    runtime
+        .block_on(handle.create_semantic_canvas(
+            SemanticCanvasCreation::new(story.clone(), "story", "Story"),
+            Default::default(),
+        ))
+        .expect("story canvas");
+    let mut local = handle.local_project_state().expect("local state");
+    local.set_last_canvas(Some("canvases/main.json"));
+    runtime
+        .block_on(handle.save_local_project_state(local))
+        .expect("local state saved");
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state.clone(), prefs, window, cx));
+    let mut restored = false;
+    for _ in 0..600 {
+        window.run_until_parked();
+        let path = window.update(|_, cx| {
+            shell
+                .read(cx)
+                .semantic_canvas_panel()
+                .map(|panel| panel.read(cx).path().as_str().to_owned())
+        });
+        if path.as_deref() == Some("canvases/main.json") {
+            restored = true;
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert!(restored, "the remembered main canvas opens first");
+    window.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_target(WorkspaceTabTarget::Canvas(story.clone()), true, window, cx);
+        });
+    });
+    let mut opened = false;
+    for _ in 0..600 {
+        window.run_until_parked();
+        let path = window.update(|_, cx| {
+            shell
+                .read(cx)
+                .semantic_canvas_panel()
+                .map(|panel| panel.read(cx).path().as_str().to_owned())
+        });
+        if path.as_deref() == Some("canvases/story.json") {
+            opened = true;
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert!(opened, "the story canvas opens");
+    let active = window.update(|_, cx| state.read(cx).active_canvas());
+    assert_eq!(active, Some(story));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn activating_a_canvas_node_opens_the_inspector(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    refresh_entity_project(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
+    let canvas_path = app::WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    window.update(|window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        shell.update(cx, |shell, cx| {
+            shell.open_target(
+                WorkspaceTabTarget::Canvas(canvas_path.clone()),
+                true,
+                window,
+                cx,
+            );
+        });
+    });
+    for _ in 0..600 {
+        window.run_until_parked();
+        if window.update(|_, cx| shell.read(cx).has_semantic_canvas()) {
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    window.update(|window, _cx| window.activate_window());
+    window.update(|_, cx| {
+        let panel = shell
+            .read(cx)
+            .semantic_canvas_panel()
+            .cloned()
+            .expect("semantic canvas panel");
+        panel.update(cx, |_, cx| {
+            cx.emit(
+                ui::canvas::nodes::semantic::SemanticCanvasEvent::OpenInspector(
+                    "linxiao".to_owned(),
+                ),
+            );
+        });
+    });
+    let mut opened = false;
+    for _ in 0..600 {
+        window.run_until_parked();
+        if window.update(|_, cx| {
+            shell.read(cx).right_tab() == WorkspaceRightTab::Inspector
+                && shell.read(cx).inspector_selection(cx).as_deref() == Some("linxiao")
+        }) {
+            opened = true;
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert!(
+        opened,
+        "activating a node opens the inspector on its address"
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

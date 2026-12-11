@@ -504,6 +504,102 @@ impl ProjectLocalState {
         }
     }
 
+    pub fn budget_ledger(&self) -> project_model::ProjectBudgetLedger {
+        self.value
+            .get("creative_studio")
+            .and_then(|s| s.get("budget_ledger"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_budget_ledger(&mut self, ledger: &project_model::ProjectBudgetLedger) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        if let Some(obj) = studio.as_object_mut()
+            && let Ok(val) = serde_json::to_value(ledger)
+        {
+            obj.insert("budget_ledger".to_owned(), val);
+        }
+    }
+
+    pub fn adopted_digests(
+        &self,
+    ) -> std::collections::BTreeMap<String, project_model::AdoptedDigestRecord> {
+        self.value
+            .get("creative_studio")
+            .and_then(|s| s.get("adopted_digests"))
+            .and_then(serde_json::Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(node, value)| {
+                        serde_json::from_value(value.clone())
+                            .ok()
+                            .map(|record| (node.clone(), record))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_adopted_digests(
+        &mut self,
+        digests: &std::collections::BTreeMap<String, project_model::AdoptedDigestRecord>,
+    ) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        if let Some(obj) = studio.as_object_mut()
+            && let Ok(val) = serde_json::to_value(digests)
+        {
+            obj.insert("adopted_digests".to_owned(), val);
+        }
+    }
+
+    pub fn subgraph_recipes(&self) -> Vec<project_model::SubgraphRecipe> {
+        self.value
+            .get("creative_studio")
+            .and_then(|s| s.get("recipes"))
+            .and_then(serde_json::Value::as_array)
+            .map(|recipes| {
+                recipes
+                    .iter()
+                    .filter_map(|recipe| serde_json::from_value(recipe.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_subgraph_recipes(&mut self, recipes: &[project_model::SubgraphRecipe]) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        if let Some(obj) = studio.as_object_mut()
+            && let Ok(val) = serde_json::to_value(recipes)
+        {
+            obj.insert("recipes".to_owned(), val);
+        }
+    }
+
     pub fn set_last_canvas(&mut self, canvas: Option<&str>) {
         let Some(root) = self.root_mut() else {
             return;
@@ -859,6 +955,7 @@ pub(crate) fn snapshot_symbols(snapshot: &SemanticSnapshot) -> Vec<SymbolId> {
 pub(crate) struct SemanticOpen {
     pub(crate) project: Arc<SemanticProject>,
     pub(crate) warnings: Vec<AppError>,
+    pub(crate) recovered_tasks: Vec<TaskSnapshot>,
 }
 
 pub(crate) struct SemanticRecovery {
@@ -953,6 +1050,7 @@ impl SemanticProject {
                 history: crate::project_history::ProjectHistory::default(),
             }),
             warnings,
+            recovered_tasks: Vec::new(),
         })
     }
 
@@ -1391,7 +1489,6 @@ pub(crate) struct SemanticStateSnapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectOpenMode {
-    Auto,
     Semantic,
     SemanticCopy,
     SemanticRelocate,
@@ -1414,11 +1511,7 @@ impl AppHandle {
     pub fn project_epoch(&self) -> Result<ProjectEpoch, AppError> {
         let state = self.state();
         let project = state.project()?;
-        let semantic = project
-            .semantic
-            .as_ref()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
-        Ok(semantic.epoch().clone())
+        Ok(project.semantic.epoch().clone())
     }
 
     pub fn local_project_state(&self) -> Result<ProjectLocalState, AppError> {
@@ -1805,7 +1898,7 @@ impl AppHandle {
             let mut last_error = None;
             for entry in entries {
                 match handle
-                    .open_project(ProjectLocation::new(entry.directory().to_path_buf()))
+                    .open_semantic_project(ProjectLocation::new(entry.directory().to_path_buf()))
                     .await
                 {
                     Ok(summary) => return Ok(summary),
@@ -1891,7 +1984,7 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move {
             handle
-                .switch_project_with_mode(location, ProjectOpenMode::Semantic)
+                .switch_project(location, ProjectOpenMode::Semantic, None)
                 .await
         })
         .await
@@ -1904,7 +1997,7 @@ impl AppHandle {
         let handle = self.clone();
         self.on_runtime(async move {
             handle
-                .switch_project_with_mode(location, ProjectOpenMode::SemanticCopy)
+                .switch_project(location, ProjectOpenMode::SemanticCopy, None)
                 .await
         })
         .await
@@ -2003,9 +2096,10 @@ impl AppHandle {
             return Err(error.into());
         }
         let summary = self
-            .switch_project_with_mode(
+            .switch_project(
                 ProjectLocation::new(root.path().to_path_buf()),
                 ProjectOpenMode::Semantic,
+                None,
             )
             .await?;
         if let Some(message) = request.message
@@ -2050,6 +2144,7 @@ impl AppHandle {
             };
             let root = WorkspaceRoot::open(&location.0).await?;
             let workspace = Workspace::new(root.clone());
+            check_project_format(&workspace, &CancellationToken::new()).await?;
             let (manifest, _) = read_manifest(&workspace).await?;
             if manifest.id().as_str() != original_id {
                 return Err(app_error("app.project_identity_mismatch"));
@@ -2069,22 +2164,13 @@ impl AppHandle {
     pub(crate) fn semantic_project(&self) -> Result<Arc<SemanticProject>, AppError> {
         let state = self.state();
         let project = state.project()?;
-        project
-            .semantic
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))
+        Ok(Arc::clone(&project.semantic))
     }
 
     pub(crate) fn semantic_workspace(&self) -> Result<(Workspace, Arc<SemanticProject>), AppError> {
         let state = self.state();
         let project = state.project()?;
-        let semantic = project
-            .semantic
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| app_error("app.semantic_project_unavailable"))?;
-        Ok((project.workspace.clone(), semantic))
+        Ok((project.workspace.clone(), Arc::clone(&project.semantic)))
     }
 
     pub(crate) async fn resolve_semantic_open(
@@ -2092,38 +2178,8 @@ impl AppHandle {
         root: &WorkspaceRoot,
         workspace: &Workspace,
         mode: ProjectOpenMode,
-    ) -> Result<Option<SemanticOpenPlan>, AppError> {
-        let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
-        match workspace.stat(&manifest_path).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                let legacy = match mode {
-                    ProjectOpenMode::Auto => None,
-                    ProjectOpenMode::Semantic
-                    | ProjectOpenMode::SemanticCopy
-                    | ProjectOpenMode::SemanticRelocate => {
-                        crate::project_checks::scan_legacy_project(
-                            workspace,
-                            &CancellationToken::new(),
-                        )
-                        .await?
-                    }
-                };
-                return match mode {
-                    ProjectOpenMode::Auto => Ok(None),
-                    ProjectOpenMode::Semantic
-                    | ProjectOpenMode::SemanticCopy
-                    | ProjectOpenMode::SemanticRelocate => {
-                        if legacy.is_some() {
-                            Err(app_error("project_model.legacy_project"))
-                        } else {
-                            Err(app_error("project_model.unsupported_project"))
-                        }
-                    }
-                };
-            }
-            Err(error) => return Err(error.into()),
-        }
+    ) -> Result<SemanticOpenPlan, AppError> {
+        check_project_format(workspace, &CancellationToken::new()).await?;
         let (manifest, revision) = read_manifest(workspace).await?;
         let registry = self.0.registry.as_ref();
         let mut conflict = None;
@@ -2146,32 +2202,32 @@ impl AppHandle {
             }
         }
         match mode {
-            ProjectOpenMode::Auto | ProjectOpenMode::Semantic => {
+            ProjectOpenMode::Semantic => {
                 if conflict.is_some() {
                     return Err(app_error("app.project_identity_conflict"));
                 }
-                Ok(Some(SemanticOpenPlan {
+                Ok(SemanticOpenPlan {
                     manifest,
                     revision,
                     copy: false,
                     skip_recovery: false,
                     relocate_from: None,
-                }))
+                })
             }
-            ProjectOpenMode::SemanticCopy => Ok(Some(SemanticOpenPlan {
+            ProjectOpenMode::SemanticCopy => Ok(SemanticOpenPlan {
                 manifest,
                 revision,
                 copy: conflict.is_some(),
                 skip_recovery: false,
                 relocate_from: None,
-            })),
-            ProjectOpenMode::SemanticRelocate => Ok(Some(SemanticOpenPlan {
+            }),
+            ProjectOpenMode::SemanticRelocate => Ok(SemanticOpenPlan {
                 manifest,
                 revision,
                 copy: false,
                 skip_recovery: false,
                 relocate_from: None,
-            })),
+            }),
         }
     }
 
@@ -2236,7 +2292,8 @@ impl AppHandle {
         if current_revision != plan.revision {
             return Err(app_error("project_model.revision_conflict"));
         }
-        let opened = if plan.skip_recovery {
+        let runtime_session = epoch.session();
+        let mut opened = if plan.skip_recovery {
             let (manifest, _) = read_manifest(workspace).await?;
             SemanticProject::open(workspace, manifest, epoch).await?
         } else {
@@ -2244,6 +2301,14 @@ impl AppHandle {
                 .recover()
                 .await?
         };
+        let (recovered_project_id, recovered_project_name) = opened.project.manifest_summary();
+        opened.recovered_tasks = crate::media_generation::recover_semantic_generation_snapshots(
+            workspace,
+            recovered_project_id.as_str(),
+            &recovered_project_name,
+            runtime_session,
+        )
+        .await;
         if let Some(registry) = &self.0.registry {
             let result = registry
                 .register_with_id(
@@ -3610,7 +3675,82 @@ async fn require_repository(workspace: &Workspace) -> Result<(), AppError> {
     }
 }
 
-async fn read_manifest(workspace: &Workspace) -> Result<(ProjectManifest, FileRevision), AppError> {
+pub(crate) async fn check_project_format(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let manifest_path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
+    match workspace.stat(&manifest_path).await {
+        Ok(Some(_)) => {
+            read_manifest(workspace).await?;
+            require_repository(workspace).await
+        }
+        Ok(None) | Err(WorkspaceError::NotFound) => {
+            if crate::project_checks::scan_legacy_project(workspace, cancel)
+                .await?
+                .is_some()
+            {
+                Err(app_error("project_model.legacy_project"))
+            } else {
+                Err(app_error("project_model.unsupported_project"))
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) async fn validate_semantic_package(
+    workspace: &Workspace,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    check_project_format(workspace, cancel).await?;
+    let canvases = WorkspacePath::parse("canvases")?;
+    let mut queue = vec![canvases];
+    let mut inspected = 0usize;
+    while let Some(directory) = queue.pop() {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let entries = match workspace.list(&directory).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            inspected = inspected.saturating_add(1);
+            if inspected > 500 {
+                break;
+            }
+            if entry.entry_type() == EntryType::Directory {
+                queue.push(entry.path().clone());
+                continue;
+            }
+            if !entry
+                .path()
+                .as_str()
+                .to_ascii_lowercase()
+                .ends_with(".json")
+            {
+                continue;
+            }
+            let Ok(content) = workspace
+                .read_limited(entry.path(), 2 * 1024 * 1024, cancel)
+                .await
+            else {
+                continue;
+            };
+            let (bytes, _) = content.into_parts();
+            if canvas::CanvasDocumentV2::parse(&bytes).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    Err(app_error("project_model.unsupported_project"))
+}
+
+pub(crate) async fn read_manifest(
+    workspace: &Workspace,
+) -> Result<(ProjectManifest, FileRevision), AppError> {
     let path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
     let content = match workspace.read(&path, &CancellationToken::new()).await {
         Ok(content) => content,
@@ -3861,6 +4001,82 @@ mod tests {
         assert_eq!(state.panel_width("library"), Some(280));
         assert_eq!(state.panel_tab("inspector"), Some("properties"));
         assert!(state.document_source_mode("docs/script.md"));
+    }
+
+    #[test]
+    fn local_state_round_trips_creative_studio_payloads() {
+        use project_model::{
+            AdoptedDigestRecord, BudgetPolicy, ProjectBudgetLedger, RecipeNodeTemplate,
+            RecipeParamKind, RecipeParamSpec, SpendCategory, SpendEntry, SubgraphRecipe,
+        };
+
+        let mut state = ProjectLocalState::new("project-id");
+        let ledger = ProjectBudgetLedger {
+            policy: BudgetPolicy {
+                per_run_soft_cap_cents: Some(500),
+                project_soft_cap_cents: Some(9000),
+                warn_threshold_percent: 75,
+            },
+            entries: vec![SpendEntry {
+                node_id: "shot_01".into(),
+                take_id: "take-1".into(),
+                category: SpendCategory::Video,
+                cost_cents: 120,
+                adopted: true,
+            }],
+        };
+        state.set_budget_ledger(&ledger);
+
+        let digests = BTreeMap::from([(
+            "shot_01".to_string(),
+            AdoptedDigestRecord {
+                prompt_digest: Some("prompt-digest".into()),
+                params_digest: Some("params-digest".into()),
+                upstream_revisions: BTreeMap::from([("char_lin".into(), "rev-7".into())]),
+                media_digests: BTreeMap::from([("media/imports/lin.png".into(), "media-7".into())]),
+            },
+        )]);
+        state.set_adopted_digests(&digests);
+
+        let recipe = SubgraphRecipe {
+            id: "cine_still".into(),
+            name: "Cine Still".into(),
+            description: String::new(),
+            params: vec![RecipeParamSpec {
+                key: "hero".into(),
+                label: "Hero".into(),
+                kind: RecipeParamKind::EntityRef,
+                required: true,
+                default_value: None,
+                choices: Vec::new(),
+            }],
+            nodes: vec![RecipeNodeTemplate {
+                slot_id: "key".into(),
+                display_name: "Key".into(),
+                kind: "image-gen".into(),
+                provider: Some("studio".into()),
+                model: Some("image-preview".into()),
+                prompt_template: "@{{{hero}}}".into(),
+                params: BTreeMap::new(),
+                offset_x: 0.0,
+                offset_y: 0.0,
+            }],
+            edges: Vec::new(),
+        };
+        state.set_subgraph_recipes(std::slice::from_ref(&recipe));
+
+        let mut value = state.value().clone();
+        value["creative_studio"]["future_field"] = serde_json::json!("kept");
+        let decoded = ProjectLocalState::from_value(value);
+        assert_eq!(decoded.budget_ledger(), ledger);
+        assert_eq!(decoded.adopted_digests(), digests);
+        assert_eq!(decoded.subgraph_recipes(), vec![recipe]);
+        let mut decoded = decoded;
+        decoded.set_budget_ledger(&ledger);
+        assert_eq!(
+            decoded.value()["creative_studio"]["future_field"],
+            serde_json::json!("kept")
+        );
     }
 
     #[test]

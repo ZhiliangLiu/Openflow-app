@@ -123,6 +123,27 @@ impl MediaProviderPlugin for FakeAdapter {
         self.descriptor.clone()
     }
 
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        let model = self
+            .descriptor
+            .models
+            .iter()
+            .find(|model| model.id == model_id)?;
+        let media_type = match model.model_type {
+            ProviderModelType::Text => return None,
+            ProviderModelType::Image => MediaType::Image,
+            ProviderModelType::Video => MediaType::Video,
+            ProviderModelType::Audio => MediaType::Audio,
+            _ => return None,
+        };
+        Some(ModelParameterSchema::new(
+            &self.descriptor.id,
+            model_id,
+            "fake",
+            media_type,
+        ))
+    }
+
     fn adapter_identity(&self) -> &str {
         &self.identity
     }

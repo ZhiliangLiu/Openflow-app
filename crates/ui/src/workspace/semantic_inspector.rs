@@ -10,15 +10,14 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Icon, Sizable, Size, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use project_model::GenerationKind;
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use app::{escape_xml_attribute, escape_xml_text};
 
-use crate::canvas::nodes::generation::{
-    GenerationCardState, GenerationOutput, semantic_card_state,
-};
+use crate::canvas::nodes::semantic::SemanticCardStatus;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
@@ -309,10 +308,7 @@ impl SemanticInspector {
                     this.sync_from_snapshot(window, cx);
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
-                | crate::state::AppStateEvent::CanvasChanged { .. }
-                | crate::state::AppStateEvent::CanvasSaveStateChanged { .. }
                 | crate::state::AppStateEvent::DocumentChanged
-                | crate::state::AppStateEvent::NodeRunBatchUpdated { .. }
                 | crate::state::AppStateEvent::TasksUpdated
                 | crate::state::AppStateEvent::PendingInteractionsUpdated
                 | crate::state::AppStateEvent::ExternalChange { .. }
@@ -3642,8 +3638,11 @@ impl SemanticInspector {
 
 fn generation_output_key(row: &app::SymbolRow) -> &'static str {
     match row.generation_kind() {
-        Some(kind) => GenerationOutput::from_tag_name(kind.tag_name()).label_key(),
-        None => "node.generation.type.text",
+        Some(GenerationKind::Text) => "canvas.semantic.generation.text",
+        Some(GenerationKind::Image) => "canvas.semantic.generation.image",
+        Some(GenerationKind::Video) => "canvas.semantic.generation.video",
+        Some(GenerationKind::Audio) => "canvas.semantic.generation.audio",
+        Some(_) | None => "canvas.semantic.generation.text",
     }
 }
 
@@ -3666,10 +3665,14 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let state = semantic_card_state(
-            snapshot.freshness(row.root()).as_ref(),
-            row.generation_locked(),
-        );
+        let freshness = snapshot.freshness(row.root());
+        let status = SemanticCardStatus::from_freshness(freshness);
+        let state_stale = matches!(status, SemanticCardStatus::Stale);
+        let (state_tone, state_label) = if row.generation_locked() {
+            (StatusTone::Warning, "canvas.semantic.status.locked")
+        } else {
+            (status.tone(), status.label_key())
+        };
         let picker = self.prompt_mention.is_active().then(|| {
             let panel = cx.weak_entity();
             MentionPicker::new("generation-prompt-mention", &self.prompt_mention).on_pick(
@@ -3889,7 +3892,7 @@ impl SemanticInspector {
                         )
                         .child(t!("workspace.inspector.generation.title")),
                     )
-                    .child(StatusBadge::new(state.tone(), t!(state.label_key()))),
+                    .child(StatusBadge::new(state_tone, t!(state_label))),
             )
             .child(
                 Field::new(t!("workspace.inspector.generation.model"))
@@ -4082,7 +4085,7 @@ impl SemanticInspector {
                             .when_some(preview, |panel, preview| panel.child(preview)),
                     ),
             )
-            .when(state == GenerationCardState::Stale, |panel| {
+            .when(state_stale, |panel| {
                 panel.child(
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
                         .text_color(theme.colors.status.warning)

@@ -220,6 +220,7 @@ impl CreationDraft {
 
 pub(crate) type OpenProjectCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+#[derive(Debug)]
 pub(crate) enum ProjectOpenFailure {
     IdentityConflict(Vec<PathBuf>),
     Legacy(app::LegacyProjectInspection),
@@ -248,13 +249,47 @@ pub(crate) async fn open_project_request(
                 Ok(None) | Err(_) => Err(ProjectOpenFailure::Error(error)),
             }
         }
-        Err(error) if error.code().as_str() == "project_model.unsupported_project" => handle
-            .open_project(app::ProjectLocation::new(directory))
-            .await
-            .map(|_| ())
-            .map_err(ProjectOpenFailure::Error),
         Err(error) => Err(ProjectOpenFailure::Error(error)),
     }
+}
+
+pub(crate) async fn open_project_with_prompts(
+    app_state: Entity<AppState>,
+    directory: PathBuf,
+    on_opened: OpenProjectCallback,
+    cx: &mut AsyncApp,
+) {
+    let handle = cx.update(|cx| app_state.read(cx).handle().clone());
+    match open_project_request(&handle, directory.clone()).await {
+        Ok(()) => open_in_active_window(cx, &on_opened),
+        Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
+            present_in_active_window(cx, move |window, cx| {
+                show_identity_conflict_dialog(
+                    app_state, directory, conflicts, on_opened, window, cx,
+                );
+            });
+        }
+        Err(ProjectOpenFailure::Legacy(inspection)) => {
+            present_in_active_window(cx, move |window, cx| {
+                show_legacy_migration_dialog(app_state, inspection, on_opened, window, cx);
+            });
+        }
+        Err(ProjectOpenFailure::Error(error)) => {
+            cx.update(|cx| ErrorCenter::report("projects.open", error, cx));
+        }
+    }
+}
+
+fn present_in_active_window(cx: &mut AsyncApp, present: impl FnOnce(&mut Window, &mut App)) {
+    cx.update(|cx| {
+        let Some(window) = cx.active_window() else {
+            logging::warn!("project dialog had no active window");
+            return;
+        };
+        if let Err(error) = window.update(cx, |_, window, cx| present(window, cx)) {
+            logging::warn!(reason = ?error, "project dialog failed");
+        }
+    });
 }
 
 pub(crate) fn show_identity_conflict_dialog(
@@ -601,7 +636,6 @@ pub fn pick_and_open_project<T: EventEmitter<Navigate>>(
     app_state: &Entity<AppState>,
     cx: &mut Context<T>,
 ) {
-    let handle = app_state.read(cx).handle().clone();
     let prompt = t!("projects.action.open").into_owned();
     let app_state = app_state.clone();
     cx.spawn(async move |this, cx| {
@@ -613,58 +647,13 @@ pub fn pick_and_open_project<T: EventEmitter<Navigate>>(
                 return;
             }
         };
-        match open_project_request(&handle, folder.clone()).await {
-            Ok(()) => {
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                }
+        let navigate = this.clone();
+        let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
+            if let Some(this) = navigate.upgrade() {
+                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
             }
-            Err(ProjectOpenFailure::IdentityConflict(conflicts)) => {
-                let on_opened = {
-                    let this = this.clone();
-                    Rc::new(move |_: &mut Window, cx: &mut App| {
-                        if let Some(this) = this.upgrade() {
-                            this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                        }
-                    })
-                };
-                cx.update(|cx| {
-                    let Some(window) = cx.active_window() else {
-                        return;
-                    };
-                    if let Err(error) = window.update(cx, |_, window, cx| {
-                        show_identity_conflict_dialog(
-                            app_state, folder, conflicts, on_opened, window, cx,
-                        );
-                    }) {
-                        logging::warn!(reason = ?error, "identity conflict dialog failed");
-                    }
-                });
-            }
-            Err(ProjectOpenFailure::Legacy(inspection)) => {
-                let on_opened = {
-                    let this = this.clone();
-                    Rc::new(move |_: &mut Window, cx: &mut App| {
-                        if let Some(this) = this.upgrade() {
-                            this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
-                        }
-                    })
-                };
-                cx.update(|cx| {
-                    let Some(window) = cx.active_window() else {
-                        return;
-                    };
-                    if let Err(error) = window.update(cx, move |_, window, cx| {
-                        show_legacy_migration_dialog(app_state, inspection, on_opened, window, cx);
-                    }) {
-                        logging::warn!(reason = ?error, "legacy migration dialog failed");
-                    }
-                });
-            }
-            Err(ProjectOpenFailure::Error(error)) => {
-                cx.update(|cx| ErrorCenter::report("projects.open", error, cx))
-            }
-        }
+        });
+        open_project_with_prompts(app_state, folder, on_opened, cx).await;
     })
     .detach();
 }
@@ -1479,7 +1468,12 @@ mod tests {
     };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{NewProjectDialog, SubmissionAction, show_new_project_dialog, submission_action};
+    use app::{CreativeDefaults, NewSemanticProject};
+
+    use super::{
+        NewProjectDialog, ProjectOpenFailure, SubmissionAction, open_project_request,
+        show_new_project_dialog, submission_action,
+    };
     use crate::state::AppState;
 
     fn install_test_theme(cx: &mut TestAppContext) {
@@ -1638,5 +1632,92 @@ mod tests {
             submission_action(true, nonempty, false, false, true),
             SubmissionAction::Open
         );
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+    }
+
+    #[test]
+    fn plain_directories_are_refused_without_opening_a_project() {
+        let runtime = runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let directory = tempfile::tempdir().expect("project directory");
+        std::fs::write(directory.path().join("notes.json"), br#"{"version":2}"#)
+            .expect("plain file");
+        let result = runtime.block_on(open_project_request(
+            &harness.handle(),
+            directory.path().to_path_buf(),
+        ));
+        match result {
+            Err(ProjectOpenFailure::Error(error)) => {
+                assert_eq!(error.code().as_str(), "project_model.unsupported_project");
+            }
+            Err(ProjectOpenFailure::IdentityConflict(_)) | Err(ProjectOpenFailure::Legacy(_)) => {
+                panic!("a plain directory must not offer migration or copy")
+            }
+            Ok(()) => panic!("a plain directory must not open"),
+        }
+        let projects = runtime
+            .block_on(harness.handle().list_projects())
+            .expect("projects");
+        assert!(projects.is_empty());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn a_legacy_folder_offers_migration_and_stays_unopened() {
+        let runtime = runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let directory = tempfile::tempdir().expect("project directory");
+        std::fs::write(
+            directory.path().join("old.json"),
+            br#"{"toonflowCanvas":true,"nodes":[],"edges":[]}"#,
+        )
+        .expect("legacy canvas");
+        let result = runtime.block_on(open_project_request(
+            &harness.handle(),
+            directory.path().to_path_buf(),
+        ));
+        match result {
+            Err(ProjectOpenFailure::Legacy(inspection)) => {
+                assert_eq!(inspection.canvas_count(), 1);
+                assert_eq!(inspection.directory(), directory.path());
+            }
+            Err(ProjectOpenFailure::IdentityConflict(_)) | Err(ProjectOpenFailure::Error(_)) => {
+                panic!("a legacy folder must offer migration")
+            }
+            Ok(()) => panic!("a legacy folder must not open in place"),
+        }
+        let projects = runtime
+            .block_on(harness.handle().list_projects())
+            .expect("projects");
+        assert!(projects.is_empty());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn a_semantic_project_opens_through_the_same_request() {
+        let runtime = runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                harness.handle().create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Shared Gate")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("create project");
+        runtime
+            .block_on(open_project_request(
+                &harness.handle(),
+                directory.path().to_path_buf(),
+            ))
+            .expect("semantic project opens");
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

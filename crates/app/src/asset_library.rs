@@ -1,13 +1,9 @@
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
 use types::CancellationToken;
 use uuid::Uuid;
-use workspace::{
-    DirectoryPageRequest, EntryType, Workspace, WorkspacePath, WorkspaceRoot, WriteMode,
-};
+use workspace::{DirectoryPageRequest, EntryType, Workspace, WorkspacePath, WorkspaceRoot};
 
 use crate::tasks::{TaskDescriptor, TaskRetryInput};
 use crate::*;
@@ -33,7 +29,36 @@ impl AssetPath {
     }
 
     pub(crate) fn workspace_path(&self) -> Result<WorkspacePath, AppError> {
-        WorkspacePath::parse(&self.0).map_err(AppError::from)
+        let text = if self.0.is_empty() {
+            MEDIA_ROOT.to_owned()
+        } else {
+            format!("{MEDIA_ROOT}/{}", self.0)
+        };
+        WorkspacePath::parse(&text).map_err(AppError::from)
+    }
+
+    fn import_directory(&self) -> Result<WorkspacePath, AppError> {
+        if self.0.is_empty() {
+            return WorkspacePath::parse("media/imports").map_err(AppError::from);
+        }
+        if self.0 == "imports" || self.0.starts_with("imports/") {
+            return self.workspace_path();
+        }
+        Err(app_error("app.invalid_path"))
+    }
+
+    fn mutable_directory(&self) -> Result<WorkspacePath, AppError> {
+        if self.0.is_empty() {
+            return Err(WorkspaceError::Protected.into());
+        }
+        if self.0 == "imports"
+            || self.0.starts_with("imports/")
+            || self.0 == "outputs"
+            || self.0.starts_with("outputs/")
+        {
+            return self.workspace_path();
+        }
+        WorkspacePath::parse(&format!("media/imports/{}", self.0)).map_err(AppError::from)
     }
 }
 
@@ -191,7 +216,7 @@ impl AppHandle {
                     return;
                 }
             };
-            let base = match directory.workspace_path() {
+            let base = match directory.import_directory() {
                 Ok(path) => path,
                 Err(error) => {
                     app.finish_task_execution(
@@ -239,7 +264,11 @@ impl AppHandle {
                     };
                     match workspace.import_external(&source, &target, &cancel).await {
                         Ok(_) => {
-                            imported = AssetPath::parse(target.as_str()).ok();
+                            let relative = target
+                                .as_str()
+                                .strip_prefix("media/")
+                                .unwrap_or(target.as_str());
+                            imported = AssetPath::parse(relative).ok();
                             break;
                         }
                         Err(WorkspaceError::AlreadyExists) => {
@@ -299,10 +328,7 @@ impl AppHandle {
 
     async fn create_asset_directory_in_runtime(&self, path: &AssetPath) -> Result<(), AppError> {
         let (_, workspace) = self.asset_workspace().await?;
-        let target = path.workspace_path()?;
-        if target.as_str().is_empty() {
-            return Err(WorkspaceError::Protected.into());
-        }
+        let target = path.mutable_directory()?;
         workspace.create_directory(&target).await?;
         Ok(())
     }
@@ -321,11 +347,8 @@ impl AppHandle {
         to: &AssetPath,
     ) -> Result<(), AppError> {
         let (_, workspace) = self.asset_workspace().await?;
-        let from = from.workspace_path()?;
-        let to_path = to.workspace_path()?;
-        if from.as_str().is_empty() || to_path.as_str().is_empty() {
-            return Err(WorkspaceError::Protected.into());
-        }
+        let from = from.mutable_directory()?;
+        let to_path = to.mutable_directory()?;
         let from_lower = from.as_str().to_lowercase();
         let to_lower = to_path.as_str().to_lowercase();
         if to_lower == from_lower || to_lower.starts_with(&format!("{from_lower}/")) {
@@ -348,428 +371,153 @@ impl AppHandle {
         recursive: bool,
     ) -> Result<(), AppError> {
         let (_, workspace) = self.asset_workspace().await?;
-        let target = path.workspace_path()?;
-        if target.as_str().is_empty() {
-            return Err(WorkspaceError::Protected.into());
+        let target = path.mutable_directory()?;
+        let info = match workspace.stat(&target).await {
+            Ok(Some(info)) => info,
+            Ok(None) | Err(WorkspaceError::NotFound) => return Err(app_error("app.not_found")),
+            Err(error) => return Err(error.into()),
+        };
+        let mut files = Vec::new();
+        if info.entry_type() == EntryType::Directory {
+            if !recursive {
+                return Err(WorkspaceError::UnsupportedEntry.into());
+            }
+            collect_media_files(&workspace, &target, &mut files).await?;
+        } else {
+            files.push(target.clone());
         }
-        let deletion = workspace.prepare_deletion(&target, recursive).await?;
-        workspace.remove(deletion.confirmed_by_user()).await?;
+        let mut request = MediaTrashRequest::new();
+        for file in &files {
+            let content = workspace.read(file, &CancellationToken::new()).await?;
+            let (_, revision) = content.into_parts();
+            request = request.with_candidate(MediaTrashCandidate::new(
+                file.clone(),
+                revision,
+                TrashReason::Manual,
+            ));
+        }
+        if !files.is_empty() {
+            self.trash_media(request, CancellationToken::new()).await?;
+        }
+        if info.entry_type() == EntryType::Directory {
+            let deletion = workspace.prepare_deletion(&target, false).await?;
+            workspace.remove(deletion.confirmed_by_user()).await?;
+        }
         Ok(())
     }
 
     pub async fn add_asset_to_canvas(
         &self,
-        canvas: &CanvasId,
+        canvas: &WorkspacePath,
         assets: Vec<AssetPath>,
         position: Point,
     ) -> Result<CanvasImportReport, AppError> {
         let handle = self.clone();
-        let canvas = *canvas;
+        let canvas = canvas.clone();
         self.on_runtime(async move {
+            let mut media = Vec::new();
+            let cancel = CancellationToken::new();
+            let (_, workspace) = handle.asset_workspace().await?;
+            for asset in assets {
+                let path = asset.workspace_path()?;
+                match workspace.stat(&path).await {
+                    Ok(Some(info)) if info.entry_type() == EntryType::File => media.push(path),
+                    Ok(_) => {}
+                    Err(WorkspaceError::NotFound) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
             handle
-                .add_asset_to_canvas_in_runtime(&canvas, assets, position)
+                .mount_media_nodes(&canvas, media, position, &cancel)
                 .await
         })
         .await
-    }
-
-    async fn add_asset_to_canvas_in_runtime(
-        &self,
-        canvas: &CanvasId,
-        assets: Vec<AssetPath>,
-        position: Point,
-    ) -> Result<CanvasImportReport, AppError> {
-        let (_, asset_workspace) = self.asset_workspace().await?;
-        let mut files = Vec::new();
-        for asset in assets {
-            let path = asset.workspace_path()?;
-            let bytes = asset_workspace
-                .read(&path, &CancellationToken::new())
-                .await?
-                .into_parts()
-                .0;
-            files.push(CanvasSource {
-                name: path
-                    .as_str()
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(path.as_str())
-                    .to_owned(),
-                bytes,
-            });
-        }
-        self.import_canvas_sources(canvas, files, position).await
     }
 
     pub async fn import_files_to_canvas(
         &self,
-        canvas: &CanvasId,
+        canvas: &WorkspacePath,
         sources: Vec<PathBuf>,
         position: Point,
     ) -> Result<CanvasImportReport, AppError> {
         let handle = self.clone();
-        let canvas = *canvas;
+        let canvas = canvas.clone();
         self.on_runtime(async move {
+            let (_, workspace) = handle.asset_workspace().await?;
+            let cancel = CancellationToken::new();
+            let imports = WorkspacePath::parse("media/imports")?;
+            workspace.create_directory(&imports).await?;
+            let mut imported = Vec::new();
+            for source in sources {
+                let Some(leaf) = source.file_name().and_then(|name| name.to_str()) else {
+                    return Err(app_error("app.invalid_path"));
+                };
+                let target = unique_media_path(&workspace, leaf).await?;
+                workspace.import_external(&source, &target, &cancel).await?;
+                imported.push(target);
+            }
             handle
-                .import_files_to_canvas_in_runtime(&canvas, sources, position)
+                .mount_media_nodes(&canvas, imported, position, &cancel)
                 .await
         })
         .await
     }
 
-    async fn import_files_to_canvas_in_runtime(
+    async fn mount_media_nodes(
         &self,
-        canvas: &CanvasId,
-        sources: Vec<PathBuf>,
+        canvas: &WorkspacePath,
+        media: Vec<WorkspacePath>,
         position: Point,
+        cancel: &CancellationToken,
     ) -> Result<CanvasImportReport, AppError> {
-        let mut files = Vec::new();
-        for source in sources {
-            let Some(name) = source.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            let bytes = tokio::fs::read(&source).await.map_err(app_io_error)?;
-            files.push(CanvasSource {
-                name: name.to_owned(),
-                bytes,
-            });
-        }
-        self.import_canvas_sources(canvas, files, position).await
-    }
-
-    async fn import_canvas_sources(
-        &self,
-        canvas: &CanvasId,
-        files: Vec<CanvasSource>,
-        position: Point,
-    ) -> Result<CanvasImportReport, AppError> {
-        let project_workspace = {
-            let state = self.state();
-            state.project()?.workspace.clone()
-        };
-        let slot = self.canvas_slot(canvas)?;
-        let view = slot.shared_view();
-        let available = view
-            .document()
-            .nodes()
-            .iter()
-            .filter_map(|node| node.node_type().map(str::to_owned))
-            .collect::<HashSet<_>>();
-        let mut commands = Vec::new();
-        let mut nodes = Vec::new();
+        let view = self.open_semantic_canvas(canvas).await?;
+        let mut index = view.document().nodes().len();
+        let mut patches = Vec::new();
         let mut failed = Vec::new();
-        let mut copied = Vec::new();
-        for (index, file) in files.into_iter().enumerate() {
-            let Some(kind) = canvas_kind(&file.name, &file.bytes) else {
-                failed.push((file.name, app_error("app.asset_unsupported_type")));
-                continue;
-            };
-            let node_type = format!("remote-{kind}Node");
-            if !available.is_empty() && !available.contains(&node_type) {
-                failed.push((file.name, app_error("app.node_type_unavailable")));
-                continue;
-            }
-            let id = NodeId::new();
-            let offset = index as f64 * 32.0;
-            let data = if kind == "text" {
-                let Ok(text) = String::from_utf8(file.bytes) else {
-                    failed.push((file.name, app_error("app.unsupported_text_encoding")));
-                    continue;
-                };
-                serde_json::json!({"label": file.name, "textSnapshot": text})
-            } else {
-                let extension = file
-                    .name
-                    .rsplit_once('.')
-                    .map(|(_, extension)| extension)
-                    .unwrap_or("bin");
-                let directory = match WorkspacePath::parse(&format!("assets/{id}")) {
-                    Ok(path) => path,
-                    Err(error) => {
-                        failed.push((file.name, error.into()));
-                        continue;
-                    }
-                };
-                if let Err(error) = project_workspace.create_directory(&directory).await {
-                    failed.push((file.name, error.into()));
+        for (offset, path) in media.into_iter().enumerate() {
+            let content = match MediaContent::new(path.as_str().to_owned()) {
+                Ok(content) => content,
+                Err(error) => {
+                    failed.push((path.as_str().to_owned(), error.into()));
                     continue;
                 }
-                let target = match WorkspacePath::parse(&format!(
-                    "assets/{id}/{}.{extension}",
-                    Uuid::new_v4()
-                )) {
-                    Ok(path) => path,
-                    Err(error) => {
-                        failed.push((file.name, error.into()));
-                        continue;
-                    }
-                };
-                if let Err(error) = project_workspace
-                    .write(&target, &file.bytes, WriteMode::CreateNew)
-                    .await
-                {
-                    failed.push((file.name, error.into()));
-                    continue;
-                }
-                copied.push(target.clone());
-                let data_type = match kind {
-                    "image" => "IMAGE",
-                    "audio" => "AUDIO",
-                    _ => "VIDEO",
-                };
-                serde_json::json!({
-                    "label": file.name,
-                    "outputs": {
-                        kind: {
-                            "dataType": data_type,
-                            "value": {
-                                "url": target.as_str(),
-                                "mimeType": mime_type_for_path(&file.name),
-                            }
-                        }
-                    }
-                })
             };
-            commands.push(CanvasCommand::AddNode {
-                id: Some(id.clone()),
-                node_type,
-                position: Point::new(position.x() + offset, position.y() + offset)
-                    .map_err(AppError::from)?,
-                data,
-                parent: None,
-            });
-            nodes.push(id);
+            let point = match Point::new(
+                position.x() + offset as f64 * 32.0,
+                position.y() + offset as f64 * 32.0,
+            ) {
+                Ok(point) => point,
+                Err(error) => return Err(error.into()),
+            };
+            let node = CanvasNode::new(NodeId::new(), CanvasNodeData::Media(content), point);
+            patches.push(ViewPatch::AddNode { index, node });
+            index += 1;
         }
-        if commands.is_empty() {
+        if patches.is_empty() {
             return Err(failed
                 .into_iter()
                 .next()
                 .map(|(_, error)| error)
                 .unwrap_or_else(|| app_error("app.asset_unsupported_type")));
         }
-        let change = self
-            .apply_canvas(canvas, CanvasCommand::Batch { commands })
-            .await;
-
-        let change = match change {
-            Ok(change) => Some(change),
-            Err(error) => {
-                for path in &copied {
-                    if let Ok(deletion) = project_workspace.prepare_deletion(path, false).await
-                        && let Err(error) =
-                            project_workspace.remove(deletion.confirmed_by_user()).await
-                    {
-                        logging::warn!(
-                            error.code = %error.code(),
-                            "canvas import cleanup failed"
-                        );
-                    }
-                }
-                return Err(error);
-            }
-        };
+        let receipt = self
+            .apply_semantic_canvas_edit(
+                SemanticCanvasEdit::new(canvas.clone())
+                    .expected_revision(view.revision().clone())
+                    .with_patches(patches),
+                cancel.clone(),
+            )
+            .await?;
         Ok(CanvasImportReport {
-            change,
-            nodes,
+            nodes: receipt.node_ids().to_vec(),
             failed,
         })
     }
 
-    pub async fn save_selection_to_assets(
-        &self,
-        canvas: &CanvasId,
-        request: SaveToAssets,
-    ) -> Result<AssetSaveReport, AppError> {
-        let handle = self.clone();
-        let canvas = *canvas;
-        self.on_runtime(async move {
-            handle
-                .save_selection_to_assets_in_runtime(&canvas, request)
-                .await
-        })
-        .await
-    }
-
-    async fn save_selection_to_assets_in_runtime(
-        &self,
-        canvas: &CanvasId,
-        request: SaveToAssets,
-    ) -> Result<AssetSaveReport, AppError> {
-        let (_, asset_workspace) = self.asset_workspace().await?;
-        let (project_workspace, view) = {
-            let state = self.state();
-            let project = state.project()?;
-            let slot = Arc::clone(state.canvas(canvas)?);
-            (project.workspace.clone(), slot.shared_view())
-        };
-        let directory = request.directory.workspace_path()?;
-        let mut saved = Vec::new();
-        let mut failed = Vec::new();
-        for node_id in &request.nodes {
-            let Some(node) = view.document().node(node_id) else {
-                failed.push((node_id.to_string(), app_error("app.not_found")));
-                continue;
-            };
-            let outputs = node_outputs(node);
-            let selected = match &request.output_id {
-                Some(output_id) => outputs
-                    .into_iter()
-                    .filter(|output| &output.id == output_id)
-                    .collect::<Vec<_>>(),
-                None => outputs,
-            };
-            for output in selected {
-                let Some((bytes, extension)) = output_bytes(&project_workspace, &output).await
-                else {
-                    failed.push((output.name, app_error("app.node_input_missing")));
-                    continue;
-                };
-                let base = if request.output_id.is_some() {
-                    request.file_name.clone().unwrap_or_else(|| {
-                        format!("{}{}", sanitize_file_name(&node_label(node)), extension)
-                    })
-                } else {
-                    format!("{}{}", sanitize_file_name(&node_label(node)), extension)
-                };
-                let mut attempt = 0usize;
-                let mut stored = None;
-                while attempt < 1000 {
-                    let name = if attempt == 0 {
-                        base.clone()
-                    } else {
-                        suffixed_name(&base, attempt + 1)
-                    };
-                    let Ok(target) = directory.join(&name) else {
-                        break;
-                    };
-                    match asset_workspace
-                        .write(&target, &bytes, WriteMode::CreateNew)
-                        .await
-                    {
-                        Ok(_) => {
-                            stored = AssetPath::parse(target.as_str()).ok();
-                            break;
-                        }
-                        Err(WorkspaceError::AlreadyExists) => attempt += 1,
-                        Err(error) => {
-                            failed.push((name, error.into()));
-                            break;
-                        }
-                    }
-                }
-                if let Some(path) = stored {
-                    saved.push(path);
-                }
-            }
-        }
-        logging::info!(
-            saved = saved.len(),
-            failed = failed.len(),
-            "selection saved to assets"
-        );
-        Ok(AssetSaveReport { saved, failed })
-    }
-
     async fn asset_workspace(&self) -> Result<(WorkspaceRoot, Workspace), AppError> {
-        let data_root = WorkspaceRoot::open_or_create(&self.0.data_directory).await?;
-        let data = Workspace::new(data_root);
-        let assets = WorkspacePath::parse("assets")?;
-        data.create_directory(&assets).await?;
-        let root = data.open_directory_root(&assets).await?;
-        Ok((root.clone(), Workspace::new(root)))
+        let (workspace, root) = self.current_project()?;
+        Ok((root, workspace))
     }
-}
-
-struct CanvasSource {
-    name: String,
-    bytes: Vec<u8>,
-}
-
-struct SavedOutput {
-    id: String,
-    name: String,
-    data_type: String,
-    value: Option<Value>,
-    text_path: Option<String>,
-}
-
-fn node_label(node: &canvas::Node) -> String {
-    node.label()
-        .filter(|label| !label.trim().is_empty())
-        .unwrap_or(node.id().as_str())
-        .to_owned()
-}
-
-fn node_outputs(node: &canvas::Node) -> Vec<SavedOutput> {
-    let mut outputs: Vec<SavedOutput> = Vec::new();
-    let Some(data) = node.data().and_then(Value::as_object) else {
-        return outputs;
-    };
-    if let Some(values) = data.get("outputs").and_then(Value::as_object) {
-        for (id, output) in values {
-            let Some(object) = output.as_object() else {
-                continue;
-            };
-            let Some(data_type) = object.get("dataType").and_then(Value::as_str) else {
-                continue;
-            };
-            outputs.push(SavedOutput {
-                id: id.clone(),
-                name: id.clone(),
-                data_type: data_type.to_owned(),
-                value: object.get("value").cloned(),
-                text_path: None,
-            });
-        }
-    }
-    if outputs.is_empty() && node.node_type() == Some("remote-textNode") {
-        if let Some(text) = data.get("textSnapshot").and_then(Value::as_str) {
-            outputs.push(SavedOutput {
-                id: "text".to_owned(),
-                name: "文本输出".to_owned(),
-                data_type: "STRING".to_owned(),
-                value: Some(Value::String(text.to_owned())),
-                text_path: None,
-            });
-        } else if let Some(path) = data.get("textPath").and_then(Value::as_str) {
-            outputs.push(SavedOutput {
-                id: "text".to_owned(),
-                name: "文本输出".to_owned(),
-                data_type: "STRING".to_owned(),
-                value: None,
-                text_path: Some(path.to_owned()),
-            });
-        }
-    }
-    outputs
-}
-
-async fn output_bytes(workspace: &Workspace, output: &SavedOutput) -> Option<(Vec<u8>, String)> {
-    if output.data_type == "STRING" {
-        if let Some(Value::String(text)) = &output.value {
-            return Some((text.as_bytes().to_vec(), ".txt".to_owned()));
-        }
-        let path = WorkspacePath::parse(output.text_path.as_deref()?).ok()?;
-        let content = workspace
-            .read(&path, &CancellationToken::new())
-            .await
-            .ok()?;
-        return Some((content.into_parts().0, ".txt".to_owned()));
-    }
-    let value = output.value.as_ref()?;
-    if let Some(url) = value.get("url").and_then(Value::as_str) {
-        let path = WorkspacePath::parse(url).ok()?;
-        let content = workspace
-            .read(&path, &CancellationToken::new())
-            .await
-            .ok()?;
-        let extension = url
-            .rsplit_once('.')
-            .map(|(_, extension)| format!(".{extension}"))
-            .unwrap_or_else(|| ".bin".to_owned());
-        return Some((content.into_parts().0, extension));
-    }
-    Some((serde_json::to_vec(value).ok()?, ".json".to_owned()))
 }
 
 async fn asset_entry(
@@ -793,8 +541,12 @@ async fn asset_entry(
     {
         return Ok(None);
     }
+    let relative = path
+        .as_str()
+        .strip_prefix("media/")
+        .unwrap_or(path.as_str());
     Ok(Some(AssetEntry {
-        path: AssetPath::parse(path.as_str())?,
+        path: AssetPath::parse(relative)?,
         name: path
             .as_str()
             .rsplit('/')
@@ -883,43 +635,72 @@ fn mime_type_for_path(path: &str) -> &'static str {
     }
 }
 
-fn canvas_kind(name: &str, bytes: &[u8]) -> Option<&'static str> {
-    let mime = mime_type_for_path(name);
-    if mime.starts_with("image/") {
-        Some("image")
-    } else if mime.starts_with("audio/") {
-        Some("audio")
-    } else if mime.starts_with("video/") {
-        Some("video")
-    } else if mime.starts_with("text/")
-        || matches!(
-            mime,
-            "application/json" | "application/xml" | "text/javascript"
-        )
-        || std::str::from_utf8(bytes).is_ok()
-    {
-        Some("text")
-    } else {
-        None
-    }
-}
-
-fn sanitize_file_name(name: &str) -> String {
-    let name = name.replace(['/', '\\'], "_");
-    let name = name.trim();
-    if name.is_empty() {
-        "asset".to_owned()
-    } else {
-        name.to_owned()
-    }
-}
-
 fn suffixed_name(name: &str, number: usize) -> String {
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name, String::new()),
     };
     format!("{stem} ({number}){extension}")
+}
+
+const MEDIA_ROOT: &str = "media";
+
+async fn collect_media_files(
+    workspace: &Workspace,
+    directory: &WorkspacePath,
+    files: &mut Vec<WorkspacePath>,
+) -> Result<(), AppError> {
+    for entry in workspace.list(directory).await? {
+        if entry.entry_type() == EntryType::Directory {
+            Box::pin(collect_media_files(workspace, entry.path(), files)).await?;
+        } else {
+            files.push(entry.path().clone());
+        }
+    }
+    Ok(())
+}
+
+async fn unique_media_path(workspace: &Workspace, leaf: &str) -> Result<WorkspacePath, AppError> {
+    let (stem, extension) = match leaf.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => (stem, extension),
+        _ => (leaf, "bin"),
+    };
+    let mut sanitized = String::new();
+    for character in stem.chars() {
+        if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+            sanitized.push(character.to_ascii_lowercase());
+        }
+        if sanitized.len() >= 48 {
+            break;
+        }
+    }
+    if sanitized.is_empty() {
+        sanitized.push_str("media");
+    }
+    let extension = extension
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let extension = if extension.is_empty() {
+        "bin".to_owned()
+    } else {
+        extension
+    };
+    for _ in 0..8 {
+        let candidate = format!(
+            "media/imports/{}-{}.{}",
+            sanitized,
+            Uuid::new_v4().simple(),
+            extension
+        );
+        let path = WorkspacePath::parse(&candidate)?;
+        if workspace.stat(&path).await?.is_none() {
+            return Ok(path);
+        }
+    }
+    Err(app_error("app.conflict"))
 }
 
 fn app_io_error(error: std::io::Error) -> AppError {

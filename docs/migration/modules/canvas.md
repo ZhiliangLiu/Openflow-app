@@ -2,13 +2,13 @@
 
 > Priority: P0　Owning agent: unassigned　Type: business crate　Location: `crates/canvas/`
 
-The target canvas protocol is in [project-model](project-model.md#canvas-data-and-projection); the existing layout, query and session commands are kept below as wiring reference. Storage, run and undo paths marked as legacy are removed at the semantic cutover.
+The canvas protocol is in [project-model](project-model.md#canvas-data-and-projection). Only version 2 canvases are accepted. Canvas files store view nodes and finite geometry. The project projects dependency lines from semantic references and owns transactions and undo. Project-local state stores viewport and selection. See [project-model](project-model.md#ai-migration-of-legacy-projects) for refusal and AI migration.
 
 ## Responsibilities
 
 - Parse, validate and output version 2 `openflowCanvas` JSON, display the canvas by the root `name` and an optional alias, and use a project-unique ASCII canvas ID as the file name. The document stores view nodes and groups; the viewport is stored in the project's `.openflow/state.json`. The canvas stores no edges; the displayed edges are projected by `app` from the semantic snapshot.
 - Layout commands produce verifiable field patches; the session maintains the edit revision, and `app` manages undo, redo and transactions.
-- Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node and edge queries.
+- Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node queries; dependency lines are projected from the semantic snapshot.
 - Provide read-only documents to `app` through a copy-on-write shared snapshot so that view refreshes and saves do not deep-copy the canvas.
 
 ## master reference
@@ -43,7 +43,7 @@ Internal dependencies are `types` and `logging`. Third-party dependencies are se
 | Purpose | Dependency |
 |---|---|
 | File and query formats | `serde`, `serde_json`. The latter enables `preserve_order` (preserve nested key order) and `float_roundtrip` (decimals round correctly per IEEE 754, with the same value JavaScript parses); `arbitrary_precision` is not enabled. |
-| New nodes, edges, query session identifiers | Reuse the `uuid` v4 pinned by the workspace. |
+| New nodes and query session identifiers | Reuse the `uuid` v4 pinned by the workspace. |
 | Compatible query cursor signatures | `sha2`, computing SHA-256 over the normalized operation name, arguments and external metadata. |
 | Layered arrangement | `rust-sugiyama` and its graph types, verified per the migration plan. Graph indexing, component enumeration and layout calls stay internal. |
 | Errors and snapshot tests | `thiserror`, and the dev dependency `insta` (with `json` and `redactions`). |
@@ -58,15 +58,15 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Shared snapshot
 
-`CanvasSession` holds an `Arc<CanvasDocument>`; `shared_document()` returns the current document's shared snapshot in O(1), and `app` uses it to refresh views and capture data for saving without deep-copying inside the session lock. Node and edge fields are stored with shared ownership, so cloning a `CanvasDocument` copies only pointers and the index; the raw bytes are `Arc<[u8]>`. When the session changes and a snapshot is still alive, it first copies the document shell (pointer level) and then copies only the changed nodes or edges (copy-on-write); snapshots that have been handed out never change. The first edit while a snapshot is alive pays one pointer copy proportional to the node count, without copying node JSON.
+`CanvasSession` holds an `Arc<CanvasDocument>`; `shared_document()` returns the current document's shared snapshot in O(1), and `app` uses it to refresh views and capture data for saving without deep-copying inside the session lock. Node fields are stored with shared ownership, so cloning a `CanvasDocument` copies only pointers and the index; the raw bytes are `Arc<[u8]>`. When the session changes and a snapshot is still alive, it first copies the document shell (pointer level) and then copies only the changed nodes (copy-on-write); snapshots that have been handed out never change. The first edit while a snapshot is alive pays one pointer copy proportional to the node count, without copying node JSON.
 
 ### Number representation
 
-Geometry and the viewport are finite `f64` values written in `serde_json`'s shortest round-trip form; non-finite values and overflowing literals (such as `1e400`) reject the whole canvas with a `Json` error. The legacy read and write rules that matched JavaScript numbers are removed together with the legacy format.
+Geometry and the viewport are finite `f64` values written in `serde_json`'s shortest round-trip form; non-finite values and overflowing literals (such as `1e400`) reject the whole canvas with a `Json` error.
 
 ### Commands and undo
 
-Commands still provide group, ungroup, arrange, move, resize and viewport changes. Each operation produces a set of reversible field patches located by ID, and persistent operations are submitted through `app`. A batch validates before publishing and does not update the revision on failure; the viewport revision and the content revision can be used independently for query caching. The canvas session undo/redo stack is removed.
+Commands provide group, ungroup, arrange, move, resize and viewport changes. Each operation produces a set of reversible field patches located by ID, and persistent operations are submitted through `app` as project transactions. A batch validates before publishing and does not update the revision on failure; the viewport revision and the content revision can be used independently for query caching. The project owns undo; the canvas has no local history.
 
 ### Validation
 
@@ -89,15 +89,13 @@ The clipboard stores only the selected view nodes and the source project identit
 
 ### Queries
 
-Maintain the old arguments and response fields of `getCanvas`, `findCanvasNodes`, `getCanvasNodes` and `getCanvasEdges`. The selection, the canvas list and the node types are supplied by `app`; the actually registered node tools and permission information are orchestrated by `app`. Node queries keep the name fallback, port projection, selected data keys, nested paths and pagination. Edge queries keep direction filtering and the original endpoint IDs, and missing legacy edge IDs are not fabricated.
+Maintain the accepted arguments and response fields of `getCanvas`, `findCanvasNodes`, `getCanvasNodes` and `getCanvasEdges`. The selection, the canvas list and the node types are supplied by `app`; the actually registered node tools and permission information are orchestrated by `app`. Node queries keep the name fallback, port projection, selected data keys, nested paths and pagination. Edge queries return dependency lines projected from the semantic snapshot and do not fabricate persistent edge IDs.
 
 A normal page holds at most 52 KiB of data, a complete response at most 64 KiB, and node or edge lookup scans at most 2000 items per page. Keep `hasMore` and a nullable `nextCursor`; a filtered empty page may still have a following page. A cursor is bound to the session, canvas, operation, query arguments, external metadata and content revision; viewport changes do not invalidate the cursor, and neither do selection changes. A cursor from an old process requires a new query outright. Selection state is read per current page. Value projection keeps `path`, `reason`, `total` and `nextOffset`; offsets count entries for objects and arrays, and UTF-16 code units for strings. At a surrogate pair boundary only complete Unicode characters are emitted, and `nextOffset` points at the actual continuation point. Node summaries keep the name fallback; when an edge or node source field is missing, the field is omitted per old JSON semantics rather than filled with `null`, and values explicitly `null` are still emitted as `null`.
 
 ## Contracts
 
 ### Provided
-
-The types and commands below locate the existing entry points. The cutover keeps the layout and shared snapshot interfaces, adopts the new format validation and preconditioned view patches, and removes the standalone history and the legacy data wiring.
 
 The public surface is re-exported from `src/contracts.rs`. The private-field types below are shown as signatures.
 
@@ -108,7 +106,6 @@ impl CanvasDocument {
     pub fn parse(bytes: &[u8]) -> Result<Self, CanvasError>;
     pub fn to_bytes(&self) -> Result<Vec<u8>, CanvasError>;
     pub fn nodes(&self) -> &[std::sync::Arc<Node>];
-    pub fn edges(&self) -> &[std::sync::Arc<Edge>];
     pub fn viewport(&self) -> Viewport;
     pub fn node(&self, id: &NodeId) -> Option<&Node>;
     pub fn validate(&self) -> Result<(), CanvasError>;
@@ -137,12 +134,6 @@ impl NodeId {
     pub fn as_str(&self) -> &str;
 }
 
-pub struct EdgeId(String);
-impl EdgeId {
-    pub fn parse(text: &str) -> Result<Self, CanvasError>;
-    pub fn as_str(&self) -> &str;
-}
-
 pub struct Node { }
 impl Node {
     pub fn id(&self) -> &NodeId;
@@ -151,16 +142,6 @@ impl Node {
     pub fn parent(&self) -> Option<&str>;
     pub fn label(&self) -> Option<&str>;
     pub fn data(&self) -> Option<&serde_json::Value>;
-    pub fn fields(&self) -> &serde_json::Map<String, serde_json::Value>;
-}
-
-pub struct Edge { }
-impl Edge {
-    pub fn id(&self) -> Option<&EdgeId>;
-    pub fn source(&self) -> &NodeId;
-    pub fn target(&self) -> &NodeId;
-    pub fn source_handle(&self) -> Option<&str>;
-    pub fn target_handle(&self) -> Option<&str>;
     pub fn fields(&self) -> &serde_json::Map<String, serde_json::Value>;
 }
 
@@ -190,10 +171,6 @@ pub struct CanvasSession { }
 impl CanvasSession {
     pub fn open(document: CanvasDocument) -> Self;
     pub fn apply(&mut self, command: CanvasCommand) -> Result<CanvasChange, CanvasError>;
-    pub fn undo(&mut self) -> Result<Option<CanvasChange>, CanvasError>;
-    pub fn redo(&mut self) -> Result<Option<CanvasChange>, CanvasError>;
-    pub fn can_undo(&self) -> bool;
-    pub fn can_redo(&self) -> bool;
     pub fn document(&self) -> &CanvasDocument;
     pub fn retained_nodes(&self) -> impl Iterator<Item = &Node>;
     pub fn query(&self, request: &CanvasQuery, context: &CanvasQueryContext) -> Result<CanvasQueryResult, CanvasError>;
@@ -213,8 +190,6 @@ pub enum CanvasCommand {
     DeleteNodes { ids: Vec<NodeId> },
     ResizeNodes { sizes: Vec<(NodeId, Size)> },
     UpdateNodeData { id: NodeId, data: serde_json::Value },
-    Connect { connections: Vec<NewConnection> },
-    DeleteEdges { ids: Vec<EdgeId> },
     Group { ids: Vec<NodeId>, measured: Vec<(NodeId, Size)>, label: String },
     Ungroup { ids: Vec<NodeId> },
     MergeGroups { ids: Vec<NodeId>, measured: Vec<(NodeId, Size)> },
@@ -225,7 +200,6 @@ pub enum CanvasCommand {
         copy_ids: std::collections::HashMap<NodeId, NodeId>,
         data_patches: std::collections::HashMap<NodeId, serde_json::Map<String, serde_json::Value>>,
         measured: Vec<(NodeId, Size)>,
-        copy_incoming_edges: bool,
         label_suffix: String,
         fallback_label: String,
         expected_content_revision: u64,
@@ -245,17 +219,11 @@ impl NodeStyle {
     pub fn with_group_opacity(self, percent: u8) -> Result<Self, CanvasError>;
 }
 
-pub struct NewConnection { }
-impl NewConnection {
-    pub fn new(source: NodeId, source_handle: String, target: NodeId, target_handle: String) -> Result<Self, CanvasError>;
-}
-
 pub struct CanvasChange { }
 impl CanvasChange {
     pub fn added(&self) -> &[NodeId];
     pub fn removed(&self) -> &[NodeId];
     pub fn changed(&self) -> &[NodeId];
-    pub fn edges_changed(&self) -> bool;
     pub fn viewport_changed(&self) -> bool;
     pub fn is_empty(&self) -> bool;
 }
@@ -304,16 +272,16 @@ impl CanvasQueryContext {
 }
 ```
 
-- `CanvasDocument::new` and `Default` create an empty canvas. `parse` keeps the raw bytes (internally `Arc<[u8]>`, so cloning does not copy them); before the session produces its first persistent change, `to_bytes` validates and returns those bytes unchanged, and afterwards serialization is used instead. Cloning preserves the raw bytes; the new document produced by `copy_with_remap` does not inherit the source bytes. `validate` returns a typed error when the complete legacy format fails validation. `node` looks up by the original ID value. Documents are cloneable, and the caller captures save data for the same session and edit revision.
-- `NodeId` and `EdgeId` implement cloning, comparison and hashing. `NodeId::new` and `Default` generate a lowercase UUID v4; `parse` validates only the shape of a single legacy ID, and uniqueness within the document is checked by `CanvasDocument::parse`. `EdgeId::parse` accepts any non-empty string. Accessors only borrow source fields or return numeric projections. `Node::label` returns only `data.label`, and the name fallback of query summaries happens inside the query implementation. Unknown JSON before rounding, unusual legacy fields and the difference between missing and `null` are preserved through `fields`. `Point`, `Size` and `Viewport` are copyable and comparable, and their constructors reject non-finite values; sizes and zoom must be positive.
-- `apply` is called by `app`; all node commands first check that the target exists, the arguments are valid and the batch targets do not conflict. Moving respects `draggable: false` and uses the node's current parent coordinate system. Renaming accepts a non-empty name, modifying the existing `data` object or creating one when data is missing. A non-object legacy value returns `InvalidCommand` on rename and keeps its original value.
-- `UpdateNodeData` accepts only an object and replaces the node's data as a whole. As with `RenameNodes`, a substantive name change enters structural history; other data fields do not. Undo and redo return the net change, an empty stack returns `Ok(None)`, and a failed pre-check returns `HistoryConflict` leaving everything unchanged. `CanvasChange` implements `Default` and is empty when no persistent change occurred; the node lists are mutually exclusive and deduplicated in the corresponding document order. A node replaced while keeping the same ID is reported as `changed`.
+- `CanvasDocument::new` and `Default` create an empty canvas. `parse` keeps the raw bytes (internally `Arc<[u8]>`, so cloning does not copy them); before the session produces its first persistent change, `to_bytes` validates and returns those bytes unchanged, and afterwards serialization is used instead. Cloning preserves the raw bytes; the new document produced by `copy_with_remap` does not inherit the source bytes. `validate` returns a typed error when the complete version 2 document fails validation. `node` looks up by the original ID value. Documents are cloneable, and the caller captures save data for the same session and edit revision.
+- `NodeId` implements cloning, comparison and hashing. `NodeId::new` and `Default` generate a lowercase UUID v4; `parse` validates only the shape of a single node ID, and uniqueness within the document is checked by `CanvasDocument::parse`. Accessors only borrow source fields or return numeric projections. `Node::label` returns only `data.label`, and the name fallback of query summaries happens inside the query implementation. Unknown JSON fields and the difference between missing and `null` are preserved through `fields`. `Point`, `Size` and `Viewport` are copyable and comparable, and their constructors reject non-finite values; sizes and zoom must be positive.
+- `apply` is called by `app`; all node commands first check that the target exists, the arguments are valid and the batch targets do not conflict. Moving respects `draggable: false` and uses the node's current parent coordinate system. Renaming accepts a non-empty name, modifying the existing `data` object or creating one when data is missing. A non-object value returns `InvalidCommand` on rename and keeps its original value.
+- `UpdateNodeData` accepts only an object and replaces the node's data as a whole. A substantive name change enters the project transaction; other data fields do not. `CanvasChange` implements `Default` and is empty when no persistent change occurred; the node lists are mutually exclusive and deduplicated in the corresponding document order. A node replaced while keeping the same ID is reported as `changed`.
 - `DuplicateNodes` requires `copy_ids` to correspond one-to-one with the nodes of the selection tree, the new IDs to be valid and not duplicated with existing document IDs or with each other (otherwise `InvalidCommand`), `measured` to cover every node of the selection tree (otherwise `MissingDimensions`), and the keys of `data_patches` to belong to the selection tree (otherwise `InvalidCommand`). `NodeStyle` in `SetNodeStyle` must set at least one item; `with_group_color` accepts only `#` plus six hex digits, and `with_group_opacity` accepts only 0 to 100; a target that is not a `canvasGroup` returns `InvalidCommand`.
-- `NewConnection::new` requires non-empty ports. `Connect` submits several new endpoints, deduplicating by endpoint and port quadruple, and existing edges and duplicate connections within the batch count as no change. When a node or edge explicitly forbids the operation, `InvalidCommand` is returned. Before the business call, `app` decides whether the input and output ports can be connected and what permissions apply. `Group` and `MergeGroups` compute bounds from the given sizes; group commands preserve the relationships of unselected nodes. `FinishGroupDrag` uses the positions in parent coordinates at release time and the measurements, combining displacement, regrouping and bounds fitting.
-- `copy_with_remap` is called by `app`. The node mapping must correspond one-to-one with the source document's node set; a missing node, an extra ID or a duplicate target ID returns `InvalidCommand`, and new IDs must be unique; `text_paths` is keyed by the original node ID; `asset_prefixes` match by the longest whole-segment prefix, and an empty source or empty target returns `InvalidCommand`. The copy issues a new ID for every edge, keeps the canvas viewport and unknown data, and clears runtime fields per the same table as the clipboard. `ClipboardPayload` is cloneable; `copy` copies a non-empty valid selection, and `data_patches` is keyed by original node ID and applies only within that selection tree, per [Clipboard](#clipboard). `has_workspace_references(reference_keys)` returns true when the copy contains relative media output, or when any node's `data` contains a listed key with a non-empty string value. Errors return `ClipboardInvalid` or `NodeNotFound`. `retained_nodes` visits both current nodes and nodes still recoverable from history. `removable_asset_directories` only offers conservative suggestions, and `app` collects the retained objects and verifies the candidates.
+- `Group` and `MergeGroups` compute bounds from the given sizes; group commands preserve the relationships of unselected nodes. `FinishGroupDrag` uses the positions in parent coordinates at release time and the measurements, combining displacement, regrouping and bounds fitting.
+- `copy_with_remap` is called by `app`. The node mapping must correspond one-to-one with the source document's node set; a missing node, an extra ID or a duplicate target ID returns `InvalidCommand`, and new IDs must be unique; `text_paths` is keyed by the original node ID; `asset_prefixes` match by the longest whole-segment prefix, and an empty source or empty target returns `InvalidCommand`. The copy keeps the canvas viewport and unknown data, clears runtime fields per the same table as the clipboard, and does not copy projected dependency lines. `ClipboardPayload` is cloneable; `copy` copies a non-empty valid selection, and `data_patches` is keyed by original node ID and applies only within that selection tree, per [Clipboard](#clipboard). `has_workspace_references(reference_keys)` returns true when the copy contains relative media output, or when any node's `data` contains a listed key with a non-empty string value. Errors return `ClipboardInvalid` or `NodeNotFound`. `retained_nodes` visits both current nodes and nodes still referenced by the project undo stack. `removable_asset_directories` only offers conservative suggestions, and `app` collects the retained objects and verifies the candidates.
 - `shared_document` returns the current document's shared snapshot; `app` obtains it inside the session lock together with `edit_revision`, and serializes or renders after unlocking. `content_revision` is the same content revision used by query cursors.
 - `arrangement_input` validates the measurements, positions and parent relationships participating in the arrangement; failures are listed in the error table. `compute` owns its input and can read and output the plan in the background while keeping the original document stable. `Arrangement` contains all position changes of the root nodes, the affected groups and their direct children, plus group sizes, and applying it must not commit only group sizes. Pass the recorded edit revision to `Arrange`; `app` verifies the same session, and a different revision returns `StaleArrangement`.
-- The JSON arguments of the query variants use the old tools' argument names, defaults and ranges. The list items of `CanvasQueryContext` are `(id, name)` and `(type, label)` respectively, with no selection or list by default. `query` projects the context and the current session into validated legacy response JSON. `app` returns only the requested page to the asker.
+- The JSON arguments of the query variants use the accepted tools' argument names, defaults and ranges. The list items of `CanvasQueryContext` are `(id, name)` and `(type, label)` respectively, with no selection or list by default. `query` projects the context and the current session into validated response JSON. `app` returns only the requested page to the asker.
 
 ### Required ports
 
@@ -326,15 +294,12 @@ None. This module receives external input through bytes and plain data. `app` ca
 | Variant | Stable code | Condition |
 |---|---|---|
 | `NotCanvas` | `canvas.not_canvas` | Root is not an object, or the root marker is missing or not true |
-| `InvalidDocument` | `canvas.invalid_document` | Structural validation failed, carrying the fixed reason code `nodes`, `edges` or `viewport` |
-| `InvalidNodeId` | `canvas.invalid_node_id` | Legacy node ID shape is invalid or duplicated |
-| `DanglingEdge` | `canvas.dangling_edge` | Legacy edge endpoint does not exist or has an invalid shape |
+| `InvalidDocument` | `canvas.invalid_document` | Structural validation failed, carrying the fixed reason code `nodes` or `viewport` |
+| `InvalidNodeId` | `canvas.invalid_node_id` | Node ID shape is invalid or duplicated |
 | `NodeNotFound` | `canvas.node_not_found` | A node referenced by the operation does not exist |
-| `EdgeNotFound` | `canvas.edge_not_found` | Editing an edge by ID found no match |
-| `AmbiguousEdgeId` | `canvas.ambiguous_edge_id` | Editing by ID found several matches |
 | `NotMovable` | `canvas.not_movable` | Move or arrangement hit a node that forbids movement |
 | `MissingDimensions` | `canvas.missing_dimensions` | Arrangement or a group operation lacks a required size |
-| `InvalidCommand` | `canvas.invalid_command` | The command's geometry, position, parent relationship, name, connection, object data or batch targets are invalid |
+| `InvalidCommand` | `canvas.invalid_command` | The command's geometry, position, parent relationship, name, object data or batch targets are invalid |
 | `StaleArrangement` | `canvas.stale_arrangement` | The edit revision became stale after the layout was computed |
 | `InvalidQuery` | `canvas.invalid_query` | Arguments, scope or projection path are invalid |
 | `InvalidQueryCursor` | `canvas.invalid_query_cursor` | Cursor shape is invalid |
@@ -342,16 +307,13 @@ None. This module receives external input through bytes and plain data. `app` ca
 | `QueryBudget` | `canvas.query_budget` | A single item or the complete response exceeds the budget |
 | `Json` | `canvas.json` | JSON decoding or encoding failed, carrying a `serde_json::Error` |
 | `ClipboardInvalid` | `canvas.clipboard_invalid` | The clipboard selection or snapshot format is invalid, or a data patch's target is not in the selection tree |
-| `HistoryConflict` | `canvas.history_conflict` | An undo or redo record is inconsistent with the current document and the pre-check failed; history and the document stay unchanged |
 | `SourceChanged` | `canvas.source_changed` | The content revision carried by `DuplicateNodes` differs from the current one and the source nodes may have changed |
 
-The cutover deletes `DanglingEdge`, `EdgeNotFound`, `AmbiguousEdgeId` and `HistoryConflict`: the canvas no longer has persistent edges or its own undo history.
-
-`app` records one structured event where the error is handled. Command submission, undo, redo and arrangement completion log the fixed operation name, count and duration at `debug`, reusing the session span supplied by the caller. When there is no retry or fallback for a failure, the error is returned directly, and logging never affects the command result. Business crates produce no interface text; the copy for the error codes is in [ui](ui.md#localization).
+`app` records one structured event where the error is handled. Command submission and arrangement completion log the fixed operation name, count and duration at `debug`, reusing the session span supplied by the caller. When there is no retry or fallback for a failure, the error is returned directly, and logging never affects the command result. Business crates produce no interface text; the copy for the error codes is in [ui](ui.md#localization).
 
 ### Data formats
 
-The target format reads and writes only version 2; see the [canvas protocol](project-model.md#canvas-data-and-projection). Historical canvases are not accepted. The old `CanvasSession::undo/redo`, old clipboard and old node run-field interfaces only identify what to delete at the cutover.
+Only version 2 canvases are accepted; see the [canvas protocol](project-model.md#canvas-data-and-projection). Canvas files store view nodes and finite geometry. Dependency lines are projected from semantic references, and the project owns transactions and undo.
 
 ### Concurrency and threading
 
@@ -363,13 +325,13 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 ## Requirements on other modules
 
-After the cutover, `app` converts the former `Connect` and edge-deletion gestures into project transactions on the generation node's `<inputs>`; undo and redo belong to the `app` project stack. The items below describe the wiring before the cutover.
+`app` converts connection and edge-deletion gestures into project transactions on the generation node's `<inputs>`; undo and redo belong to the `app` project stack.
 
-- `ui` submits one completed gesture and updates the projection from `CanvasChange`. For drag-copy, `app` puts `DuplicateNodes` and `FinishGroupDrag` into the same `Batch`. The save state is determined by `app` from the revision numbers. Node UI measurement, temporary media nodes and viewport previews are separate from persistent data.
-- `app` binds the canvas session identity, the edit revision and the workspace disk revision. After a snapshot is written successfully, only the corresponding edit revision is marked. An unmodified session can skip the write and thereby keep the original file bytes. See also [Saving and conflicts](app.md#saving-and-conflicts).
-- When copying nodes and creating copies, `app` first collects data patches from the node hooks (the equivalent of the old node event `copy`), then submits the command; the content revision read while collecting patches is submitted with the command. Copying a canvas still uses `copy_with_remap`.
-- Consumers affected by contract changes: [app](app.md) (return types of `undo` and `redo`, the arguments of `ClipboardPayload::copy` and `has_workspace_references`, new commands, `shared_document`; the copy hooks and save snapshots are described in its "Project file operations" and "Saving and conflicts"), [node-graph](node-graph.md) and [ui](ui.md) (turning gestures, styles and data patches into commands; copy keys for the new error codes `canvas.history_conflict` and `canvas.source_changed`). New command variants and methods are additive changes; changes to the signatures of `undo`, `redo`, `ClipboardPayload::copy` and `has_workspace_references` make old call sites fail to compile and must be completed in the same change.
-- `app` provides validated permissions and input when performing copying, pasting, arrangement, deletion and tool queries. After `Connect`, read the new edge ID from the session document by quadruple; before `DeleteNodes`, read the attached edge IDs from the nodes being deleted; `CanvasChange` reports only whether edges changed. Asset cleanup and the runtime handling of legacy render fields both keep the module boundary.
+- `ui` submits one completed gesture and updates the projection from `CanvasChange`. For drag-copy, `app` puts `DuplicateNodes` and `FinishGroupDrag` into the same `Batch`. The save state is determined by `app` from the project transaction. Node UI measurement, temporary media nodes and viewport previews are separate from persistent data.
+- `app` binds the canvas session identity, the edit revision and the workspace disk revision. After a transaction is published successfully, only the corresponding edit revision is marked. An unmodified session can skip the write and thereby keep the original file bytes. See also [Saving and conflicts](app.md#saving-and-conflicts).
+- When copying nodes and creating copies, `app` first collects data patches from the node hooks, then submits the command; the content revision read while collecting patches is submitted with the command. Copying a canvas still uses `copy_with_remap`.
+- Consumers affected by contract changes: [app](app.md) (the arguments of `ClipboardPayload::copy` and `has_workspace_references`, new commands, `shared_document`; the copy hooks and project transactions are described in its "Project file operations" and "Saving and conflicts"), [node-graph](node-graph.md) and [ui](ui.md) (turning gestures, styles and data patches into commands; copy keys for the new error codes `canvas.clipboard_invalid` and `canvas.source_changed`). New command variants and methods are additive changes; changes to the signatures of `ClipboardPayload::copy` and `has_workspace_references` make old call sites fail to compile and must be completed in the same change.
+- `app` provides validated permissions and input when performing copying, pasting, arrangement, deletion and tool queries. Before `DeleteNodes`, read the dependency lines attached to the nodes being deleted from the semantic projection.
 
 ## Acceptance and testing
 
@@ -377,15 +339,15 @@ After the cutover, `app` converts the former `Connect` and edge-deletion gesture
 |---|---|
 | New format round trip | Reject old samples safely; cover `ref`, `media`, `note`, `group`, `trumanmap` and the viewport, and keep the original bytes when unedited. |
 | Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs. Cover reordered root keys, a truncated file header and a nested fake marker. |
-| Commands and patches | Batch commands take effect atomically, roll back on failure, a drag produces one patch, and a viewport-only change is saved separately; `app` can apply patches in reverse. |
+| Commands and patches | Batch commands take effect atomically, roll back on failure, a drag produces one patch, and a viewport-only change is saved separately; the project transaction applies patches in reverse. |
 | Clipboard and copying | Parent-child remapping, runtime field cleanup, paste position; `app` tests cross-project rejection, tokens and delete authorization. |
 | Patches and shared snapshots | Verify that a canvas patch succeeds or is rejected as a whole batch in the project transaction, that issued shared snapshots keep their original content, and that edits do not deep-copy unrelated nodes. |
 | Number representation | Finite numbers round-trip unchanged; `1e400` and non-finite values return `Json`; the bytes are unchanged when unedited. |
 | Copying, patches and styles | `DuplicateNodes` offset, copy ID, name suffix and `SourceChanged`; one patch when batched with `FinishGroupDrag`; `PatchNodeData` changes only the listed keys; `SetNodeStyle` changes only group style keys. |
 | Group ordering | After `FinishGroupDrag` changes a parent, the list is parent-first depth-first, and undo restores the original order; no reordering happens when no parent changed; the group from `MergeGroups` is placed before its first child. |
 | Arrangement | With heterogeneous sizes, cross-group edges and several components, compare layering, top alignment, spacing, row breaking and absence of overlap against the old graph, not point-by-point coordinates. Cover the three selection modes, fitting of group positions and child positions, stale submissions and missing sizes. |
-| Queries | Snapshot fixed legacy-format responses. Cover empty pages, stale and bad cursors, cursors still valid after viewport changes, restricted ports, nested values, text segmentation, array and object budgets, and truncation information. |
-| Saving and performance | In `app` integration, open, edit, undo, save and reopen, and cover old save results and disk conflicts. Record parse, move and undo durations and memory for 2k/5k nodes on the same device, and compare against the old baseline per the [migration plan](../MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets). Measured medians on macOS 15.8.3 / Intel Core i5-8259U / rustc 1.100.1 / release: 2k nodes parse 9.2 ms, single-node move 0.016 ms, hundred-node move 0.41 ms, undo/redo 0.37 ms, serialize 13.8 ms, shared snapshot 0.000 ms; 5k nodes respectively 24.5 ms, 0.81 ms, 1.20 ms, 0.91 ms, 36.2 ms, 0.000 ms; peak RSS about 116 MiB. The old Node baseline and `app`/`ui` input latency are not yet recorded. |
+| Queries | Snapshot fixed query responses. Cover empty pages, stale and bad cursors, cursors still valid after viewport changes, restricted ports, nested values, text segmentation, array and object budgets, and truncation information. |
+| Saving and performance | In `app` integration, open, edit, undo, save and reopen a semantic project, and cover project transaction commits and disk conflicts. Record parse, move and undo durations and memory for 2k/5k nodes on the same device, and compare against the old baseline per the [migration plan](../MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets). Measured medians on macOS 15.8.3 / Intel Core i5-8259U / rustc 1.100.1 / release: 2k nodes parse 9.2 ms, single-node move 0.016 ms, hundred-node move 0.41 ms, undo/redo 0.37 ms, serialize 13.8 ms, shared snapshot 0.000 ms; 5k nodes respectively 24.5 ms, 0.81 ms, 1.20 ms, 0.91 ms, 36.2 ms, 0.000 ms; peak RSS about 116 MiB. The old Node baseline and `app`/`ui` input latency are not yet recorded. |
 
 The old version provides the behavioral reference for formats, editing, queries and test input. The Rust implementation and all acceptance are carried out by the [work order](../tasks/canvas.md).
 
