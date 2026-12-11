@@ -1177,6 +1177,11 @@ mod tests {
             task_follow_up(&unknown, TaskType::Other, false),
             Some(TaskFollowUp::Resume)
         );
+        assert_eq!(
+            task_follow_up(&unknown, TaskType::Other, true),
+            Some(TaskFollowUp::Resume),
+            "retryability never turns an unknown generation into a retry"
+        );
         assert_eq!(task_follow_up(&unknown, TaskType::AgentRun, false), None);
         assert_eq!(
             task_follow_up(&unknown, TaskType::ProjectExport, false),
@@ -1213,6 +1218,11 @@ mod tests {
         assert_eq!(
             task_follow_up(&failed, TaskType::AssetImport, true),
             Some(TaskFollowUp::Retry)
+        );
+        assert_eq!(
+            task_follow_up(&failed, TaskType::ImageGeneration, true),
+            Some(TaskFollowUp::Retry),
+            "a failed generation is retried rather than resumed"
         );
         assert_eq!(task_follow_up(&failed, TaskType::AssetImport, false), None);
         assert_eq!(
