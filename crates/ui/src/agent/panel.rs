@@ -22,7 +22,7 @@ use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::{
     AppMenu, AppMenuItem, Disclosure, InlineAlert, StageProgress, StatusTone, Surface,
-    SurfaceVariant, action_button, icon_button, typography,
+    SurfaceVariant, action_button, diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -215,6 +215,12 @@ impl AgentPanel {
                     return;
                 }
             };
+            let assistant_messages = snapshot
+                .messages
+                .iter()
+                .filter(|message| message.role == app::SessionMessageRole::Assistant)
+                .map(|message| message.id.clone())
+                .collect::<Vec<_>>();
             let accepted = this.update(cx, |panel, cx| {
                 if panel.generation != generation {
                     return None;
@@ -222,11 +228,16 @@ impl AgentPanel {
                 panel.session = Some(session.clone());
                 let running = snapshot.running;
                 let context_usage = snapshot.context_usage.clone();
+                let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
                 panel.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
                     composer.set_context_usage(context_usage, cx);
+                    composer.set_semantic_snapshot(semantic.clone(), cx);
                 });
-                let load = transcript.update(cx, |model, cx| model.load_snapshot(snapshot, cx));
+                let load = transcript.update(cx, |model, cx| {
+                    model.set_semantic_snapshot(semantic, cx);
+                    model.load_snapshot(snapshot, cx)
+                });
                 cx.notify();
                 Some(load)
             });
@@ -238,6 +249,32 @@ impl AgentPanel {
                     return;
                 }
             }
+            let diagnostics_transcript = transcript.clone();
+            let diagnostics_session = session.clone();
+            let diagnostics_handle = handle.clone();
+            cx.spawn(async move |cx| {
+                for message_id in assistant_messages {
+                    match diagnostics_handle
+                        .agent_reply_diagnostics(&diagnostics_session, &message_id)
+                        .await
+                    {
+                        Ok(diagnostics) if !diagnostics.is_empty() => {
+                            let identifier = SharedString::from(message_id);
+                            diagnostics_transcript.update(cx, |model, cx| {
+                                model.set_reply_diagnostics(identifier, diagnostics, cx)
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            logging::debug!(
+                                code = %error.code(),
+                                "reply diagnostics unavailable"
+                            );
+                        }
+                    }
+                }
+            })
+            .detach();
             while let Some(delivery) = events.next().await {
                 match delivery {
                     app::SessionDelivery::Event { event, .. } => {
@@ -602,6 +639,9 @@ fn row_element_id(row: &TranscriptRow) -> ElementId {
         TranscriptRow::AssistantChunk {
             entry_id, chunk_ix, ..
         } => ElementId::named_usize(entry_id.clone(), *chunk_ix),
+        TranscriptRow::AssistantReferences { message_id, .. } => {
+            ElementId::Name(SharedString::from(format!("{message_id}-references")))
+        }
         TranscriptRow::ThinkingCard { entry_id, .. } => ElementId::Name(entry_id.clone()),
         TranscriptRow::ToolCall { entry_id, tool } => {
             ElementId::Name(SharedString::from(format!("{entry_id}-tool-{}", tool.id)))
@@ -928,6 +968,48 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                         source.clone(),
                     )))
                 })
+                .into_any_element()
+        }
+        TranscriptRow::AssistantReferences {
+            message_id,
+            references,
+        } => {
+            let model = transcript.read(cx);
+            let snapshot = model.semantic_snapshot().map(|snapshot| snapshot.core());
+            let diagnostics = model.reply_diagnostics(message_id);
+            let chips = reference_chips(
+                &format!("agent-reference-{message_id}"),
+                references,
+                snapshot,
+                None,
+            );
+            let alerts = diagnostics.iter().enumerate().map(|(index, diagnostic)| {
+                let tone = match diagnostic.severity() {
+                    Some("error") => StatusTone::Danger,
+                    Some("warning") => StatusTone::Warning,
+                    Some(_) => StatusTone::Info,
+                    None => StatusTone::Info,
+                };
+                InlineAlert::new(
+                    ElementId::Name(format!("agent-diagnostic-{message_id}-{index}").into()),
+                    diagnostic_message(diagnostic.code()),
+                )
+                .tone(tone)
+                .detail(SharedString::from(diagnostic.message().to_owned()))
+            });
+            v_flex()
+                .min_w_0()
+                .gap_1()
+                .when_some(chips, |column, chips| {
+                    column
+                        .child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(muted)
+                                .child(t!("agent.transcript.references").into_owned()),
+                        )
+                        .child(chips)
+                })
+                .children(alerts)
                 .into_any_element()
         }
         TranscriptRow::ThinkingCard {

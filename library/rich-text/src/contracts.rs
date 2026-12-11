@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-pub use crate::editor::RichTextEditor;
+pub use crate::editor::{CaretSource, RichTextEditor};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
