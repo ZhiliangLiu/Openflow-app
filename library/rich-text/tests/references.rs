@@ -839,3 +839,68 @@ fn undo_keeps_the_caret_outside_a_restored_chip(cx: &mut TestAppContext) {
         Some("甲 x@{linxiao} 乙\n".to_string())
     );
 }
+
+#[gpui_kit::test]
+fn caret_source_reports_the_leaf_text_and_offset(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_right(test_cx, "甲 ");
+    let caret = host
+        .read_with(test_cx, |host, cx| host.editor.read(cx).caret_source())
+        .expect("caret source");
+    assert_eq!(caret.text(), "甲 @{linxiao} 乙");
+    assert_eq!(caret.offset(), 4);
+    assert!(!caret.in_code());
+}
+
+#[gpui_kit::test]
+fn caret_source_marks_code_blocks(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "```\n@{lin\n```\n");
+    draw(test_cx);
+    click_left(test_cx, "@{lin");
+    let caret = host
+        .read_with(test_cx, |host, cx| host.editor.read(cx).caret_source())
+        .expect("caret source");
+    assert!(caret.in_code());
+}
+
+#[gpui_kit::test]
+fn replacing_the_caret_source_range_keeps_the_reference_whole(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{lin\n");
+    draw(test_cx);
+    click_left(test_cx, "甲 @{lin");
+    for _ in 0..4 {
+        test_cx.simulate_keystrokes("right");
+    }
+    host.update_in(test_cx, |host, window, cx| {
+        host.editor
+            .update(cx, |editor, cx| {
+                editor.replace_caret_source_range(4..9, "@{linxiao}", window, cx)
+            })
+            .expect("reference inserted");
+    });
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("甲 @{linxiao}\n".to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn setting_the_source_text_rebuilds_the_document(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "旧内容\n");
+    draw(test_cx);
+    host.update_in(test_cx, |host, window, cx| {
+        host.editor
+            .update(cx, |editor, cx| {
+                editor.set_source_text("新内容\n", window, cx)
+            })
+            .expect("source replaced");
+    });
+    assert_eq!(source_text(test_cx, &host), "新内容\n");
+    assert!(
+        events(test_cx, &host)
+            .iter()
+            .any(|event| event == &EditorEvent::Changed)
+    );
+}

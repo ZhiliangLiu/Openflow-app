@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -54,6 +55,28 @@ struct ReferenceClipboardPayload {
     version: u32,
     source: String,
     project_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CaretSource {
+    text: String,
+    offset: usize,
+    in_code: bool,
+}
+
+impl CaretSource {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn in_code(&self) -> bool {
+        self.in_code
+    }
 }
 
 pub struct RichTextEditor {
@@ -236,6 +259,73 @@ impl RichTextEditor {
 
     pub fn source_text(&self) -> &str {
         self.session.serialized()
+    }
+
+    pub fn set_source_text(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        let document = parse_document(source)?;
+        if document.has_legacy_table() {
+            return Err(EditError::UnsupportedStructure);
+        }
+        let session = EditSession::new(document)?;
+        self.session = session;
+        self.search = None;
+        self.refresh_rendered(cx);
+        self.list_state.reset(self.rendered.len());
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn caret_source(&self) -> Option<CaretSource> {
+        let head = self.session.selection().head;
+        let block = self.session.document().block(head.block)?;
+        let leaf = self.session.document().leaf(head)?;
+        Some(CaretSource {
+            text: leaf.text.clone(),
+            offset: head.offset,
+            in_code: matches!(block.content, BlockContent::CodeBlock { .. }),
+        })
+    }
+
+    pub fn replace_caret_source_range(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        if self.session.read_only() {
+            return Err(EditError::ReadOnly);
+        }
+        let head = self.session.selection().head;
+        let operation = EditOperation::ReplaceRange {
+            block: head.block,
+            leaf: head.leaf,
+            range,
+            text: text.to_owned(),
+        };
+        let change = self.session.edit(operation)?;
+        self.after_change(change, window, cx);
+        Ok(())
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.session.read_only()
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.session.composition().is_some()
     }
 
     pub fn revision(&self) -> u64 {
