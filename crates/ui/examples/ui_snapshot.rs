@@ -1560,6 +1560,18 @@ fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) 
     });
 }
 
+fn show_snapshot_inspector(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
+    cx.update(|cx| {
+        let Some(workspace) = shell.read(cx).workspace().cloned() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_inspector(cx);
+        });
+        cx.refresh_windows();
+    });
+}
+
 fn open_snapshot_canvas(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
@@ -1748,6 +1760,9 @@ fn capture_route_inner(
     if reference {
         open_reference_document(window_handle, shell, cx)?;
         settle(cx, ROUTE_SETTLE_DELAY * 2);
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        show_snapshot_inspector(shell, cx);
+        settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         open_reference_completion(window_handle, cx)?;
     }
