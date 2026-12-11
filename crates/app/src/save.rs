@@ -508,6 +508,7 @@ mod tests {
             runtime: tokio::runtime::Handle::current(),
             installation: root.clone(),
             data_directory: directory.to_path_buf(),
+            user_directory: None,
             storage: StoragePaths::from_app_config(&AppConfig::new(
                 directory.to_path_buf(),
                 root.path().to_path_buf(),
@@ -525,6 +526,7 @@ mod tests {
             settings: None,
             logs: None,
             media: Arc::new(crate::media_generation::MediaCoordinator::new()),
+            pose_studio: Arc::new(crate::pose_studio::PoseStudioCoordinator::new()),
             agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
             clipboard: StateMutex::new(None),
             clipboard_lock: Mutex::new(()),

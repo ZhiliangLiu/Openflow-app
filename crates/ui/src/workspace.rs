@@ -1,4 +1,5 @@
 pub mod file_tree;
+pub mod pose_studio;
 pub mod project_history;
 pub mod project_trash;
 pub mod search;

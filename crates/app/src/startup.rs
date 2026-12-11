@@ -68,10 +68,15 @@ impl App {
         let updates = Arc::new(crate::updates::UpdateCoordinator::new(
             config.update_config.clone(),
         ));
+        let user_directory = config
+            .user_directory
+            .clone()
+            .or_else(|| crate::directories::current_user_openflow_directory().ok());
         let handle = AppHandle(Arc::new(Shared {
             runtime,
             installation,
             data_directory: config.data_directory.clone(),
+            user_directory,
             storage,
             startup_directory: startup_directory.as_ref().ok().cloned(),
             lock_directory,
@@ -83,6 +88,7 @@ impl App {
             settings,
             logs: logs.clone(),
             media: Arc::new(crate::media_generation::MediaCoordinator::new()),
+            pose_studio: Arc::new(crate::pose_studio::PoseStudioCoordinator::new()),
             agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
             clipboard: StateMutex::new(None),
             clipboard_lock: Mutex::new(()),

@@ -2370,6 +2370,7 @@ fn mention_target(source: &app::MentionSource) -> Option<MentionTarget> {
             let path = app::AssetPath::parse(path).ok()?;
             Some(MentionTarget::Asset(path))
         }
+        app::MentionSource::Template { .. } => None,
     }
 }
 

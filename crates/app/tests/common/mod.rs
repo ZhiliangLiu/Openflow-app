@@ -60,6 +60,7 @@ pub async fn start_app_with_credentials(
         install,
         LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
     )
+    .with_user_directory(temp.path().join("user"))
     .with_runtime(tokio::runtime::Handle::current())
     .with_credential_store(credentials);
     let app = App::start(config, PlatformPorts::default())

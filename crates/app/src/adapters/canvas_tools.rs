@@ -15,6 +15,7 @@ use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WriteMode, 
 use crate::adapters::execution_host::{collect_canvas_paths, is_protected_write_path};
 use crate::adapters::run_admission::RunRegistry;
 use crate::adapters::semantic_tools::{SemanticToolRun, build_semantic_tools};
+use crate::adapters::skill_tools::ReadSkillTool;
 use crate::{AppHandle, CanvasId, PortFuture, Shared, StateMutex, app_error};
 
 const MAX_READ_BYTES: usize = 256 * 1024;
@@ -92,7 +93,9 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                     default_canvas_path,
                     migration_source,
                 ));
-                return Ok(build_semantic_tools(run));
+                let mut tools = build_semantic_tools(run);
+                tools.push(Arc::new(ReadSkillTool::new(Weak::clone(&self.handle))));
+                return Ok(tools);
             }
             let context = Arc::new(CanvasToolRun {
                 handle: Weak::clone(&self.handle),
@@ -123,6 +126,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                 Arc::new(WorkspaceListTool::new(Arc::clone(&context))),
                 Arc::new(WorkspaceFindTool::new(Arc::clone(&context))),
                 Arc::new(WorkspaceGrepTool::new(Arc::clone(&context))),
+                Arc::new(ReadSkillTool::new(Weak::clone(&self.handle))),
             ];
             if !context.read_only {
                 tools.extend([

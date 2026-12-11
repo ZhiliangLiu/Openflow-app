@@ -15,6 +15,7 @@ use theme::MotionTokens;
 use theme::SpringTokens;
 
 pub const SAVED_INDICATOR_HOLD: Duration = Duration::from_secs(2);
+pub const POSE_PREVIEW_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionDuration {

@@ -961,8 +961,8 @@ async fn naming_follows_triggers_and_truncates() {
             Some("see @主视觉".to_owned()),
         ),
         (
-            UserMessage::new("/skill:canvas draw a cat"),
-            Some("/skill:canvas draw a cat".to_owned()),
+            UserMessage::new("/skill:workflow draw a cat"),
+            Some("/skill:workflow draw a cat".to_owned()),
         ),
         (
             UserMessage::new("").with_mentions(vec![mention("m3", &long_label)]),

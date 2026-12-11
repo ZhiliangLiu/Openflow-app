@@ -1,6 +1,7 @@
 mod adapters;
 mod agent_queries;
 mod asset_library;
+mod builtin_assets;
 mod canvas_run;
 mod canvas_slot;
 pub mod contracts;
@@ -11,6 +12,7 @@ mod media_generation;
 mod operations;
 mod personalization;
 pub mod playback;
+mod pose_studio;
 
 mod platform_entry;
 mod project;
@@ -29,6 +31,7 @@ mod semantic_recipe;
 mod semantic_run;
 mod startup;
 mod tasks;
+mod template_catalog;
 mod text_search;
 mod updates;
 mod watcher;
@@ -37,6 +40,9 @@ mod watcher;
 pub mod test_support;
 
 pub use contracts::*;
+pub use pose_studio::{
+    PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome, PosePreviewOutput,
+};
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
@@ -57,6 +63,7 @@ pub use semantic_run::{
     SemanticProviderRequest, SemanticRunScope,
 };
 pub use startup::App;
+pub use template_catalog::{TemplateDocument, TemplateEntry, TemplateKind, TemplateScope};
 
 pub(crate) use canvas::CanvasSession;
 pub(crate) use canvas_slot::CanvasSlot;

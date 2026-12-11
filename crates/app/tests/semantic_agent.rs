@@ -511,6 +511,67 @@ fn visit_project_data(value: &Value, overview: &mut Value, cards: &mut Vec<Value
 }
 
 #[tokio::test]
+async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-batch",
+            "read_skill",
+            json!({"names": ["protocol/entity", "protocol/gen-node", "workflow"]}),
+        ),
+        sse_tool_call_response(
+            "call-reference",
+            "read_skill",
+            json!({"names": ["workflow"], "reference": "references/responseStyle.md"}),
+        ),
+        sse_tool_call_response(
+            "call-dot-reference",
+            "read_skill",
+            json!({"names": ["workflow"], "reference": "./references/responseStyle.md"}),
+        ),
+        sse_tool_call_response(
+            "call-name-traversal",
+            "read_skill",
+            json!({"names": ["../escape"]}),
+        ),
+        sse_tool_call_response(
+            "call-reference-traversal",
+            "read_skill",
+            json!({"names": ["workflow"], "reference": "../../escape.md"}),
+        ),
+        sse_text_response("done"),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_provider(&handle, &server.base_url).await;
+    let directory = create_semantic_project(&handle, &temp, "skills").await;
+    let workflow = directory.join(".agents/skills/workflow");
+    std::fs::create_dir_all(&workflow).expect("workflow skill directory");
+    std::fs::write(
+        workflow.join("SKILL.md"),
+        "---\nname: workflow\ndescription: Project workflow override.\n---\n\n# Project workflow\n",
+    )
+    .expect("workflow skill");
+
+    run_agent(&handle, selection).await;
+
+    assert_eq!(server.count(), 6);
+    let recorded = server.recorded_requests();
+    assert!(recorded[0].contains("<available_skills>"));
+    assert!(recorded[0].contains("protocol/entity"));
+    assert!(recorded[0].contains("asset-design"));
+    assert!(recorded[0].contains("Project workflow override."));
+    assert!(recorded[1].contains("Entity XML Protocol"));
+    assert!(recorded[1].contains("Generation Node XML Protocol"));
+    assert!(recorded[1].contains("Project workflow override."));
+    assert!(recorded[2].contains("The user is a beginner who does not understand production."));
+    assert!(recorded[3].contains("./references/responseStyle.md"));
+    assert!(recorded[3].contains("The user is a beginner who does not understand production."));
+    assert!(recorded[4].contains("../escape"));
+    assert!(recorded[5].contains("../../escape.md"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn semantic_query_and_write_returns_are_bounded() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(vec![
@@ -1175,7 +1236,7 @@ async fn project_description_and_cards_freeze_at_send() {
     assert_eq!(output.outcome(), &RunOutcome::Completed);
     let requests = server.recorded_requests();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].contains("Semantic project references"));
+    assert!(requests[0].contains("V2: entities/*.xml"));
     let (overview, cards) = project_data_from_request(&requests[0]);
     assert_eq!(overview["name"], Value::from("Frozen Send"));
     let description = overview["description"].as_str().unwrap_or_default();

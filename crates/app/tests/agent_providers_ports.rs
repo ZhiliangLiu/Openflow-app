@@ -10,7 +10,6 @@ use providers::{
 };
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
-use types::CancellationToken;
 use workspace::{Workspace, WorkspaceRoot};
 
 pub use app::*;

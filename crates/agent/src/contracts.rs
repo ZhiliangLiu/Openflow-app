@@ -556,6 +556,10 @@ pub enum MentionSource {
     Asset {
         path: String,
     },
+    Template {
+        id: String,
+        template_kind: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
