@@ -2734,12 +2734,11 @@ impl AppHandle {
             return Err(app_error("project_model.media_purged"));
         }
         let snapshot = semantic.snapshot();
-        if snapshot.version() != request.expected_snapshot_version() {
-            return Err(app_error("project_model.stale_plan"));
-        }
         let stale_confirmed = match request.stale_confirmation() {
             Some(confirmed) => {
-                if confirmed != request.expected_snapshot_version() {
+                if confirmed != request.expected_snapshot_version()
+                    || snapshot.version() != request.expected_snapshot_version()
+                {
                     return Err(app_error("project_model.stale_plan"));
                 }
                 true
