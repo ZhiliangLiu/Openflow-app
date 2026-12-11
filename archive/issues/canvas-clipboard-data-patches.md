@@ -28,4 +28,4 @@ Copying a Previz or frame analysis node loses the snapshot or carries a project-
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-4](../../docs/migration/tasks/remediation.md#cv-4)
 - [clipboard.rs](../../crates/canvas/src/clipboard.rs)
-- Old implementation reference: `master:apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`, `the legacy scene node source on `master``
+- Old implementation reference: `master:apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts` and the legacy scene node source on `master`
