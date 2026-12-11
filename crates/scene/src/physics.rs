@@ -662,13 +662,14 @@ impl PoseStudioDocument {
     }
 
     pub fn parse_json(bytes: &[u8]) -> Result<Self, SceneError> {
-        if let Ok(document) = serde_json::from_slice::<Self>(bytes) {
+        if let Ok(mut document) = serde_json::from_slice::<Self>(bytes) {
             if document.version != 1 {
                 return Err(SceneError::new(
                     SceneErrorCode::InvalidPose,
                     "unsupported pose document version",
                 ));
             }
+            document.camera = document.camera.validate()?;
             document.scene.validate()?;
             return Ok(document);
         }

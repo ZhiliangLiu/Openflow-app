@@ -249,6 +249,29 @@ impl OrbitCamera {
         self.target + offset
     }
 
+    pub fn validate(self) -> Result<Self, SceneError> {
+        if !self.azimuth_degrees.is_finite()
+            || !self.elevation_degrees.is_finite()
+            || !self.distance.is_finite()
+            || !self.fov_degrees.is_finite()
+            || !self.target.x.is_finite()
+            || !self.target.y.is_finite()
+            || !self.target.z.is_finite()
+        {
+            return Err(SceneError::new(
+                SceneErrorCode::InvalidPose,
+                "orbit camera parameters must be finite",
+            ));
+        }
+        Ok(Self {
+            azimuth_degrees: normalize_azimuth(self.azimuth_degrees),
+            elevation_degrees: self.elevation_degrees.clamp(-85.0, 85.0),
+            distance: self.distance.clamp(0.8, 16.0),
+            target: self.target,
+            fov_degrees: self.fov_degrees.clamp(18.0, 110.0),
+        })
+    }
+
     pub fn basis(self) -> (Vec3, Vec3, Vec3) {
         let eye = self.position();
         let forward = (self.target - eye).normalize_or(Vec3::new(0.0, 0.0, -1.0));
