@@ -60,6 +60,7 @@ const MEDIA_TASKS_V2_DIR: &str = "mediaTasks/v2";
 const GENERATED_ASSETS_DIR: &str = "assets/generated";
 const MEDIA_RECORD_VERSION: u32 = 2;
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_LEGACY_OUTPUT_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5109,7 +5110,13 @@ impl AppHandle {
         if !source.as_str().starts_with("media/imports/") {
             return Err(app_error("app.migration_adoption_invalid"));
         }
-        let content = workspace.read(&source, &cancel).await?;
+        let content = workspace
+            .read_limited(&source, MAX_LEGACY_OUTPUT_BYTES, &cancel)
+            .await
+            .map_err(|error| match error {
+                WorkspaceError::FileTooLarge => app_error("app.file_too_large"),
+                other => other.into(),
+            })?;
         let (bytes, _) = content.into_parts();
         let result_json = WorkspacePath::parse(&format!("results/{node}.json"))?;
         let result_markdown = WorkspacePath::parse(&format!("results/{node}.md"))?;
@@ -5123,6 +5130,9 @@ impl AppHandle {
         let new_output = match adoption.output() {
             LegacyMigrationOutput::Media => {
                 let extension = migration_output_extension(&source);
+                if matches!(extension, "md" | "txt") {
+                    return Err(app_error("app.migration_adoption_invalid"));
+                }
                 let hash = blake3::hash(&bytes).to_hex().to_string();
                 let output_path = semantic_output_path(node, &hash, extension)?;
                 if output_owner_conflict(&workspace, node, output_path.as_str(), &cancel).await? {
