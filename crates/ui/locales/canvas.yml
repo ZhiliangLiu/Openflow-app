@@ -353,3 +353,9 @@ canvas.semantic.add_to_canvas:
 canvas.semantic.selection.count:
   en: '%{count} selected'
   zh-CN: '已选 %{count} 项'
+canvas.semantic.node_menu.delete:
+  en: 'Remove from canvas'
+  zh-CN: '从画布移除'
+canvas.semantic.node_menu.copy_address:
+  en: 'Copy address'
+  zh-CN: '复制地址'

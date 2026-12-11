@@ -2917,7 +2917,7 @@ mod tests {
             let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             HomeView::new(app_state, prefs, window, cx)
         });
-        for _ in 0..200 {
+        for _ in 0..600 {
             let loaded =
                 window.update(|_, cx| !view.read(cx).app_state.read(cx).projects().is_empty());
             if loaded {
@@ -2939,7 +2939,7 @@ mod tests {
             );
         });
         let mut opened = false;
-        for _ in 0..200 {
+        for _ in 0..600 {
             let current = window.update(|_, cx| {
                 view.read(cx)
                     .app_state

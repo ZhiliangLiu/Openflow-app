@@ -1428,6 +1428,15 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection = Selection::default();
+        self.menu = None;
+        self.pending_prompt = None;
+        self.pending_role = None;
+        self.sync_generation_targets(cx);
+        cx.notify();
+    }
+
     pub fn projection(&self) -> &SemanticProjection {
         &self.projection
     }
@@ -1640,6 +1649,41 @@ impl SemanticCanvasPanel {
             add_node_menu(panel.clone())
                 .build_in(menu, window, cx)
                 .min_w(px(240.0))
+        });
+        let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        menu_entity.read(cx).focus_handle(cx).focus(window, cx);
+        self.menu = Some(SemanticOverlayMenu {
+            position,
+            menu: menu_entity,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn open_node_menu(
+        &mut self,
+        node: node_graph::NodeId,
+        position: node_graph::Point,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(node_id) = NodeId::parse(node.as_str()) else {
+            return;
+        };
+        self.selection = Selection::new(std::iter::once(node.clone()), std::iter::empty());
+        self.sync_generation_targets(cx);
+        let address = self
+            .projection
+            .card(&node_id)
+            .and_then(|card| card.address().map(str::to_owned));
+        let panel = cx.weak_entity();
+        let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
+            node_menu(panel.clone(), address.clone())
+                .build_in(menu, window, cx)
+                .min_w(px(220.0))
         });
         let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
@@ -1992,12 +2036,17 @@ impl SemanticCanvasPanel {
                 let at = Point::new(f64::from(position.x), f64::from(position.y)).ok();
                 self.open_add_menu(at, window, cx);
             }
-            GraphEvent::ContextMenu { target, position } => {
-                if matches!(target, GraphTarget::Canvas) {
+            GraphEvent::ContextMenu { target, position } => match target {
+                GraphTarget::Canvas => {
                     let at = Point::new(f64::from(position.x), f64::from(position.y)).ok();
                     self.open_add_menu(at, window, cx);
                 }
-            }
+                GraphTarget::Node(node) => {
+                    self.open_node_menu(node.clone(), *position, window, cx);
+                }
+                GraphTarget::Edge(_) => {}
+                _ => {}
+            },
             GraphEvent::NodeActivated(_) => {}
             GraphEvent::NodeMeasured(id, size) => {
                 let id = node_graph::NodeId::new(id.as_str().to_owned());
@@ -2580,6 +2629,27 @@ fn add_node_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
         .item(category_item(panel.clone(), "voice"))
         .item(category_item(panel, "other"));
     AppMenu::new().submenu(t!("canvas.semantic.new_entity"), entity_menu)
+}
+
+fn node_menu(panel: WeakEntity<SemanticCanvasPanel>, address: Option<String>) -> AppMenu {
+    let delete_panel = panel.clone();
+    let mut menu = AppMenu::new().item(
+        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, _, cx| {
+            if let Some(panel) = delete_panel.upgrade() {
+                panel.update(cx, |panel, cx| panel.delete_selection(cx));
+            }
+        }),
+    );
+    if let Some(address) = address {
+        menu = menu.item(
+            AppMenuItem::new(t!("canvas.semantic.node_menu.copy_address")).on_select(
+                move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+                },
+            ),
+        );
+    }
+    menu
 }
 
 fn category_item(panel: WeakEntity<SemanticCanvasPanel>, category: &'static str) -> AppMenuItem {

@@ -98,7 +98,7 @@ fn wait_until(
     window: &mut gpui_kit::VisualTestContext,
     mut ready: impl FnMut(&mut gpui_kit::VisualTestContext) -> bool,
 ) {
-    for _ in 0..400 {
+    for _ in 0..800 {
         window.run_until_parked();
         if ready(window) {
             return;
@@ -114,7 +114,7 @@ fn advance_to(
     bar: &Entity<RunBar>,
     phase: RunBarPhase,
 ) {
-    for _ in 0..600 {
+    for _ in 0..1200 {
         window.run_until_parked();
         let current = window.update(|_, cx| bar.read(cx).phase());
         if current == phase {

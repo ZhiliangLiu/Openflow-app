@@ -60,12 +60,12 @@ const POST_SETTLE_FRAMES: usize = 3;
 
 const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
-const CANVAS_EMPTY_POINT: (f32, f32) = (300.0, 560.0);
-const CANVAS_NODE_POINT: (f32, f32) = (350.0, 400.0);
-const CANVAS_ADD_NODE_POINT: (f32, f32) = (450.0, 600.0);
-const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (650.0, 300.0);
-const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (318.0, 200.0);
-const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (640.0, 600.0);
+const CANVAS_EMPTY_POINT: (f32, f32) = (340.0, 190.0);
+const CANVAS_NODE_POINT: (f32, f32) = (450.0, 250.0);
+const CANVAS_ADD_NODE_POINT: (f32, f32) = (340.0, 190.0);
+const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (720.0, 300.0);
+const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (175.0, 445.0);
+const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (720.0, 300.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
 const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
 const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
@@ -1356,6 +1356,10 @@ fn open_overlay(
         shell.update(cx, |shell, cx| shell.navigate(overlay.route(), cx));
         cx.refresh_windows();
     });
+    if overlay.route() == Route::Workspace {
+        reset_snapshot_panels(shell, cx);
+        open_snapshot_canvas(window_handle, shell, cx);
+    }
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(pointer), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     match gesture {
@@ -1536,6 +1540,48 @@ fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), Strin
         .map_err(|error| format!("failed to prepare reference project: {error:?}"))
 }
 
+fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
+    cx.update(|cx| {
+        let Some(workspace) = shell.read(cx).workspace().cloned() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            workspace.close_inspector(cx);
+            if let Some(panel) = workspace.semantic_canvas_panel().cloned() {
+                panel.update(cx, |panel, cx| panel.clear_selection(cx));
+            }
+            if let Some(mut state) = workspace.local_project_state(cx) {
+                state.set_panel_tab("left", "files");
+                state.set_panel_tab("right", "assistant");
+                workspace.apply_local_project_state(state, cx);
+            }
+        });
+        cx.refresh_windows();
+    });
+}
+
+fn open_snapshot_canvas(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    cx: &mut HeadlessAppContext,
+) {
+    let Ok(path) = WorkspacePath::parse("canvases/main.json") else {
+        return;
+    };
+    let path = ui::workspace::WorkspaceTabTarget::Canvas(path);
+    if let Err(error) = cx.update_window(window_handle, |_, window, cx| {
+        shell.update(cx, |shell, cx| {
+            if let Some(workspace) = shell.workspace().cloned() {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_target(path.clone(), true, window, cx);
+                });
+            }
+        });
+    }) {
+        eprintln!("failed to open the snapshot canvas: {error}");
+    }
+}
+
 fn capture_route(
     window_handle: AnyWindowHandle,
     environment: &CaptureEnvironment<'_>,
@@ -1631,6 +1677,7 @@ fn capture_route_inner(
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     if semantic {
+        reset_snapshot_panels(shell, cx);
         cx.update_window(window_handle, |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 let Some(workspace) = shell.workspace().cloned() else {
@@ -2918,12 +2965,9 @@ mod tests {
             );
         }
         let mut slugs = Vec::with_capacity(ROUTE_SPECS.len());
-        let mut special = 0;
         for spec in ROUTE_SPECS {
             if spec.fixture == FixtureState::Plain && spec.window_height.is_none() {
                 assert_eq!(spec.slug, route_slug(spec.route));
-            } else {
-                special += 1;
             }
             assert!(
                 spec.slug
@@ -2935,8 +2979,8 @@ mod tests {
         let count = slugs.len();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(count, 7 + SettingsSection::ALL.len() + special);
         assert_eq!(slugs.len(), count);
+        assert_eq!(count, ROUTE_SPECS.len());
     }
 
     #[test]

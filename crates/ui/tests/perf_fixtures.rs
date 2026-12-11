@@ -3,7 +3,7 @@ use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
 
 #[test]
 fn dense_semantic_fixture_has_cards_and_projected_lines() {
-    let fixture = build_dense_semantic_fixture(1000, 3000);
+    let fixture = build_dense_semantic_fixture(1000, 3000).expect("fixture");
     assert_eq!(fixture.canvas.nodes().len(), 1000);
     assert!(fixture.generation_nodes > 0);
     assert!(fixture.lines >= 3000);

@@ -114,7 +114,10 @@ pub struct DenseSemanticFixture {
     pub lines: usize,
 }
 
-pub fn build_dense_semantic_fixture(node_count: usize, edge_count: usize) -> DenseSemanticFixture {
+pub fn build_dense_semantic_fixture(
+    node_count: usize,
+    edge_count: usize,
+) -> Result<DenseSemanticFixture, app::AppError> {
     let node_count = node_count.max(1);
     let generation_nodes = (node_count / 20).max(usize::from(edge_count > 0));
     let entity_count = node_count.saturating_sub(generation_nodes);
@@ -160,24 +163,25 @@ pub fn build_dense_semantic_fixture(node_count: usize, edge_count: usize) -> Den
             column as f64 * DENSE_COLUMN_SPACING,
             row as f64 * DENSE_ROW_SPACING,
         )
-        .expect("fixture position");
-        let reference = ReferenceView::new(target).expect("fixture reference");
+        .map_err(app::AppError::from)?;
+        let reference = ReferenceView::new(target).map_err(app::AppError::from)?;
+        let id = NodeId::parse(&format!("mounted-{index}")).map_err(app::AppError::from)?;
         nodes.push(CanvasNode::new(
-            NodeId::parse(&format!("mounted-{index}")).expect("fixture node id"),
+            id,
             CanvasNodeData::Reference(reference),
             position,
         ));
     }
     let canvas = CanvasDocumentV2::new("main".to_owned(), "Benchmark".to_owned())
-        .expect("fixture canvas")
+        .map_err(app::AppError::from)?
         .with_nodes(nodes)
-        .expect("fixture nodes");
-    DenseSemanticFixture {
+        .map_err(app::AppError::from)?;
+    Ok(DenseSemanticFixture {
         canvas,
         files,
         generation_nodes,
         lines: generation_nodes.saturating_mul(references_per_node),
-    }
+    })
 }
 
 pub struct MillionCharFixture {
@@ -310,7 +314,7 @@ mod tests {
 
     #[test]
     fn dense_canvas_has_expected_size() {
-        let fixture = build_dense_semantic_fixture(1000, 3000);
+        let fixture = build_dense_semantic_fixture(1000, 3000).expect("fixture");
         assert_eq!(fixture.canvas.nodes().len(), 1000);
         assert!(fixture.generation_nodes > 0);
         assert!(fixture.lines > 0);
