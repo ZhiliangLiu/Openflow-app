@@ -350,6 +350,47 @@ fn layout_refuses_missing_dimensions_or_broken_parents() {
 }
 
 #[test]
+fn whole_graph_arrangement_is_deterministic() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [node("a", 0.0, 0.0), node("b", 200.0, 30.0), node("c", 0.0, 300.0)]
+    }));
+    let lines = [
+        ProjectionLine::new(id("a"), id("b"), ProjectionPurpose::StructuralInput),
+        ProjectionLine::new(id("b"), id("c"), ProjectionPurpose::StructuralInput),
+    ];
+    let measured = measured(&[("a", 100.0, 50.0), ("b", 120.0, 60.0), ("c", 80.0, 40.0)]);
+    let first = document
+        .arrangement_input(
+            ArrangeScope::All,
+            &measured,
+            Some(size(1400.0, 900.0)),
+            &lines,
+        )
+        .unwrap()
+        .compute()
+        .unwrap();
+    let second = document
+        .arrangement_input(
+            ArrangeScope::All,
+            &measured,
+            Some(size(1400.0, 900.0)),
+            &lines,
+        )
+        .unwrap()
+        .compute()
+        .unwrap();
+    assert_eq!(first.positions(), second.positions());
+    assert_eq!(
+        first.into_patches(&document).unwrap().len(),
+        second.into_patches(&document).unwrap().len()
+    );
+}
+
+#[test]
 fn stale_layout_cannot_be_applied() {
     let document = parse_document(json!({
         "openflowCanvas": true,
