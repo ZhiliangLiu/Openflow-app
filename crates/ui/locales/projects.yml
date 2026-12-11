@@ -359,3 +359,9 @@ projects.legacy.keep_editing:
 projects.legacy.finish:
   en: 'Finish migration'
   zh-CN: '完成迁移'
+projects.legacy.adoptions_title:
+  en: 'Adopted outputs'
+  zh-CN: '采纳的输出'
+projects.legacy.adoption_line:
+  en: '%{node} from %{source}'
+  zh-CN: '%{node} 来自 %{source}'

@@ -452,7 +452,14 @@ impl HomeView {
                     }) {
                         logging::debug!(reason = ?error, "home project switch dropped");
                     }
-                    let on_started: OpenProjectCallback = Rc::new(|_, _| {});
+                    let on_started: OpenProjectCallback = {
+                        let this = this.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        })
+                    };
                     cx.update(|cx| {
                         let Some(window) = cx.active_window() else {
                             return;

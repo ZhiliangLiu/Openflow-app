@@ -1,11 +1,15 @@
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 
 use app::{AppHandle, HistoryQuery, ProjectLocation, RunOutcome, SettingsPatch};
 use serde_json::{Value, json};
@@ -233,23 +237,55 @@ fn copy_directory(source: &Path, target: &Path) {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct MetadataSnapshot {
+    length: u64,
+    modified: Option<SystemTime>,
+    readonly: bool,
+    mode: u32,
+    inode: u64,
+    device: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileSnapshot {
+    bytes: Vec<u8>,
+    metadata: MetadataSnapshot,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct TreeSnapshot {
-    files: BTreeMap<String, Vec<u8>>,
-    directories: BTreeSet<String>,
+    files: BTreeMap<String, FileSnapshot>,
+    directories: BTreeMap<String, MetadataSnapshot>,
 }
 
 fn snapshot_tree(root: &Path) -> TreeSnapshot {
     let mut files = BTreeMap::new();
-    let mut directories = BTreeSet::new();
+    let mut directories = BTreeMap::new();
     collect_tree(root, root, &mut files, &mut directories);
     TreeSnapshot { files, directories }
+}
+
+fn metadata_snapshot(metadata: &std::fs::Metadata) -> MetadataSnapshot {
+    #[cfg(unix)]
+    let (mode, inode, device) = (metadata.mode(), metadata.ino(), metadata.dev());
+    #[cfg(not(unix))]
+    let (mode, inode, device) = (0, 0, 0);
+    MetadataSnapshot {
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+        readonly: metadata.permissions().readonly(),
+        mode,
+        inode,
+        device,
+    }
 }
 
 fn collect_tree(
     root: &Path,
     directory: &Path,
-    files: &mut BTreeMap<String, Vec<u8>>,
-    directories: &mut BTreeSet<String>,
+    files: &mut BTreeMap<String, FileSnapshot>,
+    directories: &mut BTreeMap<String, MetadataSnapshot>,
 ) {
     for entry in std::fs::read_dir(directory).expect("read tree") {
         let entry = entry.expect("tree entry");
@@ -259,11 +295,18 @@ fn collect_tree(
             .expect("relative")
             .to_string_lossy()
             .replace('\\', "/");
+        let metadata = entry.metadata().expect("tree metadata");
         if entry.file_type().expect("tree type").is_dir() {
-            directories.insert(relative);
+            directories.insert(relative, metadata_snapshot(&metadata));
             collect_tree(root, &path, files, directories);
         } else {
-            files.insert(relative, std::fs::read(&path).expect("read tree file"));
+            files.insert(
+                relative,
+                FileSnapshot {
+                    bytes: std::fs::read(&path).expect("read tree file"),
+                    metadata: metadata_snapshot(&metadata),
+                },
+            );
         }
     }
 }
@@ -271,6 +314,8 @@ fn collect_tree(
 const ENTITY: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>雨夜客栈的旅人</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n    <media id=\"portrait\" src=\"media/imports/portrait.png\" name=\"正面照\" />\n  </variant>\n</entity>\n";
 
 const NODE: &str = "<text-gen id=\"scene-01\" name=\"雨夜客栈开场旁白\">\n  <params provider=\"studio\" model=\"script-preview\" />\n  <prompt>雨夜客栈开场的旁白，第一人称，克制而紧张。</prompt>\n</text-gen>\n";
+
+const IMAGE_NODE: &str = "<image-gen id=\"rainy-night-inn\" name=\"雨夜客栈全景\">\n  <params provider=\"studio\" model=\"poster-preview\" />\n  <prompt>rainy night inn, warm windows, wet stone street, cinematic wide shot</prompt>\n</image-gen>\n";
 
 const DOC: &str = "---\nid: opening\nkind: script\nname: 雨夜客栈开场\n---\n\n## 开场旁白 {#s01}\n\n雨落在青石板上，像有人在门外数着更漏。\n";
 
@@ -334,11 +379,29 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             }),
         ),
         sse_tool_call_response(
+            "call-import-adopted-media",
+            "write",
+            json!({
+                "path": "media/imports/adopted.png",
+                "sourcePath": "legacy/assets/image-node/adopted.png",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
             "call-node",
             "write",
             json!({
                 "path": "nodes/scene-01.xml",
                 "content": NODE,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-node-image",
+            "write",
+            json!({
+                "path": "nodes/rainy-night-inn.xml",
+                "content": IMAGE_NODE,
                 "expectedRevision": null
             }),
         ),
@@ -360,8 +423,17 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
                 "expectedRevision": null
             }),
         ),
+        sse_tool_call_response(
+            "call-import-adopted-text",
+            "write",
+            json!({
+                "path": "media/imports/opening.md",
+                "sourcePath": "legacy/assets/text-node/output.md",
+                "expectedRevision": null
+            }),
+        ),
         sse_text_response(
-            "Migrated 1 canvas, 1 entity, 1 generation node, 1 doc and 1 media file. The edge from text-node to image-node had no recoverable data meaning and is reported for the user.",
+            "Migrated 1 canvas, 1 entity, 2 generation nodes, 1 doc and 2 media files. The edge from text-node to image-node had no recoverable data meaning and is reported for the user.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"rainy-night-inn\",\"source\":\"media/imports/adopted.png\",\"kind\":\"media\"},{\"node\":\"scene-01\",\"source\":\"media/imports/opening.md\",\"kind\":\"text\"}]}\n```\n",
         ),
     ]);
     let (_app, handle) = common::start_app(&temp).await;
@@ -399,15 +471,33 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             .report()
             .is_some_and(|report| report.contains("Migrated 1 canvas"))
     );
+    assert_eq!(
+        outcome.adoptions().len(),
+        2,
+        "both adopted outputs are listed"
+    );
 
     let imported =
         std::fs::read(target.join("media/imports/portrait.png")).expect("imported media");
     let original =
         std::fs::read(fixture_root().join("assets/image-node/portrait.png")).expect("source media");
     assert_eq!(imported, original);
+    let adopted_media =
+        std::fs::read(fixture_root().join("assets/image-node/adopted.png")).expect("adopted media");
+    let adopted_text =
+        std::fs::read(fixture_root().join("assets/text-node/output.md")).expect("adopted text");
+    assert_eq!(
+        std::fs::read(target.join("media/imports/adopted.png")).expect("imported adopted media"),
+        adopted_media
+    );
+    assert_eq!(
+        std::fs::read(target.join("media/imports/opening.md")).expect("imported adopted text"),
+        adopted_text
+    );
     for path in [
         "entities/linxiao.xml",
         "nodes/scene-01.xml",
+        "nodes/rainy-night-inn.xml",
         "docs/opening.md",
         "canvases/main.json",
     ] {
@@ -438,9 +528,15 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             .iter()
             .any(|request| request.contains("agent.migration_media_source_invalid"))
     );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("legacy/assets/")),
+        "listing the legacy mount shows its directories"
+    );
 
     let commit = handle
-        .complete_legacy_migration()
+        .complete_legacy_migration(outcome.adoptions().to_vec())
         .await
         .expect("complete migration");
     assert!(commit.is_some(), "a manual migration checkpoint is created");
@@ -457,10 +553,46 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             .any(|entry| entry.commit().message().contains("Legacy migration"))
     );
 
+    let media_record: Value = serde_json::from_slice(
+        &std::fs::read(target.join("results/rainy-night-inn.json")).expect("media output record"),
+    )
+    .expect("parse media output record");
+    assert_eq!(media_record["version"], json!(2));
+    assert_eq!(media_record["node"], json!("rainy-night-inn"));
+    let hash = blake3::hash(&adopted_media).to_hex().to_string();
+    let prefix = hash.get(..12).expect("hash prefix");
+    let media_source = format!("media/outputs/rainy-night-inn-{prefix}.png");
+    assert_eq!(media_record["src"], json!(media_source));
+    assert_eq!(
+        std::fs::read(target.join(media_source)).expect("adopted media bytes"),
+        adopted_media
+    );
+    assert_eq!(
+        std::fs::read(target.join("results/scene-01.md")).expect("adopted text output"),
+        adopted_text
+    );
+    assert!(!target.join("results/scene-01.json").exists());
+    assert!(!target.join("results/rainy-night-inn.md").exists());
+    let snapshot = handle.semantic_snapshot().expect("semantic snapshot");
+    let media_node = app::SymbolId::parse("rainy-night-inn").expect("media node");
+    let text_node = app::SymbolId::parse("scene-01").expect("text node");
+    assert_eq!(
+        snapshot.freshness(&media_node),
+        Some(app::Freshness::UnverifiedOutput)
+    );
+    assert_eq!(
+        snapshot.freshness(&text_node),
+        Some(app::Freshness::UnverifiedOutput)
+    );
+    let task_records = target.join(".openflow/tasks");
+    if let Ok(entries) = std::fs::read_dir(task_records) {
+        assert_eq!(entries.count(), 0, "no remote task record is restored");
+    }
+
     let after = snapshot_tree(&source);
     assert_eq!(before.directories, after.directories);
     assert_eq!(before.files, after.files);
-    assert_eq!(server.count(), 11);
+    assert_eq!(server.count(), 14);
 }
 
 #[tokio::test]
@@ -482,4 +614,20 @@ async fn migration_rejects_a_source_that_is_not_legacy() {
         Ok(_) => panic!("a non-legacy source must be rejected"),
         Err(error) => assert_eq!(error.code().as_str(), "app.project_not_legacy"),
     }
+}
+
+#[tokio::test]
+async fn migration_rejects_a_target_inside_the_source() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-project");
+    let target = source.join("migrated");
+    copy_directory(&fixture_root(), &source);
+    std::fs::create_dir_all(&target).expect("target directory");
+    let before = snapshot_tree(&source);
+    let (_app, handle) = common::start_app(&temp).await;
+    match handle.start_legacy_migration(&source, &target).await {
+        Ok(_) => panic!("a target inside the legacy source must be rejected"),
+        Err(error) => assert_eq!(error.code().as_str(), "app.invalid_project_location"),
+    }
+    assert_eq!(before, snapshot_tree(&source));
 }

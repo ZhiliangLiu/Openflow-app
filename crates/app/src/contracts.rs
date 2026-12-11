@@ -64,8 +64,8 @@ use crate::project_history::RepositoryStatus;
 
 pub use crate::asset_library::AssetPath;
 pub use crate::project_library::{
-    LegacyMigration, LegacyMigrationDiagnostic, LegacyMigrationOutcome, LegacyMigrationValidation,
-    LegacyProjectInspection,
+    LegacyMigration, LegacyMigrationAdoption, LegacyMigrationDiagnostic, LegacyMigrationOutcome,
+    LegacyMigrationOutput, LegacyMigrationValidation, LegacyProjectInspection,
 };
 pub use crate::project_overview::project_export_file_name;
 pub use crate::semantic::{

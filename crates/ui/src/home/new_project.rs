@@ -481,11 +481,14 @@ pub(crate) fn show_legacy_migration_result_dialog(
         )
         .into_owned()
     };
+    let adoptions = outcome.adoptions().to_vec();
     let report = outcome.report().map(report_excerpt).unwrap_or_default();
     let caption_size = cx.global::<AppTheme>().style.default_size;
     window.open_app_dialog(cx, move |_, cx| {
         let handle = handle.clone();
         let report = report.clone();
+        let adoptions = adoptions.clone();
+        let finish_adoptions = adoptions.clone();
         AppDialog::new("project-legacy-migration-result")
             .variant(DialogVariant::Confirm)
             .size(DialogSize::Medium)
@@ -499,6 +502,35 @@ pub(crate) fn show_legacy_migration_result_dialog(
                     cx,
                 ))
             }))
+            .child(v_flex().gap_1().when(!adoptions.is_empty(), |section| {
+                section
+                    .child(typography(
+                        Label::new(t!("projects.legacy.adoptions_title").into_owned())
+                            .id("migration-adoptions-title"),
+                        TypographyRole::Caption,
+                        caption_size,
+                        cx,
+                    ))
+                    .children(adoptions.iter().map(|adoption| {
+                        typography(
+                            Label::new(
+                                t!(
+                                    "projects.legacy.adoption_line",
+                                    node = adoption.node(),
+                                    source = adoption.source()
+                                )
+                                .into_owned(),
+                            )
+                            .id(SharedString::from(format!(
+                                "migration-adoption-{}",
+                                adoption.node()
+                            ))),
+                            TypographyRole::Caption,
+                            caption_size,
+                            cx,
+                        )
+                    }))
+            }))
             .actions(
                 DialogActions::new()
                     .cancel(t!("projects.legacy.keep_editing"))
@@ -508,8 +540,9 @@ pub(crate) fn show_legacy_migration_result_dialog(
             .on_confirm(move |_, window, cx| {
                 window.close_dialog(cx);
                 let handle = handle.clone();
+                let adoptions = finish_adoptions.clone();
                 let task = cx.spawn(async move |cx| {
-                    if let Err(error) = handle.complete_legacy_migration().await {
+                    if let Err(error) = handle.complete_legacy_migration(adoptions).await {
                         cx.update(|cx| ErrorCenter::report("projects.migration", error, cx));
                     }
                 });

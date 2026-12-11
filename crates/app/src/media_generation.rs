@@ -42,8 +42,9 @@ use crate::semantic_run::{
 use crate::tasks::{TaskDescriptor, TaskRetryInput};
 use crate::{
     AdoptSemanticTake, CandidateCost, CandidateTake, CandidateTakeId, CandidateTakePreview,
-    MediaRequest, ModelSelection, ProjectEpoch, ProjectId, ProjectPatch, ProjectTransaction,
-    SymbolId, TransactionReceipt, TrashId, TrashReason,
+    LegacyMigrationAdoption, LegacyMigrationOutput, MediaRequest, ModelSelection, ProjectEpoch,
+    ProjectId, ProjectPatch, ProjectTransaction, SymbolId, TransactionReceipt, TrashId,
+    TrashReason,
 };
 use crate::{
     AppEvent, AppHandle, AssetType, CanvasId, GenerationOutput, GenerationRequest, NodeId,
@@ -5083,6 +5084,127 @@ impl AppHandle {
         }
         Ok(receipt)
     }
+
+    pub(crate) async fn adopt_legacy_output_inner(
+        &self,
+        adoption: LegacyMigrationAdoption,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let (workspace, semantic) = self.semantic_workspace()?;
+        let snapshot = semantic.snapshot();
+        let node = adoption.node();
+        let row = snapshot
+            .row(node)
+            .ok_or_else(|| app_error("app.not_found"))?;
+        if row.generation_kind().is_none() {
+            return Err(app_error("app.not_found"));
+        }
+        if row.generation_locked() {
+            return Err(app_error("app.node_locked"));
+        }
+        let source = WorkspacePath::parse(adoption.source())?;
+        if !source.as_str().starts_with("media/imports/") {
+            return Err(app_error("app.migration_adoption_invalid"));
+        }
+        let content = workspace.read(&source, &cancel).await?;
+        let (bytes, _) = content.into_parts();
+        let result_json = WorkspacePath::parse(&format!("results/{node}.json"))?;
+        let result_markdown = WorkspacePath::parse(&format!("results/{node}.md"))?;
+        let existing_output = read_output_source(&workspace, &result_json, &cancel).await?;
+        if let Some((_, owner, _)) = &existing_output
+            && owner != node
+        {
+            return Err(app_error("project_model.output_owner_conflict"));
+        }
+        let mut patches = Vec::new();
+        let new_output = match adoption.output() {
+            LegacyMigrationOutput::Media => {
+                let extension = migration_output_extension(&source);
+                let hash = blake3::hash(&bytes).to_hex().to_string();
+                let output_path = semantic_output_path(node, &hash, extension)?;
+                if output_owner_conflict(&workspace, node, output_path.as_str(), &cancel).await? {
+                    return Err(app_error("project_model.output_owner_conflict"));
+                }
+                match workspace.read(&output_path, &cancel).await {
+                    Ok(existing) => {
+                        let (existing, _) = existing.into_parts();
+                        if existing != bytes {
+                            return Err(app_error("app.conflict"));
+                        }
+                    }
+                    Err(WorkspaceError::NotFound) => {
+                        patches.push(ProjectPatch::write(
+                            output_path.clone(),
+                            bytes.clone(),
+                            None,
+                        ));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                let expected = current_revision(&workspace, &result_json, &cancel).await?;
+                patches.push(ProjectPatch::write(
+                    result_json.clone(),
+                    output_record_bytes(node, output_path.as_str())?,
+                    expected,
+                ));
+                if let Some(revision) =
+                    current_revision(&workspace, &result_markdown, &cancel).await?
+                {
+                    patches.push(ProjectPatch::delete(result_markdown.clone(), revision));
+                }
+                Some(output_path)
+            }
+            LegacyMigrationOutput::Text => {
+                std::str::from_utf8(&bytes).map_err(|_| app_error("app.invalid_utf8"))?;
+                let expected = current_revision(&workspace, &result_markdown, &cancel).await?;
+                patches.push(ProjectPatch::write(
+                    result_markdown.clone(),
+                    bytes,
+                    expected,
+                ));
+                if let Some(revision) = current_revision(&workspace, &result_json, &cancel).await? {
+                    patches.push(ProjectPatch::delete(result_json.clone(), revision));
+                }
+                None
+            }
+        };
+        if let Some((old_source, _, _)) = existing_output {
+            let old_path = WorkspacePath::parse(&old_source)?;
+            if new_output.as_ref() != Some(&old_path)
+                && old_path != source
+                && !superseded_output_is_referenced(
+                    &workspace,
+                    &semantic,
+                    &old_path,
+                    &[result_json, result_markdown],
+                    &cancel,
+                )
+                .await?
+            {
+                append_superseded_output_trash(&workspace, node, &old_path, &cancel, &mut patches)
+                    .await?;
+            }
+        }
+        let transaction = ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
+        self.commit_project_edit(transaction, cancel).await
+    }
+}
+
+fn migration_output_extension(path: &WorkspacePath) -> &str {
+    path.as_str()
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 8
+                && extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+        .unwrap_or("bin")
 }
 
 fn log_semantic_terminal(result: Result<(), AppError>) {

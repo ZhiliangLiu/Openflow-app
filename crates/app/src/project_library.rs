@@ -13,6 +13,7 @@ const LEGACY_MIGRATION_GUIDE: &str =
     include_str!("../../../resources/skills/project-migration/SKILL.md");
 const MIGRATION_SOURCE_MOUNT: &str = "legacy";
 const MAX_MIGRATION_CANVAS_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_MIGRATION_ADOPTION_BYTES: u64 = 100 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -96,6 +97,43 @@ impl LegacyMigrationValidation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LegacyMigrationOutput {
+    Media,
+    Text,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LegacyMigrationAdoption {
+    node: String,
+    source: String,
+    output: LegacyMigrationOutput,
+}
+
+impl LegacyMigrationAdoption {
+    pub fn new(node: String, source: String, output: LegacyMigrationOutput) -> Self {
+        Self {
+            node,
+            source,
+            output,
+        }
+    }
+
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn output(&self) -> LegacyMigrationOutput {
+        self.output
+    }
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct LegacyMigrationOutcome {
@@ -103,6 +141,7 @@ pub struct LegacyMigrationOutcome {
     run: RunOutcome,
     report: Option<String>,
     validation: LegacyMigrationValidation,
+    adoptions: Vec<LegacyMigrationAdoption>,
 }
 
 impl LegacyMigrationOutcome {
@@ -118,7 +157,13 @@ impl LegacyMigrationOutcome {
             run,
             report,
             validation,
+            adoptions: Vec::new(),
         }
+    }
+
+    pub fn with_adoptions(mut self, adoptions: Vec<LegacyMigrationAdoption>) -> Self {
+        self.adoptions = adoptions;
+        self
     }
 
     pub fn project(&self) -> &ProjectSummary {
@@ -135,6 +180,10 @@ impl LegacyMigrationOutcome {
 
     pub fn validation(&self) -> &LegacyMigrationValidation {
         &self.validation
+    }
+
+    pub fn adoptions(&self) -> &[LegacyMigrationAdoption] {
+        &self.adoptions
     }
 }
 
@@ -319,6 +368,25 @@ impl AppHandle {
         self.take_stored_agent_message()
     }
 
+    pub(crate) async fn restore_migration_source(
+        &self,
+        session: &SessionHandle,
+    ) -> Option<Arc<LegacyMigrationSource>> {
+        let (source, session_file) = {
+            let semantic = self.semantic_project().ok()?;
+            let local_state = semantic.local_state();
+            (
+                local_state.migration_source()?.to_owned(),
+                local_state.migration_session()?.to_owned(),
+            )
+        };
+        if session_file != session.file().as_str() {
+            return None;
+        }
+        let root = WorkspaceRoot::open(Path::new(&source)).await.ok()?;
+        Some(Arc::new(LegacyMigrationSource::new(Workspace::new(root))))
+    }
+
     pub async fn inspect_legacy_project(
         &self,
         directory: &Path,
@@ -371,7 +439,9 @@ impl AppHandle {
             .await?
             .ok_or_else(|| app_error("app.project_not_legacy"))?;
         let target_root = WorkspaceRoot::open(&target).await?;
-        if source_root.same_directory(&target_root) {
+        if source_root.same_directory(&target_root)
+            || target_root.path().starts_with(source_root.path())
+        {
             return Err(app_error("app.invalid_project_location"));
         }
         super::project_checks::check_project_location(&self.0, &target_root)?;
@@ -386,9 +456,17 @@ impl AppHandle {
             .create_semantic_project(NewSemanticProject::new(target, name))
             .await?;
         let session = self.open_agent_session(None).await?;
+        let source_directory = source_root.path().to_string_lossy().into_owned();
         let migration_source = Arc::new(LegacyMigrationSource::new(source_workspace));
         let manager = crate::adapters::run_admission::AgentManager::for_handle(self)?;
         manager.set_migration_source(session.file().clone(), Arc::clone(&migration_source));
+        if let Ok(semantic) = self.semantic_project() {
+            let mut local_state = semantic.local_state();
+            local_state.set_migration(Some(&source_directory), Some(session.file().as_str()));
+            if let Err(error) = self.save_local_project_state(local_state).await {
+                logging::warn!(error.code = %error.code(), "migration source state save failed");
+            }
+        }
         let message = format!(
             "{LEGACY_MIGRATION_GUIDE}\n\n\
              <migration-task>\n\
@@ -418,22 +496,18 @@ impl AppHandle {
         let outcome_project = project.clone();
         let task = crate::project_history::task_handle(
             async move {
-                let output = agent_task.result().await;
-                if let Ok(manager) =
-                    crate::adapters::run_admission::AgentManager::for_handle(&handle)
-                {
-                    manager.clear_migration_source(outcome_session.file());
-                }
-                let output = output?;
+                let output = agent_task.result().await?;
                 let report = migration_report(&handle, &outcome_session).await;
-                let validation = handle.legacy_migration_validation_inner().await?;
+                let adoptions = parse_migration_adoptions(report.as_deref());
+                let validation = handle.legacy_migration_validation_inner(&adoptions).await?;
                 Ok(LegacyMigrationOutcome::new(
                     outcome_project.directory().to_path_buf(),
                     outcome_project.name().to_owned(),
                     output.outcome().clone(),
                     report,
                     validation,
-                ))
+                )
+                .with_adoptions(adoptions))
             },
             None,
         );
@@ -444,14 +518,19 @@ impl AppHandle {
         })
     }
 
-    pub async fn legacy_migration_validation(&self) -> Result<LegacyMigrationValidation, AppError> {
+    pub async fn legacy_migration_validation(
+        &self,
+        adoptions: &[LegacyMigrationAdoption],
+    ) -> Result<LegacyMigrationValidation, AppError> {
         let handle = self.clone();
-        self.on_runtime(async move { handle.legacy_migration_validation_inner().await })
+        let adoptions = adoptions.to_vec();
+        self.on_runtime(async move { handle.legacy_migration_validation_inner(&adoptions).await })
             .await
     }
 
     async fn legacy_migration_validation_inner(
         &self,
+        adoptions: &[LegacyMigrationAdoption],
     ) -> Result<LegacyMigrationValidation, AppError> {
         let (workspace, semantic) = self.semantic_workspace()?;
         let snapshot = semantic.snapshot();
@@ -482,11 +561,18 @@ impl AppHandle {
             let Ok(path) = WorkspacePath::parse(path) else {
                 continue;
             };
-            if !matches!(
-                crate::semantic::source_kind(&path),
-                Some(crate::semantic::SemanticSourceKind::Canvas)
-            ) {
-                continue;
+            match crate::semantic::source_kind(&path) {
+                Some(crate::semantic::SemanticSourceKind::Canvas) => {}
+                Some(crate::semantic::SemanticSourceKind::Output)
+                    if path.as_str().ends_with(".json") => {}
+                Some(
+                    crate::semantic::SemanticSourceKind::Manifest
+                    | crate::semantic::SemanticSourceKind::Entity
+                    | crate::semantic::SemanticSourceKind::Node
+                    | crate::semantic::SemanticSourceKind::Document
+                    | crate::semantic::SemanticSourceKind::Output,
+                )
+                | None => continue,
             }
             let content = workspace
                 .read_limited(&path, MAX_MIGRATION_CANVAS_BYTES, &CancellationToken::new())
@@ -501,6 +587,8 @@ impl AppHandle {
             };
             collect_canvas_media(&value, &mut references);
         }
+        validate_migration_adoptions(snapshot.as_ref(), &workspace, adoptions, &mut diagnostics)
+            .await;
         let mut unresolved_media = Vec::new();
         for reference in references {
             let resolved = match WorkspacePath::parse(&reference) {
@@ -525,13 +613,36 @@ impl AppHandle {
         ))
     }
 
-    pub async fn complete_legacy_migration(&self) -> Result<Option<CommitSummary>, AppError> {
-        let validation = self.legacy_migration_validation().await?;
+    pub async fn complete_legacy_migration(
+        &self,
+        adoptions: Vec<LegacyMigrationAdoption>,
+    ) -> Result<Option<CommitSummary>, AppError> {
+        let validation = self.legacy_migration_validation(&adoptions).await?;
+        if !validation.is_clean() {
+            return Err(app_error("app.migration_incomplete"));
+        }
+        for adoption in adoptions {
+            self.adopt_legacy_migration_output(adoption).await?;
+        }
+        let validation = self.legacy_migration_validation(&[]).await?;
         if !validation.is_clean() {
             return Err(app_error("app.migration_incomplete"));
         }
         let task = self.checkpoint_project("Legacy migration".to_owned())?;
         task.result().await
+    }
+
+    pub async fn adopt_legacy_migration_output(
+        &self,
+        adoption: LegacyMigrationAdoption,
+    ) -> Result<TransactionReceipt, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .adopt_legacy_output_inner(adoption, CancellationToken::new())
+                .await
+        })
+        .await
     }
 
     pub async fn check_project_directory(
@@ -605,6 +716,147 @@ async fn cleanup_created_canvas(
             "new project canvas cleanup failed"
         );
     }
+}
+
+fn parse_migration_adoptions(report: Option<&str>) -> Vec<LegacyMigrationAdoption> {
+    let Some(report) = report else {
+        return Vec::new();
+    };
+    let mut adoptions = Vec::new();
+    let mut block = String::new();
+    let mut in_block = false;
+    for line in report.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            if in_block {
+                collect_migration_adoptions(&block, &mut adoptions);
+                block.clear();
+                in_block = false;
+            } else {
+                in_block = true;
+            }
+            continue;
+        }
+        if in_block {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    adoptions
+}
+
+fn collect_migration_adoptions(block: &str, adoptions: &mut Vec<LegacyMigrationAdoption>) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(block) else {
+        return;
+    };
+    let Some(items) = value
+        .get("adoptedOutputs")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return;
+    };
+    for item in items {
+        let Some(node) = item.get("node").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(source) = item.get("source").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let output = match item.get("kind").and_then(serde_json::Value::as_str) {
+            Some("text") => LegacyMigrationOutput::Text,
+            Some("media") => LegacyMigrationOutput::Media,
+            Some(_) => continue,
+            None => {
+                let extension = source
+                    .rsplit_once('.')
+                    .map(|(_, extension)| extension.to_ascii_lowercase());
+                if matches!(extension.as_deref(), Some("md" | "txt")) {
+                    LegacyMigrationOutput::Text
+                } else {
+                    LegacyMigrationOutput::Media
+                }
+            }
+        };
+        adoptions.push(LegacyMigrationAdoption::new(
+            node.to_owned(),
+            source.to_owned(),
+            output,
+        ));
+    }
+}
+
+async fn validate_migration_adoptions(
+    snapshot: &crate::semantic::SemanticSnapshot,
+    workspace: &Workspace,
+    adoptions: &[LegacyMigrationAdoption],
+    diagnostics: &mut Vec<LegacyMigrationDiagnostic>,
+) {
+    let mut nodes = BTreeSet::new();
+    for adoption in adoptions {
+        let path = adoption.source();
+        let Ok(node) = SymbolId::parse(adoption.node()) else {
+            push_invalid_adoption(diagnostics, path);
+            continue;
+        };
+        if !nodes.insert(node.as_str().to_owned()) {
+            push_invalid_adoption(diagnostics, path);
+            continue;
+        }
+        let Some(row) = snapshot.row(node.as_str()) else {
+            push_invalid_adoption(diagnostics, path);
+            continue;
+        };
+        if row.generation_kind().is_none() || row.generation_locked() {
+            push_invalid_adoption(diagnostics, path);
+            continue;
+        }
+        let Ok(source) = WorkspacePath::parse(adoption.source()) else {
+            push_invalid_adoption(diagnostics, path);
+            continue;
+        };
+        if !source.as_str().starts_with("media/imports/") {
+            push_invalid_adoption(diagnostics, path);
+            continue;
+        }
+        let content = match workspace
+            .read_limited(
+                &source,
+                MAX_MIGRATION_ADOPTION_BYTES,
+                &CancellationToken::new(),
+            )
+            .await
+        {
+            Ok(content) => content,
+            Err(_) => {
+                push_invalid_adoption(diagnostics, path);
+                continue;
+            }
+        };
+        let (bytes, _) = content.into_parts();
+        match adoption.output() {
+            LegacyMigrationOutput::Text if std::str::from_utf8(&bytes).is_err() => {
+                push_invalid_adoption(diagnostics, path);
+            }
+            LegacyMigrationOutput::Media => {
+                let extension = source
+                    .as_str()
+                    .rsplit_once('.')
+                    .map(|(_, extension)| extension.to_ascii_lowercase());
+                if matches!(extension.as_deref(), Some("md" | "txt")) {
+                    push_invalid_adoption(diagnostics, path);
+                }
+            }
+            LegacyMigrationOutput::Text => {}
+        }
+    }
+}
+
+fn push_invalid_adoption(diagnostics: &mut Vec<LegacyMigrationDiagnostic>, path: &str) {
+    diagnostics.push(LegacyMigrationDiagnostic::new(
+        path.to_owned(),
+        "app.migration_adoption_invalid".to_owned(),
+        project_model::Severity::Error,
+    ));
 }
 
 fn collect_canvas_media(value: &serde_json::Value, output: &mut BTreeSet<String>) {

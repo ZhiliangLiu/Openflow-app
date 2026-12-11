@@ -748,7 +748,19 @@ impl AppShell {
                             .to_owned(),
                     ),
                     app::LegacyMigrationValidation::new(Vec::new(), Vec::new()),
-                );
+                )
+                .with_adoptions(vec![
+                    app::LegacyMigrationAdoption::new(
+                        "rainy-night-inn".to_owned(),
+                        "media/imports/rainy-night-inn.png".to_owned(),
+                        app::LegacyMigrationOutput::Media,
+                    ),
+                    app::LegacyMigrationAdoption::new(
+                        "opening".to_owned(),
+                        "media/imports/opening.md".to_owned(),
+                        app::LegacyMigrationOutput::Text,
+                    ),
+                ]);
                 show_legacy_migration_result_dialog(self.app_state.clone(), outcome, window, cx);
                 Ok(())
             }

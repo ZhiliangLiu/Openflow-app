@@ -38,7 +38,7 @@ This guide tells you what to read, what to write and what to report. It does not
 | Reference nodes or text for characters, scenes and props | Create entities when the evidence is sufficient. Use `id="default"` for the base appearance and explicit variant IDs for other appearances. Keep classification that cannot be confirmed as doc material and note it in the report. |
 | `assets/<node-id>/content.md`, synonymous body text in text nodes | Keep scripts, storyboards, lore and notes as Markdown docs with front matter. Split a generation recipe out into a text generation node. With no real file, trust only verifiable inline text. |
 | `assets/<node-id>/` and readable media the canvas references | Copy the validated source media into `media/imports/` and rewrite the media bindings and original references. On a path collision, allocate a unique safe name and keep the source-to-target mapping in the report. |
-| Adopted outputs already on disk, and global `mediaTasks/workspace<hash>/task<id>.json` beside the config directory | When an adopted text or media file maps uniquely to a target recipe, import the media like any other source file and name the node mapping in the report so the user can adopt it after migration. Do not write `results/`, mark anything verified, or restore remote tasks. Global task files are outside the legacy mount; use them only to explain lost task history in the report. |
+| Adopted outputs already on disk, and global `mediaTasks/workspace<hash>/task<id>.json` beside the config directory | When an adopted text or media file maps uniquely to a target recipe, import it into `media/imports/` and submit the node mapping in the adoption block of the report. After the user confirms, the app writes `results/` through the managed adoption transaction: media is copied from the imported file into `media/outputs/` and text becomes the output body. The results are unverified and no remote task is restored. Global task files are outside the legacy mount; use them only to explain lost task history and list them in the report. |
 
 Map only what the source proves. An old canvas edge whose data meaning is unclear stays a connection that cannot be inferred and is named in the report instead of being silently dropped or invented.
 
@@ -53,6 +53,22 @@ Binary files cannot be written as text. To import one validated legacy file, cal
 The app reads the source file and creates the target through its import transaction. If the target already exists the tool returns a collision; choose a unique safe name and record the mapping. Do not import files that are unreadable, outside the mount, or that the new project will not reference.
 
 When a reference in an entity, node, doc or canvas uses a media path, the file must exist under `media/imports/` or `media/outputs/` before the migration finishes. Prefer `media/imports/` for source media and `media/outputs/` only for adopted outputs.
+
+## Adopted outputs
+
+An adopted output is a file the legacy project already generated and the user kept. Import it like source media, then map it to the new generation node in the final report:
+
+```json
+{"adoptedOutputs": [
+  {"node": "rainy-night-inn", "source": "media/imports/rainy-night-inn.png", "kind": "media"},
+  {"node": "opening", "source": "media/imports/opening.md", "kind": "text"}
+]}
+```
+
+- `node` is the new generation node ID. The source file must first be imported under `media/imports/` with the `write` tool and its `sourcePath`.
+- `kind` is `media` for image, video and audio outputs and `text` for a text output body.
+- Include an entry only when the source file maps uniquely to the recipe. Report the ambiguity instead of guessing.
+- Do not write `results/`, do not claim an output is verified and do not restore a remote task. The app applies the block only after the user confirms the migration result, then creates the checkpoint.
 
 ## Write order
 
@@ -71,7 +87,8 @@ Before ending the turn:
 1. Confirm the new project has no semantic diagnostics that block use: no errors and no warnings on managed files.
 2. Confirm every `src` and cover reference resolves to an existing regular file under `media/imports/` or `media/outputs/`.
 3. Confirm the legacy tree is unchanged: you only read under `legacy/`, and no write touched it.
-4. Confirm you did not run paid tasks or restore remote history.
+4. Confirm you did not run paid tasks, generate paid outputs or restore remote history.
+5. Confirm every adopted output you imported is listed in the adoption block, and that the block contains no other entry.
 
 The app validates diagnostics and media again. If it reports a problem, fix the new project and report again. The app commits the new project as a checkpoint only after the checks pass and the user confirms the remaining omissions.
 
@@ -81,7 +98,9 @@ End the turn with a short report in the user's language. Include:
 
 - What was migrated: canvases, entities, variants, nodes, docs, canvases and media, with the source path and the target path for each group.
 - Media mapping: every `sourcePath` to target pair, including renamed collisions.
-- Omissions and risks: unreadable files, ambiguous classifications, connections whose data meaning cannot be restored, unavailable providers, credential or endpoint settings, paid tasks and platform sessions that were not restored.
+- Omissions and risks: unreadable files, ambiguous classifications, connections whose data meaning cannot be restored, unavailable providers, credential and endpoint settings, unknown plugin private state, paid tasks, platform sessions that were not restored, paths outside the legacy mount and other out-of-bounds references.
+- Global task files: list every `mediaTasks/workspace<hash>/task<id>.json` file you found beside the configuration directory and explain what it says about lost task history; do not read it through the legacy mount and do not restore it.
 - Items that need the user: missing files, id collisions, connections that need a manual decision, and any place where you kept an excerpt of the original text instead of a full mapping.
+- What you deliberately did not invent or generate: assets, names, prompts, relations, paid outputs and remote task records.
 
 Never claim a migration succeeded when a step failed, and never claim the source was untouched when you are not sure. State exactly what you verified and what remains open.

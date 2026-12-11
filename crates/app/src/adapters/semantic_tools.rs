@@ -26,7 +26,7 @@ use crate::{
 };
 
 const LEGACY_MOUNT: &str = "legacy";
-const MAX_MIGRATION_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MIGRATION_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_FIND_RESULTS: usize = 500;
 const MAX_GREP_RESULTS: usize = 200;
@@ -424,13 +424,12 @@ impl Tool for SemanticListTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let path = WorkspacePath::parse(
+            let path = parse_tool_path(
                 call.arguments
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
-            )
-            .map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+            )?;
             deny_private_read(&path)?;
             let (workspace, list_path, is_source) = self.run.resolve_read(&path)?;
             let entries = workspace
@@ -495,13 +494,12 @@ impl Tool for SemanticFindTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let root = WorkspacePath::parse(
+            let root = parse_tool_path(
                 call.arguments
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
-            )
-            .map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+            )?;
             deny_private_read(&root)?;
             let pattern = call
                 .arguments
@@ -604,13 +602,12 @@ impl Tool for SemanticGrepTool {
             } else {
                 pattern.to_owned()
             };
-            let root = WorkspacePath::parse(
+            let root = parse_tool_path(
                 call.arguments
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
-            )
-            .map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+            )?;
             deny_private_read(&root)?;
             let (workspace, root, is_source) = self.run.resolve_read(&root)?;
             let mut queue = vec![root];
@@ -2515,7 +2512,12 @@ fn required_path(arguments: &Value) -> Result<WorkspacePath, ToolError> {
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| ToolError::InvalidArguments("path".to_owned()))?;
-    WorkspacePath::parse(text).map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+    parse_tool_path(text)
+}
+
+fn parse_tool_path(text: &str) -> Result<WorkspacePath, ToolError> {
+    WorkspacePath::parse(text.trim_end_matches('/'))
+        .map_err(|_| ToolError::InvalidArguments("path".to_owned()))
 }
 
 fn migration_relative(path: &WorkspacePath) -> Result<Option<WorkspacePath>, ToolError> {

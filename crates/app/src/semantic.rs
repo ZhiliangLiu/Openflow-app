@@ -479,6 +479,31 @@ impl ProjectLocalState {
         self.value.get("last_canvas").and_then(Value::as_str)
     }
 
+    pub fn migration_source(&self) -> Option<&str> {
+        self.value.get("migration")?.get("source")?.as_str()
+    }
+
+    pub fn migration_session(&self) -> Option<&str> {
+        self.value.get("migration")?.get("session")?.as_str()
+    }
+
+    pub fn set_migration(&mut self, source: Option<&str>, session: Option<&str>) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        match (source, session) {
+            (Some(source), Some(session)) => {
+                root.insert(
+                    "migration".to_owned(),
+                    json!({ "source": source, "session": session }),
+                );
+            }
+            (Some(_), None) | (None, Some(_)) | (None, None) => {
+                root.remove("migration");
+            }
+        }
+    }
+
     pub fn set_last_canvas(&mut self, canvas: Option<&str>) {
         let Some(root) = self.root_mut() else {
             return;
