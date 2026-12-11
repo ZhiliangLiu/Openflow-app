@@ -74,6 +74,24 @@ const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
+const SEMANTIC_SAMPLE_DIRECTORY: &str = "openflow-semantic-sample";
+const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
+  <alias>Lin Xiao</alias>
+  <summary>主角，左眉尾有一道浅疤</summary>
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+    <media id="primary" src="media/imports/linxiao-portrait.png" name="正面照" />
+    <media id="costume" src="media/imports/linxiao-costume.png" name="服装设定" />
+  </variant>
+</entity>
+"#;
+const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name="客栈">
+  <summary>雨夜客栈</summary>
+  <variant id="default" name="夜景">
+    <desc>灯笼映着湿漉漉的石阶。</desc>
+  </variant>
+</entity>
+"#;
 const SAMPLE_PROJECT_NAME: &str = "Night Courier";
 const SAMPLE_CANVAS_FILE: &str = "画布1.json";
 const SAMPLE_DOCUMENT_FILE: &str = "script.md";
@@ -312,6 +330,8 @@ enum FixtureState {
     DeveloperUnlocked,
     LogsSeeded,
     ReferenceDocument,
+    SemanticLibrary,
+    SemanticInspector,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -442,6 +462,21 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "settings-logs-seeded",
         aliases: &["settings-logsfixture"],
         fixture: FixtureState::LogsSeeded,
+    },
+];
+
+const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-library",
+        aliases: &[],
+        fixture: FixtureState::SemanticLibrary,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticInspector,
     },
 ];
 
@@ -609,9 +644,11 @@ fn parse_route_token(token: &str) -> Result<Vec<RouteSpec>, String> {
     }
     if let Some(spec) = ROUTE_SPECS
         .iter()
+        .chain(SEMANTIC_ROUTE_SPECS.iter())
+        .copied()
         .find(|spec| spec.slug == normalized || spec.aliases.contains(&normalized.as_str()))
     {
-        return Ok(vec![*spec]);
+        return Ok(vec![spec]);
     }
     Err(format!("unknown route: {token}"))
 }
@@ -1064,6 +1101,50 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
             .source(error)
             .build()
     })?;
+    Ok(())
+}
+
+async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
+    handle
+        .create_semantic_project(NewSemanticProject::new(
+            directory.to_path_buf(),
+            "Semantic Sample",
+        ))
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/linxiao.xml")?,
+            SEMANTIC_SAMPLE_ENTITY,
+            None,
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("entities/inn.xml")?,
+            SEMANTIC_SAMPLE_LOCATION,
+            None,
+        )
+        .await?;
+    std::fs::create_dir_all(directory.join("media/imports")).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([92, 126, 158, 255]))
+        .save(directory.join("media/imports/linxiao-portrait.png"))
+        .map_err(|error| {
+            AppError::builder(app::ErrorCode::from_static("app.io"))
+                .source(error)
+                .build()
+        })?;
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([158, 122, 92, 255]))
+        .save(directory.join("media/imports/linxiao-costume.png"))
+        .map_err(|error| {
+            AppError::builder(app::ErrorCode::from_static("app.io"))
+                .source(error)
+                .build()
+        })?;
+    handle.refresh_semantic_snapshot().await?;
     Ok(())
 }
 
@@ -1569,6 +1650,10 @@ fn capture_route_inner(
     let preferences = environment.preferences;
     let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, slug);
     reset_overlays(window_handle, cx)?;
+    let semantic = matches!(
+        spec.fixture,
+        FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+    );
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
             preferences.update(cx, |preferences, cx| {
@@ -1587,6 +1672,35 @@ fn capture_route_inner(
     });
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
+    if semantic {
+        cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let Some(workspace) = shell.workspace().cloned() else {
+                    return;
+                };
+                match spec.fixture {
+                    FixtureState::SemanticLibrary => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.close_inspector(cx);
+                            workspace.open_library(window, cx);
+                        });
+                    }
+                    FixtureState::SemanticInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("linxiao", window, cx);
+                        });
+                    }
+                    FixtureState::Plain
+                    | FixtureState::DeveloperUnlocked
+                    | FixtureState::LogsSeeded
+                    | FixtureState::ReferenceDocument => {}
+                }
+            });
+        })
+        .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
     if spec.route == Route::Settings(SettingsSection::Logs) {
         cx.update(|cx| {
             shell.update(cx, |shell, cx| {
@@ -2448,9 +2562,40 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             project_directory.display()
         )
     })?;
-    runtime
-        .block_on(prepare_sample_project(&handle, &project_directory))
-        .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    let semantic_routes = options.routes.iter().any(|route| {
+        matches!(
+            route.fixture,
+            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+        )
+    });
+    let legacy_routes = options.routes.iter().any(|route| {
+        !matches!(
+            route.fixture,
+            FixtureState::SemanticLibrary | FixtureState::SemanticInspector
+        )
+    });
+    if semantic_routes && legacy_routes {
+        return Err(
+            "semantic routes cannot be captured with legacy routes in one run; run each set separately (see --help)"
+                .to_owned(),
+        );
+    }
+    if semantic_routes {
+        let semantic_directory = harness.data_directory().join(SEMANTIC_SAMPLE_DIRECTORY);
+        std::fs::create_dir_all(&semantic_directory).map_err(|error| {
+            format!(
+                "failed to create semantic sample directory {}: {error}",
+                semantic_directory.display()
+            )
+        })?;
+        runtime
+            .block_on(prepare_semantic_sample(&handle, &semantic_directory))
+            .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
+    } else {
+        runtime
+            .block_on(prepare_sample_project(&handle, &project_directory))
+            .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    }
     let reference_directory = harness.data_directory().join(REFERENCE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&reference_directory).map_err(|error| {
         format!(
@@ -2520,11 +2665,28 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     Ok(())
 }
 
+fn usage() -> &'static str {
+    "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
+     \n\
+     The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
+     Semantic routes and legacy routes cannot be captured in one run; run the example once per set.\n\
+     The semantic capture generates a separate sample project and does not include overlays."
+}
+
 fn main() -> ExitCode {
-    let options = match parse_arguments(std::env::args().skip(1)) {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments
+        .iter()
+        .any(|argument| argument == "--help" || argument == "-h")
+    {
+        println!("{}", usage());
+        return ExitCode::SUCCESS;
+    }
+    let options = match parse_arguments(arguments) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
+            eprintln!("{}", usage());
             return ExitCode::from(1);
         }
     };

@@ -352,6 +352,17 @@ impl AgentPanel {
         });
     }
 
+    pub fn insert_reference_text(
+        &mut self,
+        reference: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer.update(cx, |composer, cx| {
+            composer.insert_text(reference, window, cx);
+        });
+    }
+
     pub fn jump_to_approval(&mut self, _approval_id: &app::ApprovalId, _cx: &mut Context<Self>) {}
 
     fn answer(

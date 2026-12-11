@@ -170,6 +170,11 @@ const ALLOW: &[Exception] = &[
         reason: "The file-tree filter debounce is a named query constant.",
     },
     Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/workspace/semantic_inspector.rs",
+        reason: "The entity description autosave debounce is a named data-write constant.",
+    },
+    Exception {
         check: CHECK_DURATION,
         path: "src/settings/connectors.rs",
         reason: "Web Search and Web Fetch timeouts are stored configuration durations converted for display, not animation timing.",
