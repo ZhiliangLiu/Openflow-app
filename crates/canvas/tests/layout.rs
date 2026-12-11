@@ -1,11 +1,12 @@
 use canvas::{
-    ArrangeScope, CanvasCommand, CanvasDocument, CanvasError, CanvasSession, NodeId, Point, Size,
+    ArrangeScope, Arrangement, CanvasDocumentV2, CanvasError, CanvasPatch, CanvasSessionV2, NodeId,
+    Point, ProjectionLine, ProjectionPurpose, Size,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-fn parse_document(value: Value) -> CanvasDocument {
-    CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap()
+fn parse_document(value: Value) -> CanvasDocumentV2 {
+    CanvasDocumentV2::parse(&serde_json::to_vec(&value).unwrap()).unwrap()
 }
 
 fn id(text: &str) -> NodeId {
@@ -30,40 +31,62 @@ fn point(x: f64, y: f64) -> Point {
 fn node(id: &str, x: f64, y: f64) -> Value {
     json!({
         "id": id,
-        "type": "testNode",
+        "type": "note",
         "position": {"x": x, "y": y},
-        "data": {"label": id}
+        "data": {"text": id}
     })
+}
+
+fn projection_lines(value: &Value) -> Vec<ProjectionLine> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| {
+            ProjectionLine::new(
+                id(line["source"].as_str().unwrap()),
+                id(line["target"].as_str().unwrap()),
+                ProjectionPurpose::StructuralInput,
+            )
+        })
+        .collect()
+}
+
+fn apply_arrangement(session: &mut CanvasSessionV2, arrangement: Arrangement) {
+    let patches = arrangement.into_patches(session.document()).unwrap();
+    session
+        .apply(CanvasPatch::new(session.content_revision()).with_patches(patches))
+        .unwrap();
 }
 
 #[test]
 fn layout_preserves_rank_and_component_rules() {
     let document = parse_document(json!({
         "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
         "nodes": [
             node("a", 0.0, 0.0),
             node("b", 200.0, 30.0),
             node("c", 0.0, 300.0),
             {
                 "id": "group",
-                "type": "canvasGroup",
+                "type": "group",
                 "position": {"x": 400, "y": 0},
-                "style": {"width": "220px", "height": "160px"},
-                "data": {"label": "group"}
+                "size": {"width": 220, "height": 160},
+                "data": {"name": "group"}
             },
             {
                 "id": "child",
-                "type": "testNode",
+                "type": "note",
                 "parentNode": "group",
                 "position": {"x": 20, "y": 30},
-                "data": {"label": "child"}
+                "data": {"text": "child"}
             }
-        ],
-        "edges": [
-            {"id": "ab", "source": "a", "target": "b", "sourceHandle": "out", "targetHandle": "in"}
-        ],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        ]
     }));
+    let line = ProjectionLine::new(id("a"), id("b"), ProjectionPurpose::StructuralInput);
     let measured = measured(&[
         ("a", 100.0, 50.0),
         ("b", 120.0, 60.0),
@@ -72,39 +95,24 @@ fn layout_preserves_rank_and_component_rules() {
         ("child", 50.0, 50.0),
     ]);
     let input = document
-        .arrangement_input(ArrangeScope::All, &measured, Some(size(1400.0, 900.0)))
+        .arrangement_input(
+            ArrangeScope::All,
+            &measured,
+            Some(size(1400.0, 900.0)),
+            &[line],
+        )
         .unwrap();
     let arrangement = input.compute().unwrap();
-    let mut session = CanvasSession::open(document);
-    session
-        .apply(CanvasCommand::Arrange {
-            arrangement,
-            expected_revision: 0,
-        })
-        .unwrap();
-    let source = session
-        .document()
-        .node(&id("a"))
-        .unwrap()
-        .position()
-        .unwrap();
-    let target = session
-        .document()
-        .node(&id("b"))
-        .unwrap()
-        .position()
-        .unwrap();
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
+    let source = session.document().node(&id("a")).unwrap().position();
+    let target = session.document().node(&id("b")).unwrap().position();
     assert!(source.x() < target.x());
     let child = session.document().node(&id("child")).unwrap();
-    assert_eq!(child.position().unwrap().x(), 20.0);
-    assert_eq!(child.position().unwrap().y(), 30.0);
+    assert_eq!(child.position().x(), 20.0);
+    assert_eq!(child.position().y(), 30.0);
     for name in ["a", "b", "c", "group"] {
-        let position = session
-            .document()
-            .node(&id(name))
-            .unwrap()
-            .position()
-            .unwrap();
+        let position = session.document().node(&id(name)).unwrap().position();
         assert!(position.x().is_finite());
         assert!(position.y().is_finite());
     }
@@ -115,12 +123,7 @@ fn layout_preserves_rank_and_component_rules() {
         ("group", (220.0, 160.0)),
     ]
     .map(|(name, size)| {
-        let position = session
-            .document()
-            .node(&id(name))
-            .unwrap()
-            .position()
-            .unwrap();
+        let position = session.document().node(&id(name)).unwrap().position();
         (position.x(), position.y(), size.0, size.1)
     });
     for left in 0..boxes.len() {
@@ -141,86 +144,59 @@ fn layout_preserves_rank_and_component_rules() {
 fn full_layout_separates_nodes_in_the_same_rank() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "nodes": [node("a", 0.0, 0.0), node("b", 0.0, 10.0), node("c", 0.0, 20.0)],
-        "edges": [{"source": "a", "target": "b"}, {"source": "a", "target": "c"}],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [node("a", 0.0, 0.0), node("b", 0.0, 10.0), node("c", 0.0, 20.0)]
     }));
+    let lines = [
+        ProjectionLine::new(id("a"), id("b"), ProjectionPurpose::StructuralInput),
+        ProjectionLine::new(id("a"), id("c"), ProjectionPurpose::StructuralInput),
+    ];
     let measured = measured(&[("a", 240.0, 50.0), ("b", 40.0, 400.0), ("c", 80.0, 400.0)]);
     let arrangement = document
-        .arrangement_input(ArrangeScope::All, &measured, None)
+        .arrangement_input(ArrangeScope::All, &measured, None, &lines)
         .unwrap()
         .compute()
         .unwrap();
-    let mut session = CanvasSession::open(document);
-    session
-        .apply(CanvasCommand::Arrange {
-            arrangement,
-            expected_revision: 0,
-        })
-        .unwrap();
-    let [source, first, second] = ["a", "b", "c"].map(|id_text| {
-        session
-            .document()
-            .node(&id(id_text))
-            .unwrap()
-            .position()
-            .unwrap()
-    });
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
+    let [source, first, second] =
+        ["a", "b", "c"].map(|id_text| session.document().node(&id(id_text)).unwrap().position());
     assert_eq!(first.x(), second.x());
     assert!(first.x() >= source.x() + 240.0 + 160.0);
     assert!((first.y() - second.y()).abs() >= 400.0 + 100.0);
 }
 
 #[test]
-fn selection_layout_validates_only_participating_parents() {
+fn selection_layout_leaves_unselected_nodes_untouched() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "nodes": [
-            node("a", 0.0, 0.0),
-            node("b", 0.0, 100.0),
-            {
-                "id": "orphan",
-                "type": "testNode",
-                "parentNode": "bad/parent",
-                "position": {"x": 0, "y": 400}
-            }
-        ],
-        "edges": [],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [node("a", 0.0, 0.0), node("b", 0.0, 100.0), node("c", 500.0, 500.0)]
     }));
-    let measured = measured(&[("a", 50.0, 50.0), ("b", 50.0, 50.0), ("orphan", 50.0, 50.0)]);
-    assert!(matches!(
-        document.arrangement_input(
-            ArrangeScope::Horizontal(vec![id("a"), id("orphan")]),
-            &measured,
-            None,
-        ),
-        Err(CanvasError::InvalidCommand)
-    ));
+    let measured = measured(&[("a", 50.0, 50.0), ("b", 50.0, 50.0), ("c", 50.0, 50.0)]);
     let arrangement = document
         .arrangement_input(
             ArrangeScope::Horizontal(vec![id("a"), id("b")]),
             &measured,
             None,
+            &[],
         )
         .unwrap()
         .compute()
         .unwrap();
-    let mut session = CanvasSession::open(document);
-    session
-        .apply(CanvasCommand::Arrange {
-            arrangement,
-            expected_revision: 0,
-        })
-        .unwrap();
-    let document = session.document();
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
     assert_eq!(
-        document.node(&id("b")).unwrap().position(),
-        Some(point(130.0, 0.0))
+        session.document().node(&id("b")).unwrap().position(),
+        point(130.0, 0.0)
     );
     assert_eq!(
-        document.node(&id("orphan")).unwrap().parent(),
-        Some("bad/parent")
+        session.document().node(&id("c")).unwrap().position(),
+        point(500.0, 500.0)
     );
 }
 
@@ -228,31 +204,32 @@ fn selection_layout_validates_only_participating_parents() {
 fn selection_layout_preserves_parent_links_and_group_bounds() {
     let document = parse_document(json!({
         "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
         "nodes": [
             {
                 "id": "group",
-                "type": "canvasGroup",
+                "type": "group",
                 "position": {"x": 100, "y": 50},
-                "style": {"width": "300px", "height": "220px"},
-                "data": {"label": "group"}
+                "size": {"width": 300, "height": 220},
+                "data": {"name": "group"}
             },
             {
                 "id": "a",
-                "type": "testNode",
+                "type": "note",
                 "parentNode": "group",
                 "position": {"x": 40, "y": 50},
-                "data": {"label": "a"}
+                "data": {"text": "a"}
             },
             {
                 "id": "b",
-                "type": "testNode",
+                "type": "note",
                 "parentNode": "group",
                 "position": {"x": 120, "y": 140},
-                "data": {"label": "b"}
+                "data": {"text": "b"}
             }
-        ],
-        "edges": [],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        ]
     }));
     let measured = measured(&[
         ("a", 50.0, 50.0),
@@ -264,45 +241,24 @@ fn selection_layout_preserves_parent_links_and_group_bounds() {
             ArrangeScope::Horizontal(vec![id("a"), id("b")]),
             &measured,
             None,
+            &[],
         )
         .unwrap();
     let arrangement = input.compute().unwrap();
-    let mut session = CanvasSession::open(document);
-    session
-        .apply(CanvasCommand::Arrange {
-            arrangement,
-            expected_revision: 0,
-        })
-        .unwrap();
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
     let group = session.document().node(&id("group")).unwrap();
     let a = session.document().node(&id("a")).unwrap();
     let b = session.document().node(&id("b")).unwrap();
-    assert_eq!(a.parent(), Some("group"));
-    assert_eq!(b.parent(), Some("group"));
-    let world_a = group.position().unwrap().x() + a.position().unwrap().x();
-    let world_b = group.position().unwrap().x() + b.position().unwrap().x();
+    assert_eq!(a.parent(), Some(&id("group")));
+    assert_eq!(b.parent(), Some(&id("group")));
+    let world_a = group.position().x() + a.position().x();
+    let world_b = group.position().x() + b.position().x();
     assert!(world_a < world_b);
-    assert!(
-        group.fields()["style"]["width"]
-            .as_str()
-            .unwrap()
-            .ends_with("px")
-    );
-    assert!(
-        group.fields()["style"]["height"]
-            .as_str()
-            .unwrap()
-            .ends_with("px")
-    );
-    session.undo().unwrap().unwrap();
-    let restored_a = session
-        .document()
-        .node(&id("a"))
-        .unwrap()
-        .position()
-        .unwrap();
-    assert_eq!(restored_a.x(), 40.0);
-    assert_eq!(restored_a.y(), 50.0);
+    let group_size = group.size().unwrap();
+    assert!(group_size.width() > 0.0);
+    assert!(group_size.height() > 0.0);
+    assert!(group.size() != Some(size(300.0, 220.0)));
 }
 
 #[test]
@@ -310,7 +266,8 @@ fn layout_fixture_is_usable() {
     let fixture: Value =
         serde_json::from_slice(include_bytes!("fixtures/legacy-layout.json")).unwrap();
     let document =
-        CanvasDocument::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
+        CanvasDocumentV2::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
+    let lines = projection_lines(&fixture["projectionLines"]);
     let measured = fixture["measured"]
         .as_array()
         .unwrap()
@@ -330,78 +287,65 @@ fn layout_fixture_is_usable() {
         fixture["available"]["height"].as_f64().unwrap(),
     );
     let arrangement = document
-        .arrangement_input(ArrangeScope::All, &measured, Some(available))
+        .arrangement_input(ArrangeScope::All, &measured, Some(available), &lines)
         .unwrap()
         .compute()
         .unwrap();
-    let mut session = CanvasSession::open(document);
-    session
-        .apply(CanvasCommand::Arrange {
-            arrangement,
-            expected_revision: 0,
-        })
-        .unwrap();
-    assert!(
-        session
-            .document()
-            .node(&id("a"))
-            .unwrap()
-            .position()
-            .is_some()
-    );
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
+    assert!(session.document().node(&id("a")).is_some());
+    assert!(session.document().node(&id("b")).is_some());
+    assert!(session.document().node(&id("group")).is_some());
 }
 
 #[test]
-fn layout_refuses_missing_dimensions_or_immovable_nodes() {
+fn layout_refuses_missing_dimensions_or_broken_parents() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "nodes": [node("a", 0.0, 0.0)],
-        "edges": [],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [node("a", 0.0, 0.0)]
     }));
     assert!(matches!(
-        document.arrangement_input(ArrangeScope::All, &[], None),
+        document.arrangement_input(ArrangeScope::All, &[], None, &[]),
         Err(CanvasError::MissingDimensions)
     ));
     let measured = measured(&[("a", 100.0, 50.0)]);
     assert!(
         document
-            .arrangement_input(ArrangeScope::All, &measured, None)
+            .arrangement_input(ArrangeScope::All, &measured, None, &[])
             .is_ok()
     );
 
-    let locked = parse_document(json!({
+    let two_roots = parse_document(json!({
         "openflowCanvas": true,
-        "nodes": [{
-            "id": "a",
-            "type": "testNode",
-            "draggable": false,
-            "position": {"x": 0, "y": 0},
-            "data": {"label": "a"}
-        }],
-        "edges": [],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [node("a", 0.0, 0.0), node("b", 200.0, 0.0)]
     }));
     assert!(matches!(
-        locked.arrangement_input(ArrangeScope::All, &measured, None),
-        Err(CanvasError::NotMovable)
+        two_roots.arrangement_input(ArrangeScope::All, &measured, None, &[]),
+        Err(CanvasError::MissingDimensions)
     ));
 
-    let broken_parent = parse_document(json!({
+    let broken_parent = json!({
         "openflowCanvas": true,
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
         "nodes": [{
             "id": "a",
-            "type": "testNode",
-            "parentNode": "a/b",
+            "type": "note",
+            "parentNode": "missing",
             "position": {"x": 0, "y": 0},
-            "data": {"label": "a"}
-        }],
-        "edges": [],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
-    }));
+            "data": {"text": "a"}
+        }]
+    });
     assert!(matches!(
-        broken_parent.arrangement_input(ArrangeScope::All, &measured, None),
-        Err(CanvasError::InvalidCommand)
+        CanvasDocumentV2::parse(&serde_json::to_vec(&broken_parent).unwrap()),
+        Err(CanvasError::InvalidDocument("parent"))
     ));
 }
 
@@ -409,44 +353,36 @@ fn layout_refuses_missing_dimensions_or_immovable_nodes() {
 fn stale_layout_cannot_be_applied() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "nodes": [node("a", 0.0, 0.0), node("b", 200.0, 0.0)],
-        "edges": [],
-        "viewport": {"x": 0, "y": 0, "zoom": 1}
+        "version": 2,
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [node("a", 0.0, 0.0), node("b", 200.0, 0.0)]
     }));
     let measured = measured(&[("a", 100.0, 50.0), ("b", 100.0, 50.0)]);
     let arrangement = document
-        .arrangement_input(ArrangeScope::All, &measured, None)
+        .arrangement_input(ArrangeScope::All, &measured, None, &[])
         .unwrap()
         .compute()
         .unwrap();
-    let mut session = CanvasSession::open(document);
+    let mut session = CanvasSessionV2::open(document);
     session
-        .apply(CanvasCommand::MoveNodes {
-            moves: vec![(id("a"), point(10.0, 10.0))],
-        })
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(canvas::ViewPatch::MoveNode {
+                node: id("a"),
+                position: point(10.0, 10.0),
+            }),
+        )
         .unwrap();
-    let before = session
-        .document()
-        .node(&id("b"))
-        .unwrap()
-        .position()
-        .unwrap();
-    let result = session.apply(CanvasCommand::Arrange {
-        arrangement,
-        expected_revision: 0,
-    });
+    let before = session.document().node(&id("b")).unwrap().position();
+    let patches = arrangement.into_patches(session.document()).unwrap();
+    let result = session.apply(CanvasPatch::new(0).with_patches(patches));
     assert!(matches!(result, Err(CanvasError::StaleArrangement)));
-    let after = session
-        .document()
-        .node(&id("b"))
-        .unwrap()
-        .position()
-        .unwrap();
+    let after = session.document().node(&id("b")).unwrap().position();
     assert_eq!(before, after);
 }
 
 struct MultirowLayout {
-    session: CanvasSession,
+    session: CanvasSessionV2,
     sizes: HashMap<String, Size>,
     components: Vec<Vec<String>>,
 }
@@ -478,13 +414,7 @@ impl Rectangle {
 
 impl MultirowLayout {
     fn rectangle(&self, name: &str) -> Rectangle {
-        let position = self
-            .session
-            .document()
-            .node(&id(name))
-            .unwrap()
-            .position()
-            .unwrap();
+        let position = self.session.document().node(&id(name)).unwrap().position();
         let size = self.sizes[name];
         Rectangle {
             left: position.x(),
@@ -563,7 +493,8 @@ fn multirow_layout() -> MultirowLayout {
     let fixture: Value =
         serde_json::from_slice(include_bytes!("fixtures/layout-multirow.json")).unwrap();
     let document =
-        CanvasDocument::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
+        CanvasDocumentV2::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
+    let lines = projection_lines(&fixture["projectionLines"]);
     let measured = fixture["measured"]
         .as_array()
         .unwrap()
@@ -596,17 +527,12 @@ fn multirow_layout() -> MultirowLayout {
         })
         .collect::<Vec<_>>();
     let arrangement = document
-        .arrangement_input(ArrangeScope::All, &measured, Some(available))
+        .arrangement_input(ArrangeScope::All, &measured, Some(available), &lines)
         .unwrap()
         .compute()
         .unwrap();
-    let mut session = CanvasSession::open(document);
-    session
-        .apply(CanvasCommand::Arrange {
-            arrangement,
-            expected_revision: 0,
-        })
-        .unwrap();
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
     MultirowLayout {
         session,
         sizes: measured
