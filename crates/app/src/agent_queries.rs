@@ -218,6 +218,40 @@ impl AppHandle {
                     .map(|cursor| MentionCursor(cursor.as_str().to_owned()));
                 Ok(MentionPage { items, next })
             }
+            MentionScope::Templates => {
+                let offset = parse_cursor(query.cursor.as_ref(), "templates", &text, 0)?;
+                let templates = self.list_templates_in_runtime().await?;
+                let filtered: Vec<_> = templates
+                    .into_iter()
+                    .filter(|entry| {
+                        text.is_empty()
+                            || entry.id().to_lowercase().contains(&text)
+                            || entry.display_name().to_lowercase().contains(&text)
+                            || entry.description().to_lowercase().contains(&text)
+                    })
+                    .collect();
+                let items: Vec<_> = filtered
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|entry| MentionCandidate {
+                        reference: MentionCandidateRef::Template {
+                            id: entry.id().to_owned(),
+                        },
+                        label: format!("template:{}", entry.id()),
+                        detail: Some(entry.display_name().to_owned()),
+                        data_type: Some("TEMPLATE".to_owned()),
+                        available: true,
+                        thumbnail: None,
+                    })
+                    .collect();
+                let next = if offset + items.len() < filtered.len() {
+                    Some(make_cursor("templates", &text, 0, offset + items.len()))
+                } else {
+                    None
+                };
+                Ok(MentionPage { items, next })
+            }
         }
     }
 
@@ -456,7 +490,23 @@ impl AppHandle {
                     .await
             }
             MentionCandidateRef::AssetFile { path } => self.resolve_asset_mention(&path).await,
+            MentionCandidateRef::Template { id } => self.resolve_template_mention(&id).await,
         }
+    }
+
+    async fn resolve_template_mention(&self, id: &str) -> Result<AgentMention, AppError> {
+        let document = self.read_template_in_runtime(id).await?;
+        let entry = document.entry();
+        Ok(AgentMention {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: format!("template:{}", entry.id()),
+            source: MentionSource::Template {
+                id: entry.id().to_owned(),
+                template_kind: entry.kind().as_str().to_owned(),
+            },
+            data_type: "STRING".to_owned(),
+            value: Value::String(document.body().to_owned()),
+        })
     }
 
     async fn resolve_canvas_mention(
@@ -855,7 +905,7 @@ fn asset_type_for_mime(mime: &str) -> AssetType {
     }
 }
 
-const CHEAT_SHEET: &str = "Semantic project references: @{id}, @{id/member}, @{media:path}; add #selector such as #name, #summary, #desc, #image, #first or #last. Call semantic_query before writing, then read a file to learn its revision and use write or edit with expectedRevision.";
+const CHEAT_SHEET: &str = "V2: entities/*.xml, nodes/*.xml, docs/*.md, canvases/*.json (layout only, no semantic edges), openflow.toml. Use @{id} IDs; exactly one <variant id=\"default\">. read_skill protocol/* before edits. semantic_query, write with expectedRevision, fix diagnostics.";
 const MAX_CARD_DESCRIPTION_BYTES: usize = 512;
 const MAX_CARD_TEXT_BYTES: usize = 2_000;
 const MAX_CARDS: usize = 20;
@@ -1293,6 +1343,7 @@ fn mention_card(mention: &AgentMention) -> (String, Value) {
             (address, "canvas")
         }
         MentionSource::Asset { path } => (format!("media:{path}"), "media"),
+        MentionSource::Template { id, .. } => (format!("template:{id}"), "template"),
     };
     let description = match &mention.value {
         Value::String(text) => bounded_text(text),

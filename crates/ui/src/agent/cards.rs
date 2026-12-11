@@ -387,6 +387,7 @@ fn render_mentions(
                 let icon = match &mention.source {
                     app::MentionSource::Canvas { .. } => concept(Concept::Canvas),
                     app::MentionSource::Asset { .. } => concept(Concept::AssetLibrary),
+                    app::MentionSource::Template { .. } => concept(Concept::Document),
                 };
                 let chip = Tag::new()
                     .outline()

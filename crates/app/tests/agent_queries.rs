@@ -19,7 +19,14 @@ async fn mention_queries_and_session_lists_use_current_project() {
             .expect("sessions")
             .is_empty()
     );
-    assert!(handle.list_skills().await.expect("skills").is_empty());
+    assert!(
+        handle
+            .list_skills()
+            .await
+            .expect("skills")
+            .iter()
+            .any(|skill| skill.name == "protocol/entity")
+    );
     assert!(handle.automations().await.expect("automations").is_empty());
 
     let first = NodeId::new();

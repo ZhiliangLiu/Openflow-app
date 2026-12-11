@@ -1,0 +1,47 @@
+---
+name: protocol/mentions
+description: 'Openflow V2 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.'
+metadata:
+  version: "2.0.0"
+  displayName: Mentions and selectors protocol
+  author: Openflow
+---
+
+# Semantic References & Selectors (`@{...}`)
+
+## Address Forms
+
+- Symbol: `@{<id>}` (entity, generation node, or document).
+- Member: `@{<id>/<member>}` (entity variant, entity media ID, document heading anchor, or node marker ID).
+- Direct media file: `@{media:imports/<path>}` or `@{media:outputs/<path>}`.
+- Never use physical relative file paths (`../`) inside references.
+
+## Selectors (`#<selector>`)
+
+Append `#<selector>` to force a specific projection:
+
+| Selector | Meaning |
+| --- | --- |
+| `#name` | Display name |
+| `#summary` | Entity or document summary |
+| `#desc` | Variant text description |
+| `#image` | Default or bound image media |
+| `#output` | Latest generated output of a node |
+| `#first` | First frame of a video |
+| `#last` | Last frame of a video |
+| `#t=<time>` | Frame at timestamp (`500ms`, `3.8s`) |
+| `#f=<index>` | Frame at 0-based frame index (`#f=24`) |
+| `#at=<ratio>` | Frame at relative position from `0` to `1` (`#at=0.5`) |
+
+## Examples
+
+- `@{linxiao}` — default variant of entity `linxiao`.
+- `@{linxiao/elder#desc}` — text description of variant `elder`.
+- `@{linxiao/default#image}` — default image of variant `default`.
+- `@{shot01#last}` — last frame of video node `shot01`.
+- `@{media:imports/ref.mp4#t=3800ms}` — frame at 3.8 seconds from imported video.
+
+## Rules
+
+- Run `semantic_query` before authoring references to confirm exact IDs and member names.
+- Use `semantic_rename` to rename IDs safely across all referencing files.

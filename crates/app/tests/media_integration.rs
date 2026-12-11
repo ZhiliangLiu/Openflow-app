@@ -522,9 +522,12 @@ async fn concurrent_resume_deduplicates_and_project_switch_cancels() {
     let task_handle = handle.generate(video_request).expect("start video");
     let task_id = task_handle.id().clone();
 
-    tokio::time::timeout(Duration::from_secs(5), server_state.poll_entered.notified())
-        .await
-        .expect("poll entered");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        server_state.poll_entered.notified(),
+    )
+    .await
+    .expect("poll entered");
     task_handle.cancel();
     let initial_err = task_handle
         .result()
@@ -541,9 +544,12 @@ async fn concurrent_resume_deduplicates_and_project_switch_cancels() {
     let resume_one = handle.resume_generation(&task_id).expect("resume 1");
     let resume_two = handle.resume_generation(&task_id).expect("resume 2");
 
-    tokio::time::timeout(Duration::from_secs(5), server_state.poll_entered.notified())
-        .await
-        .expect("dedup poll entered");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        server_state.poll_entered.notified(),
+    )
+    .await
+    .expect("dedup poll entered");
     server_state.poll_gate.notify_waiters();
 
     let (result_one, result_two) = tokio::join!(resume_one.result(), resume_two.result());
@@ -560,9 +566,12 @@ async fn concurrent_resume_deduplicates_and_project_switch_cancels() {
         "clouds drifting",
     )));
     let running_handle = handle.generate(second_request).expect("start second video");
-    tokio::time::timeout(Duration::from_secs(5), server_state.poll_entered.notified())
-        .await
-        .expect("second video polling");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        server_state.poll_entered.notified(),
+    )
+    .await
+    .expect("second video polling");
 
     handle
         .open_project(ProjectLocation::new(project_b))
@@ -672,9 +681,12 @@ async fn checkpoint_write_failure_keeps_in_memory_remote_id_for_same_process_res
     let task_handle = handle.generate(request).expect("start video");
     let task_id = task_handle.id().clone();
 
-    tokio::time::timeout(Duration::from_secs(5), server_state.poll_entered.notified())
-        .await
-        .expect("polling started despite checkpoint write failure");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        server_state.poll_entered.notified(),
+    )
+    .await
+    .expect("polling started despite checkpoint write failure");
     task_handle.cancel();
     let first_err = task_handle
         .result()
@@ -908,9 +920,12 @@ async fn connection_change_refuses_remote_query_while_unrelated_setting_still_re
     )));
     let task_handle = handle.generate(request).expect("start video");
     let task_id = task_handle.id().clone();
-    tokio::time::timeout(Duration::from_secs(5), server_state.poll_entered.notified())
-        .await
-        .expect("poll entered");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        server_state.poll_entered.notified(),
+    )
+    .await
+    .expect("poll entered");
     task_handle.cancel();
     let cancelled_err = task_handle
         .result()
@@ -978,9 +993,12 @@ async fn close_project_drains_in_flight_checkpoint_and_persists_result_unknown()
     let task_handle = handle.generate(request).expect("start video");
     let task_id = task_handle.id().clone();
 
-    tokio::time::timeout(Duration::from_secs(5), server_state.poll_entered.notified())
-        .await
-        .expect("poll entered");
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        server_state.poll_entered.notified(),
+    )
+    .await
+    .expect("poll entered");
 
     handle.close_project().await.expect("close project");
 

@@ -35,12 +35,22 @@ impl DirectoryEnvironment {
     pub fn current() -> Self {
         Self {
             platform: Platform::current(),
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            home: std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from),
             local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
             xdg_data_home: std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
             xdg_state_home: std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
         }
     }
+}
+
+pub fn user_openflow_directory(environment: &DirectoryEnvironment) -> Result<PathBuf, AppError> {
+    Ok(absolute(&environment.home)?.join(".openflow"))
+}
+
+pub fn current_user_openflow_directory() -> Result<PathBuf, AppError> {
+    user_openflow_directory(&DirectoryEnvironment::current())
 }
 
 pub fn lock_directory(environment: &DirectoryEnvironment) -> Result<PathBuf, AppError> {
@@ -131,4 +141,35 @@ fn absolute(value: &Option<PathBuf>) -> Result<&Path, AppError> {
 
 fn unavailable() -> AppError {
     AppError::new(ErrorCode::from_static(UNAVAILABLE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_openflow_directory_uses_home_dot_openflow() {
+        let home = std::env::temp_dir().join("openflow-home-test");
+        let environment = DirectoryEnvironment {
+            platform: Some(Platform::Linux),
+            home: Some(home.clone()),
+            local_app_data: None,
+            xdg_data_home: None,
+            xdg_state_home: None,
+        };
+        let resolved = user_openflow_directory(&environment);
+        assert_eq!(resolved.ok(), Some(home.join(".openflow")));
+    }
+
+    #[test]
+    fn user_openflow_directory_rejects_relative_home() {
+        let environment = DirectoryEnvironment {
+            platform: Some(Platform::Macos),
+            home: Some(PathBuf::from("relative/home")),
+            local_app_data: None,
+            xdg_data_home: None,
+            xdg_state_home: None,
+        };
+        assert!(user_openflow_directory(&environment).is_err());
+    }
 }

@@ -1,6 +1,7 @@
 mod adapters;
 mod agent_queries;
 mod asset_library;
+mod builtin_assets;
 mod canvas_run;
 mod canvas_slot;
 pub mod contracts;
@@ -29,6 +30,7 @@ mod semantic_recipe;
 mod semantic_run;
 mod startup;
 mod tasks;
+mod template_catalog;
 mod text_search;
 mod updates;
 mod watcher;
@@ -57,6 +59,7 @@ pub use semantic_run::{
     SemanticProviderRequest, SemanticRunScope,
 };
 pub use startup::App;
+pub use template_catalog::{TemplateDocument, TemplateEntry, TemplateKind, TemplateScope};
 
 pub(crate) use canvas::CanvasSession;
 pub(crate) use canvas_slot::CanvasSlot;

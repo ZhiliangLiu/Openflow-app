@@ -508,6 +508,7 @@ mod tests {
             runtime: tokio::runtime::Handle::current(),
             installation: root.clone(),
             data_directory: directory.to_path_buf(),
+            user_directory: None,
             storage: StoragePaths::from_app_config(&AppConfig::new(
                 directory.to_path_buf(),
                 root.path().to_path_buf(),
