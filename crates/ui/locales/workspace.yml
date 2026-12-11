@@ -44,6 +44,9 @@ workspace.status.saved:
 workspace.status.unsaved:
   en: 'Unsaved'
   zh-CN: '有未保存修改'
+workspace.status.saving:
+  en: 'Saving…'
+  zh-CN: '保存中…'
 workspace.status.nodes_edges:
   en: '%{nodes} · %{edges}'
   zh-CN: '%{nodes} · %{edges}'
