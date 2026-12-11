@@ -729,7 +729,12 @@ async fn file_tools_protect_paths_and_manifest_fields() {
     assert!(!directory.join(".agent/secret.txt").exists());
     assert!(!directory.join("results/cover.xml").exists());
     assert!(!directory.join(".openflow/cache/state.json").exists());
-    assert!(!directory.join(".AGENT").exists());
+    assert!(
+        !std::fs::read_dir(&directory)
+            .expect("project directory")
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry.file_name() == ".AGENT")
+    );
     assert_eq!(
         std::fs::read(directory.join(".git/config")).expect("git config"),
         git_config

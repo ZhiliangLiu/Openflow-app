@@ -28,7 +28,8 @@ use crate::design::{
 use crate::format::{self, integer};
 use crate::home::new_project::{
     FolderPick, ProjectOpenFailure, open_project_request, pick_and_open_project, pick_folder,
-    show_identity_conflict_dialog, show_new_project_dialog, surface_picker_failure,
+    show_identity_conflict_dialog, show_legacy_migration_dialog, show_new_project_dialog,
+    surface_picker_failure,
 };
 use crate::layout::{HeightClass, WindowClass};
 use crate::shell::root::{Navigate, Route};
@@ -641,6 +642,28 @@ impl ProjectsView {
                             );
                         }) {
                             logging::warn!(reason = ?error, "identity conflict dialog failed");
+                        }
+                    });
+                }
+                Err(ProjectOpenFailure::Legacy(inspection)) => {
+                    let on_opened = {
+                        let this = this.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        })
+                    };
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, move |_, window, cx| {
+                            show_legacy_migration_dialog(
+                                app_state, inspection, on_opened, window, cx,
+                            );
+                        }) {
+                            logging::warn!(reason = ?error, "legacy migration dialog failed");
                         }
                     });
                 }
