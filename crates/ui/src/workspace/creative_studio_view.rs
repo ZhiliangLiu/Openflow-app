@@ -8,7 +8,8 @@ use gpui_kit::component::{Selectable as _, Sizable as _, Size as ControlSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    BudgetStatus, ProjectBudgetLedger, SemanticSnapshot, ShotSourceKind, TakeDecision,
+    AnnotationCategory, BudgetStatus, ProjectBudgetLedger, SemanticSnapshot, ShotSourceKind,
+    TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -26,14 +27,37 @@ pub enum CreativeStudioEvent {
     CloseDrawer,
     InlinePromptClosed,
     ExportRoughCut(NleExportFormat),
-    AdoptTake { node_id: String, take_id: String },
-    SubmitInlinePrompt { compiled_prompt: String },
+    RenderRoughCutPreview,
+    AdoptTake {
+        node_id: String,
+        take_id: String,
+    },
+    SubmitInlinePrompt {
+        compiled_prompt: String,
+    },
     SelectCanvasNode(String),
+    DispatchMatrixShoot,
+    RerunStaleUnlockedNodes,
+    InstantiateRecipe {
+        recipe_id: String,
+    },
+    RunContinuityCheck {
+        node_id: String,
+        take_id: String,
+        media_path: String,
+        reference_entity: Option<String>,
+    },
+    SynthesizeScratchAudio,
+    ExportDialogueSrt,
+    BindEntityDefaultVoice {
+        entity_id: String,
+    },
 }
 
 pub struct CreativeStudioPanel {
     state: CreativeStudioState,
     inline_prompt_input: Entity<InputState>,
+    pin_to_fix_input: Entity<InputState>,
     inline_prompt_snapshot: Option<Arc<SemanticSnapshot>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -63,9 +87,26 @@ impl CreativeStudioPanel {
                 InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         ));
+        let pin_to_fix_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("studio.lightbox.pin_to_fix.placeholder").to_string())
+        });
+        let pin_input = pin_to_fix_input.clone();
+        subscriptions.push(cx.subscribe_in(
+            &pin_to_fix_input,
+            window,
+            move |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => {
+                    this.state.pin_to_fix_note = pin_input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        ));
         Self {
             state: CreativeStudioState::new(),
             inline_prompt_input,
+            pin_to_fix_input,
             inline_prompt_snapshot: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
@@ -347,6 +388,24 @@ impl CreativeStudioPanel {
                 Concept::Audio,
                 "studio.audio_first.title",
             ),
+            (
+                "studio-nav-staleness",
+                CreativeStudioDrawer::StalenessInspector,
+                Concept::Retry,
+                "studio.staleness.title",
+            ),
+            (
+                "studio-nav-recipes",
+                CreativeStudioDrawer::RecipeLibrary,
+                Concept::Canvas,
+                "studio.recipes.title",
+            ),
+            (
+                "studio-nav-script-sync",
+                CreativeStudioDrawer::ScriptCanvasSync,
+                Concept::Document,
+                "studio.script_sync.title",
+            ),
         ];
         let mut row = h_flex()
             .w_full()
@@ -566,8 +625,25 @@ impl CreativeStudioPanel {
                                     NleExportFormat::CapCutDraft,
                                 ));
                             })),
+                    )
+                    .child(
+                        action_button("render-rough-cut-mp4", true, cx)
+                            .label(t!("studio.rough_cut.render_preview").to_string())
+                            .primary()
+                            .with_size(ControlSize::Small)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(CreativeStudioEvent::RenderRoughCutPreview);
+                            })),
                     ),
             )
+            .when_some(self.state.last_preview_path.clone(), |el, preview_path| {
+                el.child(typography(
+                    div().child(t!("studio.rough_cut.preview_ready", path = preview_path)),
+                    TypographyRole::Caption,
+                    ControlSize::Small,
+                    cx,
+                ))
+            })
             .when(tl.cut_points.len() > 1, |el| el.child(cut_picker))
             .when_some(cut_section, |el, cut| el.child(cut))
             .child(list)
@@ -691,6 +767,146 @@ impl CreativeStudioPanel {
             );
         }
 
+        let active_take = session.active_take().cloned();
+        let active_node_id = session.node_id.clone();
+        let active_report = active_take
+            .as_ref()
+            .and_then(|take| self.state.continuity_by_take.get(&take.take_id))
+            .cloned();
+        let mut grid = v_flex().gap(space.control_gap);
+        for row_idx in 0u8..3 {
+            let mut row_el = h_flex().gap(space.control_gap);
+            for col_idx in 0u8..3 {
+                let selected = self.state.pin_to_fix_zone == (col_idx, row_idx);
+                row_el = row_el.child(
+                    action_button(
+                        SharedString::from(format!("pin-zone-{col_idx}-{row_idx}")),
+                        true,
+                        cx,
+                    )
+                    .label(format!("{},{}", col_idx + 1, row_idx + 1))
+                    .outline()
+                    .selected(selected)
+                    .with_size(ControlSize::XSmall)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.pin_to_fix_zone = (col_idx, row_idx);
+                        cx.notify();
+                    })),
+                );
+            }
+            grid = grid.child(row_el);
+        }
+
+        let (zone_col, zone_row) = self.state.pin_to_fix_zone;
+        let has_annotations = active_take
+            .as_ref()
+            .is_some_and(|take| !take.annotations.is_empty());
+        let pin_section = Surface::new()
+            .variant(SurfaceVariant::Card)
+            .padding(space.control_gap)
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(space.control_gap)
+                    .child(typography(
+                        div().child(t!("studio.lightbox.pin_to_fix.title").to_string()),
+                        TypographyRole::Eyebrow,
+                        ControlSize::Small,
+                        cx,
+                    ))
+                    .child(typography(
+                        div().child(t!(
+                            "studio.lightbox.pin_to_fix.zone",
+                            col = zone_col + 1,
+                            row = zone_row + 1
+                        )),
+                        TypographyRole::Caption,
+                        ControlSize::Small,
+                        cx,
+                    ))
+                    .child(grid)
+                    .child(Input::new(&self.pin_to_fix_input).small())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(space.control_gap)
+                            .child(
+                                action_button("pin-to-fix-add", true, cx)
+                                    .label(t!("studio.lightbox.pin_to_fix.add").to_string())
+                                    .outline()
+                                    .with_size(ControlSize::Small)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this
+                                            .state
+                                            .add_pin_to_fix_annotation_on_active_take(
+                                                AnnotationCategory::Artifact,
+                                            )
+                                            .is_some()
+                                        {
+                                            this.pin_to_fix_input.update(cx, |input, cx| {
+                                                input.set_value("", window, cx);
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(has_annotations, |el| {
+                                el.child(
+                                    action_button("pin-to-fix-send", true, cx)
+                                        .label(
+                                            t!("studio.lightbox.pin_to_fix.send_fix").to_string(),
+                                        )
+                                        .primary()
+                                        .with_size(ControlSize::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(prompt) =
+                                                this.state.compile_active_take_pin_to_fix_prompt()
+                                            {
+                                                cx.emit(CreativeStudioEvent::SubmitInlinePrompt {
+                                                    compiled_prompt: prompt,
+                                                });
+                                            }
+                                        })),
+                                )
+                            })
+                            .when_some(active_take.clone(), |el, take| {
+                                let node_id = active_node_id.clone();
+                                el.child(
+                                    action_button("lightbox-continuity-check", true, cx)
+                                        .label(t!("studio.lightbox.continuity.run").to_string())
+                                        .outline()
+                                        .with_size(ControlSize::Small)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(CreativeStudioEvent::RunContinuityCheck {
+                                                node_id: node_id.clone(),
+                                                take_id: take.take_id.clone(),
+                                                media_path: take.media_path.clone(),
+                                                reference_entity: None,
+                                            });
+                                        })),
+                                )
+                            }),
+                    )
+                    .when_some(active_report, |el, report| {
+                        let (tone, label) = if report.passed {
+                            (
+                                StatusTone::Success,
+                                t!("studio.lightbox.continuity.passed").to_string(),
+                            )
+                        } else {
+                            (
+                                StatusTone::Warning,
+                                t!(
+                                    "studio.lightbox.continuity.issues",
+                                    count = report.issues.len()
+                                )
+                                .to_string(),
+                            )
+                        };
+                        el.child(StatusBadge::new(tone, label))
+                    }),
+            );
+
         v_flex()
             .w_full()
             .gap(space.section_gap)
@@ -702,6 +918,7 @@ impl CreativeStudioPanel {
                 cx,
             ))
             .child(cards)
+            .child(pin_section)
             .into_any_element()
     }
 
@@ -803,6 +1020,24 @@ impl CreativeStudioPanel {
                 cx,
             ))
             .when_some(budget_alert, |el, alert| el.child(alert))
+            .child({
+                let blocked = matches!(
+                    planned.budget_status,
+                    BudgetStatus::ExceedsPerRunCap { .. } | BudgetStatus::ExceedsProjectCap { .. }
+                );
+                let label = if blocked {
+                    t!("studio.matrix.budget_blocked").to_string()
+                } else {
+                    t!("studio.matrix.dispatch").to_string()
+                };
+                action_button("matrix-dispatch-run", !blocked, cx)
+                    .label(label)
+                    .primary()
+                    .with_size(ControlSize::Small)
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(CreativeStudioEvent::DispatchMatrixShoot);
+                    }))
+            })
             .child(cells)
             .into_any_element()
     }
@@ -885,20 +1120,39 @@ impl CreativeStudioPanel {
             );
         }
 
+        let entity_id = sheet.entity_id.clone();
         v_flex()
             .w_full()
             .gap(space.section_gap)
             .p(space.panel_padding)
-            .child(typography(
-                div().child(t!(
-                    "studio.contact_sheet.summary",
-                    name = sheet.entity_name,
-                    count = sheet.entries.len()
-                )),
-                TypographyRole::SectionTitle,
-                ControlSize::Small,
-                cx,
-            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(space.control_gap)
+                    .child(typography(
+                        div().child(t!(
+                            "studio.contact_sheet.summary",
+                            name = sheet.entity_name,
+                            count = sheet.entries.len()
+                        )),
+                        TypographyRole::SectionTitle,
+                        ControlSize::Small,
+                        cx,
+                    ))
+                    .child(
+                        action_button("contact-bind-voice", true, cx)
+                            .label(t!("studio.contact_sheet.bind_voice").to_string())
+                            .outline()
+                            .with_size(ControlSize::XSmall)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(CreativeStudioEvent::BindEntityDefaultVoice {
+                                    entity_id: entity_id.clone(),
+                                });
+                            })),
+                    ),
+            )
             .child(rows)
             .into_any_element()
     }
@@ -980,6 +1234,40 @@ impl CreativeStudioPanel {
                 ControlSize::Small,
                 cx,
             ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(space.control_gap)
+                    .child(
+                        action_button("audio-first-synthesize", true, cx)
+                            .label(t!("studio.audio_first.synthesize_scratch").to_string())
+                            .primary()
+                            .with_size(ControlSize::Small)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(CreativeStudioEvent::SynthesizeScratchAudio);
+                            })),
+                    )
+                    .child(
+                        action_button("audio-first-export-srt", true, cx)
+                            .label(t!("studio.audio_first.export_srt").to_string())
+                            .outline()
+                            .with_size(ControlSize::Small)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(CreativeStudioEvent::ExportDialogueSrt);
+                            })),
+                    ),
+            )
+            .when(!self.state.scratch_audio_tracks.is_empty(), |el| {
+                el.child(typography(
+                    div().child(t!(
+                        "studio.audio_first.tracks_ready",
+                        count = self.state.scratch_audio_tracks.len()
+                    )),
+                    TypographyRole::Caption,
+                    ControlSize::Small,
+                    cx,
+                ))
+            })
             .child(shots)
             .when(!plan.srt_preview.is_empty(), |el| {
                 el.child(
@@ -1000,6 +1288,247 @@ impl CreativeStudioPanel {
                         )),
                 )
             })
+            .into_any_element()
+    }
+
+    fn render_staleness_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let space = cx.global::<AppTheme>().style.space.clone();
+        let stale_entries: Vec<_> = self
+            .state
+            .staleness_by_node
+            .iter()
+            .filter(|(_, exp)| !exp.causes.is_empty())
+            .collect();
+        if stale_entries.is_empty() {
+            return EmptyState::new(
+                "studio-staleness-empty",
+                concept(Concept::Retry),
+                t!("studio.staleness.empty").to_string(),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .into_any_element();
+        }
+
+        let mut list = v_flex().w_full().gap(space.control_gap);
+        for (node_id, explanation) in &stale_entries {
+            let target = (*node_id).clone();
+            list = list.child(
+                Surface::new()
+                    .variant(SurfaceVariant::Card)
+                    .padding(space.control_gap)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(space.control_gap)
+                            .child(
+                                v_flex()
+                                    .gap(space.control_gap)
+                                    .child(typography(
+                                        div().child(target.clone()),
+                                        TypographyRole::Body,
+                                        ControlSize::Medium,
+                                        cx,
+                                    ))
+                                    .child(typography(
+                                        div().child(t!(
+                                            "studio.staleness.reasons_count",
+                                            count = explanation.causes.len()
+                                        )),
+                                        TypographyRole::Caption,
+                                        ControlSize::Small,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                action_button(
+                                    SharedString::from(format!("stale-focus-{target}")),
+                                    true,
+                                    cx,
+                                )
+                                .label(t!("studio.contact_sheet.locate").to_string())
+                                .ghost()
+                                .with_size(ControlSize::XSmall)
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        cx.emit(CreativeStudioEvent::SelectCanvasNode(
+                                            target.clone(),
+                                        ));
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .gap(space.section_gap)
+            .p(space.panel_padding)
+            .child(typography(
+                div().child(t!("studio.staleness.summary", count = stale_entries.len())),
+                TypographyRole::SectionTitle,
+                ControlSize::Small,
+                cx,
+            ))
+            .child(
+                action_button("staleness-rerun-unlocked", true, cx)
+                    .label(t!("studio.staleness.rerun_unlocked").to_string())
+                    .primary()
+                    .with_size(ControlSize::Small)
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(CreativeStudioEvent::RerunStaleUnlockedNodes);
+                    })),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_recipe_library(&self, cx: &mut Context<Self>) -> AnyElement {
+        let space = cx.global::<AppTheme>().style.space.clone();
+        if self.state.subgraph_recipes.is_empty() {
+            return EmptyState::new(
+                "studio-recipes-empty",
+                concept(Concept::Canvas),
+                t!("studio.recipes.empty").to_string(),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .into_any_element();
+        }
+
+        let mut list = v_flex().w_full().gap(space.control_gap);
+        for recipe in &self.state.subgraph_recipes {
+            let recipe_id = recipe.id.clone();
+            list = list.child(
+                Surface::new()
+                    .variant(SurfaceVariant::Card)
+                    .padding(space.control_gap)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(space.control_gap)
+                            .child(
+                                v_flex()
+                                    .gap(space.control_gap)
+                                    .child(typography(
+                                        div().child(recipe.name.clone()),
+                                        TypographyRole::Body,
+                                        ControlSize::Medium,
+                                        cx,
+                                    ))
+                                    .child(typography(
+                                        div().child(t!(
+                                            "studio.recipes.node_count",
+                                            nodes = recipe.nodes.len(),
+                                            edges = recipe.edges.len()
+                                        )),
+                                        TypographyRole::Caption,
+                                        ControlSize::Small,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                action_button(
+                                    SharedString::from(format!("recipe-apply-{recipe_id}")),
+                                    true,
+                                    cx,
+                                )
+                                .label(t!("studio.recipes.instantiate").to_string())
+                                .primary()
+                                .with_size(ControlSize::XSmall)
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        cx.emit(CreativeStudioEvent::InstantiateRecipe {
+                                            recipe_id: recipe_id.clone(),
+                                        });
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .gap(space.section_gap)
+            .p(space.panel_padding)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_script_canvas_sync(&self, cx: &mut Context<Self>) -> AnyElement {
+        let space = cx.global::<AppTheme>().style.space.clone();
+        let anchors = self.state.script_canvas_index.anchors();
+        if anchors.is_empty() {
+            return EmptyState::new(
+                "studio-script-sync-empty",
+                concept(Concept::Document),
+                t!("studio.script_sync.empty").to_string(),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .into_any_element();
+        }
+
+        let mut list = v_flex().w_full().gap(space.control_gap);
+        for (idx, anchor) in anchors.iter().enumerate() {
+            let mut chips = h_flex().gap(space.control_gap);
+            for node_id in &anchor.linked_nodes {
+                let target = node_id.clone();
+                let highlighted = self.state.highlighted_canvas_nodes.contains(node_id);
+                chips = chips.child(
+                    action_button(
+                        SharedString::from(format!("sync-anchor-{idx}-{target}")),
+                        true,
+                        cx,
+                    )
+                    .label(target.clone())
+                    .outline()
+                    .selected(highlighted)
+                    .with_size(ControlSize::XSmall)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(CreativeStudioEvent::SelectCanvasNode(target.clone()));
+                    })),
+                );
+            }
+            list = list.child(
+                Surface::new()
+                    .variant(SurfaceVariant::Card)
+                    .padding(space.control_gap)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(space.control_gap)
+                            .child(typography(
+                                div().child(anchor.heading.clone()),
+                                TypographyRole::Body,
+                                ControlSize::Medium,
+                                cx,
+                            ))
+                            .child(typography(
+                                div().child(anchor.doc_path.clone()),
+                                TypographyRole::Caption,
+                                ControlSize::Small,
+                                cx,
+                            ))
+                            .child(chips),
+                    ),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .gap(space.section_gap)
+            .p(space.panel_padding)
+            .child(typography(
+                div().child(t!("studio.script_sync.summary", count = anchors.len())),
+                TypographyRole::SectionTitle,
+                ControlSize::Small,
+                cx,
+            ))
+            .child(list)
             .into_any_element()
     }
 }
@@ -1094,6 +1623,18 @@ impl Render for CreativeStudioPanel {
                 t!("studio.audio_first.title").to_string(),
                 self.render_audio_first(cx),
             ),
+            CreativeStudioDrawer::StalenessInspector => (
+                t!("studio.staleness.title").to_string(),
+                self.render_staleness_inspector(cx),
+            ),
+            CreativeStudioDrawer::RecipeLibrary => (
+                t!("studio.recipes.title").to_string(),
+                self.render_recipe_library(cx),
+            ),
+            CreativeStudioDrawer::ScriptCanvasSync => (
+                t!("studio.script_sync.title").to_string(),
+                self.render_script_canvas_sync(cx),
+            ),
         };
 
         v_flex()
@@ -1105,6 +1646,9 @@ impl Render for CreativeStudioPanel {
             .border_color(colors.border.subtle)
             .child(self.render_drawer_header(title, cx))
             .child(self.render_drawer_nav(cx))
+            .when_some(self.state.status_message.clone(), |el, message| {
+                el.child(InlineAlert::new("studio-status-banner", message).tone(StatusTone::Info))
+            })
             .child(ScrollRegion::new("creative-studio-scroll").child(body))
             .into_any_element()
     }
