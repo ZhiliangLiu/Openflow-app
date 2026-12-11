@@ -27,7 +27,16 @@ pub(crate) struct AssembledMediaProviders {
     pub(crate) identities: HashMap<String, ResolvedProviderIdentity>,
 }
 
+static CONNECTION_KEY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) async fn load_or_create_connection_key(
+    data_workspace: &Workspace,
+) -> Result<[u8; 32], AppError> {
+    let _guard = CONNECTION_KEY_LOCK.lock().await;
+    load_or_create_connection_key_inner(data_workspace).await
+}
+
+async fn load_or_create_connection_key_inner(
     data_workspace: &Workspace,
 ) -> Result<[u8; 32], AppError> {
     let path = WorkspacePath::parse(CONNECTION_KEY_PATH)
