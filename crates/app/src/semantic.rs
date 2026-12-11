@@ -3677,7 +3677,9 @@ pub(crate) async fn validate_semantic_package(
     Err(app_error("project_model.unsupported_project"))
 }
 
-async fn read_manifest(workspace: &Workspace) -> Result<(ProjectManifest, FileRevision), AppError> {
+pub(crate) async fn read_manifest(
+    workspace: &Workspace,
+) -> Result<(ProjectManifest, FileRevision), AppError> {
     let path = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
     let content = match workspace.read(&path, &CancellationToken::new()).await {
         Ok(content) => content,

@@ -631,3 +631,43 @@ async fn migration_rejects_a_target_inside_the_source() {
     }
     assert_eq!(before, snapshot_tree(&source));
 }
+
+#[tokio::test]
+async fn strict_open_refuses_legacy_markers_without_writing() {
+    let temp = TempDir::new().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    for (name, canvas) in [
+        (
+            "toonflow",
+            br#"{"toonflowCanvas":true,"nodes":[],"edges":[]}"#,
+        ),
+        (
+            "openflow",
+            br#"{"openflowCanvas":true,"nodes":[],"edges":[],"viewport":{"x":0,"y":0,"zoom":1}}"#,
+        ),
+    ] as [(&str, &[u8]); 2]
+    {
+        let source = temp.path().join(name);
+        std::fs::create_dir_all(source.join("canvases")).expect("canvases");
+        std::fs::write(source.join("canvases/Canvas.json"), canvas).expect("canvas");
+        let before = snapshot_tree(&source);
+        let error = handle
+            .open_semantic_project(ProjectLocation::new(source.clone()))
+            .await
+            .expect_err("legacy project is refused");
+        assert_eq!(error.code().as_str(), "project_model.legacy_project");
+        assert_eq!(before, snapshot_tree(&source));
+        assert!(handle.list_projects().await.expect("projects").is_empty());
+    }
+    let plain = temp.path().join("plain");
+    std::fs::create_dir_all(&plain).expect("plain");
+    std::fs::write(plain.join("data.json"), br#"{"value":true}"#).expect("data");
+    let before = snapshot_tree(&plain);
+    let error = handle
+        .open_semantic_project(ProjectLocation::new(plain.clone()))
+        .await
+        .expect_err("arbitrary directory is not a project");
+    assert_eq!(error.code().as_str(), "project_model.unsupported_project");
+    assert_eq!(before, snapshot_tree(&plain));
+    assert!(handle.list_projects().await.expect("projects").is_empty());
+}
