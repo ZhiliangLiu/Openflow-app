@@ -17,12 +17,15 @@ use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
 use workspace::{EntryType, FileContent, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
+use crate::project_library::LegacyMigrationSource;
 use crate::project_transaction::{AgentEditError, AgentTurnKey, ProjectEpoch};
 use crate::{
     AppHandle, PortFuture, SemanticAgentDiagnostic, SemanticAgentFix, SemanticSnapshot, Shared,
     StateMutex,
 };
 
+const LEGACY_MOUNT: &str = "legacy";
+const MAX_MIGRATION_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_FIND_RESULTS: usize = 500;
 const MAX_GREP_RESULTS: usize = 200;
@@ -55,6 +58,7 @@ pub(crate) struct SemanticToolRun {
     epoch: ProjectEpoch,
     read_only: bool,
     default_canvas: Option<String>,
+    migration_source: Option<Arc<LegacyMigrationSource>>,
     bases: StateMutex<BTreeMap<String, ObservedBase>>,
     results: StateMutex<BTreeMap<String, CachedResult>>,
 }
@@ -67,6 +71,7 @@ impl SemanticToolRun {
         epoch: ProjectEpoch,
         read_only: bool,
         default_canvas: Option<String>,
+        migration_source: Option<Arc<LegacyMigrationSource>>,
     ) -> Self {
         Self {
             handle,
@@ -75,9 +80,36 @@ impl SemanticToolRun {
             epoch,
             read_only,
             default_canvas,
+            migration_source,
             bases: StateMutex::new(BTreeMap::new()),
             results: StateMutex::new(BTreeMap::new()),
         }
+    }
+
+    fn migration_source(&self) -> Option<Arc<LegacyMigrationSource>> {
+        self.migration_source.clone()
+    }
+
+    fn resolve_read(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(Workspace, WorkspacePath, bool), ToolError> {
+        if let Some(relative) = migration_relative(path)? {
+            let source = self.migration_source().ok_or_else(|| {
+                ToolError::Denied("agent.migration_source_unavailable".to_owned())
+            })?;
+            return Ok((source.workspace.clone(), relative, true));
+        }
+        Ok((self.workspace()?, path.clone(), false))
+    }
+
+    fn deny_migration_path(&self, path: &WorkspacePath) -> Result<(), ToolError> {
+        if migration_relative(path)?.is_some() {
+            return Err(ToolError::Denied(
+                "agent.migration_source_read_only".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn app_handle(&self) -> Result<AppHandle, ToolError> {
@@ -316,9 +348,26 @@ impl Tool for SemanticReadTool {
             self.run.verify_active(&context, false)?;
             let path = required_path(&call.arguments)?;
             deny_private_read(&path)?;
-            let workspace = self.run.workspace()?;
-            let observed = self.run.observe(&workspace, &path, &context.cancel).await?;
-            let text = std::str::from_utf8(&observed.bytes)
+            let (workspace, read_path, is_source) = self.run.resolve_read(&path)?;
+            let (bytes, revision) = if is_source {
+                let content = workspace
+                    .read_limited(&read_path, MAX_CACHED_BASE_BYTES as u64, &context.cancel)
+                    .await
+                    .map_err(|error| match error {
+                        WorkspaceError::FileTooLarge => {
+                            ToolError::Failed("app.file_too_large".to_owned())
+                        }
+                        other => workspace_tool_error(other),
+                    })?;
+                content.into_parts()
+            } else {
+                let observed = self
+                    .run
+                    .observe(&workspace, &read_path, &context.cancel)
+                    .await?;
+                (observed.bytes.to_vec(), observed.revision)
+            };
+            let text = std::str::from_utf8(&bytes)
                 .map_err(|_| ToolError::Failed("app.invalid_utf8".to_owned()))?;
             let offset = call
                 .arguments
@@ -334,7 +383,7 @@ impl Tool for SemanticReadTool {
             let slice = slice_lines(text, offset, limit);
             let details = json!({
                 "path": path.as_str(),
-                "revision": observed.revision.as_str(),
+                "revision": revision.as_str(),
                 "text": slice,
             });
             let output = ToolOutput::text(slice).with_details(details);
@@ -374,16 +423,18 @@ impl Tool for SemanticListTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let path = WorkspacePath::parse(
+            let path = parse_tool_path(
                 call.arguments
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
-            )
-            .map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+            )?;
             deny_private_read(&path)?;
-            let workspace = self.run.workspace()?;
-            let entries = workspace.list(&path).await.map_err(workspace_tool_error)?;
+            let (workspace, list_path, is_source) = self.run.resolve_read(&path)?;
+            let entries = workspace
+                .list(&list_path)
+                .await
+                .map_err(workspace_tool_error)?;
             let mut lines = Vec::new();
             for entry in entries {
                 if is_private_path(entry.path().as_str()) {
@@ -394,7 +445,12 @@ impl Tool for SemanticListTool {
                 } else {
                     ""
                 };
-                lines.push(format!("{}{suffix}", entry.path().as_str()));
+                let shown = if is_source {
+                    migration_display(entry.path())
+                } else {
+                    entry.path().as_str().to_owned()
+                };
+                lines.push(format!("{shown}{suffix}"));
             }
             lines.sort();
             self.run
@@ -437,13 +493,12 @@ impl Tool for SemanticFindTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let root = WorkspacePath::parse(
+            let root = parse_tool_path(
                 call.arguments
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
-            )
-            .map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+            )?;
             deny_private_read(&root)?;
             let pattern = call
                 .arguments
@@ -451,7 +506,7 @@ impl Tool for SemanticFindTool {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let workspace = self.run.workspace()?;
+            let (workspace, root, is_source) = self.run.resolve_read(&root)?;
             let mut queue = vec![root];
             let mut matches = Vec::new();
             while let Some(directory) = queue.pop() {
@@ -472,7 +527,12 @@ impl Tool for SemanticFindTool {
                         queue.push(entry.path().clone());
                     } else if pattern.is_empty() || relative.to_ascii_lowercase().contains(&pattern)
                     {
-                        matches.push(relative.to_owned());
+                        let shown = if is_source {
+                            migration_display(entry.path())
+                        } else {
+                            relative.to_owned()
+                        };
+                        matches.push(shown);
                         if matches.len() >= MAX_FIND_RESULTS {
                             break;
                         }
@@ -541,15 +601,14 @@ impl Tool for SemanticGrepTool {
             } else {
                 pattern.to_owned()
             };
-            let root = WorkspacePath::parse(
+            let root = parse_tool_path(
                 call.arguments
                     .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
-            )
-            .map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+            )?;
             deny_private_read(&root)?;
-            let workspace = self.run.workspace()?;
+            let (workspace, root, is_source) = self.run.resolve_read(&root)?;
             let mut queue = vec![root];
             let mut hits = Vec::new();
             while let Some(directory) = queue.pop() {
@@ -592,7 +651,12 @@ impl Tool for SemanticGrepTool {
                             line.contains(&needle)
                         };
                         if matched {
-                            hits.push(format!("{relative}:{}:{line}", index + 1));
+                            let shown = if is_source {
+                                migration_display(entry.path())
+                            } else {
+                                relative.to_owned()
+                            };
+                            hits.push(format!("{shown}:{}:{line}", index + 1));
                             if hits.len() >= MAX_GREP_RESULTS {
                                 break;
                             }
@@ -626,15 +690,16 @@ impl Tool for SemanticWriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "write",
-            "Write a semantic source file using an observed revision or an absence claim.",
+            "Write a semantic source file using an observed revision or an absence claim. During a legacy migration, sourcePath copies a read-only legacy file into media/imports/ instead of taking content.",
             json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string" },
                     "content": { "type": "string" },
+                    "sourcePath": { "type": "string" },
                     "expectedRevision": { "type": ["string", "null"] }
                 },
-                "required": ["path", "content", "expectedRevision"]
+                "required": ["path", "expectedRevision"]
             }),
         )
         .with_access(ToolAccess::Mutating)
@@ -650,11 +715,53 @@ impl Tool for SemanticWriteTool {
             self.run.verify_active(&context, true)?;
             let path = required_path(&call.arguments)?;
             deny_reserved_write(&path)?;
-            let content = call
+            self.run.deny_migration_path(&path)?;
+            let source_path = call
                 .arguments
-                .get("content")
+                .get("sourcePath")
                 .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::InvalidArguments("content".to_owned()))?;
+                .filter(|value| !value.is_empty());
+            let bytes = match source_path {
+                Some(source_text) => {
+                    if !path.as_str().starts_with("media/imports/") {
+                        return Err(ToolError::InvalidArguments("path".to_owned()));
+                    }
+                    let source_path = WorkspacePath::parse(source_text)
+                        .map_err(|_| ToolError::InvalidArguments("sourcePath".to_owned()))?;
+                    let relative = migration_relative(&source_path)?
+                        .ok_or_else(|| ToolError::InvalidArguments("sourcePath".to_owned()))?;
+                    let relative_text = relative.as_str();
+                    if is_private_path(relative_text)
+                        || !(relative_text.starts_with("assets/")
+                            || relative_text.starts_with("media/"))
+                    {
+                        return Err(ToolError::Denied(
+                            "agent.migration_media_source_invalid".to_owned(),
+                        ));
+                    }
+                    let source = self.run.migration_source().ok_or_else(|| {
+                        ToolError::Denied("agent.migration_source_unavailable".to_owned())
+                    })?;
+                    let content = source
+                        .workspace
+                        .read_limited(&relative, MAX_MIGRATION_MEDIA_BYTES, &context.cancel)
+                        .await
+                        .map_err(|error| match error {
+                            WorkspaceError::FileTooLarge => {
+                                ToolError::Failed("app.file_too_large".to_owned())
+                            }
+                            other => workspace_tool_error(other),
+                        })?;
+                    content.into_parts().0
+                }
+                None => call
+                    .arguments
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolError::InvalidArguments("content".to_owned()))?
+                    .as_bytes()
+                    .to_vec(),
+            };
             let expected = call
                 .arguments
                 .get("expectedRevision")
@@ -676,18 +783,21 @@ impl Tool for SemanticWriteTool {
                         }
                         Ok(None) | Err(WorkspaceError::NotFound) => WorkspaceFileEdit::Create {
                             path: path.as_str().to_owned(),
-                            bytes: content.as_bytes().to_vec(),
+                            bytes,
                         },
                         Err(error) => return Err(workspace_tool_error(error)),
                     }
                 }
                 Value::String(revision) => {
+                    if source_path.is_some() {
+                        return Err(ToolError::InvalidArguments("expectedRevision".to_owned()));
+                    }
                     let observed = self.run.cached(&path, revision)?;
                     WorkspaceFileEdit::Replace {
                         path: path.as_str().to_owned(),
                         base: observed.bytes.to_vec(),
                         observed_revision: observed.revision.as_str().to_owned(),
-                        bytes: content.as_bytes().to_vec(),
+                        bytes,
                     }
                 }
                 _ => return Err(ToolError::InvalidArguments("expectedRevision".to_owned())),
@@ -755,6 +865,7 @@ impl Tool for SemanticEditTool {
             self.run.verify_active(&context, true)?;
             let path = required_path(&call.arguments)?;
             deny_reserved_write(&path)?;
+            self.run.deny_migration_path(&path)?;
             let old_text = call
                 .arguments
                 .get("oldText")
@@ -2323,7 +2434,35 @@ fn required_path(arguments: &Value) -> Result<WorkspacePath, ToolError> {
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| ToolError::InvalidArguments("path".to_owned()))?;
-    WorkspacePath::parse(text).map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+    parse_tool_path(text)
+}
+
+fn parse_tool_path(text: &str) -> Result<WorkspacePath, ToolError> {
+    WorkspacePath::parse(text.trim_end_matches('/'))
+        .map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+}
+
+fn migration_relative(path: &WorkspacePath) -> Result<Option<WorkspacePath>, ToolError> {
+    let text = path.as_str();
+    if text == LEGACY_MOUNT {
+        let root =
+            WorkspacePath::parse("").map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+        return Ok(Some(root));
+    }
+    let Some(rest) = text.strip_prefix("legacy/") else {
+        return Ok(None);
+    };
+    WorkspacePath::parse(rest)
+        .map(Some)
+        .map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+}
+
+fn migration_display(path: &WorkspacePath) -> String {
+    if path.as_str().is_empty() {
+        format!("{LEGACY_MOUNT}/")
+    } else {
+        format!("{LEGACY_MOUNT}/{}", path.as_str())
+    }
 }
 
 fn is_private_path(relative: &str) -> bool {

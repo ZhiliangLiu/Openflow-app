@@ -479,6 +479,31 @@ impl ProjectLocalState {
         self.value.get("last_canvas").and_then(Value::as_str)
     }
 
+    pub fn migration_source(&self) -> Option<&str> {
+        self.value.get("migration")?.get("source")?.as_str()
+    }
+
+    pub fn migration_session(&self) -> Option<&str> {
+        self.value.get("migration")?.get("session")?.as_str()
+    }
+
+    pub fn set_migration(&mut self, source: Option<&str>, session: Option<&str>) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        match (source, session) {
+            (Some(source), Some(session)) => {
+                root.insert(
+                    "migration".to_owned(),
+                    json!({ "source": source, "session": session }),
+                );
+            }
+            (Some(_), None) | (None, Some(_)) | (None, None) => {
+                root.remove("migration");
+            }
+        }
+    }
+
     pub fn set_last_canvas(&mut self, canvas: Option<&str>) {
         let Some(root) = self.root_mut() else {
             return;
@@ -2062,12 +2087,28 @@ impl AppHandle {
         match workspace.stat(&manifest_path).await {
             Ok(Some(_)) => {}
             Ok(None) => {
+                let legacy = match mode {
+                    ProjectOpenMode::Auto => None,
+                    ProjectOpenMode::Semantic
+                    | ProjectOpenMode::SemanticCopy
+                    | ProjectOpenMode::SemanticRelocate => {
+                        crate::project_checks::scan_legacy_project(
+                            workspace,
+                            &CancellationToken::new(),
+                        )
+                        .await?
+                    }
+                };
                 return match mode {
                     ProjectOpenMode::Auto => Ok(None),
                     ProjectOpenMode::Semantic
                     | ProjectOpenMode::SemanticCopy
                     | ProjectOpenMode::SemanticRelocate => {
-                        Err(app_error("project_model.unsupported_project"))
+                        if legacy.is_some() {
+                            Err(app_error("project_model.legacy_project"))
+                        } else {
+                            Err(app_error("project_model.unsupported_project"))
+                        }
                     }
                 };
             }

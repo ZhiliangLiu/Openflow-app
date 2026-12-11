@@ -783,6 +783,7 @@ async fn interval_markers_materialize_video_clips_through_the_clip_port() {
         .with_semantic_clip_materializer(Arc::clone(&clips) as Arc<dyn ClipMaterializer>);
     let (mut app, handle) = start_with_ports(&temp, ports).await;
     let (node, media_path) = create_video_project(&handle, &temp, "fake", "video-model").await;
+    let media_path = std::fs::canonicalize(&media_path).expect("canonical media path");
     let clip_bytes = b"materialized-clip".to_vec();
     clips.set_result(
         media_path,
