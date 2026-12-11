@@ -48,6 +48,7 @@ pub struct AppState {
     asr_ready: bool,
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
     semantic_candidates: HashMap<app::SymbolId, Vec<app::CandidateTake>>,
+    active_canvas: Option<WorkspacePath>,
     resync_count: u64,
     update_status: UpdateStatus,
     queue: Vec<AppEventDelivery>,
@@ -81,6 +82,7 @@ impl AppState {
             asr_ready: false,
             semantic_snapshot: handle.semantic_snapshot().ok(),
             semantic_candidates: HashMap::new(),
+            active_canvas: local_state_canvas(&handle),
             resync_count: 0,
             update_status: handle.update_status(),
             snapshot,
@@ -173,6 +175,7 @@ impl AppState {
             AppEvent::ProjectChanged(project) => {
                 self.project = project;
                 self.semantic_candidates.clear();
+                self.refresh_active_canvas();
                 self.refresh_semantic_snapshot();
                 cx.emit(AppStateEvent::ProjectChanged);
                 true
@@ -201,7 +204,10 @@ impl AppState {
                 cx.emit(AppStateEvent::PendingInteractionsUpdated);
                 true
             }
-            AppEvent::SemanticCanvasChanged { .. } => true,
+            AppEvent::SemanticCanvasChanged { path, .. } => {
+                self.active_canvas = Some(path);
+                true
+            }
             AppEvent::ExternalChange { path, change } => {
                 cx.emit(AppStateEvent::ExternalChange { path, change });
                 false
@@ -286,6 +292,14 @@ impl AppState {
         self.semantic_snapshot.as_ref()
     }
 
+    pub fn active_canvas(&self) -> Option<WorkspacePath> {
+        local_state_canvas(&self.handle).or_else(|| self.active_canvas.clone())
+    }
+
+    pub fn set_active_canvas(&mut self, canvas: Option<WorkspacePath>) {
+        self.active_canvas = canvas;
+    }
+
     pub fn semantic_snapshot_version(&self) -> Option<u64> {
         self.semantic_snapshot
             .as_ref()
@@ -307,6 +321,10 @@ impl AppState {
 
     fn refresh_semantic_snapshot(&mut self) {
         self.semantic_snapshot = self.handle.semantic_snapshot().ok();
+    }
+
+    fn refresh_active_canvas(&mut self) {
+        self.active_canvas = local_state_canvas(&self.handle);
     }
 
     pub fn project(&self) -> Option<&ProjectSummary> {
@@ -376,6 +394,7 @@ impl AppState {
             .iter()
             .map(|save| (*save.document(), save.clone()))
             .collect();
+        self.active_canvas = local_state_canvas(&self.handle);
         self.refresh_semantic_snapshot();
         self.queue.clear();
         self.start_pump(events, cx);
@@ -428,6 +447,11 @@ impl AppState {
 }
 
 const FINISHED_TASKS_KEPT: usize = 20;
+
+fn local_state_canvas(handle: &AppHandle) -> Option<WorkspacePath> {
+    let state = handle.local_project_state().ok()?;
+    WorkspacePath::parse(state.last_canvas()?).ok()
+}
 
 fn prune_finished_tasks(tasks: &mut Vec<TaskSnapshot>) {
     prune_oldest_finished(tasks, |task| is_finished(task.state()), FINISHED_TASKS_KEPT);
