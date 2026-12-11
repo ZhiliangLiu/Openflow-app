@@ -470,7 +470,7 @@ impl PoseStudioPanel {
         let Ok(snapshot) = self.app.semantic_snapshot() else {
             return Vec::new();
         };
-        snapshot
+        let mut choices = snapshot
             .symbols()
             .filter(|row| {
                 row.root().as_str() == row.address()
@@ -484,7 +484,16 @@ impl PoseStudioPanel {
                     row.display_name().to_owned(),
                 )
             })
-            .collect()
+            .collect::<Vec<_>>();
+        choices.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+        choices
+    }
+
+    fn invalidate_drag_tasks(&mut self) {
+        self.drag_sequence = self.drag_sequence.saturating_add(1);
+        self.pending_drag_delta = (0.0, 0.0);
+        self.drag_task = None;
+        self.state.end_drag();
     }
 
     fn bind_unbound_characters(&mut self) {
@@ -518,6 +527,7 @@ impl PoseStudioPanel {
     }
 
     fn apply_preset(&mut self, preset: PosePreset, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
         self.state.apply_preset(preset);
         self.bind_unbound_characters();
         self.request_preview(PreviewQuality::Final, cx);
@@ -525,6 +535,7 @@ impl PoseStudioPanel {
     }
 
     fn add_subject(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
         if self.state.add_subject() {
             self.bind_unbound_characters();
             self.request_preview(PreviewQuality::Final, cx);
@@ -533,6 +544,7 @@ impl PoseStudioPanel {
     }
 
     fn remove_subject(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
         if self.state.remove_selected_subject() {
             self.request_preview(PreviewQuality::Final, cx);
             cx.notify();
@@ -546,12 +558,14 @@ impl PoseStudioPanel {
     }
 
     fn toggle_anatomical_limits(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
         self.state.toggle_anatomical_limits();
         self.request_preview(PreviewQuality::Final, cx);
         cx.notify();
     }
 
     fn toggle_identity_badges(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
         self.state.toggle_identity_badges();
         self.request_preview(PreviewQuality::Final, cx);
         cx.notify();
@@ -1210,6 +1224,7 @@ impl PoseStudioPanel {
                             .on_click(move |_, _, cx| {
                                 if let Some(panel) = panel.upgrade() {
                                     panel.update(cx, |panel, cx| {
+                                        panel.invalidate_drag_tasks();
                                         panel.state.bind_subject_entity(
                                             &subject_id,
                                             Some(reference_for_click.clone()),
