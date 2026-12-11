@@ -9,8 +9,6 @@ pub enum CanvasError {
     InvalidDocument(&'static str),
     #[error("invalid node id")]
     InvalidNodeId,
-    #[error("dangling edge")]
-    DanglingEdge,
     #[error("node not found")]
     NodeNotFound,
     #[error("edge not found")]
@@ -41,7 +39,6 @@ impl CanvasError {
             Self::NotCanvas => ErrorCode::from_static("canvas.not_canvas"),
             Self::InvalidDocument(_) => ErrorCode::from_static("canvas.invalid_document"),
             Self::InvalidNodeId => ErrorCode::from_static("canvas.invalid_node_id"),
-            Self::DanglingEdge => ErrorCode::from_static("canvas.dangling_edge"),
             Self::NodeNotFound => ErrorCode::from_static("canvas.node_not_found"),
             Self::EdgeNotFound => ErrorCode::from_static("canvas.edge_not_found"),
             Self::AmbiguousEdgeId => ErrorCode::from_static("canvas.ambiguous_edge_id"),
@@ -75,7 +72,6 @@ mod tests {
             CanvasError::NotCanvas,
             CanvasError::InvalidDocument("nodes"),
             CanvasError::InvalidNodeId,
-            CanvasError::DanglingEdge,
             CanvasError::NodeNotFound,
             CanvasError::EdgeNotFound,
             CanvasError::AmbiguousEdgeId,

@@ -161,7 +161,6 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("app.update_not_available", ErrorClass::Program),
     ("app.update_source_invalid", ErrorClass::Program),
     ("app.update_source_unavailable", ErrorClass::Program),
-    ("canvas.dangling_edge", ErrorClass::Program),
     ("canvas.invalid_document", ErrorClass::Program),
     ("canvas.not_canvas", ErrorClass::Program),
     ("connectors.cancelled", ErrorClass::Program),
