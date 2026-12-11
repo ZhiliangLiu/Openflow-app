@@ -409,7 +409,7 @@ async fn attachment_store_publishes_and_reads_content_addressed_files() {
         .expect("publish");
     assert_eq!(
         reference.path,
-        format!(".agent/attachments/{}.png", sha256_hex(&bytes))
+        format!(".openflow/attachments/{}.png", sha256_hex(&bytes))
     );
     assert_eq!(reference.bytes, bytes.len() as u64);
 
@@ -474,7 +474,7 @@ async fn attachment_store_snapshots_mentions_without_duplicates() {
         .await
         .expect("snapshot again");
     assert_eq!(first.path, second.path);
-    assert!(first.path.starts_with("assets/chat/"));
+    assert!(first.path.starts_with(".openflow/attachments/"));
 
     let missing = store
         .snapshot_media(

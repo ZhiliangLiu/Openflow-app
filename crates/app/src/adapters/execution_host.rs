@@ -11,13 +11,13 @@ use agent::{
 };
 #[cfg(target_os = "macos")]
 use agent::{WorkspaceDirectoryEntry, WorkspaceFileMetadata};
-use canvas::CanvasDocument;
+use canvas::CanvasDocumentV2;
 use project_model::{Diagnostic, Severity};
 use serde_json::{Value, json};
 use types::{CancellationToken, RunId};
 use workspace::{
-    EntryType, FileRevision, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath,
-    WorkspaceRoot,
+    EntryType, FileRevision, PrivateTemporaryDirectory, Workspace, WorkspaceChange, WorkspaceError,
+    WorkspacePath, WorkspaceRoot,
 };
 #[cfg(target_os = "macos")]
 use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
@@ -27,7 +27,7 @@ use crate::adapters::run_admission::RunRegistry;
 use crate::project_transaction::{
     AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
 };
-use crate::{AppError, AppHandle, CanvasId, Shared, StateMutex};
+use crate::{AppError, AppHandle, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
 const MAXIMUM_AGENT_DIAGNOSTICS: usize = 20;
@@ -582,15 +582,28 @@ pub(crate) fn build_execution_host(
 }
 
 pub(crate) async fn refresh_open_canvases_after_command(handle: &AppHandle, project_id: u64) {
-    let canvas_ids: Vec<CanvasId> = {
+    let canvas_ids = {
         let state = handle.state();
         match &state.project {
-            Some(project) if project.id == project_id => project.canvases.keys().copied().collect(),
+            Some(project) if project.id == project_id => {
+                project.canvases.keys().copied().collect::<Vec<_>>()
+            }
             _ => return,
         }
     };
+    let semantic = handle.semantic_project().is_ok();
     for canvas_id in canvas_ids {
         handle.refresh_external_change(canvas_id).await;
+    }
+    if semantic
+        && let Err(error) = handle
+            .semantic_watch(&WorkspaceChange::RescanRequired)
+            .await
+    {
+        logging::warn!(
+            error.code = %error.code(),
+            "semantic rescan after command failed"
+        );
     }
 }
 
@@ -748,16 +761,13 @@ impl ExecutionHost for ProjectExecutionHost {
             let (handle, _, _, _, _) = self
                 .resolve_project(&request.workspace)
                 .map_err(ToolError::from)?;
-            let epoch = {
-                let state = handle.state();
-                let project = state
-                    .project()
-                    .map_err(|_| ToolError::Failed("app.no_project".to_owned()))?;
-                let semantic = project.semantic.as_ref().ok_or_else(|| {
+            let epoch = handle
+                .semantic_project()
+                .map_err(|_| {
                     ToolError::Failed("project_model.semantic_project_unavailable".to_owned())
-                })?;
-                semantic.epoch().clone()
-            };
+                })?
+                .epoch()
+                .clone();
             if context.session.workspace() != &request.workspace {
                 return Err(ToolError::Failed("agent.workspace_mismatch".to_owned()));
             }
@@ -876,12 +886,17 @@ impl ProjectExecutionHost {
     }
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 pub(crate) async fn collect_canvas_paths(
     workspace: &Workspace,
     cancel: &CancellationToken,
 ) -> Result<HashSet<String>, AgentError> {
     let mut found = HashSet::new();
-    let mut queue = vec![WorkspacePath::parse("").map_err(|_| AgentError::SandboxUnavailable)?];
+    let mut queue =
+        vec![WorkspacePath::parse("canvases").map_err(|_| AgentError::SandboxUnavailable)?];
     while let Some(directory) = queue.pop() {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
@@ -912,6 +927,10 @@ pub(crate) async fn collect_canvas_paths(
     Ok(found)
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 async fn is_canvas_file(
     workspace: &Workspace,
     path: &WorkspacePath,
@@ -923,19 +942,30 @@ async fn is_canvas_file(
     {
         Ok(content) => {
             let (bytes, _) = content.into_parts();
-            Ok(CanvasDocument::parse(&bytes).is_ok())
+            Ok(CanvasDocumentV2::parse(&bytes).is_ok())
         }
         Err(WorkspaceError::Cancelled) => Err(AgentError::Cancelled),
         Err(_) => Ok(false),
     }
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 fn is_skipped_scan_segment(path: &str) -> bool {
     path.split('/').any(|segment| {
-        segment.eq_ignore_ascii_case(".agent") || segment.eq_ignore_ascii_case("assets")
+        segment.eq_ignore_ascii_case(".agent")
+            || segment.eq_ignore_ascii_case(".git")
+            || segment.eq_ignore_ascii_case(".openflow")
+            || segment.eq_ignore_ascii_case("assets")
     })
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "sandbox execution is macOS only")
+)]
 pub(crate) fn is_protected_write_path(
     relative: &str,
     protected_canvases: &HashSet<String>,
@@ -961,11 +991,7 @@ fn is_managed_protected_path(relative: &str) -> bool {
 }
 
 fn project_is_semantic(handle: &AppHandle) -> bool {
-    let state = handle.state();
-    state
-        .project
-        .as_ref()
-        .is_some_and(|project| project.semantic.is_some())
+    handle.semantic_project().is_ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -1102,13 +1128,7 @@ impl AppWorkspaceFiles {
                 }
                 match entry.entry_type() {
                     EntryType::Directory => queue.push(entry.path().clone()),
-                    EntryType::File
-                        if relative.to_ascii_lowercase().ends_with(".json")
-                            && !is_skipped_scan_segment(relative)
-                            && is_canvas_file(&self.workspace, entry.path(), &cancel).await? =>
-                    {
-                        return Ok(true);
-                    }
+                    EntryType::File => {}
                     _ => {}
                 }
             }
@@ -1225,12 +1245,6 @@ impl WorkspaceFiles for AppWorkspaceFiles {
                 return Err(AgentError::InvalidCommand("invalid_path".to_owned()));
             }
             if self.is_protected_delete(relative.as_str()) {
-                return Err(AgentError::InvalidCommand("protected_path".to_owned()));
-            }
-            if relative.as_str().to_ascii_lowercase().ends_with(".json")
-                && !is_skipped_scan_segment(relative.as_str())
-                && is_canvas_file(&self.workspace, &relative, &CancellationToken::new()).await?
-            {
                 return Err(AgentError::InvalidCommand("protected_path".to_owned()));
             }
             let target = self

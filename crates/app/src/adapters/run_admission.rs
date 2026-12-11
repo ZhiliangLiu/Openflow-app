@@ -23,7 +23,7 @@ use crate::adapters::execution_host::{
 };
 use crate::adapters::model_stream::{AppModelResolver, AppModelStream};
 use crate::adapters::question_sink::AppQuestionSink;
-use crate::adapters::session_store::{AgentLifecycle, ProjectStoreMode, WorkspaceSessionStore};
+use crate::adapters::session_store::{AgentLifecycle, WorkspaceSessionStore};
 use crate::adapters::skill_catalog::AppSkillCatalog;
 use crate::adapters::team_catalog::WorkspaceTeamCatalog;
 use crate::adapters::tool_provider::AppToolProvider;
@@ -190,7 +190,6 @@ struct ProjectWorkspaceContext {
     workspace_id: WorkspaceId,
     root: WorkspaceRoot,
     sessions: Vec<SessionHandle>,
-    mode: ProjectStoreMode,
 }
 
 struct DynamicWorkspaceStores {
@@ -198,21 +197,14 @@ struct DynamicWorkspaceStores {
 }
 
 impl DynamicWorkspaceStores {
-    fn resolve(
-        &self,
-        workspace: &WorkspaceId,
-    ) -> Option<(WorkspaceRoot, WorkspaceId, ProjectStoreMode)> {
+    fn resolve(&self, workspace: &WorkspaceId) -> Option<(WorkspaceRoot, WorkspaceId)> {
         let projects = self
             .projects
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         projects.values().find_map(|context| {
             if &context.workspace_id == workspace {
-                Some((
-                    context.root.clone(),
-                    context.workspace_id.clone(),
-                    context.mode,
-                ))
+                Some((context.root.clone(), context.workspace_id.clone()))
             } else {
                 None
             }
@@ -226,10 +218,10 @@ impl SessionStore for DynamicWorkspaceStores {
         workspace: WorkspaceId,
     ) -> PortFuture<'_, Result<Vec<SessionListing>, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, mode)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::SessionNotFound);
             };
-            WorkspaceSessionStore::with_mode(root, workspace_id, mode)
+            WorkspaceSessionStore::new(root, workspace_id)
                 .list(workspace)
                 .await
         })
@@ -241,10 +233,10 @@ impl SessionStore for DynamicWorkspaceStores {
         file: SessionFile,
     ) -> PortFuture<'_, Result<StoredSession, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, mode)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::SessionNotFound);
             };
-            WorkspaceSessionStore::with_mode(root, workspace_id, mode)
+            WorkspaceSessionStore::new(root, workspace_id)
                 .load(workspace, file)
                 .await
         })
@@ -257,10 +249,10 @@ impl SessionStore for DynamicWorkspaceStores {
         bytes: Vec<u8>,
     ) -> PortFuture<'_, Result<SessionRevision, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, mode)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::SessionNotFound);
             };
-            WorkspaceSessionStore::with_mode(root, workspace_id, mode)
+            WorkspaceSessionStore::new(root, workspace_id)
                 .create(workspace, file, bytes)
                 .await
         })
@@ -274,10 +266,10 @@ impl SessionStore for DynamicWorkspaceStores {
         bytes: Vec<u8>,
     ) -> PortFuture<'_, Result<SessionRevision, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, mode)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::SessionNotFound);
             };
-            WorkspaceSessionStore::with_mode(root, workspace_id, mode)
+            WorkspaceSessionStore::new(root, workspace_id)
                 .replace(workspace, file, expected, bytes)
                 .await
         })
@@ -292,10 +284,10 @@ impl AttachmentStore for DynamicWorkspaceStores {
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<MentionMedia, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, mode)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::MentionInvalid);
             };
-            WorkspaceAttachmentStore::with_mode(root, workspace_id, mode)
+            WorkspaceAttachmentStore::new(root, workspace_id)
                 .snapshot_media(workspace, source, cancel)
                 .await
         })
@@ -308,10 +300,10 @@ impl AttachmentStore for DynamicWorkspaceStores {
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<Vec<u8>, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, mode)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::AttachmentInvalid);
             };
-            WorkspaceAttachmentStore::with_mode(root, workspace_id, mode)
+            WorkspaceAttachmentStore::new(root, workspace_id)
                 .read(workspace, reference, cancel)
                 .await
         })
@@ -324,10 +316,10 @@ impl AttachmentStore for DynamicWorkspaceStores {
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<ImageReference, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, mode)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::AttachmentInvalid);
             };
-            WorkspaceAttachmentStore::with_mode(root, workspace_id, mode)
+            WorkspaceAttachmentStore::new(root, workspace_id)
                 .publish(workspace, image, cancel)
                 .await
         })
@@ -341,7 +333,7 @@ impl TeamCatalog for DynamicWorkspaceStores {
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<Vec<TeamSummary>, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, _)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Ok(Vec::new());
             };
             WorkspaceTeamCatalog::new(root, workspace_id)
@@ -357,7 +349,7 @@ impl TeamCatalog for DynamicWorkspaceStores {
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<TeamDefinition, AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, _)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::InvalidCommand("workspace".to_owned()));
             };
             WorkspaceTeamCatalog::new(root, workspace_id)
@@ -375,7 +367,7 @@ impl TeamCatalog for DynamicWorkspaceStores {
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<(), AgentError>> {
         Box::pin(async move {
-            let Some((root, workspace_id, _)) = self.resolve(&workspace) else {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
                 return Err(AgentError::InvalidCommand("workspace".to_owned()));
             };
             WorkspaceTeamCatalog::new(root, workspace_id)
@@ -617,23 +609,15 @@ impl AgentManager {
             let dynamic = Arc::new(DynamicWorkspaceStores {
                 projects: Arc::clone(&projects),
             });
-            let settings_handle = Weak::clone(&weak);
-            let tool_provider = Arc::new(AppToolProvider::new(
-                Arc::new(move || {
-                    settings_handle
-                        .upgrade()
-                        .and_then(|shared| shared.settings.as_ref().map(|store| store.snapshot()))
+            let tool_provider = Arc::new(AppToolProvider::new(vec![
+                Arc::new(AppCanvasAndWorkspaceToolProvider::new(
+                    Weak::clone(&weak),
+                    Arc::clone(&runs),
+                )),
+                Arc::new(GracefulConnectorToolProvider {
+                    handle: Weak::clone(&weak),
                 }),
-                vec![
-                    Arc::new(AppCanvasAndWorkspaceToolProvider::new(
-                        Weak::clone(&weak),
-                        Arc::clone(&runs),
-                    )),
-                    Arc::new(GracefulConnectorToolProvider {
-                        handle: Weak::clone(&weak),
-                    }),
-                ],
-            ));
+            ]));
             let mut dependencies = AgentDependencies::new(
                 Arc::new(AppModelStream::new(Weak::clone(&weak))),
                 Arc::new(AppModelResolver::new(Weak::clone(&weak))),
@@ -697,21 +681,15 @@ impl AgentManager {
         &self,
     ) -> Result<(u64, ProjectSummary, WorkspaceId, Workspace), AppError> {
         let handle = self.app_handle()?;
-        let (project_id, root, summary, workspace, project_mode) = {
+        let (project_id, root, summary, workspace) = {
             let state = handle.state();
             state.available()?;
             let project = state.project()?;
-            let mode = if project.semantic.is_some() {
-                ProjectStoreMode::Semantic
-            } else {
-                ProjectStoreMode::Legacy
-            };
             (
                 project.id,
                 project.root.clone(),
                 project.summary.clone(),
                 project.workspace.clone(),
-                mode,
             )
         };
         let workspace_id =
@@ -726,7 +704,6 @@ impl AgentManager {
                 workspace_id: workspace_id.clone(),
                 root,
                 sessions: Vec::new(),
-                mode: project_mode,
             });
         Ok((project_id, summary, workspace_id, workspace))
     }
@@ -1190,9 +1167,6 @@ impl AppHandle {
             let manager = AgentManager::for_handle(&handle)?;
             let (project_id, project_summary, workspace) =
                 manager.verify_session_project(request.session())?;
-            if let Some(canvas_id) = request.canvas() {
-                handle.canvas_slot(canvas_id)?;
-            }
             let message = inline_text_attachments(&workspace, request.message().clone()).await?;
             let outcome = manager
                 .runtime

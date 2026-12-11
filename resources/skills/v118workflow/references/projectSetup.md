@@ -20,26 +20,25 @@ Save in "project configuration": `narrative genre and corresponding knowledge en
 
 ## Setting up the canvas directory
 
-Read [Canvas execution](canvasOperations.md) first, and list existing canvases and folders. Defaults are `画布/剧本.json` and `画布/资产.json`; episode canvases go in `画布/分集/第001集.json` according to actual progress, and not all episodes are pre-created.
+Read [Canvas execution](canvasOperations.md) first, and query existing canvases and folders with `semantic_query`, `ls` and `getCanvas`. Defaults are `canvases/script.json` and `canvases/assets.json`; episode canvases go in `canvases/episodes/001.json` according to actual progress, and not all episodes are pre-created.
 
-- Reuse existing canvases with the correct purpose; verify canvases with the same name but different content first, and do not overwrite them.
-- For a first project, create two blank canvases, script and assets; if this pass only does the script, the asset canvas can be created at the asset stage. Create them one by one and record the returned IDs; do not switch in parallel.
-- When the current tools cannot create or coordinate moving canvases within a directory, first list the current and target positions of the created blank canvases to the user, then ask them to create the directory and place the canvases via the workspace file tree. Explain that the limitation comes from current tool capabilities; after the user replies that it is done and the target canvas is reopened, verify the file list and canvas IDs again.
-- The same archiving steps apply the first time you enter each episode's production. If placement is incomplete, do not start filling that canvas or mark the archive status as complete. Do not use `write` to assemble canvas JSON, and do not put slashes in `addCanvas.name`.
-- Material files are saved by the host in the returned location. `画布/资产.json` is the asset management canvas, not the directory for generated images; do not move `assets/` files to imitate a canvas directory hierarchy.
+- Reuse existing canvases with the correct purpose; read a canvas before changing it and do not overwrite it.
+- For a first project, create two blank canvases, script and assets; if this pass only does the script, the asset canvas can be created at the asset stage. Create each with `write` and `expectedRevision: null`, then add only the nodes that stage needs.
+- Keep the document id stable and use a short ASCII id even when the display name is Chinese. A canvas path and its id are independent; record both.
+- Material files are saved under `media/`. The asset canvas is the asset management view, not the directory for generated images; do not move media files to imitate a canvas directory hierarchy.
 
 ## Canvas ownership
 
 All canvases live in the **project workspace chosen by the user**, not in the skill installation directory. The default structure is below; an existing project may reuse folders and names the user has confirmed, but still keeps one main script canvas, one main asset canvas, and one production canvas per episode.
 
 ```text
-项目工作区/
-└─ 画布/
-   ├─ 剧本.json
-   ├─ 资产.json
-   └─ 分集/
-      ├─ 第001集.json
-      ├─ 第002集.json
+project/
+└─ canvases/
+   ├─ script.json
+   ├─ assets.json
+   └─ episodes/
+      ├─ 001.json
+      ├─ 002.json
       └─ …
 ```
 
@@ -49,22 +48,20 @@ All canvases live in the **project workspace chosen by the user**, not in the sk
 | Assets | Series-wide base and derived assets, parent-child relationships, visual settings, prompts, selected images, episodes used |
 | Episode N | Script source/working snapshot for this episode, director plan, storyboard table, reference media nodes, storyboard images, video, selection and delivery records |
 
-Images in an episode canvas are local references to the same asset files, not a second formal asset library. Cross-canvas edges are not allowed; switch to read the real asset output first, then create reference nodes in this episode. Media files keep their host-returned locations; do not move generation results under `assets/` just to tidy the canvas folder.
-
-The current `addCanvas` has no directory parameter. Complete file-tree placement and rediscover real paths and IDs through the [canvas archiving method](canvasOperations.md#canvas-creation-and-archiving) before filling in outputs.
+The formal text lives in Markdown documents under `docs/`; the script canvas mounts them as `ref` nodes and keeps the index. Entity files under `entities/` hold asset definitions and adopted media; the asset canvas mounts references. Images in an episode canvas are references to the same entity media, not a second formal asset library. There are no cross-canvas edges; read the entity or media path, then mount a reference in this episode. Media files keep their managed paths; do not move generation results under `media/` just to tidy the canvas folder.
 
 ## Canvas output
 
-Create or update the following text nodes in the script canvas:
+Create or update the following documents under `docs/` and mount their references in the script canvas:
 
-| Node | Content |
+| Document | Content |
 | --- | --- |
 | Project configuration | Work title, input type/path, source range, total and current episode count, target duration, aspect ratio, narrative/art style and knowledge adopted, applicable commercial constraints |
-| Canvas index | Purpose, actual relative path, latest canvas ID; add episode canvases after they exist, and do not enter fictitious IDs |
+| Canvas index | Purpose, actual relative path, latest canvas id; add episode canvases after they exist, and do not enter fictitious ids |
 | Stage record | Current scope, existing stages/confirmation basis, current stopping point, missing materials, next step |
 
-When a complete final-draft script is already available as an external file or in chat, after the directory is in place **write it verbatim into the per-episode official text nodes of the script master canvas**, record the original source and the user's final-draft basis, then read back the complete text. If a corresponding official node already exists, verify and reuse it. This branch does not re-create the script, does not require completing the skeleton, and does not re-confirm final content the user has already made clear; episodes outside this production scope do not start downstream work.
+When a complete final-draft script is already available as an external file or in chat, after the directory is in place **write it verbatim into the per-episode official document**, record the original source and the user's final-draft basis, then read back the complete text. If a corresponding document already exists, verify and reuse it. This branch does not re-create the script, does not require completing the skeleton, and does not re-confirm final content the user has already made clear; episodes outside this production scope do not start downstream work.
 
-Write through node functions, then read back the configuration and index, and confirm the paths actually exist and that multiple episodes are not mixed into one canvas. Show the configuration, directory, and next step for user confirmation. After confirmation, projects with a novel input proceed to [Source and chapter events](sourceEvents.md); projects with a complete final-draft script proceed to [Base assets](baseAssets.md) or the specified production stage after the official nodes are written.
+Write through `write` or `edit` with the observed revision, then read back the configuration and index, and confirm the paths actually exist and that multiple episodes are not mixed into one canvas. Show the configuration, directory, and next step for user confirmation. After confirmation, projects with a novel input proceed to [Source and chapter events](sourceEvents.md); projects with a complete final-draft script proceed to [Base assets](baseAssets.md) or the specified production stage after the official nodes are written.
 
 Source: v1.1.8 `data/skills/script_agent_decision.md`, `src/routes/project/addProject.ts`. Canvas and folder organization is this skill's migration convention, not the legacy storage structure.

@@ -232,12 +232,6 @@ fn sse_tool_call_response(
     ScriptedResponse::sse(chunks)
 }
 
-fn legacy_canvas_fixture() -> Vec<u8> {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../canvas/tests/fixtures/legacy-canvas.json");
-    std::fs::read(path).expect("read legacy canvas fixture")
-}
-
 async fn start_app(temp: &TempDir) -> (App, AppHandle) {
     let data = temp.path().join("data");
     let install = temp.path().join("install");
@@ -398,16 +392,20 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn create_legacy_project(root: &Path) {
+async fn create_semantic_project_at(handle: &AppHandle, root: &Path, name: &str) {
     std::fs::create_dir_all(root).expect("create project dir");
-    std::fs::write(root.join("canvas.json"), legacy_canvas_fixture()).expect("write canvas");
+    handle
+        .create_semantic_project(NewSemanticProject::new(root.to_path_buf(), name))
+        .await
+        .expect("create semantic project");
 }
 
 #[tokio::test]
-async fn send_streams_thinking_mutates_canvas_undoes_saves_and_reopens() {
+async fn send_streams_thinking_mutates_semantic_canvas_undoes_saves_and_reopens() {
     let temp = TempDir::new().expect("temp dir");
     let project_dir = temp.path().join("project-a");
-    create_legacy_project(&project_dir);
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-a").await;
     std::fs::write(
         project_dir.join("note.txt"),
         "\u{feff}hello from attachment",
@@ -421,25 +419,28 @@ async fn send_streams_thinking_mutates_canvas_undoes_saves_and_reopens() {
             "addCanvasNode",
             json!({
                 "id": "agent-node-1",
-                "nodeType": "text",
+                "nodeType": "note",
                 "x": 120.0,
                 "y": 80.0,
-                "data": { "label": "Agent Note", "text": "Created by agent" }
+                "data": { "text": "Created by agent" }
             }),
         ),
         sse_text_response(None, "Done adding agent-node-1."),
     ]);
 
-    let (mut app, handle) = start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
     handle
-        .open_project(ProjectLocation::new(project_dir.clone()))
+        .open_semantic_project(ProjectLocation::new(project_dir.clone()))
         .await
         .expect("open project");
-    let canvas_path = WorkspacePath::parse("canvas.json").expect("canvas path");
-    let initial_view = handle.open_canvas(&canvas_path).await.expect("open canvas");
-    let canvas_id = *initial_view.id();
-    let initial_count = initial_view.document().nodes().len();
+    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let initial_count = handle
+        .open_semantic_canvas(&canvas_path)
+        .await
+        .expect("canvas")
+        .document()
+        .nodes()
+        .len();
 
     let session = handle.open_agent_session(None).await.expect("open session");
     let (_, mut session_events) = handle
@@ -448,13 +449,12 @@ async fn send_streams_thinking_mutates_canvas_undoes_saves_and_reopens() {
         .expect("subscribe session");
 
     assert_eq!(server.count(), 0);
-    let message = UserMessage::new("Add a text node").with_attachments(vec![Attachment {
+    let message = UserMessage::new("Add a note node").with_attachments(vec![Attachment {
         name: "note.txt".to_owned(),
         path: "note.txt".to_owned(),
         mime_type: "text/plain".to_owned(),
     }]);
-    let request = AgentMessage::new(session.clone(), message, RunOptions::new(selection))
-        .with_canvas(canvas_id);
+    let request = AgentMessage::new(session.clone(), message, RunOptions::new(selection));
     let task = handle
         .send_agent_message(request)
         .await
@@ -484,27 +484,36 @@ async fn send_streams_thinking_mutates_canvas_undoes_saves_and_reopens() {
     assert!(recorded[0].contains("hello from attachment"));
     assert!(!recorded[0].contains('\u{feff}'));
 
-    let after_agent = handle.canvas_view(&canvas_id).expect("view after agent");
+    let after_agent = handle
+        .open_semantic_canvas(&canvas_path)
+        .await
+        .expect("canvas after agent");
     assert_eq!(after_agent.document().nodes().len(), initial_count + 1);
-    assert!(after_agent.can_undo());
 
-    handle.undo(&canvas_id).await.expect("undo agent edit");
-    let after_undo = handle.canvas_view(&canvas_id).expect("view after undo");
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    let after_undo = handle
+        .open_semantic_canvas(&canvas_path)
+        .await
+        .expect("canvas after undo");
     assert_eq!(after_undo.document().nodes().len(), initial_count);
 
-    handle.redo(&canvas_id).await.expect("redo agent edit");
     handle
-        .save_canvas(&canvas_id, None)
+        .redo_project()
         .await
-        .expect("save canvas");
+        .expect("redo")
+        .expect("redo step");
     handle.close_project().await.expect("close project");
 
     handle
-        .open_project(ProjectLocation::new(project_dir))
+        .open_semantic_project(ProjectLocation::new(project_dir))
         .await
         .expect("reopen project");
     let reopened = handle
-        .open_canvas(&canvas_path)
+        .open_semantic_canvas(&canvas_path)
         .await
         .expect("reopen canvas");
     assert_eq!(reopened.document().nodes().len(), initial_count + 1);
@@ -516,7 +525,8 @@ async fn send_streams_thinking_mutates_canvas_undoes_saves_and_reopens() {
 async fn cancel_during_stream_and_resubscribe_recovers_state() {
     let temp = TempDir::new().expect("temp dir");
     let project_dir = temp.path().join("project-cancel");
-    create_legacy_project(&project_dir);
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-cancel").await;
 
     let (release_tx, release_rx) = mpsc::channel();
     let server = FakeProviderServer::start(vec![ScriptedResponse::held_sse(
@@ -531,10 +541,9 @@ async fn cancel_during_stream_and_resubscribe_recovers_state() {
         release_rx,
     )]);
 
-    let (mut app, handle) = start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
     handle
-        .open_project(ProjectLocation::new(project_dir))
+        .open_semantic_project(ProjectLocation::new(project_dir))
         .await
         .expect("open project");
     let session = handle.open_agent_session(None).await.expect("open session");
@@ -587,8 +596,9 @@ async fn cancel_while_waiting_for_question_and_project_switch_rejects_stale_sess
     let temp = TempDir::new().expect("temp dir");
     let project_a = temp.path().join("project-q-a");
     let project_b = temp.path().join("project-q-b");
-    create_legacy_project(&project_a);
-    create_legacy_project(&project_b);
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_a, "project-q-a").await;
+    create_semantic_project_at(&handle, &project_b, "project-q-b").await;
 
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
@@ -600,10 +610,9 @@ async fn cancel_while_waiting_for_question_and_project_switch_rejects_stale_sess
         sse_text_response(None, "Should not run after cancel"),
     ]);
 
-    let (mut app, handle) = start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
     handle
-        .open_project(ProjectLocation::new(project_a))
+        .open_semantic_project(ProjectLocation::new(project_a))
         .await
         .expect("open project a");
     let session = handle.open_agent_session(None).await.expect("open session");
@@ -646,7 +655,7 @@ async fn cancel_while_waiting_for_question_and_project_switch_rejects_stale_sess
     assert!(stale_reply.is_err());
 
     handle
-        .open_project(ProjectLocation::new(project_b))
+        .open_semantic_project(ProjectLocation::new(project_b))
         .await
         .expect("switch to project b");
     let stale_subscribe = handle.subscribe_agent_session(&session).await;
@@ -656,10 +665,11 @@ async fn cancel_while_waiting_for_question_and_project_switch_rejects_stale_sess
 }
 
 #[tokio::test]
-async fn legacy_session_and_invalid_attachments_rejected_before_model_request() {
+async fn foreign_header_sessions_are_rejected_and_invalid_attachments_precede_model_requests() {
     let temp = TempDir::new().expect("temp dir");
-    let project_dir = temp.path().join("project-legacy");
-    create_legacy_project(&project_dir);
+    let project_dir = temp.path().join("project-foreign-session");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-foreign-session").await;
     let sessions_dir = project_dir.join(".agent/sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
     std::fs::write(
@@ -667,39 +677,39 @@ async fn legacy_session_and_invalid_attachments_rejected_before_model_request() 
         "{\"type\":\"session\",\"version\":1,\"id\":\"legacy-1\"}\n",
     )
     .expect("write legacy session");
+    std::fs::write(
+        project_dir.join(".openflow/sessions/foreign.jsonl"),
+        "{\"type\":\"session\",\"version\":1,\"id\":\"legacy-1\"}\n",
+    )
+    .expect("write foreign session");
     std::fs::write(project_dir.join("bad.txt"), [0xff, 0xfe, 0xfd]).expect("write invalid utf8");
     std::fs::write(project_dir.join("huge.txt"), vec![b'a'; 400_001]).expect("write oversized");
 
     let server = FakeProviderServer::start(Vec::new());
-    let (mut app, handle) = start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
     handle
-        .open_project(ProjectLocation::new(project_dir))
+        .open_semantic_project(ProjectLocation::new(project_dir.clone()))
         .await
         .expect("open project");
 
-    let legacy_file = SessionFile::parse("legacy-master.jsonl").expect("legacy file name");
-    let legacy_session = handle
-        .open_agent_session(Some(legacy_file))
+    let listed = handle.list_agent_sessions().await.expect("sessions");
+    assert!(
+        listed
+            .iter()
+            .all(|session| session.file.as_str() != "foreign.jsonl")
+    );
+    let foreign_error = handle
+        .open_agent_session(Some(
+            SessionFile::parse("foreign.jsonl").expect("foreign file name"),
+        ))
         .await
-        .expect("open legacy session read-only");
-    let (legacy_snapshot, _) = handle
-        .subscribe_agent_session(&legacy_session)
-        .await
-        .expect("subscribe legacy session");
-    assert!(legacy_snapshot.readonly);
-    let legacy_error = handle
-        .apply_agent_command(
-            &legacy_session,
-            AgentCommand::Rename {
-                name: "Renamed".to_owned(),
-                expected: None,
-            },
-        )
-        .await
-        .err()
-        .expect("mutating legacy session rejected");
-    assert_eq!(legacy_error.code().as_str(), "agent.session_invalid");
+        .expect_err("foreign session refused");
+    assert_eq!(foreign_error.code().as_str(), "agent.session_invalid");
+    assert!(
+        !std::fs::read_to_string(project_dir.join(".agent/sessions/legacy-master.jsonl"))
+            .expect("legacy session bytes")
+            .is_empty()
+    );
 
     let session = handle.open_agent_session(None).await.expect("new session");
     let bad_utf8 = handle
@@ -742,9 +752,12 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
     let temp = TempDir::new().expect("temp dir");
     let project_a = temp.path().join("project-mac-a");
     let project_b = temp.path().join("project-mac-b");
-    create_legacy_project(&project_a);
-    create_legacy_project(&project_b);
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_a, "project-mac-a").await;
+    create_semantic_project_at(&handle, &project_b, "project-mac-b").await;
     std::fs::write(project_a.join("notes.txt"), "initial line\n").expect("write notes");
+    let canvas_text = std::fs::read_to_string(project_a.join("canvases/main.json"))
+        .expect("initial semantic canvas");
 
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
@@ -752,7 +765,7 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
             "call-patch-protected",
             "apply_patch",
             json!({
-                "patch": "*** Begin Patch\n*** Update File: canvas.json\n@@\n-{\n+{\"x\":1\n*** End Patch"
+                "patch": "*** Begin Patch\n*** Update File: canvases/main.json\n@@\n-{\n+{\"x\":1\n*** End Patch"
             }),
         ),
         sse_tool_call_response(
@@ -791,26 +804,19 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
         ),
     ]);
 
-    let (mut app, handle) = start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
     handle
-        .open_project(ProjectLocation::new(project_a.clone()))
+        .open_semantic_project(ProjectLocation::new(project_a.clone()))
         .await
         .expect("open project a");
-    let canvas_path = WorkspacePath::parse("canvas.json").expect("canvas path");
-    let canvas_view = handle.open_canvas(&canvas_path).await.expect("open canvas");
-    let canvas_id = *canvas_view.id();
     let session = handle.open_agent_session(None).await.expect("open session");
 
     let task = handle
-        .send_agent_message(
-            AgentMessage::new(
-                session.clone(),
-                UserMessage::new("Patch files"),
-                RunOptions::new(selection.clone()),
-            )
-            .with_canvas(canvas_id),
-        )
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("Patch files"),
+            RunOptions::new(selection.clone()),
+        ))
         .await
         .expect("send patch run");
 
@@ -839,13 +845,10 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
         std::fs::read_to_string(project_a.join("notes.txt")).expect("read patched notes"),
         "patched line\n"
     );
-    let (after_patch_snapshot, _) = handle.subscribe();
-    let canvas_state = after_patch_snapshot
-        .canvases()
-        .iter()
-        .find(|item| item.canvas() == &canvas_id)
-        .expect("canvas state");
-    assert!(canvas_state.external_change().is_none());
+    assert_eq!(
+        std::fs::read_to_string(project_a.join("canvases/main.json")).expect("canvas after patch"),
+        canvas_text
+    );
 
     let deny_task = handle
         .send_agent_message(AgentMessage::new(
@@ -893,7 +896,7 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
         .expect("send switch run");
     let switch_approval_id = wait_for_approval(&handle).await;
     handle
-        .open_project(ProjectLocation::new(project_b))
+        .open_semantic_project(ProjectLocation::new(project_b))
         .await
         .expect("switch to project b");
     let expired_error = handle
@@ -911,7 +914,8 @@ async fn macos_approvals_protected_paths_and_external_change_behavior() {
 async fn macos_command_external_change_and_cancel_invalidates_approval() {
     let temp = TempDir::new().expect("temp dir");
     let project_dir = temp.path().join("project-mac-ext");
-    create_legacy_project(&project_dir);
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-mac-ext").await;
 
     let server = FakeProviderServer::start(vec![
         sse_tool_call_response(
@@ -930,7 +934,7 @@ async fn macos_command_external_change_and_cancel_invalidates_approval() {
                 "cmd": [
                     "/bin/sh",
                     "-c",
-                    "printf '{\"openflowCanvas\":true,\"nodes\":[],\"edges\":[],\"viewport\":{\"x\":99,\"y\":0,\"zoom\":1}}' > canvas.json"
+                    "printf '{\"schemaVersion\":2,\"id\":\"main\",\"name\":\"Main\",\"nodes\":[]}' > canvases/main.json"
                 ],
                 "sandbox_permissions": "require_escalated",
                 "justification": "test external modification"
@@ -939,15 +943,11 @@ async fn macos_command_external_change_and_cancel_invalidates_approval() {
         sse_text_response(None, "Modified canvas externally."),
     ]);
 
-    let (mut app, handle) = start_app(&temp).await;
     let selection = configure_provider(&handle, &server.base_url).await;
     handle
-        .open_project(ProjectLocation::new(project_dir.clone()))
+        .open_semantic_project(ProjectLocation::new(project_dir.clone()))
         .await
         .expect("open project");
-    let canvas_path = WorkspacePath::parse("canvas.json").expect("canvas path");
-    let canvas_view = handle.open_canvas(&canvas_path).await.expect("open canvas");
-    let canvas_id = *canvas_view.id();
     let session = handle.open_agent_session(None).await.expect("open session");
 
     let cancel_task = handle
@@ -984,22 +984,11 @@ async fn macos_command_external_change_and_cancel_invalidates_approval() {
     let modify_output = modify_task.result().await.expect("modify output");
     assert_eq!(modify_output.outcome(), &RunOutcome::Completed);
 
-    let mut saw_external_change = false;
-    for _ in 0..40 {
-        let (snapshot, _) = handle.subscribe();
-        if snapshot
-            .canvases()
-            .iter()
-            .find(|item| item.canvas() == &canvas_id)
-            .and_then(|item| item.external_change())
-            .is_some()
-        {
-            saw_external_change = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(saw_external_change);
+    assert!(
+        std::fs::read_to_string(project_dir.join("canvases/main.json"))
+            .expect("externally modified canvas")
+            .contains("schemaVersion")
+    );
     assert!(!project_dir.join("cancelled.txt").exists());
 
     app.shutdown().await.expect("shutdown");
