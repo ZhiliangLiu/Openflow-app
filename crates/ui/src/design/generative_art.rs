@@ -6,19 +6,13 @@ use gpui_kit::{
     App, Background, Bounds, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
     RenderOnce, StyleRefinement, Styled, Window, canvas, div, point, px,
 };
-use theme::{AppTheme, Category};
+use theme::AppTheme;
 
 const SPLITMIX_INCREMENT: u64 = 0x9e37_79b9_7f4a_7c15;
 const SPLITMIX_MULTIPLIER_A: u64 = 0xbf58_476d_1ce4_e5b9;
 const SPLITMIX_MULTIPLIER_B: u64 = 0x94d0_49bb_1331_11eb;
 const CACHE_CAPACITY: usize = 64;
-const CATEGORIES: [Category; 5] = [
-    Category::Language,
-    Category::Image,
-    Category::Video,
-    Category::Audio,
-    Category::Tool,
-];
+const HAIRLINE_WIDTH_PX: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ArtTone {
@@ -125,6 +119,14 @@ struct Disk {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+struct Arch {
+    left: f32,
+    right: f32,
+    spring_y: f32,
+    bottom_y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Ribbon {
     start: NormalizedPoint,
     end: NormalizedPoint,
@@ -136,22 +138,34 @@ struct Ribbon {
     lower_b: NormalizedPoint,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Patch {
-    dots: Vec<Disk>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CurveStroke {
+    start: NormalizedPoint,
+    end: NormalizedPoint,
+    control_a: NormalizedPoint,
+    control_b: NormalizedPoint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompositionMotif {
+    ArchStage,
+    SilkFlow,
+    ApertureArc,
+    LightPlanes,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Primitive {
+    Arch(Arch),
     Disk(Disk),
     Ribbon(Ribbon),
-    Patch(Patch),
+    Hairline(CurveStroke),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Composition {
     hue_seed: u64,
-    category: usize,
+    motif: CompositionMotif,
     primitives: Vec<Primitive>,
 }
 
@@ -160,27 +174,21 @@ impl Composition {
         let mut state = seed;
         let hue_seed = splitmix_next(&mut state);
         let mirror = splitmix_next(&mut state) & 1 == 1;
-        let category = (splitmix_next(&mut state) % CATEGORIES.len() as u64) as usize;
-        let ribbon_offset = signed_fraction(splitmix_next(&mut state)) * 0.025;
-        let second_ribbon = splitmix_next(&mut state) & 1 == 1;
-        let patch_x = 0.31 + signed_fraction(splitmix_next(&mut state)) * 0.012;
-        let patch_y = 0.34 + signed_fraction(splitmix_next(&mut state)) * 0.012;
-        let disk_x = 0.61 + unit_fraction(splitmix_next(&mut state)) * 0.02;
-        let disk_y = 0.47 + unit_fraction(splitmix_next(&mut state)) * 0.02;
+        let motif = match splitmix_next(&mut state) % 4 {
+            0 => CompositionMotif::ArchStage,
+            1 => CompositionMotif::SilkFlow,
+            2 => CompositionMotif::ApertureArc,
+            _ => CompositionMotif::LightPlanes,
+        };
+        let shift_x = signed_fraction(splitmix_next(&mut state)) * 0.03;
+        let shift_y = signed_fraction(splitmix_next(&mut state)) * 0.03;
 
-        let mut primitives = vec![Primitive::Ribbon(ribbon(ribbon_offset))];
-        if second_ribbon {
-            primitives.push(Primitive::Ribbon(scale_ribbon(ribbon(-ribbon_offset))));
-        }
-        primitives.push(Primitive::Disk(Disk {
-            center: NormalizedPoint {
-                x: disk_x,
-                y: disk_y,
-            },
-            radius_x: 0.34,
-            radius_y: 0.44,
-        }));
-        primitives.push(Primitive::Patch(patch(patch_x, patch_y)));
+        let mut primitives = match motif {
+            CompositionMotif::ArchStage => arch_stage_primitives(shift_x, shift_y),
+            CompositionMotif::SilkFlow => silk_flow_primitives(shift_x, shift_y),
+            CompositionMotif::ApertureArc => aperture_arc_primitives(shift_x, shift_y),
+            CompositionMotif::LightPlanes => light_planes_primitives(shift_x, shift_y),
+        };
 
         if mirror {
             for primitive in &mut primitives {
@@ -190,10 +198,318 @@ impl Composition {
 
         Self {
             hue_seed,
-            category,
+            motif,
             primitives,
         }
     }
+}
+
+fn arch_stage_primitives(shift_x: f32, shift_y: f32) -> Vec<Primitive> {
+    vec![
+        Primitive::Arch(Arch {
+            left: 0.44 + shift_x,
+            right: 0.86 + shift_x,
+            spring_y: 0.38 + shift_y,
+            bottom_y: 0.92,
+        }),
+        Primitive::Ribbon(Ribbon {
+            start: NormalizedPoint {
+                x: 0.14,
+                y: 0.84 + shift_y,
+            },
+            end: NormalizedPoint {
+                x: 0.72 + shift_x,
+                y: 0.34 + shift_y,
+            },
+            upper_a: NormalizedPoint {
+                x: 0.34,
+                y: 0.72 + shift_y,
+            },
+            upper_b: NormalizedPoint {
+                x: 0.56 + shift_x,
+                y: 0.50 + shift_y,
+            },
+            return_start: NormalizedPoint {
+                x: 0.74 + shift_x,
+                y: 0.42 + shift_y,
+            },
+            return_end: NormalizedPoint {
+                x: 0.22,
+                y: 0.90 + shift_y,
+            },
+            lower_a: NormalizedPoint {
+                x: 0.58 + shift_x,
+                y: 0.62 + shift_y,
+            },
+            lower_b: NormalizedPoint {
+                x: 0.40,
+                y: 0.82 + shift_y,
+            },
+        }),
+        Primitive::Disk(Disk {
+            center: NormalizedPoint {
+                x: 0.72 + shift_x,
+                y: 0.33 + shift_y,
+            },
+            radius_x: 0.06,
+            radius_y: 0.08,
+        }),
+        Primitive::Hairline(CurveStroke {
+            start: NormalizedPoint {
+                x: 0.41 + shift_x,
+                y: 0.92,
+            },
+            end: NormalizedPoint {
+                x: 0.89 + shift_x,
+                y: 0.38 + shift_y,
+            },
+            control_a: NormalizedPoint {
+                x: 0.41 + shift_x,
+                y: 0.14 + shift_y,
+            },
+            control_b: NormalizedPoint {
+                x: 0.89 + shift_x,
+                y: 0.14 + shift_y,
+            },
+        }),
+    ]
+}
+
+fn silk_flow_primitives(shift_x: f32, shift_y: f32) -> Vec<Primitive> {
+    vec![
+        Primitive::Ribbon(Ribbon {
+            start: NormalizedPoint {
+                x: 0.06,
+                y: 0.62 + shift_y,
+            },
+            end: NormalizedPoint {
+                x: 0.92,
+                y: 0.36 + shift_y,
+            },
+            upper_a: NormalizedPoint {
+                x: 0.28 + shift_x,
+                y: 0.22 + shift_y,
+            },
+            upper_b: NormalizedPoint {
+                x: 0.62 + shift_x,
+                y: 0.72 + shift_y,
+            },
+            return_start: NormalizedPoint {
+                x: 0.94,
+                y: 0.52 + shift_y,
+            },
+            return_end: NormalizedPoint {
+                x: 0.08,
+                y: 0.78 + shift_y,
+            },
+            lower_a: NormalizedPoint {
+                x: 0.64 + shift_x,
+                y: 0.86 + shift_y,
+            },
+            lower_b: NormalizedPoint {
+                x: 0.32 + shift_x,
+                y: 0.46 + shift_y,
+            },
+        }),
+        Primitive::Ribbon(Ribbon {
+            start: NormalizedPoint {
+                x: 0.18,
+                y: 0.72 + shift_y,
+            },
+            end: NormalizedPoint {
+                x: 0.88,
+                y: 0.26 + shift_y,
+            },
+            upper_a: NormalizedPoint {
+                x: 0.42 + shift_x,
+                y: 0.40 + shift_y,
+            },
+            upper_b: NormalizedPoint {
+                x: 0.68 + shift_x,
+                y: 0.54 + shift_y,
+            },
+            return_start: NormalizedPoint {
+                x: 0.90,
+                y: 0.36 + shift_y,
+            },
+            return_end: NormalizedPoint {
+                x: 0.24,
+                y: 0.82 + shift_y,
+            },
+            lower_a: NormalizedPoint {
+                x: 0.70 + shift_x,
+                y: 0.66 + shift_y,
+            },
+            lower_b: NormalizedPoint {
+                x: 0.44 + shift_x,
+                y: 0.56 + shift_y,
+            },
+        }),
+        Primitive::Disk(Disk {
+            center: NormalizedPoint {
+                x: 0.64 + shift_x,
+                y: 0.40 + shift_y,
+            },
+            radius_x: 0.13,
+            radius_y: 0.17,
+        }),
+        Primitive::Hairline(CurveStroke {
+            start: NormalizedPoint {
+                x: 0.08,
+                y: 0.58 + shift_y,
+            },
+            end: NormalizedPoint {
+                x: 0.92,
+                y: 0.30 + shift_y,
+            },
+            control_a: NormalizedPoint {
+                x: 0.34 + shift_x,
+                y: 0.18 + shift_y,
+            },
+            control_b: NormalizedPoint {
+                x: 0.64 + shift_x,
+                y: 0.76 + shift_y,
+            },
+        }),
+    ]
+}
+
+fn aperture_arc_primitives(shift_x: f32, shift_y: f32) -> Vec<Primitive> {
+    vec![
+        Primitive::Disk(Disk {
+            center: NormalizedPoint {
+                x: 0.64 + shift_x,
+                y: 0.46 + shift_y,
+            },
+            radius_x: 0.28,
+            radius_y: 0.37,
+        }),
+        Primitive::Ribbon(Ribbon {
+            start: NormalizedPoint {
+                x: 0.10,
+                y: 0.36 + shift_y,
+            },
+            end: NormalizedPoint {
+                x: 0.90,
+                y: 0.74 + shift_y,
+            },
+            upper_a: NormalizedPoint {
+                x: 0.36 + shift_x,
+                y: 0.44 + shift_y,
+            },
+            upper_b: NormalizedPoint {
+                x: 0.64 + shift_x,
+                y: 0.56 + shift_y,
+            },
+            return_start: NormalizedPoint {
+                x: 0.88,
+                y: 0.84 + shift_y,
+            },
+            return_end: NormalizedPoint {
+                x: 0.08,
+                y: 0.48 + shift_y,
+            },
+            lower_a: NormalizedPoint {
+                x: 0.60 + shift_x,
+                y: 0.68 + shift_y,
+            },
+            lower_b: NormalizedPoint {
+                x: 0.34 + shift_x,
+                y: 0.56 + shift_y,
+            },
+        }),
+        Primitive::Disk(Disk {
+            center: NormalizedPoint {
+                x: 0.50 + shift_x,
+                y: 0.54 + shift_y,
+            },
+            radius_x: 0.06,
+            radius_y: 0.08,
+        }),
+        Primitive::Hairline(CurveStroke {
+            start: NormalizedPoint {
+                x: 0.34 + shift_x,
+                y: 0.22 + shift_y,
+            },
+            end: NormalizedPoint {
+                x: 0.74 + shift_x,
+                y: 0.82 + shift_y,
+            },
+            control_a: NormalizedPoint {
+                x: 0.58 + shift_x,
+                y: 0.24 + shift_y,
+            },
+            control_b: NormalizedPoint {
+                x: 0.74 + shift_x,
+                y: 0.52 + shift_y,
+            },
+        }),
+    ]
+}
+
+fn light_planes_primitives(shift_x: f32, shift_y: f32) -> Vec<Primitive> {
+    vec![
+        Primitive::Arch(Arch {
+            left: 0.50 + shift_x,
+            right: 0.90 + shift_x,
+            spring_y: 0.44 + shift_y,
+            bottom_y: 0.94,
+        }),
+        Primitive::Ribbon(Ribbon {
+            start: NormalizedPoint {
+                x: 0.16,
+                y: 0.20 + shift_y,
+            },
+            end: NormalizedPoint {
+                x: 0.66 + shift_x,
+                y: 0.48 + shift_y,
+            },
+            upper_a: NormalizedPoint {
+                x: 0.34,
+                y: 0.24 + shift_y,
+            },
+            upper_b: NormalizedPoint {
+                x: 0.52 + shift_x,
+                y: 0.34 + shift_y,
+            },
+            return_start: NormalizedPoint {
+                x: 0.62 + shift_x,
+                y: 0.88,
+            },
+            return_end: NormalizedPoint { x: 0.16, y: 0.88 },
+            lower_a: NormalizedPoint {
+                x: 0.48 + shift_x,
+                y: 0.88,
+            },
+            lower_b: NormalizedPoint { x: 0.30, y: 0.88 },
+        }),
+        Primitive::Disk(Disk {
+            center: NormalizedPoint {
+                x: 0.34 + shift_x,
+                y: 0.34 + shift_y,
+            },
+            radius_x: 0.14,
+            radius_y: 0.18,
+        }),
+        Primitive::Hairline(CurveStroke {
+            start: NormalizedPoint {
+                x: 0.72 + shift_x,
+                y: 0.08,
+            },
+            end: NormalizedPoint {
+                x: 0.72 + shift_x,
+                y: 0.92,
+            },
+            control_a: NormalizedPoint {
+                x: 0.72 + shift_x,
+                y: 0.36,
+            },
+            control_b: NormalizedPoint {
+                x: 0.72 + shift_x,
+                y: 0.64,
+            },
+        }),
+    ]
 }
 
 fn splitmix_next(state: &mut u64) -> u64 {
@@ -212,83 +528,18 @@ fn signed_fraction(word: u64) -> f32 {
     unit_fraction(word) * 2.0 - 1.0
 }
 
-fn ribbon(jitter: f32) -> Ribbon {
-    Ribbon {
-        start: NormalizedPoint {
-            x: 0.05,
-            y: 0.63 + jitter,
-        },
-        end: NormalizedPoint {
-            x: 0.85,
-            y: 0.47 + jitter,
-        },
-        upper_a: NormalizedPoint {
-            x: 0.18,
-            y: 0.19 + jitter,
-        },
-        upper_b: NormalizedPoint {
-            x: 0.55,
-            y: 0.68 + jitter,
-        },
-        return_start: NormalizedPoint {
-            x: 0.90,
-            y: 0.72 + jitter,
-        },
-        return_end: NormalizedPoint {
-            x: 0.11,
-            y: 0.88 + jitter,
-        },
-        lower_a: NormalizedPoint {
-            x: 0.64,
-            y: 0.93 + jitter,
-        },
-        lower_b: NormalizedPoint {
-            x: 0.38,
-            y: 0.64 + jitter,
-        },
-    }
-}
-
-fn scale_ribbon(ribbon: Ribbon) -> Ribbon {
-    let scale = |point: NormalizedPoint| NormalizedPoint {
-        x: point.x * 0.58 + 0.32,
-        y: point.y * 0.55 + 0.06,
-    };
-    Ribbon {
-        start: scale(ribbon.start),
-        end: scale(ribbon.end),
-        upper_a: scale(ribbon.upper_a),
-        upper_b: scale(ribbon.upper_b),
-        return_start: scale(ribbon.return_start),
-        return_end: scale(ribbon.return_end),
-        lower_a: scale(ribbon.lower_a),
-        lower_b: scale(ribbon.lower_b),
-    }
-}
-
-fn patch(origin_x: f32, origin_y: f32) -> Patch {
-    let mut dots = Vec::with_capacity(6);
-    for row in 0..2 {
-        for column in 0..3 {
-            dots.push(Disk {
-                center: NormalizedPoint {
-                    x: origin_x + column as f32 * 0.065,
-                    y: origin_y + row as f32 * 0.07,
-                },
-                radius_x: 0.02,
-                radius_y: 0.025,
-            });
-        }
-    }
-    Patch { dots }
-}
-
 fn mirror_point(point: &mut NormalizedPoint) {
     point.x = 1.0 - point.x;
 }
 
 fn mirror_primitive(primitive: &mut Primitive) {
     match primitive {
+        Primitive::Arch(arch) => {
+            let left = 1.0 - arch.right;
+            let right = 1.0 - arch.left;
+            arch.left = left;
+            arch.right = right;
+        }
         Primitive::Disk(disk) => mirror_point(&mut disk.center),
         Primitive::Ribbon(ribbon) => {
             mirror_point(&mut ribbon.start);
@@ -300,20 +551,22 @@ fn mirror_primitive(primitive: &mut Primitive) {
             mirror_point(&mut ribbon.lower_a);
             mirror_point(&mut ribbon.lower_b);
         }
-        Primitive::Patch(patch) => {
-            for dot in &mut patch.dots {
-                mirror_point(&mut dot.center);
-            }
+        Primitive::Hairline(curve) => {
+            mirror_point(&mut curve.start);
+            mirror_point(&mut curve.end);
+            mirror_point(&mut curve.control_a);
+            mirror_point(&mut curve.control_b);
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PaintRole {
-    Disk,
+    Stage,
     Ribbon,
     AccentRibbon,
-    Patch,
+    FocalOrb,
+    Hairline,
 }
 
 #[derive(Clone, Debug)]
@@ -325,7 +578,6 @@ struct PaintedShape {
 #[derive(Clone, Debug)]
 struct ArtGeometry {
     hue_seed: u64,
-    category: usize,
     shapes: Vec<PaintedShape>,
 }
 
@@ -352,7 +604,6 @@ fn geometry_for(seed: u64, bounds: Bounds<Pixels>) -> ArtGeometry {
         let composition = Composition::new(seed);
         let geometry = ArtGeometry {
             hue_seed: composition.hue_seed,
-            category: composition.category,
             shapes: build_shapes(&composition, bounds),
         };
         if cache.len() >= CACHE_CAPACITY {
@@ -370,9 +621,21 @@ fn geometry_for(seed: u64, bounds: Bounds<Pixels>) -> ArtGeometry {
 fn build_shapes(composition: &Composition, bounds: Bounds<Pixels>) -> Vec<PaintedShape> {
     let mut shapes = Vec::with_capacity(composition.primitives.len());
     let mut ribbon_index = 0;
+    let mut disk_index = 0;
     for primitive in &composition.primitives {
         let (role, path) = match primitive {
-            Primitive::Disk(disk) => (PaintRole::Disk, build_disk(disk, bounds)),
+            Primitive::Arch(arch) => (PaintRole::Stage, build_arch(arch, bounds)),
+            Primitive::Disk(disk) => {
+                let role = if disk_index == 0
+                    && matches!(composition.motif, CompositionMotif::ApertureArc)
+                {
+                    PaintRole::Stage
+                } else {
+                    PaintRole::FocalOrb
+                };
+                disk_index += 1;
+                (role, build_disk(disk, bounds))
+            }
             Primitive::Ribbon(ribbon) => {
                 let role = if ribbon_index == 0 {
                     PaintRole::Ribbon
@@ -382,7 +645,7 @@ fn build_shapes(composition: &Composition, bounds: Bounds<Pixels>) -> Vec<Painte
                 ribbon_index += 1;
                 (role, build_ribbon(ribbon, bounds))
             }
-            Primitive::Patch(patch) => (PaintRole::Patch, build_patch(patch, bounds)),
+            Primitive::Hairline(curve) => (PaintRole::Hairline, build_hairline(curve, bounds)),
         };
         if let Some(path) = path {
             shapes.push(PaintedShape { role, path });
@@ -400,6 +663,30 @@ fn map_point(bounds: Bounds<Pixels>, normalized: NormalizedPoint) -> Point<Pixel
 
 fn pixel_radius(bounds: Bounds<Pixels>, disk: &Disk) -> Pixels {
     (bounds.size.width * disk.radius_x).min(bounds.size.height * disk.radius_y)
+}
+
+fn build_arch(arch: &Arch, bounds: Bounds<Pixels>) -> Option<Path> {
+    let left_x = bounds.origin.x + bounds.size.width * arch.left;
+    let right_x = bounds.origin.x + bounds.size.width * arch.right;
+    let spring_y = bounds.origin.y + bounds.size.height * arch.spring_y;
+    let bottom_y = bounds.origin.y + bounds.size.height * arch.bottom_y;
+    let radius = (right_x - left_x) * 0.5;
+    if radius <= px(0.) || bottom_y <= spring_y {
+        return None;
+    }
+    let mut builder = PathBuilder::fill();
+    builder.move_to(point(left_x, bottom_y));
+    builder.line_to(point(left_x, spring_y));
+    builder.arc_to(
+        point(radius, radius),
+        px(0.),
+        false,
+        true,
+        point(right_x, spring_y),
+    );
+    builder.line_to(point(right_x, bottom_y));
+    builder.close();
+    builder.build().ok()
 }
 
 fn build_disk(disk: &Disk, bounds: Bounds<Pixels>) -> Option<Path> {
@@ -446,36 +733,14 @@ fn build_ribbon(ribbon: &Ribbon, bounds: Bounds<Pixels>) -> Option<Path> {
     builder.build().ok()
 }
 
-fn build_patch(patch: &Patch, bounds: Bounds<Pixels>) -> Option<Path> {
-    let mut builder = PathBuilder::fill();
-    let mut contour_count = 0;
-    for dot in &patch.dots {
-        let center = map_point(bounds, dot.center);
-        let radius = pixel_radius(bounds, dot);
-        if radius <= px(0.) {
-            continue;
-        }
-        builder.move_to(point(center.x - radius, center.y));
-        builder.arc_to(
-            point(radius, radius),
-            px(0.),
-            false,
-            true,
-            point(center.x + radius, center.y),
-        );
-        builder.arc_to(
-            point(radius, radius),
-            px(0.),
-            false,
-            true,
-            point(center.x - radius, center.y),
-        );
-        builder.close();
-        contour_count += 1;
-    }
-    if contour_count == 0 {
-        return None;
-    }
+fn build_hairline(curve: &CurveStroke, bounds: Bounds<Pixels>) -> Option<Path> {
+    let mut builder = PathBuilder::stroke(px(HAIRLINE_WIDTH_PX));
+    builder.move_to(map_point(bounds, curve.start));
+    builder.cubic_bezier_to(
+        map_point(bounds, curve.end),
+        map_point(bounds, curve.control_a),
+        map_point(bounds, curve.control_b),
+    );
     builder.build().ok()
 }
 
@@ -485,39 +750,49 @@ fn paint_fill(
     geometry: &ArtGeometry,
     theme: &AppTheme,
 ) -> Background {
-    let category = CATEGORIES
-        .get(geometry.category)
-        .copied()
-        .unwrap_or(Category::Text);
-    let cover = theme.cover_gradient(geometry.hue_seed);
+    let cover = theme.curated_cover_gradient(geometry.hue_seed);
+    let accent = theme.curated_cover_accent(geometry.hue_seed);
+    let hairline = theme.colors.text.primary;
     let muted = theme.colors.text.muted;
     match tone {
         ArtTone::Vivid => match role {
-            PaintRole::Disk => cover.opacity(0.90),
-            PaintRole::Ribbon => theme.category(category).opacity(0.35).into(),
-            PaintRole::AccentRibbon => cover.opacity(0.35),
-            PaintRole::Patch => muted.opacity(0.55).into(),
+            PaintRole::Stage => cover.opacity(0.92),
+            PaintRole::Ribbon => accent.opacity(0.32).into(),
+            PaintRole::AccentRibbon => cover.opacity(0.42),
+            PaintRole::FocalOrb => accent.opacity(0.78).into(),
+            PaintRole::Hairline => hairline.opacity(0.14).into(),
         },
         ArtTone::Soft => match role {
-            PaintRole::Disk => cover.opacity(0.68),
-            PaintRole::Ribbon => theme.category(category).opacity(0.18).into(),
-            PaintRole::AccentRibbon => cover.opacity(0.18),
-            PaintRole::Patch => muted.opacity(0.36).into(),
+            PaintRole::Stage => cover.opacity(0.76),
+            PaintRole::Ribbon => accent.opacity(0.22).into(),
+            PaintRole::AccentRibbon => cover.opacity(0.28),
+            PaintRole::FocalOrb => accent.opacity(0.54).into(),
+            PaintRole::Hairline => hairline.opacity(0.11).into(),
         },
         ArtTone::Muted => match role {
-            PaintRole::Disk => muted.opacity(0.22).into(),
+            PaintRole::Stage => muted.opacity(0.20).into(),
             PaintRole::Ribbon => muted.opacity(0.12).into(),
-            PaintRole::AccentRibbon => muted.opacity(0.16).into(),
-            PaintRole::Patch => muted.opacity(0.32).into(),
+            PaintRole::AccentRibbon => muted.opacity(0.15).into(),
+            PaintRole::FocalOrb => muted.opacity(0.28).into(),
+            PaintRole::Hairline => muted.opacity(0.18).into(),
         },
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Composition, Disk, Primitive, Ribbon};
+    use super::{Arch, Composition, CurveStroke, Disk, Primitive, Ribbon};
     use std::collections::HashSet;
     use theme::{ThemePreference, ThemeRegistry};
+
+    fn arch_points(arch: &Arch, points: &mut Vec<(f32, f32)>) {
+        let radius = (arch.right - arch.left) * 0.5;
+        points.push((arch.left, arch.bottom_y));
+        points.push((arch.right, arch.bottom_y));
+        points.push((arch.left, arch.spring_y));
+        points.push((arch.right, arch.spring_y));
+        points.push(((arch.left + arch.right) * 0.5, arch.spring_y - radius));
+    }
 
     fn disk_points(disk: &Disk, points: &mut Vec<(f32, f32)>) {
         points.push((disk.center.x, disk.center.y));
@@ -542,17 +817,20 @@ mod tests {
         }
     }
 
+    fn curve_points(curve: &CurveStroke, points: &mut Vec<(f32, f32)>) {
+        for point in [curve.start, curve.end, curve.control_a, curve.control_b] {
+            points.push((point.x, point.y));
+        }
+    }
+
     fn normalized_points(composition: &Composition) -> Vec<(f32, f32)> {
         let mut points = Vec::new();
         for primitive in &composition.primitives {
             match primitive {
+                Primitive::Arch(arch) => arch_points(arch, &mut points),
                 Primitive::Disk(disk) => disk_points(disk, &mut points),
                 Primitive::Ribbon(ribbon) => ribbon_points(ribbon, &mut points),
-                Primitive::Patch(patch) => {
-                    for dot in &patch.dots {
-                        disk_points(dot, &mut points);
-                    }
-                }
+                Primitive::Hairline(curve) => curve_points(curve, &mut points),
             }
         }
         points
@@ -588,21 +866,18 @@ mod tests {
         let mut resolved = Vec::new();
         for seed in 0..20 {
             let composition = Composition::new(seed);
-            let pair = (
-                composition.hue_seed % 360,
-                28 + (composition.hue_seed / 360) % 17,
-            );
-            resolved.push((pair, theme.cover_gradient(composition.hue_seed)));
+            let slot = composition.hue_seed % 12;
+            resolved.push((slot, theme.curated_cover_gradient(composition.hue_seed)));
         }
-        let distinct: HashSet<_> = resolved.iter().map(|(pair, _)| *pair).collect();
+        let distinct: HashSet<_> = resolved.iter().map(|(slot, _)| *slot).collect();
         assert!(
             distinct.len() >= 6,
-            "only {} distinct hue pairs",
+            "only {} distinct curated palettes",
             distinct.len()
         );
-        for (pair, background) in &resolved {
-            for (other_pair, other_background) in &resolved {
-                if pair == other_pair {
+        for (slot, background) in &resolved {
+            for (other_slot, other_background) in &resolved {
+                if slot == other_slot {
                     assert_eq!(background, other_background);
                 }
             }

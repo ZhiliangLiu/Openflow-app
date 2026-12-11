@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use app::{
-    AppError, AppHandle, CancellationToken, CompiledPosePrompt, DepthPlacement,
-    HorizontalPlacement, JointDragTarget, MAX_POSE_SUBJECTS, OrbitCamera, PhysicsSolveReport,
-    PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome, PoseInteractionProjection,
-    PosePreset, PoseRenderChannel, PoseScene, PoseSubject, PreviewFrame, PreviewQuality,
-    PreviewSize, ProjectedGizmoAxes, SceneVec2, SceneVec3, SkeletonJoint, SymbolId,
-    palette_entry_for_index,
+    AppError, AppHandle, CancellationToken, CompiledPosePrompt, ContactPin, ContactPinTarget,
+    DepthPlacement, HorizontalPlacement, JointDragTarget, MAX_POSE_SUBJECTS, OrbitCamera,
+    PhysicsSolveReport, PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome,
+    PoseInteractionProjection, PosePreset, PoseRenderChannel, PoseScene, PoseStudioDocument,
+    PoseSubject, PreviewFrame, PreviewQuality, PreviewSize, ProjectedGizmoAxes, SceneVec2,
+    SceneVec3, SkeletonJoint, SymbolId, palette_entry_for_index,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Sizable as _;
@@ -137,6 +137,104 @@ impl PoseStudioState {
 
     pub fn set_gizmo(&mut self, gizmo: Option<ProjectedGizmoAxes>) {
         self.latest_gizmo = gizmo;
+    }
+
+    pub fn load_document(&mut self, document: PoseStudioDocument) {
+        self.scene = document.scene;
+        self.camera = document.camera;
+        self.compose_two_slot_sheet = document.compose_two_slot_sheet;
+        let still_exists = self
+            .scene
+            .subjects
+            .iter()
+            .any(|subject| subject.subject_id == self.selected_subject_id);
+        if !still_exists && let Some(first) = self.scene.subjects.first() {
+            self.selected_subject_id = first.subject_id.clone();
+        }
+        self.latest_gizmo = None;
+    }
+
+    pub fn is_joint_pinned(&self, subject_id: &str, joint: SkeletonJoint) -> bool {
+        self.scene
+            .subjects
+            .iter()
+            .find(|subject| subject.subject_id == subject_id)
+            .is_some_and(|subject| subject.pins.iter().any(|pin| pin.joint == joint))
+    }
+
+    pub fn selected_joint_pinned(&self) -> bool {
+        self.is_joint_pinned(&self.selected_subject_id, self.selected_joint)
+    }
+
+    pub fn active_pin_count(&self) -> usize {
+        self.scene
+            .subjects
+            .iter()
+            .map(|subject| subject.pins.len())
+            .sum()
+    }
+
+    pub fn pin_selected_joint_to_ground(&mut self) -> bool {
+        let Some(subject) = self
+            .scene
+            .subjects
+            .iter_mut()
+            .find(|candidate| candidate.subject_id == self.selected_subject_id)
+        else {
+            return false;
+        };
+        subject.pins.retain(|pin| pin.joint != self.selected_joint);
+        subject.pins.push(ContactPin::new(
+            self.selected_joint,
+            ContactPinTarget::GroundPlane,
+            0.95,
+        ));
+        true
+    }
+
+    pub fn pin_selected_joint_to_partner(&mut self) -> bool {
+        if self.scene.subjects.len() < 2 {
+            return false;
+        }
+        let Some(selected_index) = self
+            .scene
+            .subjects
+            .iter()
+            .position(|candidate| candidate.subject_id == self.selected_subject_id)
+        else {
+            return false;
+        };
+        let partner_index = (selected_index + 1) % self.scene.subjects.len();
+        let partner_id = self.scene.subjects[partner_index].subject_id.clone();
+        let target_joint = mirrored_partner_joint(self.selected_joint);
+        let Some(subject) = self.scene.subjects.get_mut(selected_index) else {
+            return false;
+        };
+        subject.pins.retain(|pin| pin.joint != self.selected_joint);
+        subject.pins.push(ContactPin::new(
+            self.selected_joint,
+            ContactPinTarget::SubjectJoint {
+                target_subject_id: partner_id,
+                target_joint,
+                offset: SceneVec3::ZERO,
+            },
+            0.92,
+        ));
+        true
+    }
+
+    pub fn clear_selected_joint_pin(&mut self) -> bool {
+        let Some(subject) = self
+            .scene
+            .subjects
+            .iter_mut()
+            .find(|candidate| candidate.subject_id == self.selected_subject_id)
+        else {
+            return false;
+        };
+        let before = subject.pins.len();
+        subject.pins.retain(|pin| pin.joint != self.selected_joint);
+        subject.pins.len() != before
     }
 
     pub fn apply_preset(&mut self, preset: PosePreset) {
@@ -420,6 +518,7 @@ pub struct PoseStudioPanel {
     app: AppHandle,
     target_node: SymbolId,
     state: PoseStudioState,
+    load_task: Option<Task<()>>,
     preview_task: Option<Task<()>>,
     preview_in_flight: bool,
     queued_preview: Option<PreviewQuality>,
@@ -441,6 +540,7 @@ impl PoseStudioPanel {
             app,
             target_node,
             state: PoseStudioState::default(),
+            load_task: None,
             preview_task: None,
             preview_in_flight: false,
             queued_preview: None,
@@ -459,7 +559,33 @@ impl PoseStudioPanel {
     }
 
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        self.request_preview(PreviewQuality::Final, cx);
+        let handle = self.app.clone();
+        let target_node = self.target_node.clone();
+        self.load_task = Some(cx.spawn(async move |this, cx| {
+            let result = handle
+                .pose_load_for_image_node(target_node, CancellationToken::new())
+                .await;
+            if let Err(error) = this.update(cx, |panel, cx| {
+                panel.load_task = None;
+                match result {
+                    Ok(Some(loaded)) => {
+                        panel.state.load_document(loaded.document().clone());
+                        panel.adopted_pose = Some(loaded.pose_id().clone());
+                        panel.bind_unbound_characters();
+                        panel.refresh_gizmo();
+                    }
+                    Ok(None) => {}
+                    Err(error) if error.code().as_str() == "scene.cancelled" => {}
+                    Err(error) => {
+                        logging::warn!(reason = %error.code(), "pose studio reload failed");
+                    }
+                }
+                panel.request_preview(PreviewQuality::Final, cx);
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "pose studio load update failed");
+            }
+        }));
     }
 
     pub fn target_node(&self) -> &SymbolId {
@@ -490,6 +616,7 @@ impl PoseStudioPanel {
     }
 
     fn invalidate_drag_tasks(&mut self) {
+        self.load_task = None;
         self.drag_sequence = self.drag_sequence.saturating_add(1);
         self.pending_drag_delta = (0.0, 0.0);
         self.drag_task = None;
@@ -552,6 +679,7 @@ impl PoseStudioPanel {
     }
 
     fn select_channel(&mut self, channel: PoseRenderChannel, cx: &mut Context<Self>) {
+        self.load_task = None;
         self.state.set_channel(channel);
         self.request_preview(PreviewQuality::Final, cx);
         cx.notify();
@@ -572,9 +700,74 @@ impl PoseStudioPanel {
     }
 
     fn toggle_composite_sheet(&mut self, cx: &mut Context<Self>) {
+        self.load_task = None;
         self.state.toggle_composite_sheet();
         self.request_preview(PreviewQuality::Final, cx);
         cx.notify();
+    }
+
+    fn settle_physics(&mut self, cx: &mut Context<Self>) {
+        let Ok(viewport) =
+            PreviewSize::new(INTERACTIVE_VIEWPORT_WIDTH, INTERACTIVE_VIEWPORT_HEIGHT)
+        else {
+            return;
+        };
+        self.drag_sequence = self.drag_sequence.saturating_add(1);
+        let sequence = self.drag_sequence;
+        let handle = self.app.clone();
+        let scene = self.state.scene().clone();
+        let camera = self.state.camera();
+        self.drag_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { handle.pose_drag_joint(scene, camera, viewport, None) },
+                )
+                .await;
+            if let Err(error) = this.update(cx, |panel, cx| {
+                panel.drag_task = None;
+                if sequence == panel.drag_sequence {
+                    match result {
+                        Ok(outcome) => {
+                            panel.applied_drag_sequence = sequence;
+                            panel.state.apply_solve_outcome(outcome);
+                            panel.refresh_gizmo();
+                            panel.request_preview(PreviewQuality::Final, cx);
+                            panel.error = None;
+                        }
+                        Err(error) => {
+                            panel.error = Some(crate::i18n::localize_error(&error).message.into());
+                        }
+                    }
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "pose studio settle update failed");
+            }
+        }));
+    }
+
+    fn pin_to_ground(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
+        if self.state.pin_selected_joint_to_ground() {
+            self.settle_physics(cx);
+            cx.notify();
+        }
+    }
+
+    fn pin_to_partner(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
+        if self.state.pin_selected_joint_to_partner() {
+            self.settle_physics(cx);
+            cx.notify();
+        }
+    }
+
+    fn clear_joint_pin(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_drag_tasks();
+        if self.state.clear_selected_joint_pin() {
+            self.settle_physics(cx);
+            cx.notify();
+        }
     }
 
     fn request_preview(&mut self, quality: PreviewQuality, cx: &mut Context<Self>) {
@@ -747,6 +940,7 @@ impl PoseStudioPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.load_task = None;
         self.state.select_joint(subject_id, joint);
         self.state.begin_drag(event.position, false);
         self.pending_drag_delta = (0.0, 0.0);
@@ -760,6 +954,7 @@ impl PoseStudioPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.load_task = None;
         self.state.begin_drag(event.position, true);
         cx.notify();
     }
@@ -807,6 +1002,7 @@ impl PoseStudioPanel {
         if delta.abs() <= f32::EPSILON {
             return;
         }
+        self.load_task = None;
         self.state.zoom_camera_by(delta / 32.0);
         self.request_preview(PreviewQuality::Interactive, cx);
         self.settle_task = Some(cx.spawn(async move |this, cx| {
@@ -825,6 +1021,7 @@ impl PoseStudioPanel {
         if self.saving {
             return;
         }
+        self.load_task = None;
         let pose_id_text = format!("{}_pose", self.target_node.as_str());
         let pose_id = match SymbolId::parse(&pose_id_text) {
             Ok(pose_id) => pose_id,
@@ -914,6 +1111,7 @@ impl PoseStudioPanel {
                 let subject_id = joint.subject_id.clone();
                 let joint_kind = joint.joint;
                 let selected = subject_id == selected_subject && joint_kind == selected_joint;
+                let pinned = self.state.is_joint_pinned(&subject_id, joint_kind);
                 let fill = colors
                     .get(&subject_id)
                     .copied()
@@ -935,11 +1133,15 @@ impl PoseStudioPanel {
                     .h(px(diameter))
                     .rounded_full()
                     .bg(fill)
-                    .border_1()
-                    .border_color(if selected {
-                        theme.colors.accent.text
-                    } else {
-                        theme.colors.text.on_accent
+                    .when(pinned, |dot| {
+                        dot.border_2().border_color(theme.colors.status.warning)
+                    })
+                    .when(!pinned, |dot| {
+                        dot.border_1().border_color(if selected {
+                            theme.colors.accent.text
+                        } else {
+                            theme.colors.text.on_accent
+                        })
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1170,6 +1372,37 @@ impl PoseStudioPanel {
                     })),
             )
             .child(
+                action_button("pose-studio-pin-ground", true, cx)
+                    .xsmall()
+                    .outline()
+                    .label(t!("pose.studio.pin_ground"))
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.pin_to_ground(cx);
+                    })),
+            )
+            .child(
+                action_button("pose-studio-pin-partner", can_remove, cx)
+                    .xsmall()
+                    .outline()
+                    .label(t!("pose.studio.pin_partner"))
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.pin_to_partner(cx);
+                    })),
+            )
+            .child(
+                action_button(
+                    "pose-studio-clear-pin",
+                    self.state.selected_joint_pinned(),
+                    cx,
+                )
+                .xsmall()
+                .ghost()
+                .label(t!("pose.studio.clear_pin"))
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.clear_joint_pin(cx);
+                })),
+            )
+            .child(
                 typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
                     .text_color(theme.colors.text.muted)
                     .child(t!(
@@ -1178,6 +1411,16 @@ impl PoseStudioPanel {
                         limit = crate::format::integer(MAX_POSE_SUBJECTS as i64)
                     )),
             )
+            .when(self.state.active_pin_count() > 0, |row| {
+                row.child(
+                    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                        .text_color(theme.colors.status.warning)
+                        .child(t!(
+                            "pose.studio.pin_count",
+                            count = crate::format::integer(self.state.active_pin_count() as i64)
+                        )),
+                )
+            })
             .into_any_element()
     }
 
@@ -1381,6 +1624,28 @@ impl Render for PoseStudioPanel {
             })
             .child(adopt_button)
             .into_any_element()
+    }
+}
+
+fn mirrored_partner_joint(joint: SkeletonJoint) -> SkeletonJoint {
+    match joint {
+        SkeletonJoint::HandLeft => SkeletonJoint::HandRight,
+        SkeletonJoint::HandRight => SkeletonJoint::HandLeft,
+        SkeletonJoint::ForearmLeft => SkeletonJoint::ForearmRight,
+        SkeletonJoint::ForearmRight => SkeletonJoint::ForearmLeft,
+        SkeletonJoint::ShoulderLeft => SkeletonJoint::ShoulderRight,
+        SkeletonJoint::ShoulderRight => SkeletonJoint::ShoulderLeft,
+        SkeletonJoint::UpperArmLeft => SkeletonJoint::UpperArmRight,
+        SkeletonJoint::UpperArmRight => SkeletonJoint::UpperArmLeft,
+        SkeletonJoint::FootLeft => SkeletonJoint::FootRight,
+        SkeletonJoint::FootRight => SkeletonJoint::FootLeft,
+        SkeletonJoint::ShinLeft => SkeletonJoint::ShinRight,
+        SkeletonJoint::ShinRight => SkeletonJoint::ShinLeft,
+        SkeletonJoint::ThighLeft => SkeletonJoint::ThighRight,
+        SkeletonJoint::ThighRight => SkeletonJoint::ThighLeft,
+        SkeletonJoint::ToeLeft => SkeletonJoint::ToeRight,
+        SkeletonJoint::ToeRight => SkeletonJoint::ToeLeft,
+        other => other,
     }
 }
 
@@ -1603,5 +1868,33 @@ mod tests {
                 )
             })
         }));
+    }
+
+    #[test]
+    fn contact_pin_controls_and_document_reload_update_state() {
+        let mut state = PoseStudioState::default();
+        let baseline = state.active_pin_count();
+        state.select_joint("subject_1", SkeletonJoint::Head);
+        assert!(!state.selected_joint_pinned());
+        assert!(state.pin_selected_joint_to_ground());
+        assert!(state.selected_joint_pinned());
+        assert_eq!(state.active_pin_count(), baseline + 1);
+
+        state.select_joint("subject_1", SkeletonJoint::HandRight);
+        assert!(state.pin_selected_joint_to_partner());
+        assert!(state.is_joint_pinned("subject_1", SkeletonJoint::HandRight));
+        assert_eq!(state.active_pin_count(), baseline + 2);
+
+        assert!(state.clear_selected_joint_pin());
+        assert!(!state.is_joint_pinned("subject_1", SkeletonJoint::HandRight));
+        assert_eq!(state.active_pin_count(), baseline + 1);
+
+        let camera = app::OrbitCamera::default().orbit_by(30.0, 10.0);
+        let document = app::PoseStudioDocument::new(state.scene().clone(), camera, true);
+        let mut reloaded = PoseStudioState::default();
+        reloaded.load_document(document);
+        assert_eq!(reloaded.camera(), camera);
+        assert!(reloaded.compose_two_slot_sheet());
+        assert!(reloaded.is_joint_pinned("subject_1", SkeletonJoint::FootLeft));
     }
 }

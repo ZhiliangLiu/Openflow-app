@@ -180,7 +180,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | --- | --- |
 | Purpose | Hero area of E3 pages: home greeting, welcome page first step, empty project |
 | API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)` (`child` holds the input or primary action) |
-| Tokens | `TypographyRole::Display` or `Hero`; `hero_wash()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#height-classes)) |
+| Tokens | `TypographyRole::Display` or `Hero`; `hero_atmosphere()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#height-classes)) |
 | Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)); the first-reveal motion plays only the first time it appears in a session |
 | Replaces | `home/home.rs` greeting area, `home/welcome.rs` title area |
 
@@ -366,9 +366,9 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Item | Content |
 | --- | --- |
 | Purpose | Empty for the first time, empty within a region, no results |
-| API | `EmptyState::new(id, icon, title).variant(EmptyStateVariant::{Page, Inline, Compact}).description(…).action(…).art(Option<GenerativeArt>).drop_target(Option<DropZone>)` |
-| Tokens | Page: with `art`, a 160 × 120 generated graphic replaces the icon circle; otherwise icon 32 in a 64 px `accent.subtle` circle; `SectionTitle` + `Body`, `radius.card`; Inline: icon 16 + `Body`; Compact: one line `Caption`. Height is decided by the parent |
-| Rules | `art` is only allowed for page-level empty states at E1 and above ([Icons and Illustrations · Placement](ICONOGRAPHY.md#placement-and-sizes)); in-region states and E0 pages use icons only |
+| API | `EmptyState::new(id, icon, title).variant(EmptyStateVariant::{Page, Inline, Compact}).description(…).action(…).art(Option<GenerativeArt>).artwork(impl Into<SharedString>).drop_target(Option<DropZone>)` |
+| Tokens | Page: with `artwork`, a 240 × 180 (`4:3`) curated-art frame with `border.subtle` and `Elevation::Node` shadow replaces the icon circle; with `art` only, a 160 × 120 generated graphic; otherwise icon 32 in a 64 px `accent.subtle` circle; `SectionTitle` + `Body`, `radius.card`; Inline: icon 16 + `Body`; Compact: one line `Caption`. Height is decided by the parent |
+| Rules | `art` and `artwork` are only allowed for page-level empty states at E1 and above ([Icons and Illustrations · Placement](ICONOGRAPHY.md#placement-and-sizes)); in-region states and E0 pages use icons only. `artwork` paints over `art`, which remains the loading fallback |
 | Replaces | `home/projects.rs:578` `render_empty`, `home/plugins.rs:40-75` (including the 402-high container), `home/assets.rs:1465-1500`, `settings/logs.rs:863`, `workspace/workspace.rs:955,967`, the activity column empty text in `home/home.rs:1098/1137`, the empty cards in `settings/connectors.rs:846/936`, the details empty state in `settings/models.rs:2200`, `agent/panel.rs` empty conversation |
 
 #### InlineAlert
@@ -512,8 +512,8 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | Project cover placeholder, page-level empty states, welcome page, generation queue placeholder, full-page errors |
 | API | `GenerativeArt::new(seed: u64).tone(ArtTone::{Vivid, Soft, Muted})` + `Styled` (size only) |
-| Rendering | Inside `canvas()` (`gpui-pre-0.3.15/src/elements/canvas.rs:10`), uses `PathBuilder` (`path_builder.rs:185`, `:196`) to construct 3–5 shapes, filling linear gradients with `paint_path` (`window.rs:5252`); all colors come from `cover_gradient(seed)`, `category()`, and `text.muted`; static |
-| Logic and tests | Seed → composition parameters as pure functions: the same seed is stable, different seeds distribute shapes and hues, and all coordinates are within 0–1 |
+| Rendering | Inside `canvas()` (`gpui-pre-0.3.15/src/elements/canvas.rs:10`), uses `PathBuilder` (`path_builder.rs:185`, `:196`) to construct one of four brand motifs (`ArchStage`, `SilkFlow`, `ApertureArc`, `LightPlanes`) from 3–5 primitives, filling curated gradients with `paint_path` (`window.rs:5252`) and adding a 1.5 px hairline stroke; all colors come from `curated_cover_gradient(seed)`, `curated_cover_accent(seed)`, and `text.primary`; static geometry cached per seed and bounds |
+| Logic and tests | Seed → composition parameters as pure functions: the same seed is stable, different seeds distribute motifs and curated palettes, and all coordinates are within 0–1 |
 | Rules | [Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art), [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#illustrations) |
 
 #### Celebration
@@ -532,10 +532,10 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 
 | Item | Content |
 | --- | --- |
-| Purpose | Project card cover: shows the image when a cover exists; shows a generated cover otherwise |
+| Purpose | Project card cover: shows the image when a cover exists; otherwise shows one of four curated light/dark JPEG covers over a `GenerativeArt` loading fallback |
 | API | `CoverArt::new(project_id: &str, name: SharedString).image(Option<ImageSource>).status(Option<StatusBadge>)` |
-| Rendering | `GenerativeArt::new(hash(project_id)).tone(Soft)` fills the cover area; the project name's first character 28 / 32 600 at the bottom left, `text.primary` 70%; status badge at the top right; `radius.card` on the top two corners. The same project has the same seed in the project card, home "Continue creating", and recent opened |
-| Logic and tests | Unit-test the seed-to-hue-pair mapping as a pure function: the same ID is stable and different IDs distribute across hues |
+| Rendering | `CoverArt` keeps a `4:3` frame; the curated asset is selected by `cover_art_path(seed, mode)` and cropped with `ObjectFit::Cover`; `GenerativeArt::new(hash(project_id)).tone(Soft)` stays underneath as the decode fallback; a bottom `cover_scrim()` protects the first-character monogram (`text.primary`, 88%) and a top `cover_top_scrim()` protects the status badge. The same project has the same seed in the project card, home "Continue creating", and recent opened |
+| Logic and tests | Unit-test the seed-to-cover-slot mapping and curated art asset registration: the same ID is stable, light and dark variants exist for every slot, and the 18 curated assets stay within 1 MB |
 | Replaces | The cover area in `home/projects.rs:800-820` (`:817` folder icon placeholder) |
 
 #### BrandBackdrop
@@ -544,7 +544,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | At most one branded atmosphere per screen: welcome page, About brand card, AI assistant empty state |
 | API | `BrandBackdrop::new().child(…)` |
-| Rendering | `hero_wash()` two-layer linear gradient + `canvas.grid` dots, with dot opacity decreasing linearly from the center outward (custom `Element` drawing, static, not following the pointer) |
+| Rendering | `hero_atmosphere()` three-layer linear gradient plus an Arch & Rising Flow `canvas()` watermark, built once in prepaint and painted with `PathBuilder::stroke`; the arch scales to the available width and height, so it reads in both the tall AI sidebar and the short About card; static, not following the pointer |
 
 ### Foundation Modules
 
@@ -598,7 +598,7 @@ All new tokens live in `library/theme/src/` and do not change the palette file f
 | `app_theme.rs` | `state_layer(base: Hsla, state: Interaction) -> Hsla`, `enum Interaction { Rest, Hover, Pressed, Selected, SelectedHover }` | Composites `state.*` onto the base with `composite_over` (`color.rs:4`) |
 | `app_theme.rs` | `focus_ring(placement: FocusRingPlacement, gap: Hsla) -> Vec<BoxShadow>`, `enum FocusRingPlacement { Outset, Inset }` | Outset: first a 2 px `gap` color ring, then a 2 px `border.focus` ring; Inset: a single 2 px inner shadow |
 | `app_theme.rs` | `floating_shadow(Elevation) -> Vec<BoxShadow>` | `shadow(elevation)`, with a 1 px `effect.highlight` inner highlight appended in Dark mode regardless of style |
-| `app_theme.rs` | `cover_gradient(seed: u64) -> Background`, `hero_wash() -> [Background; 2]` | [Design Language · Gradients](DESIGN_LANGUAGE.md#gradients) |
+| `app_theme.rs` | `cover_gradient(seed: u64) -> Background`, `hero_wash() -> [Background; 2]`, `curated_cover_gradient(seed: u64) -> Background`, `curated_cover_accent(seed: u64) -> Hsla`, `hero_atmosphere() -> [Background; 3]`, `cover_scrim() -> Background`, `cover_top_scrim() -> Background`, `composer_focus_shadow(surface: Hsla) -> Vec<BoxShadow>` | [Design Language · Gradients](DESIGN_LANGUAGE.md#gradients); the curated methods select a fixed light/dark palette used by `GenerativeArt` and curated cover art |
 
 The new fields and methods on `StyleTokens` and `AppTheme` follow the public type rules in `crates/AGENTS.md`; `MotionTokens` and `LayoutTokens` are marked `#[non_exhaustive]`.
 

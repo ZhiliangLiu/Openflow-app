@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
@@ -120,6 +121,10 @@ pub enum Route {
 }
 
 impl Route {
+    fn stage_id(self) -> ElementId {
+        ElementId::Name(SharedString::from(format!("route-stage-{self:?}")))
+    }
+
     pub fn shows_home_sidebar(self) -> bool {
         match self {
             Route::Home
@@ -1366,7 +1371,33 @@ impl Render for AppShell {
                 }),
             )
             .children(error_banners)
-            .child(route_view.cached(StyleRefinement::default().size_full()));
+            .child({
+                let cached = route_view.cached(StyleRefinement::default().size_full());
+                let animate_stage = !cx.reduce_motion() && {
+                    let active = window.is_window_active();
+                    let key =
+                        ElementId::NamedChild(Arc::new(self.route.stage_id()), "fade-latch".into());
+                    *window.use_keyed_state(key, cx, |_, _| active).read(cx)
+                };
+                if animate_stage {
+                    let easing = crate::motion::easing(crate::motion::MotionEasing::Enter, cx);
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .size_full()
+                        .child(cached)
+                        .with_animation(
+                            self.route.stage_id(),
+                            Animation::new(theme.style.motion.fast)
+                                .with_easing(move |progress| easing.sample(progress)),
+                            |stage, delta| stage.opacity(0.86 + 0.14 * delta.clamp(0.0, 1.0)),
+                        )
+                        .into_any_element()
+                } else {
+                    cached.into_any_element()
+                }
+            });
         let mut shell = h_flex()
             .items_stretch()
             .size_full()

@@ -97,11 +97,91 @@ const LOGOS: &[(&str, &[u8])] = &[
     ),
 ];
 
+const COVER_ART_COUNT: usize = 4;
+
+const ART_ASSETS: &[(&str, &[u8])] = &[
+    (
+        "art/welcome-light.jpg",
+        include_bytes!("../../../resources/art/welcome-light.jpg"),
+    ),
+    (
+        "art/welcome-dark.jpg",
+        include_bytes!("../../../resources/art/welcome-dark.jpg"),
+    ),
+    (
+        "art/cover-0-light.jpg",
+        include_bytes!("../../../resources/art/cover-0-light.jpg"),
+    ),
+    (
+        "art/cover-0-dark.jpg",
+        include_bytes!("../../../resources/art/cover-0-dark.jpg"),
+    ),
+    (
+        "art/cover-1-light.jpg",
+        include_bytes!("../../../resources/art/cover-1-light.jpg"),
+    ),
+    (
+        "art/cover-1-dark.jpg",
+        include_bytes!("../../../resources/art/cover-1-dark.jpg"),
+    ),
+    (
+        "art/cover-2-light.jpg",
+        include_bytes!("../../../resources/art/cover-2-light.jpg"),
+    ),
+    (
+        "art/cover-2-dark.jpg",
+        include_bytes!("../../../resources/art/cover-2-dark.jpg"),
+    ),
+    (
+        "art/cover-3-light.jpg",
+        include_bytes!("../../../resources/art/cover-3-light.jpg"),
+    ),
+    (
+        "art/cover-3-dark.jpg",
+        include_bytes!("../../../resources/art/cover-3-dark.jpg"),
+    ),
+    (
+        "art/empty-projects-light.jpg",
+        include_bytes!("../../../resources/art/empty-projects-light.jpg"),
+    ),
+    (
+        "art/empty-projects-dark.jpg",
+        include_bytes!("../../../resources/art/empty-projects-dark.jpg"),
+    ),
+    (
+        "art/empty-assets-light.jpg",
+        include_bytes!("../../../resources/art/empty-assets-light.jpg"),
+    ),
+    (
+        "art/empty-assets-dark.jpg",
+        include_bytes!("../../../resources/art/empty-assets-dark.jpg"),
+    ),
+    (
+        "art/empty-canvas-light.jpg",
+        include_bytes!("../../../resources/art/empty-canvas-light.jpg"),
+    ),
+    (
+        "art/empty-canvas-dark.jpg",
+        include_bytes!("../../../resources/art/empty-canvas-dark.jpg"),
+    ),
+    (
+        "art/empty-agent-light.jpg",
+        include_bytes!("../../../resources/art/empty-agent-light.jpg"),
+    ),
+    (
+        "art/empty-agent-dark.jpg",
+        include_bytes!("../../../resources/art/empty-agent-dark.jpg"),
+    ),
+];
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if let Some((_, bytes)) = LOGOS.iter().find(|(logo_path, _)| *logo_path == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        if let Some((_, bytes)) = ART_ASSETS.iter().find(|(art_path, _)| *art_path == path) {
             return Ok(Some(Cow::Borrowed(*bytes)));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
@@ -116,6 +196,12 @@ impl AssetSource for AppAssets {
             .filter(|(logo_path, _)| logo_path.starts_with(path))
             .map(|(logo_path, _)| SharedString::from(*logo_path))
             .collect::<Vec<_>>();
+        paths.extend(
+            ART_ASSETS
+                .iter()
+                .filter(|(art_path, _)| art_path.starts_with(path))
+                .map(|(art_path, _)| SharedString::from(*art_path)),
+        );
         paths.extend(ExtraIcons.list(path)?);
         paths.extend(Assets.list(path)?);
         Ok(paths)
@@ -138,6 +224,48 @@ pub fn logo_mark_path(points: f32, scale_factor: f32, mode: ResolvedMode) -> &'s
         .map(|(logo_path, _)| *logo_path)
         .find(|logo_path| *logo_path == format!("logos/mark/logo-{variant}{size}.png"))
         .unwrap_or("logos/mark/logo-128.png")
+}
+
+pub fn welcome_art_path(mode: ResolvedMode) -> &'static str {
+    match mode {
+        ResolvedMode::Light => "art/welcome-light.jpg",
+        ResolvedMode::Dark => "art/welcome-dark.jpg",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyArtScene {
+    Projects,
+    Assets,
+    Canvas,
+    Agent,
+}
+
+pub fn empty_art_path(scene: EmptyArtScene, mode: ResolvedMode) -> &'static str {
+    match (scene, mode) {
+        (EmptyArtScene::Projects, ResolvedMode::Light) => "art/empty-projects-light.jpg",
+        (EmptyArtScene::Projects, ResolvedMode::Dark) => "art/empty-projects-dark.jpg",
+        (EmptyArtScene::Assets, ResolvedMode::Light) => "art/empty-assets-light.jpg",
+        (EmptyArtScene::Assets, ResolvedMode::Dark) => "art/empty-assets-dark.jpg",
+        (EmptyArtScene::Canvas, ResolvedMode::Light) => "art/empty-canvas-light.jpg",
+        (EmptyArtScene::Canvas, ResolvedMode::Dark) => "art/empty-canvas-dark.jpg",
+        (EmptyArtScene::Agent, ResolvedMode::Light) => "art/empty-agent-light.jpg",
+        (EmptyArtScene::Agent, ResolvedMode::Dark) => "art/empty-agent-dark.jpg",
+    }
+}
+
+pub fn cover_art_path(seed: u64, mode: ResolvedMode) -> &'static str {
+    let slot = (seed as usize) % COVER_ART_COUNT;
+    match (slot, mode) {
+        (0, ResolvedMode::Light) => "art/cover-0-light.jpg",
+        (0, ResolvedMode::Dark) => "art/cover-0-dark.jpg",
+        (1, ResolvedMode::Light) => "art/cover-1-light.jpg",
+        (1, ResolvedMode::Dark) => "art/cover-1-dark.jpg",
+        (2, ResolvedMode::Light) => "art/cover-2-light.jpg",
+        (2, ResolvedMode::Dark) => "art/cover-2-dark.jpg",
+        (_, ResolvedMode::Light) => "art/cover-3-light.jpg",
+        (_, ResolvedMode::Dark) => "art/cover-3-dark.jpg",
+    }
 }
 
 pub fn logo_mark(points: f32, window: &Window, cx: &gpui_kit::App) -> impl IntoElement {
@@ -179,7 +307,10 @@ pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppAssets, logo_mark_path};
+    use super::{
+        ART_ASSETS, AppAssets, EmptyArtScene, cover_art_path, empty_art_path, logo_mark_path,
+        welcome_art_path,
+    };
     use gpui_kit::AssetSource;
     use theme::ResolvedMode;
 
@@ -214,6 +345,44 @@ mod tests {
                 matches!(assets.load(path), Ok(Some(bytes)) if !bytes.is_empty()),
                 "{path} should be served"
             );
+        }
+    }
+
+    #[test]
+    fn curated_art_assets_stay_within_budget() {
+        let total: usize = ART_ASSETS.iter().map(|(_, bytes)| bytes.len()).sum();
+        assert_eq!(ART_ASSETS.len(), 18);
+        assert!(total <= 1_000_000, "curated art is {total} bytes");
+    }
+
+    #[test]
+    fn curated_art_assets_serve_light_and_dark_variants() {
+        let assets = AppAssets;
+        for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+            let welcome = welcome_art_path(mode);
+            assert!(
+                matches!(assets.load(welcome), Ok(Some(bytes)) if !bytes.is_empty()),
+                "{welcome} should be served"
+            );
+            for seed in 0..4u64 {
+                let cover = cover_art_path(seed, mode);
+                assert!(
+                    matches!(assets.load(cover), Ok(Some(bytes)) if !bytes.is_empty()),
+                    "{cover} should be served"
+                );
+            }
+            for scene in [
+                EmptyArtScene::Projects,
+                EmptyArtScene::Assets,
+                EmptyArtScene::Canvas,
+                EmptyArtScene::Agent,
+            ] {
+                let path = empty_art_path(scene, mode);
+                assert!(
+                    matches!(assets.load(path), Ok(Some(bytes)) if !bytes.is_empty()),
+                    "{path} should be served"
+                );
+            }
         }
     }
 }

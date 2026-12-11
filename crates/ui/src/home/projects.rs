@@ -14,6 +14,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
@@ -21,9 +22,9 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::{
-    AppMenu, AppMenuItem, CoverArt, EmptyState, EmptyStateVariant, FeatureRow, Field, FilterBar,
-    InlineAlert, InteractiveSurface, Row, SearchField, SectionHeader, SegmentedControl,
-    SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
+    AppMenu, AppMenuItem, ArtTone, CoverArt, EmptyState, EmptyStateVariant, FeatureRow, Field,
+    FilterBar, GenerativeArt, InlineAlert, InteractiveSurface, Row, SearchField, SectionHeader,
+    SegmentedControl, SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
@@ -2194,6 +2195,8 @@ impl Render for ProjectsView {
                         t!("projects.empty.title"),
                     )
                     .variant(EmptyStateVariant::Page)
+                    .artwork(empty_art_path(EmptyArtScene::Projects, theme.mode))
+                    .art(Some(GenerativeArt::new(101).tone(ArtTone::Soft)))
                     .description(t!("projects.empty.body"))
                     .action(
                         action_button("projects-empty-open", true, cx)

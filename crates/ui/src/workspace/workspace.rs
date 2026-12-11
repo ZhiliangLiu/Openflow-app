@@ -17,6 +17,7 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention};
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
@@ -24,8 +25,9 @@ use crate::design::media::audio::MiniPlayer;
 use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::{
-    AppMenu, AppMenuItem, AppSplit, OverlayPanel, SplitPanel, StatusDot, StatusTone,
-    TaskCenterPopover, action_button, icon_button, tab_style, typography,
+    AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
+    OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, action_button, icon_button,
+    tab_style, typography,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
 use crate::home::asset_viewer::open_image_viewer;
@@ -2081,12 +2083,18 @@ impl WorkspaceShell {
                 .as_ref()
                 .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
                 .unwrap_or_else(|| {
-                    v_flex()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .child(Label::new(t!("canvas.empty.no_canvas")))
-                        .into_any_element()
+                    EmptyState::new(
+                        "canvas-no-canvas",
+                        Icon::new(concept(Concept::Canvas)),
+                        t!("canvas.empty.no_canvas"),
+                    )
+                    .variant(EmptyStateVariant::Page)
+                    .artwork(empty_art_path(
+                        EmptyArtScene::Canvas,
+                        cx.global::<AppTheme>().mode,
+                    ))
+                    .art(Some(GenerativeArt::new(303).tone(ArtTone::Soft)))
+                    .into_any_element()
                 }),
             CenterMode::Document => self
                 .document
@@ -2415,7 +2423,9 @@ impl WorkspaceShell {
                     .update(cx, |agent, cx| agent.submit_external_prompt(prompt, cx));
                 self.right_tab = WorkspaceRightTab::Assistant;
                 self.layout.right_collapsed = false;
-                self.compact_right_open = true;
+                if self.is_compact() {
+                    self.compact_right_open = true;
+                }
                 self.reset_columns(cx);
                 cx.notify();
             }
