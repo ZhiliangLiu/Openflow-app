@@ -15,17 +15,6 @@ use crate::PortFuture;
 
 const SESSION_ROOT: &str = ".openflow/sessions";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProjectStoreMode {
-    Semantic,
-}
-
-pub(crate) const fn session_root(mode: ProjectStoreMode) -> &'static str {
-    match mode {
-        ProjectStoreMode::Semantic => SESSION_ROOT,
-    }
-}
-
 pub(crate) struct WorkspaceSessionStore {
     workspace: Workspace,
     workspace_id: WorkspaceId,

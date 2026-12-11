@@ -30,8 +30,7 @@ use types::CancellationToken;
 use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
 
 use crate::adapters::{
-    attachment_store, chat_image, dialogs, file_manager, project_clone, project_export,
-    session_store::ProjectStoreMode, url_opener,
+    attachment_store, chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
 };
 use crate::runtime::ClipboardEntry;
 use crate::semantic_run::{
@@ -356,7 +355,7 @@ impl AppHandle {
                 }
                 let extension = sanitized_extension(&source);
                 let hash = attachment_store::sha256_hex(&bytes);
-                let root = attachment_store::attachment_root(ProjectStoreMode::Semantic);
+                let root = attachment_store::attachment_root();
                 let root_path = WorkspacePath::parse(root)?;
                 workspace.create_directory(&root_path).await?;
                 let target = WorkspacePath::parse(&format!("{root}/{hash}.{extension}"))?;

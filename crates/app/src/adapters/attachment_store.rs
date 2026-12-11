@@ -5,15 +5,12 @@ use workspace::{
 };
 
 use crate::PortFuture;
-use crate::adapters::session_store::ProjectStoreMode;
 
 pub(crate) const MAX_MENTION_BYTES: u64 = 100 * 1024 * 1024;
 const ATTACHMENT_ROOT: &str = ".openflow/attachments";
 
-pub(crate) const fn attachment_root(mode: ProjectStoreMode) -> &'static str {
-    match mode {
-        ProjectStoreMode::Semantic => ATTACHMENT_ROOT,
-    }
+pub(crate) const fn attachment_root() -> &'static str {
+    ATTACHMENT_ROOT
 }
 
 pub(crate) struct WorkspaceAttachmentStore {

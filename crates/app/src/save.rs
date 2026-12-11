@@ -28,25 +28,6 @@ impl AppHandle {
         .await
     }
 
-    pub(crate) async fn apply_canvas_checked<F>(
-        &self,
-        id: &CanvasId,
-        command: CanvasCommand,
-        check: F,
-    ) -> Result<CanvasChange, AppError>
-    where
-        F: FnOnce() -> Result<(), AppError> + Send + 'static,
-    {
-        let handle = self.clone();
-        let id = *id;
-        self.on_runtime(async move {
-            handle
-                .apply_canvas_inner_checked(id, command, Some(check))
-                .await
-        })
-        .await
-    }
-
     async fn apply_canvas_inner_checked<F>(
         &self,
         id: CanvasId,
