@@ -338,6 +338,18 @@ impl AppHandle {
         request: SemanticInputBindingRequest,
         cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
+        self.bind_semantic_generation_inputs(vec![request], cancel)
+            .await
+    }
+
+    pub async fn bind_semantic_generation_inputs(
+        &self,
+        requests: Vec<SemanticInputBindingRequest>,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        if requests.is_empty() {
+            return Err(app_error("app.semantic_transaction_invalid"));
+        }
         let handle = self.clone();
         self.on_runtime(async move {
             handle.state().available()?;
@@ -346,46 +358,69 @@ impl AppHandle {
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
-            let row = snapshot
-                .row(request.node.as_str())
-                .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
-            if row.category() != project_model::SymbolCategory::GenerationNode {
-                return Err(app_error("project_model.ref.selector_forbidden"));
+            let mut pending = BTreeMap::<WorkspacePath, PendingBindingFile>::new();
+            for request in &requests {
+                let row = snapshot
+                    .row(request.node.as_str())
+                    .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+                if row.category() != project_model::SymbolCategory::GenerationNode {
+                    return Err(app_error("project_model.ref.selector_forbidden"));
+                }
+                if row.root() != &request.node || !row.members().is_empty() {
+                    return Err(app_error("project_model.ref.selector_forbidden"));
+                }
+                let path = WorkspacePath::parse(row.file())?;
+                if !pending.contains_key(&path) {
+                    let content = workspace.read(&path, &cancel).await?;
+                    let (bytes, revision) = content.into_parts();
+                    let source = String::from_utf8(bytes)
+                        .map_err(|_| app_error("project_model.invalid_schema"))?;
+                    let parsed = project_model::parse_generation_node(&source, revision.as_str());
+                    let generation = parsed
+                        .value()
+                        .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+                    pending.insert(
+                        path.clone(),
+                        PendingBindingFile {
+                            revision,
+                            source,
+                            kind: generation.kind(),
+                            inputs: generation.inputs().to_vec(),
+                        },
+                    );
+                }
+                let Some(file) = pending.get_mut(&path) else {
+                    return Err(app_error("app.semantic_transaction_invalid"));
+                };
+                let role = project_model::InputRole::parse(&request.role)
+                    .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
+                ensure_role_allowed(file.kind, role)?;
+                let target = Target::parse(&request.target)
+                    .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
+                let resolved = resolve(snapshot.core(), &target).map_err(|diagnostic| {
+                    AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str()))
+                        .build()
+                })?;
+                ensure_role_matches_target(role, &resolved)?;
+                file.inputs = updated_inputs(&file.inputs, role, &request.target);
             }
-            if row.root() != &request.node || !row.members().is_empty() {
-                return Err(app_error("project_model.ref.selector_forbidden"));
+            let mut patches = Vec::with_capacity(pending.len());
+            for (path, file) in pending {
+                let (range, replacement) = inputs_replacement(&file.source, &file.inputs)?;
+                let expected_text = file
+                    .source
+                    .get(range.clone())
+                    .ok_or_else(|| app_error("project_model.invalid_schema"))?
+                    .to_owned();
+                patches.push(ProjectPatch::text(
+                    path,
+                    file.revision,
+                    range,
+                    expected_text,
+                    replacement,
+                ));
             }
-            let path = WorkspacePath::parse(row.file())?;
-            let content = workspace.read(&path, &cancel).await?;
-            let (bytes, revision) = content.into_parts();
-            let source = std::str::from_utf8(&bytes)
-                .map_err(|_| app_error("project_model.invalid_schema"))?;
-            let parsed = project_model::parse_generation_node(source, revision.as_str());
-            let generation = parsed
-                .value()
-                .ok_or_else(|| app_error("project_model.invalid_schema"))?;
-            let role = project_model::InputRole::parse(&request.role)
-                .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
-            ensure_role_allowed(generation.kind(), role)?;
-            let target = Target::parse(&request.target)
-                .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
-            let resolved = resolve(snapshot.core(), &target).map_err(|diagnostic| {
-                AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str())).build()
-            })?;
-            ensure_role_matches_target(role, &resolved)?;
-            let bindings = updated_inputs(generation, role, &request.target);
-            let (range, replacement) = inputs_replacement(source, &bindings)?;
-            let expected_text = source
-                .get(range.clone())
-                .ok_or_else(|| app_error("project_model.invalid_schema"))?
-                .to_owned();
-            let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::text(
-                path,
-                revision,
-                range,
-                expected_text,
-                replacement,
-            ));
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
             let receipt = handle.commit_locked(transaction, cancel).await?;
             drop(lane);
             Ok(receipt)
@@ -700,22 +735,36 @@ fn ensure_role_matches_target(
 }
 
 fn updated_inputs(
-    generation: &project_model::GenerationNode,
+    current: &[project_model::InputBinding],
     role: project_model::InputRole,
     target: &str,
 ) -> Vec<project_model::InputBinding> {
     let mut inputs = Vec::new();
     if role.is_single_value() {
-        for binding in generation.inputs() {
+        for binding in current {
             if project_model::InputRole::parse(binding.role()) != Some(role) {
                 inputs.push(binding.clone());
             }
         }
     } else {
-        inputs.extend(generation.inputs().iter().cloned());
+        inputs.extend(current.iter().cloned());
+        let already_bound = inputs.iter().any(|binding| {
+            project_model::InputRole::parse(binding.role()) == Some(role)
+                && binding.target() == target
+        });
+        if already_bound {
+            return inputs;
+        }
     }
     inputs.push(project_model::InputBinding::new(role.as_str(), target));
     inputs
+}
+
+struct PendingBindingFile {
+    revision: FileRevision,
+    source: String,
+    kind: project_model::GenerationKind,
+    inputs: Vec<project_model::InputBinding>,
 }
 
 fn inputs_xml(inputs: &[project_model::InputBinding]) -> String {

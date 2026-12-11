@@ -526,6 +526,7 @@ mod tests {
             settings: None,
             logs: None,
             media: Arc::new(crate::media_generation::MediaCoordinator::new()),
+            pose_studio: Arc::new(crate::pose_studio::PoseStudioCoordinator::new()),
             agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
             clipboard: StateMutex::new(None),
             clipboard_lock: Mutex::new(()),
