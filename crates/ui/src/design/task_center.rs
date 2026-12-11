@@ -69,6 +69,15 @@ fn resumable_generation(task_type: TaskType) -> bool {
     )
 }
 
+fn resume_available(
+    follow_up: Option<TaskFollowUp>,
+    task_project: Option<u64>,
+    open_project: Option<u64>,
+) -> bool {
+    follow_up == Some(TaskFollowUp::Resume)
+        && task_project.is_some_and(|project| Some(project) == open_project)
+}
+
 #[derive(Clone, Copy)]
 struct TaskRowPlacement {
     queue_position: Option<u32>,
@@ -567,6 +576,11 @@ fn render_row(
         }
     });
     let follow_up = task_follow_up(task.state(), task.task_type(), task.retryable());
+    let can_resume = resume_available(
+        follow_up,
+        task.source().project_id(),
+        handle.open_project_id(),
+    );
     let retry =
         (follow_up == Some(TaskFollowUp::Retry) && !actions.retried.contains(&id)).then(|| {
             let retry_weak = weak.clone();
@@ -587,7 +601,7 @@ fn render_row(
                 }
             })
         });
-    let resume = (follow_up == Some(TaskFollowUp::Resume)).then(|| {
+    let resume = can_resume.then(|| {
         let resume_weak = weak.clone();
         let resume_id = id.clone();
         let resuming = actions.resuming.contains(&id);
@@ -612,8 +626,7 @@ fn render_row(
             }
         })
     });
-    let resume_note = matches!(task.state(), TaskState::ResultUnknown(_))
-        .then(|| t!("tasks.resume.body").into_owned());
+    let resume_note = can_resume.then(|| t!("tasks.resume.body").into_owned());
     let open = open_action_available(task, handle.open_project_id()).then(|| {
         let open_handle = handle.clone();
         let open_id = id.clone();
@@ -979,7 +992,7 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 mod tests {
     use super::{
         FINISHED_TASK_RETENTION, TaskFollowUp, finished_within_retention, is_active,
-        needs_attention, result_is_openable, task_failure_reason, task_follow_up,
+        needs_attention, result_is_openable, resume_available, task_failure_reason, task_follow_up,
         task_progress_percent, task_source_label, task_state_label, task_type_icon,
         task_type_label,
     };
@@ -1164,11 +1177,37 @@ mod tests {
             task_follow_up(&unknown, TaskType::Other, false),
             Some(TaskFollowUp::Resume)
         );
+        assert_eq!(
+            task_follow_up(&unknown, TaskType::Other, true),
+            Some(TaskFollowUp::Resume),
+            "retryability never turns an unknown generation into a retry"
+        );
         assert_eq!(task_follow_up(&unknown, TaskType::AgentRun, false), None);
         assert_eq!(
             task_follow_up(&unknown, TaskType::ProjectExport, false),
             None
         );
+    }
+
+    #[test]
+    fn resume_is_offered_only_for_the_open_task_project() {
+        assert!(resume_available(
+            Some(TaskFollowUp::Resume),
+            Some(7),
+            Some(7)
+        ));
+        assert!(!resume_available(
+            Some(TaskFollowUp::Resume),
+            Some(7),
+            Some(8)
+        ));
+        assert!(!resume_available(Some(TaskFollowUp::Resume), Some(7), None));
+        assert!(!resume_available(
+            Some(TaskFollowUp::Retry),
+            Some(7),
+            Some(7)
+        ));
+        assert!(!resume_available(None, Some(7), Some(7)));
     }
 
     #[test]
@@ -1179,6 +1218,11 @@ mod tests {
         assert_eq!(
             task_follow_up(&failed, TaskType::AssetImport, true),
             Some(TaskFollowUp::Retry)
+        );
+        assert_eq!(
+            task_follow_up(&failed, TaskType::ImageGeneration, true),
+            Some(TaskFollowUp::Retry),
+            "a failed generation is retried rather than resumed"
         );
         assert_eq!(task_follow_up(&failed, TaskType::AssetImport, false), None);
         assert_eq!(

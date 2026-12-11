@@ -207,3 +207,6 @@ assets.notice.added:
 assets.notice.retained:
   en: '%{count} assets are still referenced and were kept'
   zh-CN: '%{count} 个素材仍被引用，已保留'
+assets.notice.retained_one:
+  en: '1 asset is still referenced and was kept'
+  zh-CN: '1 个素材仍被引用，已保留'
