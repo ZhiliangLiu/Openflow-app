@@ -314,6 +314,15 @@ fn version_and_root_validation_reject_bad_documents() {
 }
 
 #[test]
+fn byte_order_mark_survives_round_trip() {
+    let bytes: &[u8] =
+        b"\xef\xbb\xbf{\"openflowCanvas\":true,\"version\":2,\"id\":\"main\",\"name\":\"Main\",\"nodes\":[]}";
+    let document = CanvasDocumentV2::parse(bytes).unwrap();
+    assert_eq!(document.to_bytes().unwrap(), bytes);
+    assert_eq!(document.id(), "main");
+}
+
+#[test]
 fn legacy_roots_nodes_and_versions_are_rejected() {
     let mut edges = minimal_value();
     edges["edges"] = json!([]);
