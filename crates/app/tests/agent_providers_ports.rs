@@ -8,7 +8,6 @@ use agent::{
 use providers::{CachedFile, FileCache, FileCacheKey};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
-use types::CancellationToken;
 use workspace::WorkspaceRoot;
 
 pub use app::*;
