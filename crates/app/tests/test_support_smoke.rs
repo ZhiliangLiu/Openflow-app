@@ -4,8 +4,8 @@ use app::test_support::{
     RecordingPlatformPorts, ScriptedTextProvider, ScriptedTextStep, TestAppHarness,
 };
 use app::{
-    AgentMessage, ModelConfig, NewProject, Protocol, ProviderConfig, RunOptions, SaveTarget,
-    TextProviderChange, UserMessage, WorkspacePath,
+    AgentMessage, ModelConfig, NewSemanticProject, Protocol, ProviderConfig, RunOptions,
+    SaveTarget, TextProviderChange, UserMessage, WorkspacePath,
 };
 use providers::{FinishReason, TextEvent};
 use std::sync::Arc;
@@ -24,10 +24,13 @@ async fn harness_starts_records_ports_and_shuts_down() {
     let project = tempfile::tempdir().expect("project");
     std::fs::create_dir_all(project.path()).expect("project dir");
     handle
-        .create_project(NewProject::new(project.path().to_path_buf()))
+        .create_semantic_project(NewSemanticProject::new(
+            project.path().to_path_buf(),
+            "project",
+        ))
         .await
         .expect("create project");
-    let canvas = WorkspacePath::parse("画布1.json").expect("canvas");
+    let canvas = WorkspacePath::parse("canvases/main.json").expect("canvas");
     handle.reveal_project_entry(&canvas).await.expect("reveal");
     assert_eq!(harness.ports().revealed_paths().len(), 1);
     handle.open_url("https://example.com").await.expect("url");
@@ -47,7 +50,10 @@ async fn reveal_registered_project_rejects_unregistered_directory() {
     let handle = harness.handle();
     let project = tempfile::tempdir().expect("project");
     handle
-        .create_project(NewProject::new(project.path().to_path_buf()))
+        .create_semantic_project(NewSemanticProject::new(
+            project.path().to_path_buf(),
+            "project",
+        ))
         .await
         .expect("create project");
     let registered = handle.list_projects().await.expect("projects")[0]
@@ -106,7 +112,10 @@ async fn text_model_choices_are_accepted_by_a_send() {
 
     let project = tempfile::tempdir().expect("project");
     handle
-        .create_project(NewProject::new(project.path().to_path_buf()))
+        .create_semantic_project(NewSemanticProject::new(
+            project.path().to_path_buf(),
+            "project",
+        ))
         .await
         .expect("create project");
 
