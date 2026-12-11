@@ -538,7 +538,7 @@ fn custom_records(records: &[Value], custom_type: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn damaged_and_foreign_session_files_are_listed_read_only_and_cached_by_revision() {
+async fn damaged_session_files_are_listed_read_only_and_foreign_files_are_ignored() {
     let workspace = WorkspaceId::parse("/tmp/agent-session-files-test").unwrap();
     let cwd = workspace.as_str();
     let counters = Arc::new(Counters::default());
@@ -643,7 +643,7 @@ async fn damaged_and_foreign_session_files_are_listed_read_only_and_cached_by_re
     let runtime = runtime(sessions.clone());
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert_eq!(listed.len(), 10);
+    assert_eq!(listed.len(), 9);
     let first_loads = counters.loads.load(Ordering::SeqCst);
     assert_eq!(first_loads, 12);
 
@@ -668,10 +668,6 @@ async fn damaged_and_foreign_session_files_are_listed_read_only_and_cached_by_re
     let future = by_file("future.jsonl");
     assert!(future.readonly);
     assert!(future.name.is_none());
-    let pi_summary = by_file("pi.jsonl");
-    assert!(pi_summary.readonly);
-    assert!(pi_summary.name.is_none());
-    assert_eq!(pi_summary.message_count, 0);
     let unreadable = by_file("unreadable.jsonl");
     assert!(unreadable.readonly);
     assert_eq!(
@@ -693,15 +689,21 @@ async fn damaged_and_foreign_session_files_are_listed_read_only_and_cached_by_re
             .iter()
             .all(|summary| summary.file.as_str() != "child-path.jsonl")
     );
+    assert!(
+        listed
+            .iter()
+            .all(|summary| summary.file.as_str() != "pi.jsonl")
+    );
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert_eq!(counters.loads.load(Ordering::SeqCst), first_loads);
-    assert_eq!(listed.len(), 10);
+    let second_loads = counters.loads.load(Ordering::SeqCst);
+    assert_eq!(second_loads, first_loads + 1);
+    assert_eq!(listed.len(), 9);
 
     sessions.set_revision(&workspace, "good-one.jsonl", 2);
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert_eq!(counters.loads.load(Ordering::SeqCst), first_loads + 1);
-    assert_eq!(listed.len(), 10);
+    assert_eq!(counters.loads.load(Ordering::SeqCst), second_loads + 2);
+    assert_eq!(listed.len(), 9);
 
     assert_eq!(sessions.bytes(&workspace, "truncated.jsonl"), truncated);
     assert_eq!(sessions.bytes(&workspace, "pi.jsonl"), pi);
@@ -1185,7 +1187,7 @@ async fn copied_project_cwd_stays_header_data() {
 }
 
 #[tokio::test]
-async fn pi_and_future_sessions_open_read_only_without_rewriting_bytes() {
+async fn foreign_sessions_are_refused_and_future_sessions_open_read_only_without_rewriting_bytes() {
     let workspace = WorkspaceId::parse("/tmp/agent-foreign-session-test").unwrap();
     let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
     let pi = include_bytes!("fixtures/sessions/pi-tree-v3.jsonl").to_vec();
@@ -1198,28 +1200,37 @@ async fn pi_and_future_sessions_open_read_only_without_rewriting_bytes() {
     let runtime = runtime(sessions.clone());
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.len(), 1);
     assert!(listed.iter().all(|summary| summary.readonly));
 
-    for file in ["pi.jsonl", "future.jsonl"] {
-        let session = runtime
-            .open_session(workspace.clone(), Some(SessionFile::parse(file).unwrap()))
-            .await
-            .unwrap();
-        let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-        assert!(snapshot.readonly);
-        assert!(snapshot.messages.is_empty());
-        let error = runtime
-            .apply(
-                &session,
-                AgentCommand::Rename {
-                    name: "Renamed".to_owned(),
-                    expected: None,
-                },
-            )
-            .await;
-        assert_eq!(error.err(), Some(AgentError::SessionInvalid));
-    }
+    let error = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("pi.jsonl").unwrap()),
+        )
+        .await;
+    assert_eq!(error.err(), Some(AgentError::SessionInvalid));
+
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("future.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.readonly);
+    assert!(snapshot.messages.is_empty());
+    let error = runtime
+        .apply(
+            &session,
+            AgentCommand::Rename {
+                name: "Renamed".to_owned(),
+                expected: None,
+            },
+        )
+        .await;
+    assert_eq!(error.err(), Some(AgentError::SessionInvalid));
     assert_eq!(sessions.bytes(&workspace, "pi.jsonl"), pi);
     assert_eq!(sessions.bytes(&workspace, "future.jsonl"), future);
     assert_eq!(counters_writes(&sessions), 0);

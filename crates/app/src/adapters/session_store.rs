@@ -13,51 +13,34 @@ use workspace::{
 
 use crate::PortFuture;
 
-const LEGACY_SESSION_ROOT: &str = ".agent/sessions";
-const SEMANTIC_SESSION_ROOT: &str = ".openflow/sessions";
+const SESSION_ROOT: &str = ".openflow/sessions";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectStoreMode {
-    Legacy,
     Semantic,
 }
 
 pub(crate) const fn session_root(mode: ProjectStoreMode) -> &'static str {
     match mode {
-        ProjectStoreMode::Legacy => LEGACY_SESSION_ROOT,
-        ProjectStoreMode::Semantic => SEMANTIC_SESSION_ROOT,
+        ProjectStoreMode::Semantic => SESSION_ROOT,
     }
 }
 
 pub(crate) struct WorkspaceSessionStore {
     workspace: Workspace,
     workspace_id: WorkspaceId,
-    mode: ProjectStoreMode,
 }
 
 impl WorkspaceSessionStore {
     pub(crate) fn new(root: WorkspaceRoot, workspace_id: WorkspaceId) -> Self {
-        Self::with_mode(root, workspace_id, ProjectStoreMode::Legacy)
-    }
-
-    pub(crate) fn with_mode(
-        root: WorkspaceRoot,
-        workspace_id: WorkspaceId,
-        mode: ProjectStoreMode,
-    ) -> Self {
         Self {
             workspace: Workspace::new(root),
             workspace_id,
-            mode,
         }
     }
 
-    fn root(&self) -> &'static str {
-        session_root(self.mode)
-    }
-
     async fn ensure_directory(&self) -> Result<(), AgentError> {
-        let path = WorkspacePath::parse(self.root()).map_err(|_| AgentError::SessionStoreIo)?;
+        let path = WorkspacePath::parse(SESSION_ROOT).map_err(|_| AgentError::SessionStoreIo)?;
         self.workspace
             .create_directory(&path)
             .await
@@ -65,7 +48,7 @@ impl WorkspaceSessionStore {
     }
 
     fn session_path(&self, file: &SessionFile) -> Result<WorkspacePath, AgentError> {
-        WorkspacePath::parse(&format!("{}/{}", self.root(), file.as_str()))
+        WorkspacePath::parse(&format!("{SESSION_ROOT}/{}", file.as_str()))
             .map_err(|_| AgentError::InvalidCommand("session_file".to_owned()))
     }
 }
@@ -79,7 +62,8 @@ impl SessionStore for WorkspaceSessionStore {
             if workspace != self.workspace_id {
                 return Err(AgentError::SessionNotFound);
             }
-            let root = WorkspacePath::parse(self.root()).map_err(|_| AgentError::SessionStoreIo)?;
+            let root =
+                WorkspacePath::parse(SESSION_ROOT).map_err(|_| AgentError::SessionStoreIo)?;
             let entries = match self.workspace.list(&root).await {
                 Ok(entries) => entries,
                 Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
