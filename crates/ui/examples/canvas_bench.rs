@@ -33,6 +33,40 @@ impl Render for BenchView {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BudgetVerdict {
+    Pass,
+    Fail,
+    SkippedSoftware,
+}
+
+impl BudgetVerdict {
+    fn new(software: bool, passed: bool) -> Self {
+        if software {
+            Self::SkippedSoftware
+        } else if passed {
+            Self::Pass
+        } else {
+            Self::Fail
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::SkippedSoftware => "skipped-software",
+        }
+    }
+
+    fn failed(self) -> bool {
+        match self {
+            Self::Pass | Self::SkippedSoftware => false,
+            Self::Fail => true,
+        }
+    }
+}
+
 struct BenchState {
     frames: usize,
     requested_edges: usize,
@@ -79,45 +113,49 @@ fn schedule_frame(
         if let Some((recorded, first_frame_ms, percentiles, check)) = finished {
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
-            let success = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
+            let passed = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
             let gpu_specs = window.gpu_specs();
             let software = gpu_specs
                 .as_ref()
                 .is_some_and(|specs| specs.is_software_emulated);
+            let verdict = BudgetVerdict::new(software, passed);
             let renderer = match &gpu_specs {
-                Some(specs) => format!("{:?} device={:?}", renderer_kind(specs.is_software_emulated), specs.device_name),
+                Some(specs) => format!(
+                    "{} device={:?}",
+                    renderer_kind(specs.is_software_emulated),
+                    specs.device_name
+                ),
                 None => "unknown".to_owned(),
-            };
-            let verdict = match (software, success) {
-                (true, true) => "pass-software",
-                (true, false) => "over-software",
-                (false, true) => "pass",
-                (false, false) => "fail",
             };
             let projection = canvas.read(cx).projection();
             let requested_edges = state.borrow().requested_edges;
+            let projected_edges = projection.lines().len();
             println!(
-                "canvas-real-window frames={recorded} nodes={} edges={} requested_edges={requested_edges} renderer={renderer} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={verdict} first_budget={FIRST_FRAME_BUDGET_MS:.1}ms p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms",
+                "canvas-real-window frames={recorded} nodes={} edges={projected_edges} requested_edges={requested_edges} renderer={renderer} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={} first_budget={FIRST_FRAME_BUDGET_MS:.1}ms p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms",
                 projection.cards().len(),
-                projection.lines().len(),
                 percentiles.p50_ms,
                 percentiles.p95_ms,
                 percentiles.p99_ms,
                 percentiles.max_ms,
+                verdict.slug(),
             );
-            if projection.lines().len() != requested_edges {
+            let projection_mismatch = projected_edges != requested_edges;
+            if projection_mismatch {
                 println!(
-                    "canvas-bench note=\"projected edges do not match requested edges\" requested_edges={requested_edges} projected_edges={}",
-                    projection.lines().len()
+                    "canvas-bench note=\"projected edges do not match requested edges\" requested_edges={requested_edges} projected_edges={projected_edges}"
                 );
             }
             if software {
                 println!(
-                    "canvas-bench renderer=software note=\"frame budget checks are not enforced on a software renderer; run --check-budget on hardware\""
+                    "canvas-bench renderer=software note=\"frame budget checks are not enforced on a software renderer; run --check-budget on a hardware renderer\" p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms"
                 );
             }
             let enforce = check && !software;
-            std::process::exit(if enforce && !success { 1 } else { 0 });
+            std::process::exit(if (enforce && verdict.failed()) || (check && projection_mismatch) {
+                1
+            } else {
+                0
+            });
         }
         canvas.update(cx, |_, cx| cx.notify());
         schedule_frame(window, cx, state, canvas);
@@ -137,20 +175,10 @@ fn renderer_kind(software: bool) -> &'static str {
     if software { "software" } else { "hardware" }
 }
 
-fn write_fixture_file(directory: &Path, path: &str, bytes: &[u8]) -> Result<(), AppError> {
-    let target = directory.join(path);
-    if let Some(parent) = target.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        return Err(AppError::builder(app::ErrorCode::from_static("app.io"))
-            .source(error)
-            .build());
-    }
-    std::fs::write(&target, bytes).map_err(|error| {
-        AppError::builder(app::ErrorCode::from_static("app.io"))
-            .source(error)
-            .build()
-    })
+async fn write_fixture(handle: &AppHandle, path: &str, text: &str) -> Result<(), AppError> {
+    let path = WorkspacePath::parse(path)?;
+    handle.write_project_file(&path, text, None).await?;
+    Ok(())
 }
 
 async fn prepare_project(
@@ -167,10 +195,19 @@ async fn prepare_project(
         .await?;
     let fixture = build_dense_semantic_fixture(nodes, edges)?;
     for (path, text) in &fixture.files {
-        write_fixture_file(directory, path, text.as_bytes())?;
+        write_fixture(handle, path, text).await?;
     }
     let canvas_bytes = fixture.canvas.to_bytes().map_err(AppError::from)?;
-    write_fixture_file(directory, "canvases/main.json", &canvas_bytes)?;
+    let canvas_text = String::from_utf8(canvas_bytes).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    let canvas_path = WorkspacePath::parse("canvases/main.json")?;
+    let canvas_revision = handle.semantic_source_revision(&canvas_path)?;
+    handle
+        .write_project_file(&canvas_path, &canvas_text, canvas_revision)
+        .await?;
     handle
         .open_semantic_project(ProjectLocation::new(directory.to_path_buf()))
         .await?;
@@ -311,7 +348,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, fit_zoom};
+    use super::{
+        BudgetVerdict, DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, fit_zoom,
+    };
 
     #[test]
     fn fits_a_thousand_node_grid_into_the_window() {
@@ -327,5 +366,20 @@ mod tests {
     fn keeps_a_small_canvas_at_natural_zoom_and_rejects_a_degenerate_size() {
         assert!((fit_zoom(100.0, 100.0) - 1.0).abs() < 1e-9);
         assert!((fit_zoom(0.0, 0.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn software_renderers_report_the_budget_as_skipped() {
+        assert_eq!(
+            BudgetVerdict::new(true, true).slug(),
+            "skipped-software",
+            "a software renderer never reports a pass"
+        );
+        assert_eq!(BudgetVerdict::new(true, false).slug(), "skipped-software");
+        assert!(!BudgetVerdict::new(true, false).failed());
+        assert_eq!(BudgetVerdict::new(false, true).slug(), "pass");
+        assert!(!BudgetVerdict::new(false, true).failed());
+        assert_eq!(BudgetVerdict::new(false, false).slug(), "fail");
+        assert!(BudgetVerdict::new(false, false).failed());
     }
 }
