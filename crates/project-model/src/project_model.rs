@@ -1,11 +1,21 @@
+pub mod audio_first;
 pub mod compiler;
 pub mod contracts;
+pub mod creative_ops;
 pub mod graph;
 pub mod language;
 mod manifest;
+pub mod recipe;
+pub mod rough_cut;
 pub mod schema;
+pub mod staleness;
 pub mod syntax;
+pub mod triage;
 
+pub use audio_first::{
+    DialogueLine, ShotDurationEstimate, TimedCaption, VoiceBinding, estimate_line_speech_ms,
+    estimate_shot_durations, extract_dialogue_lines, format_srt,
+};
 pub use compiler::{
     AudioMode, BoundSlot, CandidateSlot, CompilePlan, CompileResult, Consumer, EffectFragment,
     InputRole, MediaFactCategory, MediaFactEntry, MediaFactError, MediaFactRequest,
@@ -15,6 +25,12 @@ pub use compiler::{
     update_snapshot,
 };
 pub use contracts::*;
+pub use creative_ops::{
+    BudgetPolicy, BudgetStatus, CanvasSelectionPrompt, ContactSheetEntry, ContinuityIssue,
+    ContinuityIssueKind, ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds,
+    EntityContactSheet, ProjectBudgetLedger, SpendCategory, SpendEntry, build_entity_contact_sheet,
+    evaluate_continuity,
+};
 pub use graph::{DependencyGraph, Freshness, RunLayers, SkipReason, SkippedNode, plan_run};
 pub use language::{
     CompletionItem, CompletionMatch, CompletionQuery, FileTextEdits, HoverData, RenamePlan,
@@ -22,6 +38,14 @@ pub use language::{
     find_references, hover, plan_reference_repair, plan_rename,
 };
 pub use manifest::{check_manifest_agent_write, parse_manifest, update_manifest};
+pub use recipe::{
+    DocumentShotAnchor, InstantiatedNodeDraft, InstantiatedSubgraph, RecipeEdgeTemplate,
+    RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec, ScriptCanvasLinkIndex, SubgraphRecipe,
+};
+pub use rough_cut::{
+    CutPointPair, RoughCutShot, RoughCutTimeline, ShotMediaOverlay, ShotSourceKind,
+    export_capcut_draft_json, export_fcpxml, export_otio_json,
+};
 pub use schema::{
     AliasViolation, DuplicateSearchName, ENTITY_FILE_EXTENSION, Entity, EntityKind,
     GENERATION_NODE_FILE_EXTENSION, GenerationKind, GenerationNode, GenerationParams,
@@ -34,10 +58,19 @@ pub use schema::{
     parse_generation_recipe_source, parse_media_output, parse_text_output, transliterate,
     validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,
 };
+pub use staleness::{
+    AdoptedDigestRecord, CascadeImpactSummary, StalenessCause, StalenessExplanation,
+    content_digest_hex, explain_staleness, summarize_cascade_impact,
+};
 pub use syntax::{
     Address, ExpectedToken, FrameIndex, Identifier, IdentifierRole, MAX_IDENTIFIER_BYTES,
     MAX_REFERENCE_BYTES, MAX_REFERENCES_PER_SOURCE, MediaPath, MediaRoot, MediaSegment,
     RatioBasisPoints, Reference, ReferenceDiagnosticCode, ReferenceScanner, RewriteError, Selector,
     SelectorValue, SymbolAddress, SyntaxError, TimeMilliseconds, is_identifier, parse_address,
     parse_reference, parse_time_literal, scan_references,
+};
+pub use triage::{
+    AnnotationCategory, LightboxTake, MAX_MATRIX_CELLS, MatrixAxis, MatrixCell, MatrixModelOption,
+    MatrixShootPlan, MatrixShootSpec, NormalizedRect, TakeAnnotation, TakeDecision,
+    TakeLightboxSession, TriageCommand, build_patch_prompt_hint,
 };

@@ -1,3 +1,5 @@
+pub mod creative_studio;
+pub mod creative_studio_view;
 pub mod file_tree;
 pub mod pose_studio;
 pub mod project_history;
@@ -12,6 +14,8 @@ pub mod tabs;
 )]
 pub mod workspace;
 
+pub use creative_studio::{CanvasInlinePromptState, CreativeStudioDrawer, CreativeStudioState};
+pub use creative_studio_view::{CreativeStudioEvent, CreativeStudioPanel};
 pub use tabs::{CenterMode, TabStripModel, WorkspaceTabTarget};
 pub use workspace::{WorkspaceLocalLayout, WorkspacePanel, WorkspaceRightTab, WorkspaceShell};
 

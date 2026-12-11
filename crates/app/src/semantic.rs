@@ -504,6 +504,102 @@ impl ProjectLocalState {
         }
     }
 
+    pub fn budget_ledger(&self) -> project_model::ProjectBudgetLedger {
+        self.value
+            .get("creative_studio")
+            .and_then(|s| s.get("budget_ledger"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_budget_ledger(&mut self, ledger: &project_model::ProjectBudgetLedger) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        if let Some(obj) = studio.as_object_mut()
+            && let Ok(val) = serde_json::to_value(ledger)
+        {
+            obj.insert("budget_ledger".to_owned(), val);
+        }
+    }
+
+    pub fn adopted_digests(
+        &self,
+    ) -> std::collections::BTreeMap<String, project_model::AdoptedDigestRecord> {
+        self.value
+            .get("creative_studio")
+            .and_then(|s| s.get("adopted_digests"))
+            .and_then(serde_json::Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(node, value)| {
+                        serde_json::from_value(value.clone())
+                            .ok()
+                            .map(|record| (node.clone(), record))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_adopted_digests(
+        &mut self,
+        digests: &std::collections::BTreeMap<String, project_model::AdoptedDigestRecord>,
+    ) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        if let Some(obj) = studio.as_object_mut()
+            && let Ok(val) = serde_json::to_value(digests)
+        {
+            obj.insert("adopted_digests".to_owned(), val);
+        }
+    }
+
+    pub fn subgraph_recipes(&self) -> Vec<project_model::SubgraphRecipe> {
+        self.value
+            .get("creative_studio")
+            .and_then(|s| s.get("recipes"))
+            .and_then(serde_json::Value::as_array)
+            .map(|recipes| {
+                recipes
+                    .iter()
+                    .filter_map(|recipe| serde_json::from_value(recipe.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_subgraph_recipes(&mut self, recipes: &[project_model::SubgraphRecipe]) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        if let Some(obj) = studio.as_object_mut()
+            && let Ok(val) = serde_json::to_value(recipes)
+        {
+            obj.insert("recipes".to_owned(), val);
+        }
+    }
+
     pub fn set_last_canvas(&mut self, canvas: Option<&str>) {
         let Some(root) = self.root_mut() else {
             return;
@@ -3861,6 +3957,82 @@ mod tests {
         assert_eq!(state.panel_width("library"), Some(280));
         assert_eq!(state.panel_tab("inspector"), Some("properties"));
         assert!(state.document_source_mode("docs/script.md"));
+    }
+
+    #[test]
+    fn local_state_round_trips_creative_studio_payloads() {
+        use project_model::{
+            AdoptedDigestRecord, BudgetPolicy, ProjectBudgetLedger, RecipeNodeTemplate,
+            RecipeParamKind, RecipeParamSpec, SpendCategory, SpendEntry, SubgraphRecipe,
+        };
+
+        let mut state = ProjectLocalState::new("project-id");
+        let ledger = ProjectBudgetLedger {
+            policy: BudgetPolicy {
+                per_run_soft_cap_cents: Some(500),
+                project_soft_cap_cents: Some(9000),
+                warn_threshold_percent: 75,
+            },
+            entries: vec![SpendEntry {
+                node_id: "shot_01".into(),
+                take_id: "take-1".into(),
+                category: SpendCategory::Video,
+                cost_cents: 120,
+                adopted: true,
+            }],
+        };
+        state.set_budget_ledger(&ledger);
+
+        let digests = BTreeMap::from([(
+            "shot_01".to_string(),
+            AdoptedDigestRecord {
+                prompt_digest: Some("prompt-digest".into()),
+                params_digest: Some("params-digest".into()),
+                upstream_revisions: BTreeMap::from([("char_lin".into(), "rev-7".into())]),
+                media_digests: BTreeMap::from([("media/imports/lin.png".into(), "media-7".into())]),
+            },
+        )]);
+        state.set_adopted_digests(&digests);
+
+        let recipe = SubgraphRecipe {
+            id: "cine_still".into(),
+            name: "Cine Still".into(),
+            description: String::new(),
+            params: vec![RecipeParamSpec {
+                key: "hero".into(),
+                label: "Hero".into(),
+                kind: RecipeParamKind::EntityRef,
+                required: true,
+                default_value: None,
+                choices: Vec::new(),
+            }],
+            nodes: vec![RecipeNodeTemplate {
+                slot_id: "key".into(),
+                display_name: "Key".into(),
+                kind: "image-gen".into(),
+                provider: Some("studio".into()),
+                model: Some("image-preview".into()),
+                prompt_template: "@{{{hero}}}".into(),
+                params: BTreeMap::new(),
+                offset_x: 0.0,
+                offset_y: 0.0,
+            }],
+            edges: Vec::new(),
+        };
+        state.set_subgraph_recipes(std::slice::from_ref(&recipe));
+
+        let mut value = state.value().clone();
+        value["creative_studio"]["future_field"] = serde_json::json!("kept");
+        let decoded = ProjectLocalState::from_value(value);
+        assert_eq!(decoded.budget_ledger(), ledger);
+        assert_eq!(decoded.adopted_digests(), digests);
+        assert_eq!(decoded.subgraph_recipes(), vec![recipe]);
+        let mut decoded = decoded;
+        decoded.set_budget_ledger(&ledger);
+        assert_eq!(
+            decoded.value()["creative_studio"]["future_field"],
+            serde_json::json!("kept")
+        );
     }
 
     #[test]
