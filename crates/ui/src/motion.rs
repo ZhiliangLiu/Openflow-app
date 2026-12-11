@@ -146,6 +146,10 @@ pub fn allows_ambient(cx: &App) -> bool {
     !cx.reduce_motion() && cx.active_window().is_some()
 }
 
+pub fn easing(easing: MotionEasing, cx: &App) -> Easing {
+    easing.easing(&cx.global::<AppTheme>().style.motion)
+}
+
 pub fn mix(_theme: &AppTheme, from: Hsla, to: Hsla, factor: f32) -> Hsla {
     let factor = factor.clamp(0., 1.);
     if factor <= 0. {

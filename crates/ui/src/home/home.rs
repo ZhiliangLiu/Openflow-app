@@ -21,7 +21,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Category, FocusRingPlacement, TypographyRole};
+use theme::{AppTheme, Category, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::attachment::AttachmentChip;
@@ -1101,7 +1101,7 @@ impl HomeView {
                         .variant(crate::design::HeroHeaderVariant::Display)
                         .subtitle(t!("home.subtitle"))
                         .wash(!composer_focused)
-                        .first_reveal(false),
+                        .first_reveal(true),
                 ),
             )
             .child(
@@ -1329,9 +1329,7 @@ impl HomeView {
                     })
                     .rounded(style.radius.card)
                     .when(focused, |field| {
-                        field.shadow(
-                            theme.focus_ring(FocusRingPlacement::Inset, colors.surface.panel),
-                        )
+                        field.shadow(theme.composer_focus_shadow(colors.surface.panel))
                     })
                     .child(
                         Textarea::new(&self.composer)

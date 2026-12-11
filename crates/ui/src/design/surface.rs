@@ -171,6 +171,7 @@ impl RenderOnce for InteractiveSurface {
             theme.border_strong()
         };
         let hover_shadow = theme.shadow(Elevation::Node);
+        let hover_bg = theme.state_layer(surface.background, Interaction::Hover);
         let pressed = theme.state_layer(surface.background, Interaction::Pressed);
         let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, surface.background);
         let border_width = if selected {
@@ -203,7 +204,10 @@ impl RenderOnce for InteractiveSurface {
                     .focus_visible(move |style| style.shadow(focus_ring))
                     .when(!window.last_input_was_keyboard(), |element| {
                         element.hover(move |style| {
-                            style.border_color(hover_border).shadow(hover_shadow)
+                            style
+                                .bg(hover_bg)
+                                .border_color(hover_border)
+                                .shadow(hover_shadow)
                         })
                     })
                     .active(move |style| style.bg(pressed))

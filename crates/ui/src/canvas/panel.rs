@@ -21,6 +21,7 @@ use node_graph::{
 use rust_i18n::t;
 use theme::TypographyRole;
 
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::node_card::{
     NodeCardAction, NodeCardRenderer, NodePlayback, NodePlaybackPlayer,
 };
@@ -1623,6 +1624,7 @@ impl CanvasPanel {
         )
         .variant(EmptyStateVariant::Page)
         .description(t!("canvas.empty.description"))
+        .artwork(empty_art_path(EmptyArtScene::Canvas, theme.mode))
         .art(Some(GenerativeArt::new(seed).tone(ArtTone::Vivid)))
         .action(
             v_flex()
@@ -1743,6 +1745,7 @@ impl CanvasPanel {
 impl Render for CanvasPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.has_canvas {
+            let mode = cx.global::<theme::AppTheme>().mode;
             return v_flex()
                 .size_full()
                 .child(
@@ -1751,7 +1754,9 @@ impl Render for CanvasPanel {
                         Icon::new(concept(Concept::Canvas)),
                         t!("canvas.empty.no_canvas"),
                     )
-                    .variant(EmptyStateVariant::Page),
+                    .variant(EmptyStateVariant::Page)
+                    .artwork(empty_art_path(EmptyArtScene::Canvas, mode))
+                    .art(Some(GenerativeArt::new(303).tone(ArtTone::Soft))),
                 )
                 .into_any_element();
         }

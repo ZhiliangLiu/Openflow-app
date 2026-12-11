@@ -26,6 +26,7 @@ use gpui_kit::{
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::dialog::AppDialogWindowExt as _;
 use crate::design::icons::{Concept, asset_type as asset_type_icon, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -38,10 +39,11 @@ use crate::design::media::info::MediaInfo;
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppDialog, AppMenu, AppMenuItem, AppSplit, DialogActions, DialogSize, DialogVariant, DropZone,
-    EmptyState, EmptyStateVariant, FilterBar, HoldToConfirmButton, InlineAlert, OverlayPanel,
-    PageScaffold, PageWidth, Row, ScrollRegion, SearchField, SegmentedControl, SegmentedItem,
-    SelectionBar, SplitPanel, StatusTone, Surface, SurfaceVariant, action_button,
+    AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
+    DropZone, EmptyState, EmptyStateVariant, FilterBar, GenerativeArt, HoldToConfirmButton,
+    InlineAlert, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion, SearchField,
+    SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface, SurfaceVariant,
+    action_button,
 };
 use crate::format;
 use crate::i18n::localize_error;
@@ -2599,6 +2601,8 @@ impl AssetLibraryView {
                 t!("assets.empty"),
             )
             .variant(EmptyStateVariant::Page)
+            .artwork(empty_art_path(EmptyArtScene::Assets, theme.mode))
+            .art(Some(GenerativeArt::new(202).tone(ArtTone::Soft)))
             .description(t!("assets.empty.drop"))
             .action(
                 action_button("assets-empty-import", true, cx)
