@@ -1,7 +1,12 @@
+use std::sync::Arc;
+
 use app::AssetType;
-use gpui_kit::base::{ReduceMotionPreference, h_flex, set_reduce_motion_preference, v_flex};
+use gpui_kit::base::{
+    ReduceMotionPreference, ResizableState, Side, h_flex, set_reduce_motion_preference, v_flex,
+};
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
@@ -10,6 +15,7 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, WindowAppearance,
     div, point, px, size,
 };
+use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
 use theme::{
     AppTheme, AppearanceMode, MediaBackdrop, ResolvedMode, StyleTheme, ThemePreference,
     ThemeRegistry, TypographyRole,
@@ -20,16 +26,18 @@ use super::icons::{Concept, concept};
 use super::media::frame::{MediaFit, MediaFrame, MediaSource, MediaState};
 use super::toast::{Toast, ToastLayer};
 use super::{
-    ActionState, AppDialog, AppSidebar, ArtTone, BrandBackdrop, Celebration, CelebrationGate,
-    ChoiceCard, ColorSwatch, ColumnWidth, CountBadge, CoverArt, DialogActions, DialogSize,
-    DialogVariant, Disclosure, DropZone, EmptyState, EmptyStateVariant, Field, FieldRow, FilterBar,
-    FloatingToolbar, FormActions, FormSection, GenerativeArt, HeroHeader, HeroHeaderVariant,
-    HoldToConfirmButton, IconButton, IconButtonVariant, InlineAlert, MultiStateButton, NavItem,
-    NavSection, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl, SegmentedItem,
-    SelectionBar, SettingRow, SimpleTable, StageProgress, StatusBadge, StatusBadgeVariant,
-    StatusDot, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow, TaskCenterButton,
-    ThemePreview, ToolbarSeparator, action_button, button_state, input_style, list_row,
-    select_style, selection_switch, tab_style, textarea_style, typography,
+    ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
+    Celebration, CelebrationGate, ChoiceCard, ColorSwatch, ColumnWidth, CountBadge, CoverArt,
+    DialogActions, DialogSize, DialogVariant, Disclosure, DropZone, EmptyState, EmptyStateVariant,
+    FeatureRow, Field, FieldRow, FilterBar, FloatingToolbar, FormActions, FormSection,
+    GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, HorizontalScroller,
+    IconButton, IconButtonVariant, InlineAlert, MentionCandidate, MentionPicker, MentionState,
+    MultiStateButton, NavItem, NavSection, OverlayPanel, Row, ScrollRegion, SearchField,
+    SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SettingRow, SimpleTable,
+    SplitPanel, StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
+    SurfaceVariant, TableColumn, TableRow, TaskCenterButton, ThemePreview, ToolbarSeparator,
+    action_button, button_state, completion, input_style, list_row, select_style, selection_switch,
+    tab_style, textarea_style, typography,
 };
 
 pub fn init(cx: &mut App) {
@@ -114,14 +122,18 @@ pub enum StoryId {
     Input,
     Textarea,
     Select,
+    MentionPicker,
     Switch,
     SegmentedControl,
     ChoiceAndSwatch,
     Forms,
     Surface,
+    FeatureAndScroller,
+    Split,
     SectionAndToolbar,
     FilterAndSelection,
     Tabs,
+    Menu,
     RowAndListRow,
     SimpleTable,
     Disclosure,
@@ -133,6 +145,7 @@ pub enum StoryId {
     DropZone,
     Toast,
     Dialog,
+    OverlayPanel,
     MediaFrame,
     HeroAndBrand,
     GenerativeAndCelebration,
@@ -225,6 +238,15 @@ pub const CATALOG: &[StoryEntry] = &[
         icon: Concept::More,
     },
     StoryEntry {
+        id: StoryId::MentionPicker,
+        name: "MentionPicker",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::mention_picker::{MentionPicker, MentionState}",
+        summary: "Keyboard-navigable @-mention completion list with a selected candidate preview.",
+        icon: Concept::Assistant,
+    },
+    StoryEntry {
         id: StoryId::Switch,
         name: "Switch",
         category: StoryCategory::Inputs,
@@ -270,6 +292,24 @@ pub const CATALOG: &[StoryEntry] = &[
         icon: Concept::Group,
     },
     StoryEntry {
+        id: StoryId::FeatureAndScroller,
+        name: "FeatureRow & HorizontalScroller",
+        category: StoryCategory::Layout,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::feature_row::{FeatureRow, HorizontalScroller}",
+        summary: "Responsive feature-plus-grid row and keyboard-scrollable horizontal strip.",
+        icon: Concept::AutoArrange,
+    },
+    StoryEntry {
+        id: StoryId::Split,
+        name: "AppSplit & SplitPanel",
+        category: StoryCategory::Layout,
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::split::{AppSplit, SplitPanel}",
+        summary: "Resizable horizontal or vertical workspace split with persistent panel state.",
+        icon: Concept::Sidebar,
+    },
+    StoryEntry {
         id: StoryId::SectionAndToolbar,
         name: "SectionHeader & FloatingToolbar",
         category: StoryCategory::Layout,
@@ -295,6 +335,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::tab_style",
         summary: "Segmented tab switcher styled with AppTheme pressed and disabled states.",
         icon: Concept::Sidebar,
+    },
+    StoryEntry {
+        id: StoryId::Menu,
+        name: "AppMenu",
+        category: StoryCategory::Collections,
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::menu::{AppMenu, AppMenuItem}",
+        summary: "Menu builder for gpui-kit popup menus with icons, checks, submenus and danger items.",
+        icon: Concept::More,
     },
     StoryEntry {
         id: StoryId::RowAndListRow,
@@ -393,6 +442,15 @@ pub const CATALOG: &[StoryEntry] = &[
         origin: ComponentOrigin::Custom,
         module_path: "design::dialog::{AppDialog, DialogActions}",
         summary: "Modal dialog builder supporting Form, Confirm and Destructive alert variants.",
+        icon: Concept::Focus,
+    },
+    StoryEntry {
+        id: StoryId::OverlayPanel,
+        name: "OverlayPanel",
+        category: StoryCategory::Overlays,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::overlay_panel::OverlayPanel",
+        summary: "Dismissible side panel with focus restoration and reduced-motion-aware enter/exit.",
         icon: Concept::Focus,
     },
     StoryEntry {
@@ -506,6 +564,21 @@ enum ToastToneKind {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlaySideKind {
+    Left,
+    Right,
+}
+
+impl OverlaySideKind {
+    fn side(self) -> Side {
+        match self {
+            Self::Left => Side::Left,
+            Self::Right => Side::Right,
+        }
+    }
+}
+
 struct PlaygroundProps {
     size: Size,
     disabled: bool,
@@ -526,16 +599,24 @@ struct PlaygroundProps {
     switch_checked: bool,
     segmented_value: &'static str,
     segmented_icon_mode: bool,
+    mention_count: usize,
     choice_style: StyleTheme,
     swatch_index: usize,
     surface_variant: SurfaceVariant,
     surface_interactive: bool,
+    feature_present: bool,
+    feature_items: usize,
+    split_vertical: bool,
+    split_left: bool,
+    split_right: bool,
     section_description: bool,
     section_trailing: bool,
     show_selection_bar: bool,
     selection_count: usize,
     filter_choice: &'static str,
     tab_index: usize,
+    menu_checked: bool,
+    menu_disabled: bool,
     row_depth: usize,
     row_leading: bool,
     row_trailing: bool,
@@ -564,6 +645,9 @@ struct PlaygroundProps {
     dialog_variant: DialogVariant,
     dialog_size: DialogSize,
     dialog_primary_disabled: bool,
+    overlay_present: bool,
+    overlay_side: OverlaySideKind,
+    overlay_width: usize,
     media_state: MediaStateKind,
     media_fit: MediaFit,
     media_backdrop: MediaBackdrop,
@@ -602,16 +686,24 @@ impl Default for PlaygroundProps {
             switch_checked: true,
             segmented_value: "canvas",
             segmented_icon_mode: false,
+            mention_count: 3,
             choice_style: StyleTheme::Precision,
             swatch_index: 0,
             surface_variant: SurfaceVariant::Card,
             surface_interactive: false,
+            feature_present: true,
+            feature_items: 4,
+            split_vertical: false,
+            split_left: true,
+            split_right: true,
             section_description: true,
             section_trailing: true,
             show_selection_bar: false,
             selection_count: 3,
             filter_choice: "all",
             tab_index: 0,
+            menu_checked: true,
+            menu_disabled: false,
             row_depth: 0,
             row_leading: true,
             row_trailing: true,
@@ -640,6 +732,9 @@ impl Default for PlaygroundProps {
             dialog_variant: DialogVariant::Form,
             dialog_size: DialogSize::Medium,
             dialog_primary_disabled: false,
+            overlay_present: true,
+            overlay_side: OverlaySideKind::Left,
+            overlay_width: 300,
             media_state: MediaStateKind::Loading,
             media_fit: MediaFit::Contain,
             media_backdrop: MediaBackdrop::Checker,
@@ -669,6 +764,9 @@ pub struct ComponentGalleryView {
     demo_input: Entity<InputState>,
     demo_textarea: Entity<TextareaState>,
     demo_select: Entity<SelectState<Vec<SelectDemoChoice>>>,
+    split_state: Entity<ResizableState>,
+    mention_candidates: Vec<MentionCandidate>,
+    mention_state: MentionState,
     props: PlaygroundProps,
     _subscriptions: Vec<Subscription>,
 }
@@ -753,6 +851,17 @@ impl ComponentGalleryView {
                 },
             ),
         ];
+        let default_props = PlaygroundProps::default();
+        let mention_candidates = demo_mention_candidates();
+        let mut mention_state = MentionState::default();
+        mention_state.refresh(
+            mention_candidates
+                .iter()
+                .take(default_props.mention_count)
+                .cloned()
+                .collect(),
+            0..1,
+        );
         let mut view = Self {
             registry: ThemeRegistry::with_builtins(),
             preference: ThemePreference::default(),
@@ -764,7 +873,10 @@ impl ComponentGalleryView {
             demo_input,
             demo_textarea,
             demo_select,
-            props: PlaygroundProps::default(),
+            split_state: cx.new(|_| ResizableState::default()),
+            mention_candidates,
+            mention_state,
+            props: default_props,
             _subscriptions: subscriptions,
         };
         view.apply_theme(cx);
@@ -788,6 +900,17 @@ impl ComponentGalleryView {
 
     fn reset_props(&mut self, cx: &mut Context<Self>) {
         self.props = PlaygroundProps::default();
+        self.refresh_mentions(cx);
+    }
+
+    fn refresh_mentions(&mut self, cx: &mut Context<Self>) {
+        let candidates = self
+            .mention_candidates
+            .iter()
+            .take(self.props.mention_count)
+            .cloned()
+            .collect();
+        self.mention_state.refresh(candidates, 0..1);
         cx.notify();
     }
 
@@ -1204,6 +1327,32 @@ impl ComponentGalleryView {
                     cx,
                 ))
                 .into_any_element(),
+            StoryId::MentionPicker => {
+                let view = cx.entity().downgrade();
+                div()
+                    .w_full()
+                    .max_w(px(520.))
+                    .child(
+                        MentionPicker::new("demo-mention-picker", &self.mention_state).on_pick(
+                            move |index, _, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        this.mention_state.select(index);
+                                        let address = this
+                                            .mention_state
+                                            .selected()
+                                            .map(|candidate| candidate.address().to_owned())
+                                            .unwrap_or_default();
+                                        this.props.last_event =
+                                            SharedString::from(format!("mention = {address}"));
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                    .into_any_element()
+            }
             StoryId::Switch => {
                 let view = cx.entity().downgrade();
                 h_flex()
@@ -1420,6 +1569,107 @@ impl ComponentGalleryView {
                         .into_any_element()
                 }
             }
+            StoryId::FeatureAndScroller => {
+                let cards: Vec<AnyElement> = (0..p.feature_items)
+                    .map(|index| {
+                        Surface::new()
+                            .variant(SurfaceVariant::Card)
+                            .w_full()
+                            .min_h(px(96.))
+                            .items_center()
+                            .justify_center()
+                            .child(caption(format!("Item {}", index + 1), cx))
+                            .into_any_element()
+                    })
+                    .collect();
+                let strip_cards: Vec<AnyElement> = (0..5)
+                    .map(|index| {
+                        Surface::new()
+                            .variant(SurfaceVariant::Card)
+                            .h(px(88.))
+                            .items_center()
+                            .justify_center()
+                            .child(caption(format!("Card {}", index + 1), cx))
+                            .into_any_element()
+                    })
+                    .collect();
+                let mut row = FeatureRow::new("demo-feature-row");
+                if p.feature_present {
+                    row = row.feature(
+                        Surface::new()
+                            .variant(SurfaceVariant::Raised)
+                            .w_full()
+                            .min_h(px(120.))
+                            .p(theme.style.space.panel_padding)
+                            .gap(theme.style.space.control_gap)
+                            .child(SectionHeader::new("Featured project"))
+                            .child(caption("The feature card spans two columns.", cx)),
+                    );
+                }
+                v_flex()
+                    .w_full()
+                    .gap(theme.style.space.section_gap)
+                    .child(row.items(cards))
+                    .child(
+                        SectionHeader::new("HorizontalScroller")
+                            .description("Arrow keys scroll when the strip is focused."),
+                    )
+                    .child(
+                        HorizontalScroller::new("demo-horizontal-scroller")
+                            .item_width(px(160.))
+                            .children(strip_cards),
+                    )
+                    .into_any_element()
+            }
+            StoryId::Split => {
+                let split = if p.split_vertical {
+                    AppSplit::vertical("demo-split", &self.split_state).available(px(260.))
+                } else {
+                    AppSplit::horizontal("demo-split", &self.split_state).available(px(560.))
+                };
+                let mut split = split.main(
+                    px(160.),
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(caption("Main workspace", cx)),
+                );
+                if p.split_left {
+                    split = split.panel(
+                        SplitPanel::new("demo-split-left")
+                            .side(Side::Left)
+                            .default(px(140.))
+                            .range(px(96.)..px(220.))
+                            .child(
+                                Surface::new()
+                                    .variant(SurfaceVariant::Card)
+                                    .size_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(caption("Left panel", cx)),
+                            ),
+                    );
+                }
+                if p.split_right {
+                    split = split.panel(
+                        SplitPanel::new("demo-split-right")
+                            .side(Side::Right)
+                            .default(px(160.))
+                            .range(px(96.)..px(220.))
+                            .child(
+                                Surface::new()
+                                    .variant(SurfaceVariant::Card)
+                                    .size_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(caption("Right panel", cx)),
+                            ),
+                    );
+                }
+                div().w_full().h(px(260.)).child(split).into_any_element()
+            }
             StoryId::SectionAndToolbar => {
                 let mut header = SectionHeader::new("Recent projects");
                 if p.section_description {
@@ -1525,6 +1775,75 @@ impl ComponentGalleryView {
                 .child(tab_style(Tab::new(), p.size, !p.disabled, cx).label("Document"))
                 .child(tab_style(Tab::new(), p.size, !p.disabled, cx).label("Split"))
                 .into_any_element(),
+            StoryId::Menu => {
+                let gallery = cx.entity().downgrade();
+                let checked = p.menu_checked;
+                let disabled = p.menu_disabled;
+                action_button("demo-menu-trigger", true, cx)
+                    .outline()
+                    .label("Open AppMenu")
+                    .dropdown_menu(move |menu, window, cx| {
+                        let rename_view = gallery.clone();
+                        let duplicate_view = gallery.clone();
+                        let delete_view = gallery.clone();
+                        AppMenu::new()
+                            .item(
+                                AppMenuItem::new("Rename")
+                                    .concept(Concept::Document)
+                                    .checked(checked)
+                                    .on_select(move |_, _, cx| {
+                                        if let Some(view) = rename_view.upgrade() {
+                                            view.update(cx, |this, cx| {
+                                                this.props.last_event =
+                                                    SharedString::from("menu = Rename");
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                            )
+                            .item(
+                                AppMenuItem::new("Duplicate")
+                                    .concept(Concept::Copy)
+                                    .on_select(move |_, _, cx| {
+                                        if let Some(view) = duplicate_view.upgrade() {
+                                            view.update(cx, |this, cx| {
+                                                this.props.last_event =
+                                                    SharedString::from("menu = Duplicate");
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                            )
+                            .item(
+                                AppMenuItem::new("Archive")
+                                    .concept(Concept::Folder)
+                                    .disabled(disabled),
+                            )
+                            .separator()
+                            .submenu(
+                                "Move to",
+                                AppMenu::new()
+                                    .item(AppMenuItem::new("Projects").concept(Concept::Projects))
+                                    .item(AppMenuItem::new("Archive").concept(Concept::Folder)),
+                            )
+                            .item(
+                                AppMenuItem::new("Delete")
+                                    .concept(Concept::Delete)
+                                    .danger()
+                                    .on_select(move |_, _, cx| {
+                                        if let Some(view) = delete_view.upgrade() {
+                                            view.update(cx, |this, cx| {
+                                                this.props.last_event =
+                                                    SharedString::from("menu = Delete");
+                                                cx.notify();
+                                            });
+                                        }
+                                    }),
+                            )
+                            .build_in(menu, window, cx)
+                    })
+                    .into_any_element()
+            }
             StoryId::RowAndListRow => {
                 let mut row = Row::new("demo-row")
                     .label("scene-01-opening.md")
@@ -1840,6 +2159,47 @@ impl ComponentGalleryView {
                             SharedString::from(format!("Opened {variant:?} ({dialog_size:?})"));
                         cx.notify();
                     }))
+                    .into_any_element()
+            }
+            StoryId::OverlayPanel => {
+                let view = cx.entity().downgrade();
+                let content = if p.overlay_present {
+                    OverlayPanel::new("demo-overlay-panel", p.overlay_side.side())
+                        .width(px(p.overlay_width as f32))
+                        .present(true)
+                        .on_dismiss(move |_, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |this, cx| {
+                                    this.props.overlay_present = false;
+                                    this.props.last_event =
+                                        SharedString::from("OverlayPanel dismissed");
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .child(
+                            v_flex()
+                                .gap(theme.style.space.control_gap)
+                                .child(SectionHeader::new("OverlayPanel"))
+                                .child(caption(
+                                    "Press Escape or click the close button to dismiss.",
+                                    cx,
+                                )),
+                        )
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(caption("Panel dismissed; enable Present to reopen.", cx))
+                        .into_any_element()
+                };
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(260.))
+                    .child(content)
                     .into_any_element()
             }
             StoryId::MediaFrame => {
@@ -2186,6 +2546,30 @@ impl ComponentGalleryView {
                     p.disabled = v;
                 }),
             ],
+            StoryId::MentionPicker => vec![
+                self.prop_row(
+                    "Candidates",
+                    SegmentedControl::new("prop-mention-count", p.mention_count)
+                        .small()
+                        .item(SegmentedItem::text(2usize, "2"))
+                        .item(SegmentedItem::text(3usize, "3"))
+                        .item(SegmentedItem::text(4usize, "4"))
+                        .on_change(cx.listener(|this, value: &usize, _, cx| {
+                            this.props.mention_count = *value;
+                            this.refresh_mentions(cx);
+                        })),
+                ),
+                self.prop_row(
+                    "Selected",
+                    caption(
+                        self.mention_state
+                            .selected()
+                            .map(|candidate| candidate.address().to_owned())
+                            .unwrap_or_else(|| "none".to_owned()),
+                        cx,
+                    ),
+                ),
+            ],
             StoryId::Switch => vec![
                 self.size_control_row("prop-sw-size", cx),
                 self.bool_control_row(
@@ -2302,6 +2686,52 @@ impl ComponentGalleryView {
                 }
                 rows
             }
+            StoryId::FeatureAndScroller => vec![
+                self.bool_control_row(
+                    "Feature card",
+                    "prop-feat-on",
+                    p.feature_present,
+                    cx,
+                    |p, v| {
+                        p.feature_present = v;
+                    },
+                ),
+                self.prop_row(
+                    "Items",
+                    SegmentedControl::new("prop-feat-count", p.feature_items)
+                        .small()
+                        .item(SegmentedItem::text(2usize, "2"))
+                        .item(SegmentedItem::text(4usize, "4"))
+                        .item(SegmentedItem::text(6usize, "6"))
+                        .on_change(cx.listener(|this, value: &usize, _, cx| {
+                            this.props.feature_items = *value;
+                            cx.notify();
+                        })),
+                ),
+            ],
+            StoryId::Split => vec![
+                self.bool_control_row(
+                    "Vertical",
+                    "prop-split-axis",
+                    p.split_vertical,
+                    cx,
+                    |p, v| {
+                        p.split_vertical = v;
+                    },
+                ),
+                self.bool_control_row("Left panel", "prop-split-left", p.split_left, cx, |p, v| {
+                    p.split_left = v;
+                }),
+                self.bool_control_row(
+                    "Right panel",
+                    "prop-split-right",
+                    p.split_right,
+                    cx,
+                    |p, v| {
+                        p.split_right = v;
+                    },
+                ),
+            ],
             StoryId::SectionAndToolbar => vec![
                 self.bool_control_row(
                     "Show description",
@@ -2350,6 +2780,26 @@ impl ComponentGalleryView {
                 self.bool_control_row("Disabled", "prop-tab-dis", p.disabled, cx, |p, v| {
                     p.disabled = v;
                 }),
+            ],
+            StoryId::Menu => vec![
+                self.bool_control_row(
+                    "Checked item",
+                    "prop-menu-check",
+                    p.menu_checked,
+                    cx,
+                    |p, v| {
+                        p.menu_checked = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Disabled item",
+                    "prop-menu-dis",
+                    p.menu_disabled,
+                    cx,
+                    |p, v| {
+                        p.menu_disabled = v;
+                    },
+                ),
             ],
             StoryId::RowAndListRow => vec![
                 self.size_control_row("prop-row-size", cx),
@@ -2626,6 +3076,40 @@ impl ComponentGalleryView {
                     |p, v| {
                         p.dialog_primary_disabled = v;
                     },
+                ),
+            ],
+            StoryId::OverlayPanel => vec![
+                self.bool_control_row(
+                    "Present",
+                    "prop-ov-present",
+                    p.overlay_present,
+                    cx,
+                    |p, v| {
+                        p.overlay_present = v;
+                    },
+                ),
+                self.prop_row(
+                    "Side",
+                    SegmentedControl::new("prop-ov-side", p.overlay_side)
+                        .small()
+                        .item(SegmentedItem::text(OverlaySideKind::Left, "Left"))
+                        .item(SegmentedItem::text(OverlaySideKind::Right, "Right"))
+                        .on_change(cx.listener(|this, value: &OverlaySideKind, _, cx| {
+                            this.props.overlay_side = *value;
+                            cx.notify();
+                        })),
+                ),
+                self.prop_row(
+                    "Width",
+                    SegmentedControl::new("prop-ov-width", p.overlay_width)
+                        .small()
+                        .item(SegmentedItem::text(240usize, "240"))
+                        .item(SegmentedItem::text(300usize, "300"))
+                        .item(SegmentedItem::text(360usize, "360"))
+                        .on_change(cx.listener(|this, value: &usize, _, cx| {
+                            this.props.overlay_width = *value;
+                            cx.notify();
+                        })),
                 ),
             ],
             StoryId::MediaFrame => vec![
@@ -2906,6 +3390,65 @@ fn caption(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .child(text.into())
 }
 
+fn demo_mention_candidates() -> Vec<MentionCandidate> {
+    let sources = [
+        (
+            "entities/lin-xiao.xml",
+            r#"<entity id="lin-xiao" kind="character" name="Lin Xiao">
+  <alias>Lin</alias>
+  <summary>Lead character for the gallery scene.</summary>
+  <variant id="default" name="Young">
+    <desc>A calm young lead with short black hair.</desc>
+  </variant>
+</entity>
+"#,
+        ),
+        (
+            "entities/rain-inn.xml",
+            r#"<entity id="rain-inn" kind="location" name="Rain Inn">
+  <summary>A timber inn in the rain.</summary>
+  <variant id="default" name="Night">
+    <desc>Warm lantern light behind wet wooden beams.</desc>
+  </variant>
+</entity>
+"#,
+        ),
+        (
+            "entities/signal-lantern.xml",
+            r#"<entity id="signal-lantern" kind="prop" name="Signal Lantern">
+  <summary>A brass lantern used to signal the ferry.</summary>
+  <variant id="default" name="Lit">
+    <desc>Amber glass with a copper frame.</desc>
+  </variant>
+</entity>
+"#,
+        ),
+        (
+            "entities/ink-wash.xml",
+            r#"<entity id="ink-wash" kind="style" name="Ink Wash">
+  <summary>Muted ink wash illustration style.</summary>
+  <variant id="default" name="Soft">
+    <desc>Loose brush edges with paper grain.</desc>
+  </variant>
+</entity>
+"#,
+        ),
+    ];
+    let mut update = SemanticUpdate::new();
+    for (path, xml) in sources {
+        update = update.with_file(parse_source(
+            SourceFile::new(
+                path.to_owned(),
+                "gallery-demo".to_owned(),
+                Arc::from(xml.as_bytes()),
+            ),
+            None,
+        ));
+    }
+    let snapshot = update_snapshot(None, update);
+    completion(&snapshot, "@", 1).candidates().to_vec()
+}
+
 fn all_concepts() -> [Concept; 47] {
     [
         Concept::Home,
@@ -3026,6 +3569,11 @@ mod tests {
         assert!(!filtered_catalog("kit wrapped").is_empty());
         assert!(!filtered_catalog("segmented").is_empty());
         assert!(filtered_catalog("definitely-nonexistent-component").is_empty());
+    }
+
+    #[test]
+    fn mention_demo_candidates_are_populated() {
+        assert!(!super::demo_mention_candidates().is_empty());
     }
 
     #[gpui_kit::test]
