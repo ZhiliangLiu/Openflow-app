@@ -15,7 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 logging.workspace = true
-media.workspace = true
 app.workspace = true
 theme.workspace = true
 node-graph.workspace = true
