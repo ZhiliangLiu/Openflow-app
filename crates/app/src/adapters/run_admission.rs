@@ -27,6 +27,7 @@ use crate::adapters::session_store::{AgentLifecycle, ProjectStoreMode, Workspace
 use crate::adapters::skill_catalog::AppSkillCatalog;
 use crate::adapters::team_catalog::WorkspaceTeamCatalog;
 use crate::adapters::tool_provider::AppToolProvider;
+use crate::project_library::LegacyMigrationSource;
 use crate::tasks::TaskDescriptor;
 use crate::{
     AgentCommandResult, AgentMessage, AgentOutput, AppError, AppHandle, CanvasId, PortFuture,
@@ -46,6 +47,7 @@ pub(crate) struct ActiveRunBinding {
     pub(crate) session: SessionHandle,
     pub(crate) canvas: Option<CanvasId>,
     pub(crate) scope: ToolScope,
+    pub(crate) migration_source: Option<Arc<LegacyMigrationSource>>,
 }
 
 #[derive(Default)]
@@ -58,9 +60,38 @@ struct RunRegistryState {
 #[derive(Default)]
 pub(crate) struct RunRegistry {
     inner: StateMutex<RunRegistryState>,
+    migration_sources: StateMutex<HashMap<SessionFile, Arc<LegacyMigrationSource>>>,
 }
 
 impl RunRegistry {
+    pub(crate) fn set_migration_source(
+        &self,
+        session: SessionFile,
+        source: Arc<LegacyMigrationSource>,
+    ) {
+        self.migration_sources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(session, source);
+    }
+
+    pub(crate) fn migration_source_for(
+        &self,
+        session: &SessionFile,
+    ) -> Option<Arc<LegacyMigrationSource>> {
+        self.migration_sources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .cloned()
+    }
+
+    pub(crate) fn clear_migration_sources(&self) {
+        self.migration_sources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
     pub(crate) fn insert(&self, mut binding: ActiveRunBinding) {
         let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(scope) = state.execution_scopes.get(&binding.run_id).copied()
@@ -427,7 +458,8 @@ impl RunAdmission for AppRunAdmission {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Err(AgentError::Cancelled);
             };
-            let (project_id, project_summary, canvas, scope) = {
+            let run_session = run.session.file().clone();
+            let (project_id, project_summary, canvas, scope, migration_source) = {
                 let state = handle.state();
                 if state.available().is_err() {
                     return Err(AgentError::Cancelled);
@@ -454,6 +486,7 @@ impl RunAdmission for AppRunAdmission {
                             parent.project_summary,
                             parent.canvas,
                             child_scope,
+                            parent.migration_source,
                         )
                     }
                     RunSource::Automation { .. } => {
@@ -470,6 +503,7 @@ impl RunAdmission for AppRunAdmission {
                             project.summary.clone(),
                             None,
                             ToolScope::Scheduled,
+                            None,
                         )
                     }
                     RunSource::User => {
@@ -478,7 +512,13 @@ impl RunAdmission for AppRunAdmission {
                         if run.workspace.as_str() != expected {
                             return Err(AgentError::SessionNotFound);
                         }
-                        (project.id, project.summary.clone(), None, ToolScope::Main)
+                        (
+                            project.id,
+                            project.summary.clone(),
+                            None,
+                            ToolScope::Main,
+                            self.runs.migration_source_for(&run_session),
+                        )
                     }
                 }
             };
@@ -507,6 +547,7 @@ impl RunAdmission for AppRunAdmission {
                 session: run.session,
                 canvas,
                 scope,
+                migration_source,
             });
             let watcher = if cfg!(target_os = "macos")
                 && let Ok(manager) = AgentManager::for_handle(&handle)
@@ -635,6 +676,14 @@ impl AgentManager {
                 temporaries,
             }))
         })
+    }
+
+    pub(crate) fn set_migration_source(
+        &self,
+        session: SessionFile,
+        source: Arc<LegacyMigrationSource>,
+    ) {
+        self.runs.set_migration_source(session, source);
     }
 
     fn app_handle(&self) -> Result<AppHandle, AppError> {
@@ -771,6 +820,7 @@ impl AgentManager {
             descriptor,
             Some(on_cancel),
         );
+        let migration_source = self.runs.migration_source_for(session.file());
         self.runs.insert(ActiveRunBinding {
             run_id: run_id.clone(),
             project_id,
@@ -780,6 +830,7 @@ impl AgentManager {
             session: session.clone(),
             canvas,
             scope: ToolScope::Main,
+            migration_source,
         });
         let watcher = if cfg!(target_os = "macos") {
             self.runtime
@@ -884,6 +935,7 @@ impl AgentManager {
 impl AgentLifecycle for AgentManager {
     fn on_project_closed(&self, project_id: u64) -> PortFuture<'_, ()> {
         Box::pin(async move {
+            self.runs.clear_migration_sources();
             let run_ids = self.runs.runs_for_project(project_id);
             for run_id in run_ids {
                 if let Err(error) = self.runtime.stop(&run_id).await {

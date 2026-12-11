@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -221,6 +222,7 @@ type OpenProjectCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) enum ProjectOpenFailure {
     IdentityConflict(Vec<PathBuf>),
+    Legacy(app::LegacyProjectInspection),
     Error(app::AppError),
 }
 
@@ -239,6 +241,12 @@ pub(crate) async fn open_project_request(
                 .await
                 .unwrap_or_default();
             Err(ProjectOpenFailure::IdentityConflict(conflicts))
+        }
+        Err(error) if error.code().as_str() == "project_model.legacy_project" => {
+            match handle.inspect_legacy_project(&directory).await {
+                Ok(Some(inspection)) => Err(ProjectOpenFailure::Legacy(inspection)),
+                Ok(None) | Err(_) => Err(ProjectOpenFailure::Error(error)),
+            }
         }
         Err(error) if error.code().as_str() == "project_model.unsupported_project" => handle
             .open_project(app::ProjectLocation::new(directory))
@@ -361,6 +369,168 @@ fn open_in_active_window(cx: &mut AsyncApp, on_opened: &OpenProjectCallback) {
     });
 }
 
+pub(crate) fn show_legacy_migration_dialog(
+    app_state: Entity<AppState>,
+    inspection: app::LegacyProjectInspection,
+    on_started: OpenProjectCallback,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let handle = app_state.read(cx).handle().clone();
+    let source = inspection.directory().to_path_buf();
+    let body = t!(
+        "projects.legacy.body",
+        canvases = inspection.canvas_count().to_string()
+    )
+    .into_owned();
+    window.open_app_dialog(cx, move |_, _cx| {
+        let app_state = app_state.clone();
+        let handle = handle.clone();
+        let source = source.clone();
+        let on_started = on_started.clone();
+        AppDialog::new("project-legacy-migration")
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Medium)
+            .title(t!("projects.legacy.title"))
+            .subtitle(body.clone())
+            .actions(
+                DialogActions::new()
+                    .cancel(t!("shell.action.cancel"))
+                    .primary(t!("projects.legacy.start")),
+            )
+            .on_confirm(move |_, window, cx| {
+                window.close_dialog(cx);
+                let app_state = app_state.clone();
+                let handle = handle.clone();
+                let source = source.clone();
+                let on_started = on_started.clone();
+                let task = cx.spawn(async move |cx| {
+                    let prompt = t!("projects.legacy.target_prompt").into_owned();
+                    let Some(target) = pick_migration_target(prompt, cx).await else {
+                        return;
+                    };
+                    let started = handle.start_legacy_migration(&source, &target).await;
+                    let (project, _session, task) = match started {
+                        Ok(migration) => migration.into_parts(),
+                        Err(error) => {
+                            cx.update(|cx| ErrorCenter::report("projects.migration", error, cx));
+                            return;
+                        }
+                    };
+                    drop(project);
+                    open_in_active_window(cx, &on_started);
+                    match task.result().await {
+                        Ok(outcome) => {
+                            cx.update(|cx| {
+                                let Some(window) = cx.active_window() else {
+                                    return;
+                                };
+                                if let Err(error) = window.update(cx, |_, window, cx| {
+                                    show_legacy_migration_result_dialog(
+                                        app_state.clone(),
+                                        outcome,
+                                        window,
+                                        cx,
+                                    );
+                                }) {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "migration result dialog failed"
+                                    );
+                                }
+                            });
+                        }
+                        Err(error) => {
+                            cx.update(|cx| ErrorCenter::report("projects.migration", error, cx));
+                        }
+                    }
+                });
+                task.detach();
+                false
+            })
+    });
+}
+
+async fn pick_migration_target(prompt: String, cx: &mut AsyncApp) -> Option<PathBuf> {
+    match pick_folder(SharedString::from(prompt), cx).await {
+        FolderPick::Selected(path) => Some(path),
+        FolderPick::Cancelled => None,
+        FolderPick::Failed => {
+            surface_picker_failure(cx);
+            None
+        }
+    }
+}
+
+pub(crate) fn show_legacy_migration_result_dialog(
+    app_state: Entity<AppState>,
+    outcome: app::LegacyMigrationOutcome,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let handle = app_state.read(cx).handle().clone();
+    let validation = outcome.validation();
+    let clean = validation.is_clean();
+    let body = if clean {
+        t!("projects.legacy.result_clean").into_owned()
+    } else {
+        t!(
+            "projects.legacy.result_incomplete",
+            diagnostics = validation.diagnostics().len().to_string(),
+            media = validation.unresolved_media().len().to_string()
+        )
+        .into_owned()
+    };
+    let report = outcome.report().map(report_excerpt).unwrap_or_default();
+    let caption_size = cx.global::<AppTheme>().style.default_size;
+    window.open_app_dialog(cx, move |_, cx| {
+        let handle = handle.clone();
+        let report = report.clone();
+        AppDialog::new("project-legacy-migration-result")
+            .variant(DialogVariant::Confirm)
+            .size(DialogSize::Medium)
+            .title(t!("projects.legacy.result_title"))
+            .subtitle(body.clone())
+            .child(v_flex().gap_2().when(!report.is_empty(), |dialog| {
+                dialog.child(typography(
+                    Label::new(report.clone()),
+                    TypographyRole::Caption,
+                    caption_size,
+                    cx,
+                ))
+            }))
+            .actions(
+                DialogActions::new()
+                    .cancel(t!("projects.legacy.keep_editing"))
+                    .primary(t!("projects.legacy.finish"))
+                    .primary_disabled(!clean),
+            )
+            .on_confirm(move |_, window, cx| {
+                window.close_dialog(cx);
+                let handle = handle.clone();
+                let task = cx.spawn(async move |cx| {
+                    if let Err(error) = handle.complete_legacy_migration().await {
+                        cx.update(|cx| ErrorCenter::report("projects.migration", error, cx));
+                    }
+                });
+                task.detach();
+                false
+            })
+    });
+}
+
+fn report_excerpt(report: &str) -> String {
+    let mut excerpt = String::new();
+    for character in report.chars() {
+        if excerpt.len().saturating_add(character.len_utf8()) > 600 {
+            excerpt.push('…');
+            break;
+        }
+        excerpt.push(character);
+    }
+    excerpt
+}
+
 pub fn show_new_project_dialog(
     initial_prompt: Option<String>,
     app_state: Entity<AppState>,
@@ -435,6 +605,26 @@ pub fn pick_and_open_project<T: EventEmitter<Navigate>>(
                         );
                     }) {
                         logging::warn!(reason = ?error, "identity conflict dialog failed");
+                    }
+                });
+            }
+            Err(ProjectOpenFailure::Legacy(inspection)) => {
+                let on_opened = {
+                    let this = this.clone();
+                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                        if let Some(this) = this.upgrade() {
+                            this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                        }
+                    })
+                };
+                cx.update(|cx| {
+                    let Some(window) = cx.active_window() else {
+                        return;
+                    };
+                    if let Err(error) = window.update(cx, move |_, window, cx| {
+                        show_legacy_migration_dialog(app_state, inspection, on_opened, window, cx);
+                    }) {
+                        logging::warn!(reason = ?error, "legacy migration dialog failed");
                     }
                 });
             }
@@ -927,6 +1117,31 @@ impl NewProjectDialog {
                             dialog.app_state.clone(),
                             directory.clone(),
                             conflicts.clone(),
+                            on_opened,
+                            window,
+                            cx,
+                        );
+                        window.refresh();
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = %error, "new project dialog update failed");
+                    }
+                }
+                Err(ProjectOpenFailure::Legacy(inspection)) => {
+                    let dialog_weak = this.clone();
+                    if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                        dialog.submitting = false;
+                        let dialog_weak = dialog_weak.clone();
+                        let on_opened = Rc::new(move |window: &mut Window, cx: &mut App| {
+                            if let Some(dialog) = dialog_weak.upgrade() {
+                                dialog.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                                window.close_dialog(cx);
+                            }
+                        });
+                        window.close_dialog(cx);
+                        show_legacy_migration_dialog(
+                            dialog.app_state.clone(),
+                            inspection,
                             on_opened,
                             window,
                             cx,

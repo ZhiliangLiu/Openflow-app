@@ -1,0 +1,471 @@
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use app::{AppHandle, HistoryQuery, ProjectLocation, RunOutcome, SettingsPatch};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+struct ScriptedResponse {
+    chunks: Vec<String>,
+}
+
+impl ScriptedResponse {
+    fn sse(chunks: Vec<String>) -> Self {
+        Self { chunks }
+    }
+}
+
+struct FakeProviderServer {
+    base_url: String,
+    request_count: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeProviderServer {
+    fn start(responses: Vec<ScriptedResponse>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
+        let address = listener.local_addr().expect("local addr");
+        let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let queue_clone = Arc::clone(&queue);
+        let count_clone = Arc::clone(&request_count);
+        let requests_clone = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let body = read_http_request(&mut stream);
+                count_clone.fetch_add(1, Ordering::SeqCst);
+                requests_clone
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(body);
+                let next = queue_clone
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .pop_front();
+                let Some(response) = next else {
+                    drop(stream.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\n{}",
+                    ));
+                    continue;
+                };
+                std::thread::spawn(move || {
+                    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                    if stream.write_all(header.as_bytes()).is_err() {
+                        return;
+                    }
+                    drop(stream.flush());
+                    for chunk in response.chunks {
+                        if stream.write_all(chunk.as_bytes()).is_err() {
+                            return;
+                        }
+                        drop(stream.flush());
+                    }
+                    drop(stream.write_all(b"data: [DONE]\n\n"));
+                    drop(stream.flush());
+                });
+            }
+        });
+        Self {
+            base_url: format!("http://{address}/v1"),
+            request_count,
+            requests,
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.request_count.load(Ordering::SeqCst)
+    }
+
+    fn recorded_requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+    drop(stream.set_read_timeout(Some(std::time::Duration::from_secs(5))));
+    let mut buffer = Vec::new();
+    let mut temp = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+    while let Ok(read) = stream.read(&mut temp) {
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&temp[..read]);
+        if header_end.is_none()
+            && let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+        {
+            header_end = Some(position + 4);
+            let headers = String::from_utf8_lossy(&buffer[..position]);
+            for line in headers.lines() {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                    && let Ok(length) = value.trim().parse::<usize>()
+                {
+                    content_length = length;
+                }
+            }
+        }
+        if let Some(end) = header_end
+            && buffer.len() >= end + content_length
+        {
+            break;
+        }
+    }
+    if let Some(end) = header_end {
+        String::from_utf8_lossy(&buffer[end..]).into_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn sse_data(payload: Value) -> String {
+    format!("data: {payload}\n\n")
+}
+
+fn sse_text_response(text: &str) -> ScriptedResponse {
+    ScriptedResponse::sse(vec![
+        sse_data(json!({
+            "id": "chatcmpl-text",
+            "choices": [{
+                "index": 0,
+                "delta": { "content": text },
+                "finish_reason": null
+            }]
+        })),
+        sse_data(json!({
+            "id": "chatcmpl-text",
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+        })),
+    ])
+}
+
+fn sse_tool_call_response(call_id: &str, tool_name: &str, arguments: Value) -> ScriptedResponse {
+    ScriptedResponse::sse(vec![
+        sse_data(json!({
+            "id": "chatcmpl-tool",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": tool_name,
+                            "arguments": arguments.to_string()
+                        }
+                    }]
+                },
+                "finish_reason": null
+            }]
+        })),
+        sse_data(json!({
+            "id": "chatcmpl-tool",
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+            }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })),
+    ])
+}
+
+fn provider_setting(base_url: &str) -> Value {
+    json!({
+        "id": "local-test",
+        "apiUrl": base_url,
+        "protocol": "openai-completions",
+        "apiKey": "test-key",
+        "models": [{
+            "id": "test-model",
+            "label": "Test Model",
+            "contextWindow": 128000,
+            "maxOutputTokens": 4096,
+            "reasoningEfforts": { "high": "high" }
+        }]
+    })
+}
+
+async fn configure_provider(handle: &AppHandle, base_url: &str) {
+    let current = handle.settings().await.expect("read settings");
+    let setting = provider_setting(base_url);
+    let patch = SettingsPatch::default().with_value("providers", Value::Array(vec![setting]));
+    handle
+        .update_settings(current.revision().clone(), patch)
+        .await
+        .expect("update provider settings");
+}
+
+fn fixture_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/project_migration/legacy")
+}
+
+fn copy_directory(source: &Path, target: &Path) {
+    std::fs::create_dir_all(target).expect("create target");
+    for entry in std::fs::read_dir(source).expect("read fixture") {
+        let entry = entry.expect("fixture entry");
+        let destination = target.join(entry.file_name());
+        if entry.file_type().expect("fixture type").is_dir() {
+            copy_directory(&entry.path(), &destination);
+        } else {
+            std::fs::copy(entry.path(), destination).expect("copy fixture file");
+        }
+    }
+}
+
+struct TreeSnapshot {
+    files: BTreeMap<String, Vec<u8>>,
+    directories: BTreeSet<String>,
+}
+
+fn snapshot_tree(root: &Path) -> TreeSnapshot {
+    let mut files = BTreeMap::new();
+    let mut directories = BTreeSet::new();
+    collect_tree(root, root, &mut files, &mut directories);
+    TreeSnapshot { files, directories }
+}
+
+fn collect_tree(
+    root: &Path,
+    directory: &Path,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    directories: &mut BTreeSet<String>,
+) {
+    for entry in std::fs::read_dir(directory).expect("read tree") {
+        let entry = entry.expect("tree entry");
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .expect("relative")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if entry.file_type().expect("tree type").is_dir() {
+            directories.insert(relative);
+            collect_tree(root, &path, files, directories);
+        } else {
+            files.insert(relative, std::fs::read(&path).expect("read tree file"));
+        }
+    }
+}
+
+const ENTITY: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>雨夜客栈的旅人</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n    <media id=\"portrait\" src=\"media/imports/portrait.png\" name=\"正面照\" />\n  </variant>\n</entity>\n";
+
+const NODE: &str = "<text-gen id=\"scene-01\" name=\"雨夜客栈开场旁白\">\n  <params provider=\"studio\" model=\"script-preview\" />\n  <prompt>雨夜客栈开场的旁白，第一人称，克制而紧张。</prompt>\n</text-gen>\n";
+
+const DOC: &str = "---\nid: opening\nkind: script\nname: 雨夜客栈开场\n---\n\n## 开场旁白 {#s01}\n\n雨落在青石板上，像有人在门外数着更漏。\n";
+
+const CANVAS: &str = "{\"openflowCanvas\":true,\"version\":2,\"id\":\"main\",\"name\":\"雨夜客栈\",\"nodes\":[{\"id\":\"note-1\",\"type\":\"note\",\"position\":{\"x\":120,\"y\":80},\"data\":{\"text\":\"雨夜客栈开场\"}},{\"id\":\"portrait-1\",\"type\":\"media\",\"position\":{\"x\":520,\"y\":80},\"data\":{\"src\":\"media/imports/portrait.png\",\"label\":\"雨夜客栈全景\"}},{\"id\":\"ref-1\",\"type\":\"ref\",\"position\":{\"x\":120,\"y\":300},\"data\":{\"target\":\"linxiao\"}}]}\n";
+
+#[tokio::test]
+async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching_the_source() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-project");
+    let target = temp.path().join("migrated-project");
+    copy_directory(&fixture_root(), &source);
+    std::fs::create_dir_all(&target).expect("target directory");
+    let before = snapshot_tree(&source);
+
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-ls", "ls", json!({"path": "legacy/"})),
+        sse_tool_call_response(
+            "call-read-canvas",
+            "read",
+            json!({"path": "legacy/Canvas.json"}),
+        ),
+        sse_tool_call_response(
+            "call-read-doc",
+            "read",
+            json!({"path": "legacy/assets/text-node/content.md"}),
+        ),
+        sse_tool_call_response(
+            "call-denied-write",
+            "write",
+            json!({
+                "path": "legacy/Canvas.json",
+                "content": "{}",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-entity",
+            "write",
+            json!({
+                "path": "entities/linxiao.xml",
+                "content": ENTITY,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-media",
+            "write",
+            json!({
+                "path": "media/imports/portrait.png",
+                "sourcePath": "legacy/assets/image-node/portrait.png",
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-node",
+            "write",
+            json!({
+                "path": "nodes/scene-01.xml",
+                "content": NODE,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-doc",
+            "write",
+            json!({
+                "path": "docs/opening.md",
+                "content": DOC,
+                "expectedRevision": null
+            }),
+        ),
+        sse_tool_call_response(
+            "call-canvas",
+            "write",
+            json!({
+                "path": "canvases/main.json",
+                "content": CANVAS,
+                "expectedRevision": null
+            }),
+        ),
+        sse_text_response(
+            "Migrated 1 canvas, 1 entity, 1 generation node, 1 doc and 1 media file. The edge from text-node to image-node had no recoverable data meaning and is reported for the user.",
+        ),
+    ]);
+    let (_app, handle) = common::start_app(&temp).await;
+    configure_provider(&handle, &server.base_url).await;
+
+    let refusal = handle
+        .open_semantic_project(ProjectLocation::new(source.clone()))
+        .await
+        .expect_err("legacy project must be refused");
+    assert_eq!(refusal.code().as_str(), "project_model.legacy_project");
+    let inspection = handle
+        .inspect_legacy_project(&source)
+        .await
+        .expect("inspect legacy")
+        .expect("legacy project");
+    assert_eq!(inspection.canvas_count(), 1);
+
+    let migration = handle
+        .start_legacy_migration(&source, &target)
+        .await
+        .expect("start migration");
+    let (project, _session, task) = migration.into_parts();
+    assert_eq!(project.directory(), target.as_path());
+    let outcome = task.result().await.expect("migration outcome");
+    assert_eq!(outcome.run(), &RunOutcome::Completed, "agent run completed");
+    let validation = outcome.validation();
+    assert!(
+        validation.is_clean(),
+        "diagnostics {:?} media {:?}",
+        validation.diagnostics(),
+        validation.unresolved_media()
+    );
+    assert!(
+        outcome
+            .report()
+            .is_some_and(|report| report.contains("Migrated 1 canvas"))
+    );
+
+    let imported =
+        std::fs::read(target.join("media/imports/portrait.png")).expect("imported media");
+    let original =
+        std::fs::read(fixture_root().join("assets/image-node/portrait.png")).expect("source media");
+    assert_eq!(imported, original);
+    for path in [
+        "entities/linxiao.xml",
+        "nodes/scene-01.xml",
+        "docs/opening.md",
+        "canvases/main.json",
+    ] {
+        assert!(
+            target.join(path).exists(),
+            "{path} should be written into the new project"
+        );
+    }
+
+    let requests = server.recorded_requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("Project migration guide"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("雨夜客栈 · 开场旁白"))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("agent.migration_source_read_only"))
+    );
+
+    let commit = handle
+        .complete_legacy_migration()
+        .await
+        .expect("complete migration");
+    assert!(commit.is_some(), "a manual migration checkpoint is created");
+    let history = handle
+        .project_history(HistoryQuery::new(50))
+        .expect("history handle")
+        .result()
+        .await
+        .expect("history page");
+    assert!(
+        history
+            .entries()
+            .iter()
+            .any(|entry| entry.commit().message().contains("Legacy migration"))
+    );
+
+    let after = snapshot_tree(&source);
+    assert_eq!(before.directories, after.directories);
+    assert_eq!(before.files, after.files);
+    assert_eq!(server.count(), 10);
+}
+
+#[tokio::test]
+async fn migration_rejects_a_source_that_is_not_legacy() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("plain");
+    let target = temp.path().join("migrated");
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(source.join("notes.txt"), "not a legacy project").expect("write");
+    let (_app, handle) = common::start_app(&temp).await;
+    assert!(
+        handle
+            .inspect_legacy_project(&source)
+            .await
+            .expect("inspect")
+            .is_none()
+    );
+    match handle.start_legacy_migration(&source, &target).await {
+        Ok(_) => panic!("a non-legacy source must be rejected"),
+        Err(error) => assert_eq!(error.code().as_str(), "app.project_not_legacy"),
+    }
+}

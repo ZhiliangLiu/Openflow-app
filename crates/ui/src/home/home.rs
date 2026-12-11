@@ -37,7 +37,7 @@ use crate::design::{
 use crate::format;
 use crate::home::new_project::{
     ProjectOpenFailure, open_project_request, pick_and_open_project, show_identity_conflict_dialog,
-    show_new_project_dialog,
+    show_legacy_migration_dialog, show_new_project_dialog,
 };
 use crate::home::projects::{ProjectDetails, load_project_details};
 use crate::i18n::{localize_error, localize_stage};
@@ -495,6 +495,34 @@ impl HomeView {
                             );
                         }) {
                             logging::warn!(reason = ?error, "identity conflict dialog failed");
+                        }
+                    });
+                }
+                Err(ProjectOpenFailure::Legacy(inspection)) => {
+                    if let Err(error) = this.update(cx, |view, cx| {
+                        view.project_switching = false;
+                        cx.notify();
+                    }) {
+                        logging::debug!(reason = ?error, "home recent project open dropped");
+                    }
+                    let on_started = {
+                        let this = this.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        })
+                    };
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, move |_, window, cx| {
+                            show_legacy_migration_dialog(
+                                app_state, inspection, on_started, window, cx,
+                            );
+                        }) {
+                            logging::warn!(reason = ?error, "legacy migration dialog failed");
                         }
                     });
                 }

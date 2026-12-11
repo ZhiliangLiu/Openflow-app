@@ -284,3 +284,6 @@ error.connectors.invalid:
 error.connectors.saved:
   en: 'Connector settings saved.'
   zh-CN: '连接器设置已保存。'
+error.project_model.legacy_project:
+  en: 'This folder uses the legacy project format. Migrate it to a new project instead of opening it in place.'
+  zh-CN: '这个文件夹使用旧版项目格式。请把它迁移到新项目，而不是原地打开。'

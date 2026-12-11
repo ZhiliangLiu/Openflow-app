@@ -332,3 +332,30 @@ projects.identity.open_copy:
 projects.identity.relocate:
   en: 'Relocate original'
   zh-CN: '重新定位原项目'
+projects.legacy.title:
+  en: 'Legacy project'
+  zh-CN: '旧版项目'
+projects.legacy.body:
+  en: 'This folder uses the old project format and contains %{canvases} legacy canvas document(s). Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, while the original folder stays read-only.'
+  zh-CN: '这个文件夹使用旧版项目格式，包含 %{canvases} 个旧版画布文档。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南填入内容，原文件夹保持只读。'
+projects.legacy.start:
+  en: 'Migrate with AI'
+  zh-CN: '用 AI 迁移'
+projects.legacy.target_prompt:
+  en: 'Choose an empty folder for the migrated project'
+  zh-CN: '选择用于迁移后项目的空文件夹'
+projects.legacy.result_title:
+  en: 'Migration result'
+  zh-CN: '迁移结果'
+projects.legacy.result_clean:
+  en: 'The new project has no blocking diagnostics and every media reference resolves. Review the assistant report, then finish the migration to create a checkpoint.'
+  zh-CN: '新项目没有阻断性诊断，所有媒体引用都可以解析。检查助手报告后完成迁移并创建检查点。'
+projects.legacy.result_incomplete:
+  en: 'The new project still has %{diagnostics} blocking diagnostic(s) and %{media} unresolved media reference(s). Keep editing until the checks pass.'
+  zh-CN: '新项目仍有 %{diagnostics} 条阻断性诊断和 %{media} 个未解析的媒体引用。请继续修改，直到检查通过。'
+projects.legacy.keep_editing:
+  en: 'Keep editing'
+  zh-CN: '继续修改'
+projects.legacy.finish:
+  en: 'Finish migration'
+  zh-CN: '完成迁移'

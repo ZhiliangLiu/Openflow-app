@@ -1619,12 +1619,28 @@ impl AppHandle {
         match workspace.stat(&manifest_path).await {
             Ok(Some(_)) => {}
             Ok(None) => {
+                let legacy = match mode {
+                    ProjectOpenMode::Auto => None,
+                    ProjectOpenMode::Semantic
+                    | ProjectOpenMode::SemanticCopy
+                    | ProjectOpenMode::SemanticRelocate => {
+                        crate::project_checks::scan_legacy_project(
+                            workspace,
+                            &CancellationToken::new(),
+                        )
+                        .await?
+                    }
+                };
                 return match mode {
                     ProjectOpenMode::Auto => Ok(None),
                     ProjectOpenMode::Semantic
                     | ProjectOpenMode::SemanticCopy
                     | ProjectOpenMode::SemanticRelocate => {
-                        Err(app_error("project_model.unsupported_project"))
+                        if legacy.is_some() {
+                            Err(app_error("project_model.legacy_project"))
+                        } else {
+                            Err(app_error("project_model.unsupported_project"))
+                        }
                     }
                 };
             }

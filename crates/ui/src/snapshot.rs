@@ -72,13 +72,15 @@ pub enum SnapshotOverlay {
     WorkspaceFileTreeContextMenu,
     WorkspaceTabContextMenu,
     ProjectsRename,
+    LegacyMigration,
+    LegacyMigrationResult,
     MediaViewer,
     MediaViewerCompare,
     TaskCenter,
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 21] = [
+    pub const ALL: [SnapshotOverlay; 23] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -97,6 +99,8 @@ impl SnapshotOverlay {
         SnapshotOverlay::SettingsMediaCostReminder,
         SnapshotOverlay::SettingsLogsExport,
         SnapshotOverlay::ProjectsRename,
+        SnapshotOverlay::LegacyMigration,
+        SnapshotOverlay::LegacyMigrationResult,
         SnapshotOverlay::MediaViewer,
         SnapshotOverlay::MediaViewerCompare,
         SnapshotOverlay::TaskCenter,
@@ -122,6 +126,8 @@ impl SnapshotOverlay {
             SnapshotOverlay::WorkspaceFileTreeContextMenu => "workspace-file-tree-context-menu",
             SnapshotOverlay::WorkspaceTabContextMenu => "workspace-tab-context-menu",
             SnapshotOverlay::ProjectsRename => "projects-rename",
+            SnapshotOverlay::LegacyMigration => "legacy-migration",
+            SnapshotOverlay::LegacyMigrationResult => "legacy-migration-result",
             SnapshotOverlay::MediaViewer => "media-viewer",
             SnapshotOverlay::MediaViewerCompare => "media-viewer-compare",
             SnapshotOverlay::TaskCenter => "task-center",
@@ -141,6 +147,9 @@ impl SnapshotOverlay {
             SnapshotOverlay::NewProject | SnapshotOverlay::CommandPalette => Route::Home,
             SnapshotOverlay::HoverPrimaryButton => Route::Welcome,
             SnapshotOverlay::ProjectsRename => Route::Projects,
+            SnapshotOverlay::LegacyMigration | SnapshotOverlay::LegacyMigrationResult => {
+                Route::Home
+            }
             SnapshotOverlay::SettingsAddConnector => Route::Settings(SettingsSection::Connectors),
             SnapshotOverlay::SettingsTextProviderEditor
             | SnapshotOverlay::SettingsTextModelEditor => {
