@@ -14,6 +14,7 @@ use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WriteMode, 
 
 use crate::adapters::execution_host::{collect_canvas_paths, is_protected_write_path};
 use crate::adapters::run_admission::RunRegistry;
+use crate::adapters::semantic_tools::{SemanticToolRun, build_semantic_tools};
 use crate::{AppHandle, CanvasId, PortFuture, Shared, StateMutex, app_error};
 
 const MAX_READ_BYTES: usize = 256 * 1024;
@@ -44,7 +45,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(Vec::new());
             };
-            let (project_id, workspace, default_canvas) = {
+            let (project_id, workspace, default_canvas, semantic_epoch, default_canvas_path) = {
                 let state = handle.state();
                 let project = match &state.project {
                     Some(project) => project,
@@ -58,8 +59,36 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                     .runs
                     .get(&request.run_id)
                     .and_then(|binding| binding.canvas);
-                (project.id, project.workspace.clone(), bound_canvas)
+                let default_canvas_path = bound_canvas.and_then(|canvas| {
+                    project
+                        .canvases
+                        .get(&canvas)
+                        .map(|slot| slot.path.as_str().to_owned())
+                });
+                let semantic_epoch = project
+                    .semantic
+                    .as_ref()
+                    .map(|semantic| semantic.epoch().clone());
+                (
+                    project.id,
+                    project.workspace.clone(),
+                    bound_canvas,
+                    semantic_epoch,
+                    default_canvas_path,
+                )
             };
+            if let Some(epoch) = semantic_epoch {
+                let read_only = request.scope == ToolScope::Temporary;
+                let run = Arc::new(SemanticToolRun::new(
+                    Weak::clone(&self.handle),
+                    project_id,
+                    request.run_id,
+                    epoch,
+                    read_only,
+                    default_canvas_path,
+                ));
+                return Ok(build_semantic_tools(run));
+            }
             let context = Arc::new(CanvasToolRun {
                 handle: Weak::clone(&self.handle),
                 project_id,

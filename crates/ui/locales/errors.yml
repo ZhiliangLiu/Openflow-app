@@ -5,6 +5,39 @@ error.unknown:
 error.app.not_found:
   en: 'The requested item no longer exists.'
   zh-CN: '请求的项目已不存在。'
+error.app.cancelled:
+  en: 'The operation was cancelled.'
+  zh-CN: '操作已取消。'
+error.app.checkpoint_title_invalid:
+  en: 'Enter a checkpoint title of at most 200 characters.'
+  zh-CN: '请输入不超过 200 个字符的检查点标题。'
+error.app.invalid_restore_path:
+  en: 'This file cannot be restored from a checkpoint.'
+  zh-CN: '无法从此检查点恢复该文件。'
+error.app.invalid_trash_entry:
+  en: 'This trash entry is not valid.'
+  zh-CN: '该回收站条目无效。'
+error.app.media_reference_pending:
+  en: 'Media references are still updating. Try again shortly.'
+  zh-CN: '媒体引用仍在更新，请稍后重试。'
+error.app.runtime_unavailable:
+  en: 'The background service is unavailable. Restart Openflow and try again.'
+  zh-CN: '后台服务不可用，请重启 Openflow 后重试。'
+error.project_model.media_purged:
+  en: 'This media was permanently deleted and can no longer be restored.'
+  zh-CN: '该媒体已被永久删除，无法再恢复。'
+error.project_model.revision_conflict:
+  en: 'The file changed on disk. Reload it or create a checkpoint first.'
+  zh-CN: '文件已在磁盘上更改，请重新载入或先创建检查点。'
+error.project_model.stale_plan:
+  en: 'The history changed. Preview the restore again.'
+  zh-CN: '版本历史已变化，请重新预览恢复。'
+error.project_model.git_conflict:
+  en: 'Git has an unfinished operation. Finish it outside Openflow and try again.'
+  zh-CN: 'Git 仍有未完成的操作，请在 Openflow 外完成后再试。'
+error.project_model.git_unavailable:
+  en: 'Git is busy or unavailable. Try again shortly.'
+  zh-CN: 'Git 正忙或不可用，请稍后重试。'
 error.app.conflict:
   en: 'The data changed. Reload and try again.'
   zh-CN: '数据已变化，请重新读取后重试。'

@@ -37,6 +37,8 @@ use crate::shell::root::{Navigate, Route, control_size};
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::file_tree::{DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry};
+use crate::workspace::project_history::ProjectHistoryPanel;
+use crate::workspace::project_trash::ProjectTrashPanel;
 use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
 use crate::workspace::semantic_inspector::SemanticInspector;
 use crate::workspace::semantic_library::{SemanticLibrary, SemanticLibraryEvent};
@@ -51,6 +53,8 @@ actions!(
         ToggleRightPanel,
         OpenLibrary,
         OpenInspector,
+        ShowVersionHistory,
+        ShowTrash,
         CloseWorkspaceTab,
         ReopenWorkspaceTab
     ]
@@ -64,6 +68,8 @@ pub fn workspace_key_bindings() -> Vec<(&'static str, Option<&'static str>, Box<
             Box::new(ToggleLeftPanel),
         ),
         ("secondary-j", None, Box::new(ToggleRightPanel)),
+        ("secondary-shift-h", None, Box::new(ShowVersionHistory)),
+        ("secondary-shift-r", None, Box::new(ShowTrash)),
         ("secondary-w", None, Box::new(CloseWorkspaceTab)),
         ("shift-secondary-t", None, Box::new(ReopenWorkspaceTab)),
         ("f2", None, Box::new(RenameEntry)),
@@ -82,6 +88,8 @@ const RIGHT_WIDTH_MIN: f32 = 320.0;
 const RIGHT_WIDTH_MAX: f32 = 640.0;
 const CENTER_WIDTH_MIN: f32 = 420.0;
 const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
+const HISTORY_PANEL_WIDTH: f32 = 440.0;
+const TRASH_PANEL_WIDTH: f32 = 420.0;
 const STATUS_SEPARATOR: &str = " · ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +205,10 @@ pub struct WorkspaceShell {
     search: Entity<ProjectSearchPanel>,
     task_center: Entity<TaskCenterPopover>,
     mini_player: Entity<MiniPlayer>,
+    history: Entity<ProjectHistoryPanel>,
+    trash: Entity<ProjectTrashPanel>,
+    history_open: bool,
+    trash_open: bool,
     compact_left_visible: bool,
     compact_left_overlay: bool,
     compact_right_open: bool,
@@ -241,6 +253,8 @@ impl WorkspaceShell {
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let task_center = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
         let mini_player = cx.new(MiniPlayer::new);
+        let history = cx.new(|cx| ProjectHistoryPanel::new(app_state.clone(), window, cx));
+        let trash = cx.new(|cx| ProjectTrashPanel::new(app_state.clone(), window, cx));
         let search_for_subscription = search.clone();
         let mut shell = Self {
             app_state: app_state.clone(),
@@ -261,6 +275,10 @@ impl WorkspaceShell {
             search,
             task_center,
             mini_player,
+            history,
+            trash,
+            history_open: false,
+            trash_open: false,
             compact_left_visible: true,
             compact_left_overlay: false,
             compact_right_open: false,
@@ -734,6 +752,10 @@ impl WorkspaceShell {
             if self.library_overlay {
                 self.compact_left_overlay = false;
                 self.compact_right_open = false;
+                self.history_open = false;
+                self.trash_open = false;
+                self.deactivate_history(cx);
+                self.deactivate_trash(cx);
             }
             self.reset_columns(cx);
             cx.notify();
@@ -793,6 +815,10 @@ impl WorkspaceShell {
 
     pub fn open_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.left.update(cx, |left, cx| left.show_library(cx));
+        self.history_open = false;
+        self.trash_open = false;
+        self.deactivate_history(cx);
+        self.deactivate_trash(cx);
         if self.is_compact() {
             self.library_overlay = true;
             self.compact_left_overlay = false;
@@ -827,6 +853,10 @@ impl WorkspaceShell {
         self.library_overlay = false;
         self.compact_left_overlay = false;
         self.compact_right_open = false;
+        self.history_open = false;
+        self.trash_open = false;
+        self.deactivate_history(cx);
+        self.deactivate_trash(cx);
         self.inspector
             .update(cx, |inspector, cx| inspector.select(address, window, cx));
         if self.is_compact() || self.needs_left_collapse(cx) {
@@ -840,6 +870,10 @@ impl WorkspaceShell {
     pub fn show_inspector(&mut self, cx: &mut Context<Self>) {
         self.right_tab = WorkspaceRightTab::Inspector;
         self.layout.right_collapsed = false;
+        self.history_open = false;
+        self.trash_open = false;
+        self.deactivate_history(cx);
+        self.deactivate_trash(cx);
         self.library_overlay = false;
         self.compact_left_overlay = false;
         self.compact_right_open = false;
@@ -849,6 +883,62 @@ impl WorkspaceShell {
         self.persist_local_state(cx);
         self.reset_columns(cx);
         cx.notify();
+    }
+
+    pub fn open_version_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.trash_open = false;
+        self.library_overlay = false;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
+        self.history_open = true;
+        self.history.update(cx, |history, cx| {
+            history.set_active(true, cx);
+            history.focus(window, cx);
+        });
+        self.trash
+            .update(cx, |trash, cx| trash.set_active(false, cx));
+        cx.notify();
+    }
+
+    pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_open = false;
+        self.library_overlay = false;
+        self.compact_left_overlay = false;
+        self.compact_right_open = false;
+        self.trash_open = true;
+        self.trash.update(cx, |trash, cx| {
+            trash.set_active(true, cx);
+            trash.focus(window, cx);
+        });
+        self.history
+            .update(cx, |history, cx| history.set_active(false, cx));
+        cx.notify();
+    }
+
+    pub fn version_history_open(&self) -> bool {
+        self.history_open
+    }
+
+    pub fn trash_open(&self) -> bool {
+        self.trash_open
+    }
+
+    pub fn project_history_panel(&self) -> &Entity<ProjectHistoryPanel> {
+        &self.history
+    }
+
+    pub fn project_trash_panel(&self) -> &Entity<ProjectTrashPanel> {
+        &self.trash
+    }
+
+    fn deactivate_history(&self, cx: &mut Context<Self>) {
+        self.history
+            .update(cx, |history, cx| history.set_active(false, cx));
+    }
+
+    fn deactivate_trash(&self, cx: &mut Context<Self>) {
+        self.trash
+            .update(cx, |trash, cx| trash.set_active(false, cx));
     }
 
     fn needs_left_collapse(&self, cx: &App) -> bool {
@@ -1021,7 +1111,9 @@ impl WorkspaceShell {
             | SnapshotOverlay::ProjectsRename
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
-            | SnapshotOverlay::TaskCenter => Err(format!(
+            | SnapshotOverlay::TaskCenter
+            | SnapshotOverlay::WorkspaceVersionHistory
+            | SnapshotOverlay::WorkspaceTrash => Err(format!(
                 "{} is not a workspace file overlay",
                 overlay.slug()
             )),
@@ -1930,6 +2022,12 @@ impl WorkspaceShell {
         if self.library_overlay {
             container = container.child(self.library_overlay_panel(cx));
         }
+        if self.history_open {
+            container = container.child(self.history_overlay(cx));
+        }
+        if self.trash_open {
+            container = container.child(self.trash_overlay(cx));
+        }
         container.into_any_element()
     }
 
@@ -2011,6 +2109,62 @@ impl WorkspaceShell {
                     .min_h_0()
                     .p(padding)
                     .child(self.library.clone().cached(full_size())),
+            )
+            .into_any_element()
+    }
+
+    fn history_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let focus = self.history.read(cx).focus_handle();
+        OverlayPanel::new("project-history-overlay", Side::Right)
+            .width(px(HISTORY_PANEL_WIDTH))
+            .focus_handle(focus)
+            .restore_focus(self.main_focus.clone())
+            .on_dismiss(move |_, cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.history_open = false;
+                    workspace.deactivate_history(cx);
+                    cx.notify();
+                });
+            })
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .p(padding)
+                    .child(self.history.clone().cached(full_size())),
+            )
+            .into_any_element()
+    }
+
+    fn trash_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let focus = self.trash.read(cx).focus_handle();
+        OverlayPanel::new("project-trash-overlay", Side::Right)
+            .width(px(TRASH_PANEL_WIDTH))
+            .focus_handle(focus)
+            .restore_focus(self.main_focus.clone())
+            .on_dismiss(move |_, cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.trash_open = false;
+                    workspace.deactivate_trash(cx);
+                    cx.notify();
+                });
+            })
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .p(padding)
+                    .child(self.trash.clone().cached(full_size())),
             )
             .into_any_element()
     }
@@ -2251,6 +2405,27 @@ impl Render for WorkspaceShell {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
                     )
                     .child(
+                        action_button("workspace-version-history", true, cx)
+                            .ghost()
+                            .icon(Icon::new(IconName::Clock))
+                            .label(t!("project_history.title"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_version_history(window, cx);
+                            })),
+                    )
+                    .child(
+                        icon_button(
+                            "workspace-trash",
+                            concept(Concept::Delete),
+                            t!("project_trash.title"),
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_trash(window, cx);
+                        })),
+                    )
+                    .child(
                         action_button("workspace-history", true, cx)
                             .ghost()
                             .icon(Icon::new(IconName::RotateCcw))
@@ -2385,8 +2560,26 @@ impl Render for WorkspaceShell {
             .on_action(cx.listener(|this, _: &OpenInspector, _, cx| {
                 this.show_inspector(cx);
             }))
+            .on_action(cx.listener(|this, _: &ShowVersionHistory, window, cx| {
+                this.open_version_history(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowTrash, window, cx| {
+                this.open_trash(window, cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key != "escape" {
+                    return;
+                }
+                if this.history_open {
+                    this.history_open = false;
+                    this.deactivate_history(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.trash_open {
+                    this.trash_open = false;
+                    this.deactivate_trash(cx);
+                    cx.stop_propagation();
                     return;
                 }
                 if this.library_overlay {

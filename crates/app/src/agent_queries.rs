@@ -1,12 +1,24 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
+use std::sync::Weak;
 
-use agent::{AgentMention, MentionSource, SkillCatalog, SkillEntry};
-use serde_json::Value;
+use agent::{
+    AgentMention, FrozenProjectContext, ImageReference, MentionSource, MessagePart,
+    ProjectAgentContext, SessionHandle, SessionMessageRole, SkillCatalog, SkillEntry, UserMessage,
+    WorkspaceId,
+};
+use project_model::{
+    Consumer, Diagnostic, ModelSchema, SymbolId, Target, parse_target, reference_effect, resolve,
+    scan_references,
+};
+use serde_json::{Value, json};
 use types::CancellationToken;
-use workspace::{EntryType, Workspace, WorkspacePath};
+use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath};
 
 use crate::adapters::run_admission::AgentManager;
+use crate::adapters::session_store::{ProjectStoreMode, session_root};
 use crate::*;
 
 impl AppHandle {
@@ -78,13 +90,22 @@ impl AppHandle {
         if sessions.len() <= 1 {
             return Err(app_error("app.last_session"));
         }
-        let (current_id, file_ops) = {
+        let (current_id, file_ops, session_root) = {
             let state = self.state();
             let project = state.project()?;
             if project.id != project_id {
                 return Err(app_error("app.no_project"));
             }
-            (project.id, Arc::clone(&project.file_ops))
+            let mode = if project.semantic.is_some() {
+                ProjectStoreMode::Semantic
+            } else {
+                ProjectStoreMode::Legacy
+            };
+            (
+                project.id,
+                Arc::clone(&project.file_ops),
+                session_root(mode),
+            )
         };
         let _file_ops = file_ops.lock().await;
         let (current_id_now, _) = {
@@ -96,7 +117,7 @@ impl AppHandle {
             return Err(app_error("app.no_project"));
         }
         manager.close_session_by_file(project_id, file).await?;
-        let path = WorkspacePath::parse(&format!(".agent/sessions/{}", file.as_str()))?;
+        let path = WorkspacePath::parse(&format!("{session_root}/{}", file.as_str()))?;
         let target = workspace.prepare_deletion(&path, false).await?;
         workspace.remove(target.confirmed_by_user()).await?;
         logging::info!(session_file = %file, "agent session deleted");
@@ -832,4 +853,593 @@ fn asset_type_for_mime(mime: &str) -> AssetType {
     } else {
         AssetType::Other
     }
+}
+
+const CHEAT_SHEET: &str = "Semantic project references: @{id}, @{id/member}, @{media:path}; add #selector such as #name, #summary, #desc, #image, #first or #last. Call semantic_query before writing, then read a file to learn its revision and use write or edit with expectedRevision.";
+const MAX_CARD_DESCRIPTION_BYTES: usize = 512;
+const MAX_CARD_TEXT_BYTES: usize = 2_000;
+const MAX_CARDS: usize = 20;
+
+pub(crate) struct AppProjectAgentContext {
+    handle: Weak<Shared>,
+}
+
+impl AppProjectAgentContext {
+    pub(crate) fn new(handle: &AppHandle) -> Self {
+        Self {
+            handle: Arc::downgrade(&handle.0),
+        }
+    }
+}
+
+impl AppHandle {
+    pub fn agent_project_context(&self) -> Arc<dyn ProjectAgentContext> {
+        Arc::new(AppProjectAgentContext::new(self))
+    }
+}
+
+impl ProjectAgentContext for AppProjectAgentContext {
+    fn freeze<'a>(
+        &'a self,
+        session: SessionHandle,
+        message: UserMessage,
+        cancel: CancellationToken,
+    ) -> PortFuture<'a, Result<Option<FrozenProjectContext>, agent::AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(agent::AgentError::Cancelled);
+            }
+            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
+                return Ok(None);
+            };
+            let expected_workspace = {
+                let state = handle.state();
+                let project = state.project().map_err(|_| agent::AgentError::ToolFailed)?;
+                WorkspaceId::parse(&format!("project-{}", project.id))
+                    .map_err(|_| agent::AgentError::ToolFailed)?
+            };
+            if session.workspace() != &expected_workspace {
+                return Err(agent::AgentError::SessionNotFound);
+            }
+            let Ok(semantic) = handle.semantic_project() else {
+                return Ok(None);
+            };
+            let snapshot = semantic.snapshot();
+            let overview = project_overview_value(&snapshot);
+            let mut cards = agent_cards(&snapshot, &message);
+            annotate_media_cards(&handle, &mut cards).await;
+            let images = frozen_images(&handle, &message).await;
+            let epoch = format!(
+                "{}:{}:{}",
+                semantic.epoch().project().as_str(),
+                semantic.epoch().session(),
+                session.session_id().as_str()
+            );
+            Ok(Some(
+                FrozenProjectContext::new(CHEAT_SHEET.to_owned(), overview, cards)
+                    .with_epoch(epoch)
+                    .with_images(images),
+            ))
+        })
+    }
+
+    fn finish_turn<'a>(
+        &'a self,
+        _session: SessionHandle,
+        run: types::RunId,
+        message_id: String,
+    ) -> PortFuture<'a, Result<(), agent::AgentError>> {
+        Box::pin(async move {
+            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
+                return Ok(());
+            };
+            let Ok(epoch) = handle.project_epoch() else {
+                return Ok(());
+            };
+            let turn = AgentTurnKey::new(run, message_id);
+            handle
+                .finish_agent_turn(&epoch, &turn)
+                .await
+                .map_err(|_| agent::AgentError::ToolFailed)
+        })
+    }
+
+    fn diagnose_reply<'a>(
+        &'a self,
+        _session: SessionHandle,
+        text: String,
+        cancel: CancellationToken,
+    ) -> PortFuture<'a, Result<Option<Value>, agent::AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(agent::AgentError::Cancelled);
+            }
+            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
+                return Ok(None);
+            };
+            let Ok(snapshot) = handle.semantic_snapshot() else {
+                return Ok(None);
+            };
+            let diagnostics = reply_reference_diagnostics(&snapshot, &text);
+            if diagnostics.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(json!({
+                "diagnostics": diagnostics_value(&diagnostics),
+            })))
+        })
+    }
+}
+
+impl AppHandle {
+    pub async fn agent_reply_diagnostics(
+        &self,
+        session: &SessionHandle,
+        message_id: &str,
+    ) -> Result<Vec<SemanticAgentDiagnostic>, AppError> {
+        let handle = self.clone();
+        let session = session.clone();
+        let message_id = message_id.to_owned();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            let (_, _, workspace_id, _) = manager.ensure_current_project()?;
+            if session.workspace() != &workspace_id {
+                return Err(agent::AgentError::SessionNotFound.into());
+            }
+            let (snapshot, _stream) = manager.runtime().subscribe(&session).await?;
+            let Some(message) = snapshot.messages.iter().find(|entry| {
+                entry.id == message_id && entry.role == SessionMessageRole::Assistant
+            }) else {
+                return Err(app_error("app.not_found"));
+            };
+            let text = message_text(message);
+            let semantic = handle.semantic_snapshot()?;
+            Ok(reply_reference_diagnostics(&semantic, &text))
+        })
+        .await
+    }
+}
+
+fn message_text(message: &SessionMessage) -> String {
+    if !message.content.is_empty() {
+        return message.content.clone();
+    }
+    message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            MessagePart::Text { content, .. } => Some(content.as_str()),
+            MessagePart::Thinking { .. } | MessagePart::Tool { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn project_overview_value(snapshot: &SemanticSnapshot) -> Value {
+    let mut counts = BTreeMap::new();
+    for row in snapshot.core().root_symbols() {
+        let entry = counts
+            .entry(row.category().as_str().to_owned())
+            .or_insert(0u64);
+        *entry += 1;
+    }
+    let overview = snapshot.manifest_overview();
+    json!({
+        "name": overview.name(),
+        "description": overview.description().map(bounded_text),
+        "counts": counts,
+        "totalSymbols": snapshot.core().symbols().count(),
+    })
+}
+
+async fn annotate_media_cards(handle: &AppHandle, cards: &mut [Value]) {
+    let Ok((workspace, _)) = handle.semantic_workspace() else {
+        return;
+    };
+    for card in cards.iter_mut() {
+        let Some(path) = card.get("mediaPath").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(path) = WorkspacePath::parse(path) else {
+            continue;
+        };
+        let missing = !matches!(workspace.stat(&path).await, Ok(Some(_)));
+        if missing && let Some(object) = card.as_object_mut() {
+            object.insert(
+                "diagnostics".to_owned(),
+                json!([{
+                    "path": path.as_str(),
+                    "revision": "",
+                    "line": 1,
+                    "column": 1,
+                    "code": "project_model.ref.media_missing",
+                    "message": "the media file is unavailable",
+                    "severity": "error",
+                    "range": Value::Null,
+                    "pending": false,
+                }]),
+            );
+        }
+    }
+}
+
+async fn frozen_images(handle: &AppHandle, message: &UserMessage) -> Vec<ImageReference> {
+    let Ok((workspace, _)) = handle.semantic_workspace() else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    for attachment in message
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.mime_type.starts_with("image/"))
+    {
+        let Ok(path) = WorkspacePath::parse(&attachment.path) else {
+            continue;
+        };
+        let Ok(Some(info)) = workspace.stat(&path).await else {
+            continue;
+        };
+        if info.entry_type() != EntryType::File || info.size() == 0 {
+            continue;
+        }
+        let id = path
+            .as_str()
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.split('.').next())
+            .unwrap_or(path.as_str())
+            .to_owned();
+        images.push(ImageReference {
+            id,
+            path: path.as_str().to_owned(),
+            source_path: attachment.name.clone(),
+            mime_type: attachment.mime_type.clone(),
+            bytes: info.size(),
+            note: None,
+        });
+    }
+    images
+}
+
+fn agent_cards(snapshot: &SemanticSnapshot, message: &UserMessage) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    let mut cards = Vec::new();
+    let mut text_budget = MAX_CARD_TEXT_BYTES;
+    for (target, span) in message_targets(&message.content) {
+        let key = target.as_str().to_owned();
+        if !seen.insert(key) {
+            continue;
+        }
+        let card = target_card(snapshot, &message.content, &target, &span);
+        if !push_card(&mut cards, &mut text_budget, card) {
+            break;
+        }
+    }
+    for mention in &message.mentions {
+        let (key, card) = mention_card(mention);
+        if !seen.insert(key) {
+            continue;
+        }
+        if !push_card(&mut cards, &mut text_budget, card) {
+            break;
+        }
+    }
+    cards
+}
+
+fn push_card(cards: &mut Vec<Value>, text_budget: &mut usize, card: Value) -> bool {
+    if cards.len() >= MAX_CARDS {
+        return false;
+    }
+    let length = card
+        .get("description")
+        .and_then(Value::as_str)
+        .map_or(0, str::len);
+    if length > *text_budget && !cards.is_empty() {
+        return false;
+    }
+    *text_budget = text_budget.saturating_sub(length);
+    cards.push(card);
+    true
+}
+
+fn message_targets(text: &str) -> Vec<(Target, Range<usize>)> {
+    let range = 0..text.len();
+    let code = code_ranges(text);
+    let mut targets = Vec::new();
+    for reference in scan_references(text, std::slice::from_ref(&range)) {
+        if reference.error().is_some() {
+            continue;
+        }
+        let span = reference.span();
+        if code.iter().any(|range| range.contains(&span.start)) {
+            continue;
+        }
+        let Ok(target) = parse_target(reference.text()) else {
+            continue;
+        };
+        targets.push((canonicalize_target(&target), span));
+    }
+    targets
+}
+
+fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut fence_start = None;
+    let mut inline_start = None;
+    let mut index = 0;
+    while index < text.len() {
+        if text[index..].starts_with("```") {
+            match fence_start.take() {
+                Some(start) => {
+                    ranges.push(start..index.saturating_add(3));
+                }
+                None => fence_start = Some(index),
+            }
+            index = index.saturating_add(3);
+            continue;
+        }
+        let Some(character) = text[index..].chars().next() else {
+            break;
+        };
+        if character == '`' && fence_start.is_none() {
+            match inline_start.take() {
+                Some(start) => {
+                    ranges.push(start..index.saturating_add(character.len_utf8()));
+                }
+                None => inline_start = Some(index),
+            }
+        }
+        index = index.saturating_add(character.len_utf8());
+    }
+    if let Some(start) = fence_start {
+        ranges.push(start..text.len());
+    }
+    if let Some(start) = inline_start {
+        ranges.push(start..text.len());
+    }
+    ranges
+}
+
+fn canonicalize_target(target: &Target) -> Target {
+    let Some(root) = target.root() else {
+        return target.clone();
+    };
+    let mut members = target.members().to_vec();
+    if members.last().is_some_and(SymbolId::is_base_variant) {
+        members.pop();
+    }
+    let canonical = Target::symbol(root.clone(), members);
+    match target.selector() {
+        Some(selector) => canonical.with_selector(selector),
+        None => canonical,
+    }
+}
+
+fn target_card(
+    snapshot: &SemanticSnapshot,
+    text: &str,
+    target: &Target,
+    span: &Range<usize>,
+) -> Value {
+    match resolve(snapshot.core(), target) {
+        Ok(resolved) => {
+            let effect = reference_effect(
+                &resolved,
+                target,
+                Consumer::Chat,
+                &ModelSchema::new("chat", "chat"),
+            );
+            let description = bounded_text(&reference_description(&resolved, &effect));
+            json!({
+                "name": resolved.display_name(),
+                "id": resolved.address(),
+                "category": resolved.category().as_str(),
+                "address": target.as_braced(),
+                "description": description,
+                "mediaPath": resolved.media().map(|media| media.path()),
+                "diagnostics": [],
+            })
+        }
+        Err(diagnostic) => json!({
+            "name": target.as_braced(),
+            "id": Value::Null,
+            "category": "unresolved",
+            "address": target.as_braced(),
+            "description": bounded_text(&diagnostic_message(&diagnostic)),
+            "diagnostics": [diagnostic_json_at(text, span, &diagnostic)],
+        }),
+    }
+}
+
+fn reference_description(
+    resolved: &project_model::ResolvedTarget,
+    effect: &project_model::ReferenceEffect,
+) -> String {
+    if let Some(description) = resolved.description() {
+        return description.to_owned();
+    }
+    if let Some(summary) = resolved.summary() {
+        return summary.to_owned();
+    }
+    if let Some(output) = resolved.output_text() {
+        return output.to_owned();
+    }
+    effect
+        .fragments()
+        .iter()
+        .filter_map(|fragment| match fragment {
+            project_model::EffectFragment::Text(text) => Some(text.as_str()),
+            project_model::EffectFragment::DocumentBody { .. }
+            | project_model::EffectFragment::Slot(_) => None,
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn mention_card(mention: &AgentMention) -> (String, Value) {
+    let (address, category) = match &mention.source {
+        MentionSource::Canvas {
+            canvas_id,
+            node_id,
+            output_id,
+            ..
+        } => {
+            let address = match output_id {
+                Some(output) => format!("canvas:{canvas_id}#{node_id}/{output}"),
+                None => format!("canvas:{canvas_id}#{node_id}"),
+            };
+            (address, "canvas")
+        }
+        MentionSource::Asset { path } => (format!("media:{path}"), "media"),
+    };
+    let description = match &mention.value {
+        Value::String(text) => bounded_text(text),
+        Value::Null => String::new(),
+        other => bounded_text(&other.to_string()),
+    };
+    (
+        address.clone(),
+        json!({
+            "name": mention.label,
+            "id": address,
+            "category": category,
+            "address": address,
+            "description": description,
+            "diagnostics": [],
+            "explicit": true,
+        }),
+    )
+}
+
+fn reply_reference_diagnostics(
+    snapshot: &SemanticSnapshot,
+    text: &str,
+) -> Vec<SemanticAgentDiagnostic> {
+    let range = 0..text.len();
+    let code = code_ranges(text);
+    let mut diagnostics = Vec::new();
+    let mut seen = BTreeSet::new();
+    for reference in scan_references(text, std::slice::from_ref(&range)) {
+        let span = reference.span();
+        if code.iter().any(|range| range.contains(&span.start)) {
+            continue;
+        }
+        if let Some(error) = reference.error() {
+            let (line, column) = line_column(text, span.start);
+            let diagnostic = SemanticAgentDiagnostic::new(
+                String::new(),
+                String::new(),
+                line,
+                column,
+                error.code().code().to_owned(),
+                format!("invalid reference {}", reference.text()),
+            )
+            .with_byte_range(span.start, span.end)
+            .with_severity("error");
+            if seen.insert((diagnostic.code().to_owned(), span.start)) {
+                diagnostics.push(diagnostic);
+            }
+            continue;
+        }
+        let Ok(target) = parse_target(reference.text()) else {
+            continue;
+        };
+        let target = canonicalize_target(&target);
+        if let Err(error) = resolve(snapshot.core(), &target)
+            && seen.insert((error.code().as_str().to_owned(), span.start))
+        {
+            diagnostics.push(convert_diagnostic_at(text, span, &error));
+        }
+    }
+    diagnostics
+}
+
+fn convert_diagnostic_at(
+    text: &str,
+    span: Range<usize>,
+    diagnostic: &Diagnostic,
+) -> SemanticAgentDiagnostic {
+    let (line, column) = line_column(text, span.start);
+    SemanticAgentDiagnostic::new(
+        String::new(),
+        String::new(),
+        line,
+        column,
+        diagnostic.code().as_str().to_owned(),
+        diagnostic_message(diagnostic),
+    )
+    .with_byte_range(span.start, span.end)
+    .with_severity(diagnostic.severity().as_str())
+}
+
+fn diagnostic_json_at(text: &str, span: &Range<usize>, diagnostic: &Diagnostic) -> Value {
+    let (line, column) = line_column(text, span.start);
+    json!({
+        "path": "",
+        "revision": "",
+        "line": line,
+        "column": column,
+        "code": diagnostic.code().as_str(),
+        "message": diagnostic_message(diagnostic),
+        "severity": diagnostic.severity().as_str(),
+        "range": [span.start, span.end],
+    })
+}
+
+fn diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value {
+    Value::Array(
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                json!({
+                    "path": diagnostic.path(),
+                    "revision": diagnostic.revision(),
+                    "line": diagnostic.line(),
+                    "column": diagnostic.column(),
+                    "code": diagnostic.code(),
+                    "message": diagnostic.message(),
+                    "severity": diagnostic.severity(),
+                    "range": diagnostic.byte_range().map(|(start, end)| json!([start, end])),
+                    "pending": diagnostic.pending(),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn diagnostic_message(diagnostic: &Diagnostic) -> String {
+    match (diagnostic.field(), diagnostic.expected()) {
+        (Some(field), Some(expected)) => format!("field {field}: expected {expected}"),
+        (Some(field), None) => format!("field {field}"),
+        (None, Some(expected)) => format!("expected {expected}"),
+        (None, None) => diagnostic.code().as_str().to_owned(),
+    }
+}
+
+fn bounded_text(text: &str) -> String {
+    let text = text.trim();
+    if text.len() <= MAX_CARD_DESCRIPTION_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_CARD_DESCRIPTION_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+fn line_column(text: &str, offset: usize) -> (usize, usize) {
+    let mut safe = offset.min(text.len());
+    while safe > 0 && !text.is_char_boundary(safe) {
+        safe -= 1;
+    }
+    let prefix = &text[..safe];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .map_or(1, |tail| tail.chars().count() + 1);
+    (line, column)
 }
