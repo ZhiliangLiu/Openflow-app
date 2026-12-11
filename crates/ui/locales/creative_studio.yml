@@ -77,6 +77,12 @@ studio.inline_prompt.nodes:
 studio.inline_prompt.invalid:
   en: 'The selection has no editable unlocked nodes'
   zh-CN: '选区中没有可编辑的未锁定节点'
+studio.inline_prompt.all_locked:
+  en: 'All selected nodes are locked and protected from edits'
+  zh-CN: '所选节点均已锁定，受保护不可修改'
+studio.inline_prompt.empty_selection:
+  en: 'Select at least one canvas node before editing'
+  zh-CN: '请先在画布中选中至少一个节点'
 studio.rough_cut.source.video:
   en: 'Video'
   zh-CN: '视频'
