@@ -63,11 +63,16 @@ pub use workspace::{
 use crate::project_history::RepositoryStatus;
 
 pub use crate::asset_library::AssetPath;
+pub use crate::platform_entry::{
+    SemanticModelParameter, SemanticModelParameterType, SemanticModelSchema,
+};
 pub use crate::project_overview::project_export_file_name;
 pub use crate::semantic::{
     BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest, SemanticRelinkRequest,
     SemanticRelinkScope,
 };
+pub use crate::semantic_run::{CompiledPrompt, CompiledPromptPart, compiled_prompt};
+pub use providers::FinishReason;
 
 use crate::AppHandle;
 use crate::project_transaction::{ProjectEpoch, TransactionReceipt};

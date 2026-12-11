@@ -2,13 +2,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness};
+use app::FinishReason;
+use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
 use app::{
     AppHandle, CreativeDefaults, ModelConfig, NewSemanticProject, Protocol, ProviderConfig,
     SymbolId, TextProviderChange, WorkspacePath,
 };
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
-use providers::{FinishReason, TextEvent};
 use theme::{ThemePreference, ThemeRegistry};
 
 use ui::canvas::candidate_strip::{
@@ -244,6 +244,59 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
         semantic_card_state(snapshot.freshness(&locked).as_ref(), true),
         GenerationCardState::Locked
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn the_inspector_builds_schema_fields_with_defaults(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_text_provider(&harness, &runtime, 0);
+    write_text_node(&handle, &runtime);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("line", window, cx);
+        });
+    });
+    for _ in 0..200 {
+        window.run_until_parked();
+        if window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .generation_schema()
+                .is_some_and(|schema| schema.parameters().len() >= 2)
+        }) {
+            break;
+        }
+        pump(&runtime);
+    }
+    window.update(|_, cx| {
+        let inspector = inspector.read(cx);
+        let schema = inspector.generation_schema().expect("schema loaded");
+        assert_eq!(schema.provider(), "local-test");
+        assert_eq!(schema.model(), "test-model");
+        assert!(
+            schema
+                .parameters()
+                .iter()
+                .any(|parameter| parameter.key() == "doc-glossary")
+        );
+        assert!(inspector.generation_incompatible_params().is_empty());
+        let glossary = schema
+            .parameters()
+            .iter()
+            .find(|parameter| parameter.key() == "doc-glossary")
+            .expect("doc-glossary");
+        assert_eq!(glossary.default_value(), Some("false"));
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

@@ -483,8 +483,26 @@ workspace.inspector.generation.params:
   en: 'Parameters'
   zh-CN: '参数'
 workspace.inspector.generation.params_hint:
-  en: 'One name=value pair per line; provider and model are set above.'
-  zh-CN: '每行一个 name=value 参数；供应商与模型在上方设置。'
+  en: 'Fields come from the selected model schema; provider and model are set above.'
+  zh-CN: '参数由所选模型的参数结构生成；供应商与模型在上方设置。'
+workspace.inspector.generation.schema_loading:
+  en: 'Loading the model schema…'
+  zh-CN: '正在读取模型参数结构…'
+workspace.inspector.generation.required:
+  en: 'required'
+  zh-CN: '必填'
+workspace.inspector.generation.default_value:
+  en: 'default %{value}'
+  zh-CN: '默认 %{value}'
+workspace.inspector.generation.allowed_values:
+  en: 'one of %{values}'
+  zh-CN: '可选 %{values}'
+workspace.inspector.generation.range:
+  en: 'range %{minimum} – %{maximum}'
+  zh-CN: '范围 %{minimum} – %{maximum}'
+workspace.inspector.generation.max_characters:
+  en: 'up to %{count} characters'
+  zh-CN: '最多 %{count} 个字符'
 workspace.inspector.generation.params_placeholder:
   en: 'size=1024x1024'
   zh-CN: 'size=1024x1024'
@@ -516,8 +534,8 @@ workspace.inspector.generation.preview_invalid:
   en: 'The recipe does not compile'
   zh-CN: '配方无法编译'
 workspace.inspector.generation.preview_ready:
-  en: 'Fingerprint %{fingerprint} · %{parts} prompt parts · %{slots} bound slots · %{bound}'
-  zh-CN: '指纹 %{fingerprint} · %{parts} 个提示片段 · %{slots} 个已绑定槽位 · %{bound}'
+  en: 'Fingerprint %{fingerprint} · %{slots} bound slots · %{bound}'
+  zh-CN: '指纹 %{fingerprint} · %{slots} 个已绑定槽位 · %{bound}'
 workspace.inspector.generation.bound:
   en: 'content bound'
   zh-CN: '已绑定内容'

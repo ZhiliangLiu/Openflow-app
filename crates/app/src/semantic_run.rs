@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent::ModelSelection;
 use project_model::{
-    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind,
+    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind, PromptPart,
     SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory, SymbolId, plan_run,
 };
 use providers::{
@@ -25,6 +25,67 @@ use crate::*;
 const SEMANTIC_MAX_CONCURRENCY: usize = 4;
 const SEMANTIC_QUOTE_TTL_MILLIS: u64 = 10 * 60 * 1000;
 const ADMITTED_QUOTE_LIMIT: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompiledPromptPart {
+    Text(String),
+    Language(String),
+    Slot {
+        index: usize,
+        source: String,
+        required: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CompiledPrompt {
+    text: String,
+    parts: Vec<CompiledPromptPart>,
+}
+
+impl CompiledPrompt {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn parts(&self) -> &[CompiledPromptPart] {
+        &self.parts
+    }
+}
+
+pub fn compiled_prompt(plan: &CompilePlan) -> CompiledPrompt {
+    let mut text = String::new();
+    let mut parts = Vec::new();
+    for part in plan.prompt() {
+        match part {
+            PromptPart::Text(value) => {
+                text.push_str(value);
+                parts.push(CompiledPromptPart::Text(value.clone()));
+            }
+            PromptPart::Language(value) => {
+                text.push_str(value);
+                parts.push(CompiledPromptPart::Language(value.clone()));
+            }
+            PromptPart::Slot(index) => {
+                let slot = plan.slots().iter().find(|slot| slot.index() == *index);
+                let source = slot
+                    .map(|slot| slot.source().identity())
+                    .unwrap_or_default();
+                let required = slot.is_some_and(|slot| slot.required());
+                text.push_str(&format!("{{{{slot:{index}:{source}}}}}"));
+                parts.push(CompiledPromptPart::Slot {
+                    index: *index,
+                    source,
+                    required,
+                });
+            }
+            _ => {}
+        }
+    }
+    CompiledPrompt { text, parts }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SemanticReadToken {
