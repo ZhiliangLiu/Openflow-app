@@ -113,7 +113,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Header and bottom bar use SectionHeader and status bar rules | SectionHeader |
 | The body is a centered 720 reading column, wide content may reach 960; the document toolbar is 40 high, fixed at the top | [Page Layout · Editor](LAYOUT.md#e-editor) |
 | The external modification notice becomes an InlineAlert (Warning) at the top of the document area with "重新载入" (Reload) | InlineAlert |
-| The semantic document Chip gets completion, hover, jump and diagnostics from the same snapshot. Conflicts keep the local and disk versions for comparison, and resolving validates the current revision. | Chip, InlineAlert, Diff |
+| The semantic document Chip gets completion, hover, jump and diagnostics from the same snapshot. Clicking a Chip or pressing Enter on it opens the anchored reference picker for variant, media and selector changes. Conflicts keep the local and disk versions for comparison, and resolving validates the current revision. | Chip, ReferenceDetails, InlineAlert, Diff |
 | Canvas ↔ document split switching uses content swap | Content swap pattern |
 
 ### `assets` Asset Library

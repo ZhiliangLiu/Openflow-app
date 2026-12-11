@@ -26,8 +26,9 @@ use crate::design::{
     EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
     SearchField, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, apply_mention,
-    check_menu_item, diagnostic_message, icon_button, input_style, reference_addresses,
-    reference_at_offset, reference_catalog_for, tab_style, textarea_style, typography,
+    apply_reference_edit, check_menu_item, diagnostic_message, icon_button, input_style,
+    reference_addresses, reference_at_offset, reference_catalog_for, tab_style, textarea_style,
+    typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
@@ -190,6 +191,12 @@ impl SemanticInspector {
             |inspector, _, event: &ReferenceDetailsEvent, window, cx| match event {
                 ReferenceDetailsEvent::Jump { source } => {
                     inspector.jump_from_details(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Edit {
+                    source,
+                    replacement,
+                } => {
+                    inspector.edit_reference(source.clone(), replacement.clone(), window, cx);
                 }
                 ReferenceDetailsEvent::Dismissed {
                     source,
@@ -3691,6 +3698,34 @@ impl SemanticInspector {
             return;
         }
         self.open_reference_details(editor, source, window, cx);
+    }
+
+    fn edit_reference(
+        &mut self,
+        source: String,
+        replacement: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.prompt_editor.clone() else {
+            return;
+        };
+        match apply_reference_edit(&editor, &source, &replacement, window, cx) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                logging::warn!(reason = ?error, "generation reference edit refused");
+                return;
+            }
+        }
+        self.refresh_generation_references(cx);
+        let anchor = editor
+            .read(cx)
+            .reference_anchor_at_selection()
+            .or_else(|| editor.read(cx).reference_anchor(&replacement));
+        self.reference_details.update(cx, |details, cx| {
+            details.retarget(replacement, anchor, cx);
+        });
     }
 
     fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {

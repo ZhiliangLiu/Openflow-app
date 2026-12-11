@@ -20,9 +20,9 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent, SectionHeader,
-    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button, check_menu_item,
-    completion, icon_button, insert_reference, reference_addresses, reference_catalog_for,
-    typography,
+    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button,
+    apply_reference_edit, check_menu_item, completion, icon_button, insert_reference,
+    reference_addresses, reference_catalog_for, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -183,6 +183,12 @@ impl DocumentPanel {
                 ReferenceDetailsEvent::Jump { source } => {
                     panel.jump_from_details(source.clone(), window, cx);
                 }
+                ReferenceDetailsEvent::Edit {
+                    source,
+                    replacement,
+                } => {
+                    panel.edit_reference(source.clone(), replacement.clone(), window, cx);
+                }
                 ReferenceDetailsEvent::Dismissed {
                     source,
                     restore_focus: true,
@@ -270,6 +276,18 @@ impl DocumentPanel {
         }
     }
 
+    pub(crate) fn snapshot_open_reference_picker(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        self.open_reference_details(&editor, source.to_owned(), window, cx);
+    }
+
     fn open_reference_details(
         &mut self,
         editor: &Entity<RichTextEditor>,
@@ -342,6 +360,34 @@ impl DocumentPanel {
             .unwrap_or_else(|| point(px(16.), px(16.)));
         self.reference_details.update(cx, |details, cx| {
             details.open(source, anchor, window, cx);
+        });
+    }
+
+    fn edit_reference(
+        &mut self,
+        source: String,
+        replacement: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        match apply_reference_edit(&editor, &source, &replacement, window, cx) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                logging::warn!(reason = ?error, "document reference edit refused");
+                return;
+            }
+        }
+        self.refresh_references(cx);
+        let anchor = editor
+            .read(cx)
+            .reference_anchor_at_selection()
+            .or_else(|| editor.read(cx).reference_anchor(&replacement));
+        self.reference_details.update(cx, |details, cx| {
+            details.retarget(replacement, anchor, cx);
         });
     }
 

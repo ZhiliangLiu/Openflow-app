@@ -1,0 +1,525 @@
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use app::{
+    AppHandle, CreativeDefaults, NewSemanticProject, WorkspacePath, test_support::TestAppHarness,
+};
+use gpui_kit::base::test_support::snapshots;
+use gpui_kit::base::v_flex;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AppContext as _, Context, ElementInputHandler, Entity, Focusable as _, InputHandler as _,
+    IntoElement, Modifiers, ParentElement as _, Pixels, Render, Styled as _, Subscription,
+    TestAppContext, VisualTestContext, Window, point, px,
+};
+use rich_text::{EditorEvent, RichTextEditor};
+use theme::{ThemePreference, ThemeRegistry};
+
+use ui::agent::composer::{Composer, ComposerEvent};
+use ui::design::{
+    ReferenceDetails, ReferenceDetailsEvent, ReferenceEditField, apply_reference_edit,
+    reference_addresses, reference_catalog_for,
+};
+use ui::state::AppState;
+
+const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
+  <summary>主角</summary>
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+    <media id="front" src="media/imports/young.png" name="正面照" />
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>须发花白。</desc>
+    <media id="rain" src="media/imports/elder.png" name="雨中" />
+  </variant>
+  <variant id="child" name="孩童">
+    <desc>尚未长开。</desc>
+  </variant>
+</entity>
+"#;
+
+fn install_test_theme(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    });
+    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+}
+
+fn start_runtime() -> tokio::runtime::Runtime {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    ui::state::runtime::install(runtime.handle().clone());
+    runtime
+}
+
+fn create_project(
+    handle: &AppHandle,
+    runtime: &tokio::runtime::Runtime,
+    directory: &Path,
+) -> PathBuf {
+    let request = NewSemanticProject::new(directory.to_path_buf(), "Reference edit")
+        .with_creative_defaults(
+            CreativeDefaults::new("16:9", "1080p", 24, "zh-CN").expect("creative defaults"),
+        );
+    runtime
+        .block_on(handle.create_semantic_project(request))
+        .expect("project created");
+    directory.to_path_buf()
+}
+
+fn write_file(handle: &AppHandle, runtime: &tokio::runtime::Runtime, path: &str, body: &str) {
+    let path = WorkspacePath::parse(path).expect("workspace path");
+    runtime
+        .block_on(handle.write_project_file(&path, body, None))
+        .expect("file written");
+}
+
+fn prepare_project(
+    cx: &mut TestAppContext,
+    runtime: &tokio::runtime::Runtime,
+    harness: &TestAppHarness,
+) -> (Entity<AppState>, tempfile::TempDir) {
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, runtime, directory.path());
+    write_file(&handle, runtime, "entities/linxiao.xml", LINXIAO);
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    install_test_theme(cx);
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    (state, directory)
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn chip_bounds(cx: &mut VisualTestContext, label: &str) -> gpui_kit::Bounds<Pixels> {
+    cx.update(|window, _| {
+        snapshots(window)
+            .into_iter()
+            .find(|snapshot| snapshot.label() == Some(label))
+            .map(|snapshot| snapshot.bounds())
+            .expect("rendered chip")
+    })
+}
+
+fn editor_source(cx: &mut VisualTestContext, editor: &Entity<RichTextEditor>) -> String {
+    editor.read_with(cx, |editor, _| editor.source_text().to_owned())
+}
+
+struct ReferenceEditorHost {
+    app_state: Entity<AppState>,
+    editor: Entity<RichTextEditor>,
+    details: Entity<ReferenceDetails>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ReferenceEditorHost {
+    fn refresh_catalog(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let sources = reference_addresses(self.editor.read(cx).source_text());
+        let catalog = reference_catalog_for(snapshot.core(), &sources);
+        self.editor
+            .update(cx, |editor, cx| editor.set_references(catalog, cx));
+    }
+
+    fn open_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).is_composing() {
+            return;
+        }
+        let anchor = self
+            .editor
+            .read(cx)
+            .reference_anchor(&source)
+            .unwrap_or_else(|| point(px(16.), px(16.)));
+        self.details
+            .update(cx, |details, cx| details.open(source, anchor, window, cx));
+    }
+
+    fn edit_reference(
+        &mut self,
+        source: String,
+        replacement: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match apply_reference_edit(&self.editor, &source, &replacement, window, cx) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                logging::warn!(reason = ?error, "test reference edit refused");
+                return;
+            }
+        }
+        self.refresh_catalog(cx);
+        let anchor = self
+            .editor
+            .read(cx)
+            .reference_anchor_at_selection()
+            .or_else(|| self.editor.read(cx).reference_anchor(&replacement));
+        self.details.update(cx, |details, cx| {
+            details.retarget(replacement, anchor, cx);
+        });
+    }
+
+    fn restore_focus(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.focus_reference(&source, window, cx);
+        });
+    }
+}
+
+impl Render for ReferenceEditorHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .child(self.editor.clone())
+            .child(self.details.clone())
+    }
+}
+
+fn editor_host(
+    state: Entity<AppState>,
+    cx: &mut TestAppContext,
+) -> (Entity<ReferenceEditorHost>, &mut VisualTestContext) {
+    cx.add_window_view(move |window, cx| {
+        let editor = RichTextEditor::open("甲 @{linxiao} 乙\n", window, cx).expect("editor opens");
+        let details = cx.new(|cx| ReferenceDetails::new(state.clone(), cx));
+        let editor_subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |host: &mut ReferenceEditorHost, _, event: &EditorEvent, window, cx| match event {
+                EditorEvent::ReferenceActivated(source) => {
+                    host.open_details(source.clone(), window, cx);
+                }
+                EditorEvent::ReferenceJumpRequested(_) => {}
+                EditorEvent::Changed
+                | EditorEvent::LinkActivated(_)
+                | EditorEvent::ImageRequested(_)
+                | EditorEvent::PasteRequested { .. } => {}
+                _ => {}
+            },
+        );
+        let details_subscription = cx.subscribe_in(
+            &details,
+            window,
+            |host: &mut ReferenceEditorHost, _, event: &ReferenceDetailsEvent, window, cx| {
+                match event {
+                    ReferenceDetailsEvent::Edit {
+                        source,
+                        replacement,
+                    } => {
+                        host.edit_reference(source.clone(), replacement.clone(), window, cx);
+                    }
+                    ReferenceDetailsEvent::Jump { .. } => {}
+                    ReferenceDetailsEvent::Dismissed {
+                        source,
+                        restore_focus: true,
+                    } => {
+                        host.restore_focus(source.clone(), window, cx);
+                    }
+                    ReferenceDetailsEvent::Dismissed {
+                        restore_focus: false,
+                        ..
+                    } => {}
+                    _ => {}
+                }
+            },
+        );
+        let mut host = ReferenceEditorHost {
+            app_state: state,
+            editor,
+            details,
+            _subscriptions: vec![editor_subscription, details_subscription],
+        };
+        host.refresh_catalog(cx);
+        host
+    })
+}
+
+#[gpui_kit::test]
+fn editing_variant_media_and_selector_rewrites_the_reference_and_escape_restores_focus(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = editor_host(state, cx);
+    let editor = host.read_with(window, |host, _| host.editor.clone());
+    draw(window);
+    let bounds = chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    assert!(host.read_with(window, |host, cx| host.details.read(cx).state().is_some()));
+    window.update(|window, cx| {
+        window.click("reference-details-panel-choice-variant-linxiao/elder", cx);
+    });
+    window.run_until_parked();
+    assert_eq!(editor_source(window, &editor), "甲 @{linxiao/elder} 乙\n");
+    draw(window);
+    window.update(|window, cx| {
+        window.click(
+            "reference-details-panel-choice-media-linxiao/elder/rain",
+            cx,
+        );
+    });
+    window.run_until_parked();
+    assert_eq!(
+        editor_source(window, &editor),
+        "甲 @{linxiao/elder/rain} 乙\n"
+    );
+    draw(window);
+    window.update(|window, cx| {
+        window.click(
+            "reference-details-panel-choice-selector-linxiao/elder/rain#image",
+            cx,
+        );
+    });
+    window.run_until_parked();
+    assert_eq!(
+        editor_source(window, &editor),
+        "甲 @{linxiao/elder/rain#image} 乙\n"
+    );
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    window.update(|window, cx| {
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+        assert_eq!(
+            editor.read(cx).selected_source_text(),
+            "@{linxiao/elder/rain#image}"
+        );
+    });
+    window.simulate_keystrokes(&format!(
+        "{}-z",
+        if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    ));
+    assert_eq!(
+        editor_source(window, &editor),
+        "甲 @{linxiao/elder/rain} 乙\n"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+struct ComposerHost {
+    composer: Entity<Composer>,
+}
+
+impl Render for ComposerHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.composer.clone()
+    }
+}
+
+fn composer_host(
+    state: Entity<AppState>,
+    cx: &mut TestAppContext,
+) -> (Entity<ComposerHost>, &mut VisualTestContext) {
+    cx.add_window_view(move |window, cx| {
+        let composer = cx.new(|cx| Composer::new(window, cx));
+        let snapshot = state.read(cx).semantic_snapshot().cloned();
+        composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(snapshot, cx);
+        });
+        ComposerHost { composer }
+    })
+}
+
+#[gpui_kit::test]
+fn a_reference_edit_during_ime_composition_is_ignored(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = composer_host(state, cx);
+    let composer = host.read_with(window, |host, _| host.composer.clone());
+    window.update(|window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer.set_value("@{linxiao}", window, cx);
+            composer.focus(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+    });
+    let input = composer
+        .read_with(window, |composer, _| composer.input().cloned())
+        .expect("composer input");
+    window.update(|window, cx| {
+        let bounds = window.find("rich-text-editor").bounds();
+        let mut handler = ElementInputHandler::new(bounds, input.clone());
+        handler.replace_and_mark_text_in_range(Some(0..0), "n", Some(1..1), window, cx);
+    });
+    window.update(|window, cx| {
+        assert!(input.read(cx).is_composing());
+        let outcome = apply_reference_edit(&input, "@{linxiao}", "@{linxiao/elder}", window, cx);
+        assert!(matches!(outcome, Ok(false)));
+    });
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    window.update(|window, cx| {
+        assert!(input.read(cx).focus_handle(cx).is_focused(window));
+        assert!(
+            !events.borrow().iter().any(|event| matches!(
+                event,
+                ComposerEvent::ReferenceActivated(_) | ComposerEvent::Send { .. }
+            )),
+            "{:?}",
+            events.borrow()
+        );
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn clicking_outside_closes_without_changing_the_reference(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = editor_host(state, cx);
+    let editor = host.read_with(window, |host, _| host.editor.clone());
+    draw(window);
+    let bounds = chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    assert!(host.read_with(window, |host, cx| host.details.read(cx).state().is_some()));
+    window.simulate_click(point(px(720.), px(620.)), Modifiers::default());
+    window.run_until_parked();
+    assert!(host.read_with(window, |host, cx| host.details.read(cx).state().is_none()));
+    assert_eq!(editor_source(window, &editor), "甲 @{linxiao} 乙\n");
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn keyboard_navigation_edits_variant_media_and_selector(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = editor_host(state, cx);
+    let editor = host.read_with(window, |host, _| host.editor.clone());
+    draw(window);
+    let bounds = chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    window.simulate_keystrokes("tab");
+    window.simulate_keystrokes("right");
+    window.simulate_keystrokes("right");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(editor_source(window, &editor), "甲 @{linxiao/elder} 乙\n");
+    window.simulate_keystrokes("tab");
+    window.simulate_keystrokes("right");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(
+        editor_source(window, &editor),
+        "甲 @{linxiao/elder/rain} 乙\n"
+    );
+    window.simulate_keystrokes("tab");
+    window.simulate_keystrokes("right");
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert_eq!(
+        editor_source(window, &editor),
+        "甲 @{linxiao/elder/rain#name} 乙\n"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn invalid_variant_media_and_selector_combinations_are_not_offered(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (details, window) = cx.add_window_view(|_, cx| ReferenceDetails::new(state, cx));
+    window.update(|window, cx| {
+        details.update(cx, |details, cx| {
+            details.open("@{linxiao/child}", point(px(24.), px(24.)), window, cx);
+        });
+    });
+    let options = details.read_with(window, |details, cx| details.edit_options(cx));
+    let options = options.expect("edit options");
+    assert_eq!(options.choices(ReferenceEditField::Variant).len(), 3);
+    assert!(options.choices(ReferenceEditField::Media).is_empty());
+    assert!(
+        options
+            .choices(ReferenceEditField::Selector)
+            .iter()
+            .all(|choice| choice.label() != "Image"),
+        "{:?}",
+        options
+            .choices(ReferenceEditField::Selector)
+            .iter()
+            .map(|choice| choice.label().to_owned())
+            .collect::<Vec<_>>()
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn a_composer_enter_on_a_selected_reference_requests_the_picker(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = composer_host(state, cx);
+    let composer = host.read_with(window, |host, _| host.composer.clone());
+    window.update(|window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer.set_value("@{linxiao}", window, cx);
+            composer.focus(window, cx);
+        });
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let _subscription = window.update(|_, cx| {
+        cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
+            sink.borrow_mut().push(event.clone());
+        })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    let input = composer
+        .read_with(window, |composer, _| composer.input().cloned())
+        .expect("composer input");
+    window.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.focus_reference("@{linxiao}", window, cx);
+        });
+    });
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, ComposerEvent::ReferenceActivated(source) if source == "@{linxiao}")),
+        "{:?}",
+        events.borrow()
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}

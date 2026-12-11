@@ -22,8 +22,8 @@ use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::{
     AppMenu, AppMenuItem, Disclosure, InlineAlert, ReferenceDetails, ReferenceDetailsEvent,
-    StageProgress, StatusTone, Surface, SurfaceVariant, action_button, diagnostic_message,
-    icon_button, reference_chips, typography,
+    StageProgress, StatusTone, Surface, SurfaceVariant, action_button, apply_reference_edit,
+    diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -167,6 +167,12 @@ impl AgentPanel {
             |panel, _, event: &ReferenceDetailsEvent, window, cx| match event {
                 ReferenceDetailsEvent::Jump { source } => {
                     panel.jump_from_details(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Edit {
+                    source,
+                    replacement,
+                } => {
+                    panel.edit_reference(source.clone(), replacement.clone(), window, cx);
                 }
                 ReferenceDetailsEvent::Dismissed {
                     source,
@@ -500,6 +506,35 @@ impl AgentPanel {
             return;
         }
         self.open_reference_details(source, window, cx);
+    }
+
+    fn edit_reference(
+        &mut self,
+        source: String,
+        replacement: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.composer.read(cx).input().cloned() else {
+            return;
+        };
+        match apply_reference_edit(&editor, &source, &replacement, window, cx) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                logging::warn!(reason = ?error, "composer reference edit refused");
+                return;
+            }
+        }
+        self.composer
+            .update(cx, |composer, cx| composer.refresh_references(cx));
+        let anchor = editor
+            .read(cx)
+            .reference_anchor_at_selection()
+            .or_else(|| editor.read(cx).reference_anchor(&replacement));
+        self.reference_details.update(cx, |details, cx| {
+            details.retarget(replacement, anchor, cx);
+        });
     }
 
     fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {

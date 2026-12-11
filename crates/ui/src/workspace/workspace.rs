@@ -1494,6 +1494,20 @@ impl WorkspaceShell {
         self.arm_save_badge_settle(cx);
     }
 
+    pub fn snapshot_open_reference_picker(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.document.clone() else {
+            return;
+        };
+        document.update(cx, |document, cx| {
+            document.snapshot_open_reference_picker(source, window, cx);
+        });
+    }
+
     pub(crate) fn snapshot_open_file_dialog(
         &mut self,
         overlay: SnapshotOverlay,
