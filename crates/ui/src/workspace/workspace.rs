@@ -1118,6 +1118,8 @@ impl WorkspaceShell {
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
             | SnapshotOverlay::ProjectsRename
+            | SnapshotOverlay::LegacyMigration
+            | SnapshotOverlay::LegacyMigrationResult
             | SnapshotOverlay::MediaViewer
             | SnapshotOverlay::MediaViewerCompare
             | SnapshotOverlay::TaskCenter

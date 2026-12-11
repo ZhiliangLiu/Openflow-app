@@ -79,6 +79,10 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
             };
             if let Some(epoch) = semantic_epoch {
                 let read_only = request.scope == ToolScope::Temporary;
+                let migration_source = self
+                    .runs
+                    .get(&request.run_id)
+                    .and_then(|binding| binding.migration_source.clone());
                 let run = Arc::new(SemanticToolRun::new(
                     Weak::clone(&self.handle),
                     project_id,
@@ -86,6 +90,7 @@ impl ToolProvider for AppCanvasAndWorkspaceToolProvider {
                     epoch,
                     read_only,
                     default_canvas_path,
+                    migration_source,
                 ));
                 return Ok(build_semantic_tools(run));
             }

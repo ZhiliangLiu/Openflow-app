@@ -1,0 +1,30 @@
+{
+  "toonflowCanvas": true,
+  "nodes": [
+    {
+      "id": "text-node",
+      "type": "remote-textNode",
+      "position": { "x": 120, "y": 80 },
+      "data": {
+        "label": "开场旁白",
+        "prompt": "雨夜客栈开场的旁白，第一人称，克制而紧张。",
+        "extension": "md",
+        "promptModel": { "providerId": "studio", "modelId": "script-preview" }
+      }
+    },
+    {
+      "id": "image-node",
+      "type": "remote-imageGenerationNode",
+      "position": { "x": 520, "y": 80 },
+      "data": {
+        "label": "雨夜客栈全景",
+        "prompt": "rainy night inn, warm windows, wet stone street, cinematic wide shot",
+        "model": { "providerId": "studio", "modelId": "poster-preview" }
+      }
+    }
+  ],
+  "edges": [
+    { "id": "edge-1", "source": "text-node", "target": "image-node" }
+  ],
+  "viewport": { "x": 0, "y": 0, "zoom": 1 }
+}

@@ -252,6 +252,9 @@ impl Workspace {
         let workspace = self.clone();
         let requested = path.clone();
         blocking("create private directory", move || {
+            if workspace.resolve_directory(&requested).is_ok() {
+                return Ok(());
+            }
             let _guard = workspace.lock_structure(&[&requested])?;
             let mut handle = workspace.root().handle().try_clone()?;
             for segment in requested.segments() {

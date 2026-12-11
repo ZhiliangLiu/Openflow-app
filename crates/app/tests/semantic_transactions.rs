@@ -25,6 +25,7 @@ async fn create_semantic_project(
 ) -> (ProjectSummary, PathBuf) {
     let directory = temp.path().join(name);
     std::fs::create_dir_all(&directory).expect("project directory");
+    let directory = std::fs::canonicalize(&directory).expect("canonical project directory");
     let summary = handle
         .create_semantic_project(
             NewSemanticProject::new(directory.clone(), name)

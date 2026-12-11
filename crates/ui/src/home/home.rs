@@ -36,8 +36,8 @@ use crate::design::{
 };
 use crate::format;
 use crate::home::new_project::{
-    ProjectOpenFailure, open_project_request, pick_and_open_project, show_identity_conflict_dialog,
-    show_new_project_dialog,
+    OpenProjectCallback, ProjectOpenFailure, open_project_request, pick_and_open_project,
+    show_identity_conflict_dialog, show_legacy_migration_dialog, show_new_project_dialog,
 };
 use crate::home::projects::{ProjectDetails, load_project_details};
 use crate::i18n::{localize_error, localize_stage};
@@ -426,27 +426,76 @@ impl HomeView {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
         let generation = self.project_generation;
         self.project_switching = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let opened = handle
-                .open_project(app::ProjectLocation::new(directory))
-                .await;
-            if let Err(error) = this.update(cx, |view, cx| {
-                view.project_switching = false;
-                if view.project_generation == generation {
-                    match opened {
-                        Ok(_) => {
+            let opened = open_project_request(&handle, directory.clone()).await;
+            match opened {
+                Ok(()) => {
+                    if let Err(error) = this.update(cx, |view, cx| {
+                        view.project_switching = false;
+                        if view.project_generation == generation {
                             view.attachments.clear();
                             view.thumbs_cleared();
                         }
-                        Err(error) => ErrorCenter::report("home.open_project", error, cx),
+                        cx.notify();
+                    }) {
+                        logging::debug!(reason = ?error, "home project switch dropped");
                     }
                 }
-                cx.notify();
-            }) {
-                logging::debug!(reason = ?error, "home project switch dropped");
+                Err(failure) => {
+                    if let Err(error) = this.update(cx, |view, cx| {
+                        view.project_switching = false;
+                        cx.notify();
+                    }) {
+                        logging::debug!(reason = ?error, "home project switch dropped");
+                    }
+                    let on_started: OpenProjectCallback = {
+                        let this = this.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        })
+                    };
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        match failure {
+                            ProjectOpenFailure::IdentityConflict(conflicts) => {
+                                let on_started = on_started.clone();
+                                if let Err(error) = window.update(cx, move |_, window, cx| {
+                                    show_identity_conflict_dialog(
+                                        app_state, directory, conflicts, on_started, window, cx,
+                                    );
+                                }) {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "identity conflict dialog failed"
+                                    );
+                                }
+                            }
+                            ProjectOpenFailure::Legacy(inspection) => {
+                                if let Err(error) = window.update(cx, move |_, window, cx| {
+                                    show_legacy_migration_dialog(
+                                        app_state, inspection, on_started, window, cx,
+                                    );
+                                }) {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "legacy migration dialog failed"
+                                    );
+                                }
+                            }
+                            ProjectOpenFailure::Error(error) => {
+                                ErrorCenter::report("home.open_project", error, cx);
+                            }
+                        }
+                    });
+                }
             }
         })
         .detach();
@@ -497,6 +546,34 @@ impl HomeView {
                             );
                         }) {
                             logging::warn!(reason = ?error, "identity conflict dialog failed");
+                        }
+                    });
+                }
+                Err(ProjectOpenFailure::Legacy(inspection)) => {
+                    if let Err(error) = this.update(cx, |view, cx| {
+                        view.project_switching = false;
+                        cx.notify();
+                    }) {
+                        logging::debug!(reason = ?error, "home recent project open dropped");
+                    }
+                    let on_started = {
+                        let this = this.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                            }
+                        })
+                    };
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, move |_, window, cx| {
+                            show_legacy_migration_dialog(
+                                app_state, inspection, on_started, window, cx,
+                            );
+                        }) {
+                            logging::warn!(reason = ?error, "legacy migration dialog failed");
                         }
                     });
                 }
