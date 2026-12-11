@@ -1532,6 +1532,7 @@ pub struct ProjectFileSource {
     pub(crate) size: u64,
     pub(crate) modified_ms: u64,
     pub(crate) mime_type: String,
+    pub(crate) revision: Option<FileRevision>,
 }
 
 impl ProjectFileSource {
@@ -1553,6 +1554,10 @@ impl ProjectFileSource {
 
     pub fn mime_type(&self) -> &str {
         &self.mime_type
+    }
+
+    pub fn revision(&self) -> Option<&FileRevision> {
+        self.revision.as_ref()
     }
 }
 

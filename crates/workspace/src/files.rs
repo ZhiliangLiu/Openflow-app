@@ -109,6 +109,7 @@ pub struct FileInfo {
     entry_type: EntryType,
     size: u64,
     modified: SystemTime,
+    identity: FileIdentity,
 }
 
 impl FileInfo {
@@ -126,6 +127,10 @@ impl FileInfo {
 
     pub fn modified(&self) -> SystemTime {
         self.modified
+    }
+
+    pub fn identity(&self) -> &FileIdentity {
+        &self.identity
     }
 }
 
@@ -494,6 +499,36 @@ impl Workspace {
             return Err(WorkspaceError::Conflict);
         }
         Ok(content)
+    }
+
+    pub async fn revision_file(
+        &self,
+        path: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<FileRevision, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepared = blocking("prepare file revision", move || {
+            workspace.prepare_read(&requested)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .await?;
+        let cancel = cancel.clone();
+        blocking("hash file", move || {
+            let _permit = permit;
+            let file = prepared.parent.open_regular_file(&prepared.leaf)?;
+            hash_file_cancellable(file, &cancel)
+        })
+        .await
     }
 
     pub async fn digest_file(
@@ -1279,13 +1314,31 @@ pub(crate) fn file_info(path: WorkspacePath, info: EntryInfo) -> FileInfo {
         },
         size: info.len,
         modified: info.modified,
+        identity: FileIdentity::from_entry_identity(info.identity),
     }
 }
 
-pub(crate) fn hash_file(mut file: std::fs::File) -> Result<FileRevision, WorkspaceError> {
+pub(crate) fn hash_file(file: std::fs::File) -> Result<FileRevision, WorkspaceError> {
+    hash_file_with_cancel(file, None)
+}
+
+pub(crate) fn hash_file_cancellable(
+    file: std::fs::File,
+    cancel: &CancellationToken,
+) -> Result<FileRevision, WorkspaceError> {
+    hash_file_with_cancel(file, Some(cancel))
+}
+
+fn hash_file_with_cancel(
+    mut file: std::fs::File,
+    cancel: Option<&CancellationToken>,
+) -> Result<FileRevision, WorkspaceError> {
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; READ_CHUNK];
     loop {
+        if cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+            return Err(WorkspaceError::Cancelled);
+        }
         let read = file
             .read(&mut buffer)
             .map_err(|error| WorkspaceError::io("read file", None, error))?;

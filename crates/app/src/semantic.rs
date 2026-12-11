@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::time::SystemTime;
 
 use chrono::SecondsFormat;
 use chrono::Utc;
@@ -39,6 +40,8 @@ use serde_json::json;
 use types::CancellationToken;
 use workspace::DirectoryEntry;
 use workspace::EntryType;
+use workspace::FileIdentity;
+use workspace::FileInfo;
 use workspace::FileRevision;
 use workspace::LocalStateStatus;
 use workspace::RepositoryInit;
@@ -992,6 +995,7 @@ struct SemanticData {
     manifest: ProjectManifest,
     snapshot: Arc<SemanticSnapshot>,
     sources: BTreeMap<String, SemanticSourceRecord>,
+    revisions: BTreeMap<String, CachedFileRevision>,
     scanner_diagnostics: BTreeMap<String, Arc<[Diagnostic]>>,
     local_state: ProjectLocalState,
     local_state_revision: Option<FileRevision>,
@@ -1002,6 +1006,22 @@ struct SemanticData {
     watch_generation: u64,
     checkpointed_turns: HashSet<AgentTurnKey>,
     repair_evidence: BTreeMap<String, RepairEvidence>,
+}
+
+#[derive(Clone)]
+struct CachedFileRevision {
+    size: u64,
+    modified: SystemTime,
+    identity: FileIdentity,
+    revision: FileRevision,
+}
+
+impl CachedFileRevision {
+    fn matches(&self, info: &FileInfo) -> bool {
+        self.size == info.size()
+            && self.modified == info.modified()
+            && &self.identity == info.identity()
+    }
 }
 
 impl SemanticProject {
@@ -1034,6 +1054,7 @@ impl SemanticProject {
                     manifest,
                     snapshot,
                     sources,
+                    revisions: BTreeMap::new(),
                     scanner_diagnostics,
                     local_state,
                     local_state_revision,
@@ -1146,6 +1167,52 @@ impl SemanticProject {
         data.sources
             .get(path.as_str())
             .map(|source| source.revision.clone())
+    }
+
+    pub(crate) fn cached_file_revision(
+        &self,
+        path: &WorkspacePath,
+        info: &FileInfo,
+    ) -> Option<FileRevision> {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions
+            .get(path.as_str())
+            .filter(|cached| cached.matches(info))
+            .map(|cached| cached.revision.clone())
+    }
+
+    pub(crate) fn remember_file_revision(
+        &self,
+        path: &WorkspacePath,
+        info: &FileInfo,
+        revision: FileRevision,
+    ) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions.insert(
+            path.as_str().to_owned(),
+            CachedFileRevision {
+                size: info.size(),
+                modified: info.modified(),
+                identity: info.identity().clone(),
+                revision,
+            },
+        );
+    }
+
+    pub(crate) fn forget_file_revision(&self, path: &WorkspacePath) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions.remove(path.as_str());
+    }
+
+    pub(crate) fn forget_file_revisions_below(&self, path: &WorkspacePath) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        let prefix = path.as_str();
+        let mut nested = format!("{prefix}/");
+        if prefix.is_empty() {
+            nested = String::new();
+        }
+        data.revisions
+            .retain(|candidate, _| candidate.as_str() != prefix && !candidate.starts_with(&nested));
     }
 
     pub(crate) fn apply_source_changes(

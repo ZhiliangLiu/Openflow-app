@@ -673,6 +673,42 @@ async fn digest_file_honors_cancellation_before_reading() {
 }
 
 #[tokio::test]
+async fn revision_file_matches_the_checked_read_revision() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let path = WorkspacePath::parse("clip.mp4").expect("path");
+    let bytes = vec![4_u8; 2 * 1024 * 1024];
+    workspace
+        .write(&path, &bytes, WriteMode::CreateNew)
+        .await
+        .expect("write");
+    let content = workspace
+        .read(&path, &CancellationToken::new())
+        .await
+        .expect("read");
+    let (_, revision) = content.into_parts();
+    assert_eq!(
+        workspace
+            .revision_file(&path, &CancellationToken::new())
+            .await
+            .expect("revision"),
+        revision
+    );
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        workspace.revision_file(&path, &cancel).await,
+        Err(WorkspaceError::Cancelled)
+    ));
+    let missing = WorkspacePath::parse("missing.mp4").expect("path");
+    assert!(matches!(
+        workspace
+            .revision_file(&missing, &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::NotFound)
+    ));
+}
+
+#[tokio::test]
 async fn staged_input_copies_verified_bytes_into_the_private_directory() {
     let directory = tempfile::tempdir().expect("tempdir");
     let root = WorkspaceRoot::open(directory.path()).await.expect("root");

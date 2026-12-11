@@ -2615,6 +2615,53 @@ impl AppHandle {
         }
     }
 
+    async fn refresh_file_revisions(
+        &self,
+        project_id: u64,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        files: &[StepFile],
+    ) {
+        let workspace = {
+            let state = self.state();
+            match state
+                .project
+                .as_ref()
+                .filter(|project| project.id == project_id)
+            {
+                Some(project) => project.workspace.clone(),
+                None => return,
+            }
+        };
+        for file in files {
+            if let Some(from) = &file.moved_from {
+                semantic.forget_file_revision(from);
+            }
+            if file.path.as_str().starts_with(".openflow/") {
+                continue;
+            }
+            match &file.after_revision {
+                Some(revision) => match workspace.stat(&file.path).await {
+                    Ok(Some(info)) => {
+                        if info.entry_type() == EntryType::File {
+                            semantic.remember_file_revision(&file.path, &info, revision.clone());
+                        } else {
+                            semantic.forget_file_revision(&file.path);
+                        }
+                    }
+                    Ok(None) => semantic.forget_file_revision(&file.path),
+                    Err(error) => {
+                        logging::debug!(
+                            error.code = %error.code(),
+                            "file revision refresh skipped"
+                        );
+                        semantic.forget_file_revision(&file.path);
+                    }
+                },
+                None => semantic.forget_file_revision(&file.path),
+            }
+        }
+    }
+
     async fn after_transaction(
         &self,
         project_id: u64,
@@ -2623,6 +2670,8 @@ impl AppHandle {
         outcome: &crate::semantic::SnapshotOutcome,
         paths: Vec<WorkspacePath>,
     ) -> Result<(), AppError> {
+        self.refresh_file_revisions(project_id, semantic, files)
+            .await;
         {
             let mut state = self.state();
             state.emit(AppEvent::SemanticSnapshotChanged {
@@ -2673,6 +2722,8 @@ impl AppHandle {
         outcome: &crate::semantic::SnapshotOutcome,
         paths: Vec<WorkspacePath>,
     ) -> Result<(), AppError> {
+        self.refresh_file_revisions(project_id, semantic, files)
+            .await;
         {
             let mut state = self.state();
             state.emit(AppEvent::SemanticSnapshotChanged {

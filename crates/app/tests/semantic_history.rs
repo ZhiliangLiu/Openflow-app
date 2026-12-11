@@ -548,6 +548,42 @@ async fn media_trash_moves_undo_without_storing_the_media_bytes() {
 }
 
 #[tokio::test]
+async fn media_trash_refuses_media_changed_after_listing() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "trash-conflict").await;
+    let media = vec![5_u8; 2 * 1024 * 1024];
+    let media_path = path("media/imports/changed.bin");
+    write_new(&handle, "media/imports/changed.bin", media.clone()).await;
+    let listed = handle
+        .project_file_source(&media_path)
+        .await
+        .expect("listed media");
+    let expected = listed.revision().expect("listed revision").clone();
+    assert_eq!(expected, FileRevision::from_bytes(&media));
+    std::fs::write(
+        directory.join("media/imports/changed.bin"),
+        vec![6_u8; media.len()],
+    )
+    .expect("external media change");
+    let error = handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                media_path.clone(),
+                expected,
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("changed media must not enter the trash");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    assert!(directory.join("media/imports/changed.bin").exists());
+    assert!(trash_page(&handle).await.is_empty());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn trash_moves_without_undo_never_enter_the_undo_stack() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

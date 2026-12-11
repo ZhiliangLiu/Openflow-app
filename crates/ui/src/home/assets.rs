@@ -241,6 +241,7 @@ struct MediaEntry {
     size: Option<u64>,
     modified_ms: Option<u64>,
     mime_type: Option<String>,
+    revision: Option<app::FileRevision>,
 }
 
 impl MediaEntry {
@@ -266,6 +267,10 @@ impl MediaEntry {
 
     fn mime_type(&self) -> Option<&str> {
         self.mime_type.as_deref()
+    }
+
+    fn revision(&self) -> Option<&app::FileRevision> {
+        self.revision.as_ref()
     }
 }
 
@@ -308,6 +313,7 @@ fn media_entry(entry: &app::ProjectEntry) -> Option<MediaEntry> {
         size: None,
         modified_ms: None,
         mime_type: None,
+        revision: None,
     })
 }
 
@@ -354,6 +360,7 @@ fn apply_project_file_source(entry: &mut MediaEntry, source: &app::ProjectFileSo
     entry.size = Some(source.size());
     entry.modified_ms = Some(source.modified_ms());
     entry.mime_type = Some(source.mime_type().to_owned());
+    entry.revision = source.revision().cloned();
 }
 
 fn filter_label(filter: Option<AssetType>) -> SharedString {
@@ -495,6 +502,7 @@ struct AssetRef {
     path: AssetPath,
     name: String,
     directory: bool,
+    revision: Option<app::FileRevision>,
 }
 
 impl AssetRef {
@@ -504,6 +512,7 @@ impl AssetRef {
             path: entry.path().clone(),
             name: entry.name().to_owned(),
             directory: entry.asset_type() == AssetType::Directory,
+            revision: entry.revision().cloned(),
         }
     }
 
@@ -1941,12 +1950,22 @@ impl AssetLibraryView {
                         continue;
                     }
                 };
-                let expected = match handle.read_project_file(&workspace_path).await {
-                    Ok(bytes) => app::FileRevision::from_bytes(&bytes),
-                    Err(error) => {
-                        failures.push((target.name.clone(), error));
-                        continue;
-                    }
+                let expected = match target.revision.clone() {
+                    Some(revision) => revision,
+                    None => match handle.project_file_revision(&workspace_path).await {
+                        Ok(Some(revision)) => revision,
+                        Ok(None) => {
+                            failures.push((
+                                target.name.clone(),
+                                AppError::new(app::ErrorCode::from_static("app.not_found")),
+                            ));
+                            continue;
+                        }
+                        Err(error) => {
+                            failures.push((target.name.clone(), error));
+                            continue;
+                        }
+                    },
                 };
                 let candidate =
                     MediaTrashCandidate::new(workspace_path, expected, TrashReason::Manual);
@@ -3834,6 +3853,7 @@ mod tests {
             path: path(path_value),
             name: name.to_owned(),
             directory,
+            revision: None,
         }
     }
 
@@ -4093,6 +4113,7 @@ mod tests {
             size: None,
             modified_ms: None,
             mime_type: None,
+            revision: None,
         };
         let item = media_item(&entry);
         assert_eq!(
@@ -4177,6 +4198,7 @@ mod tests {
             path: AssetPath::root(),
             name: String::new(),
             directory: true,
+            revision: None,
         };
         let root_scope = frozen_targets(
             std::slice::from_ref(&root.id),

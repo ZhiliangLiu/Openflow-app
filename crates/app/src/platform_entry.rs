@@ -280,6 +280,9 @@ impl AppHandle {
             handle.state().available()?;
             let workspace = handle.current_project()?.0;
             workspace.write(&path, b"", WriteMode::CreateNew).await?;
+            if let Ok(semantic) = handle.semantic_project() {
+                semantic.forget_file_revision(&path);
+            }
             Ok(())
         })
         .await
@@ -303,7 +306,13 @@ impl AppHandle {
                 },
                 None => WriteMode::CreateNew,
             };
-            Ok(workspace.write(&path, text.as_bytes(), mode).await?)
+            let revision = workspace.write(&path, text.as_bytes(), mode).await?;
+            if let Ok(semantic) = handle.semantic_project()
+                && let Ok(Some(info)) = workspace.stat(&path).await
+            {
+                semantic.remember_file_revision(&path, &info, revision.clone());
+            }
+            Ok(revision)
         })
         .await
     }
@@ -392,6 +401,9 @@ impl AppHandle {
             handle.state().available()?;
             let workspace = handle.current_project()?.0;
             workspace.copy(&source, &target).await?;
+            if let Ok(semantic) = handle.semantic_project() {
+                semantic.forget_file_revisions_below(&target);
+            }
             Ok(())
         })
         .await
@@ -418,6 +430,7 @@ impl AppHandle {
         self.on_runtime(async move {
             handle.state().available()?;
             let (workspace, root) = handle.current_project()?;
+            let semantic = handle.semantic_project()?;
             let info = match workspace.stat(&path).await {
                 Ok(Some(info)) => info,
                 Ok(None) => return Err(app_error("app.not_found")),
@@ -427,6 +440,7 @@ impl AppHandle {
             if info.entry_type() != EntryType::File {
                 return Err(WorkspaceError::UnsupportedEntry.into());
             }
+            let revision = semantic.cached_file_revision(&path, &info);
             Ok(ProjectFileSource {
                 absolute_path: absolute_path(root.path(), &path),
                 size: info.size(),
@@ -436,8 +450,57 @@ impl AppHandle {
                     .map(|duration| duration.as_millis() as u64)
                     .unwrap_or_default(),
                 mime_type: mime_type(&path).to_owned(),
+                revision,
                 path,
             })
+        })
+        .await
+    }
+
+    pub async fn project_file_revision(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<Option<FileRevision>, AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            let before = match workspace.stat(&path).await {
+                Ok(Some(info)) => {
+                    if info.entry_type() != EntryType::File {
+                        return Ok(None);
+                    }
+                    info
+                }
+                Ok(None) => return Ok(None),
+                Err(WorkspaceError::NotFound) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(revision) = semantic.cached_file_revision(&path, &before) {
+                return Ok(Some(revision));
+            }
+            let cancel = CancellationToken::new();
+            let revision = match workspace.revision_file(&path, &cancel).await {
+                Ok(revision) => revision,
+                Err(WorkspaceError::NotFound) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            match workspace.stat(&path).await {
+                Ok(Some(after)) => {
+                    if after.entry_type() == EntryType::File
+                        && after.size() == before.size()
+                        && after.modified() == before.modified()
+                        && after.identity() == before.identity()
+                    {
+                        semantic.remember_file_revision(&path, &after, revision.clone());
+                    }
+                }
+                Ok(None) => {}
+                Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(Some(revision))
         })
         .await
     }

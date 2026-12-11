@@ -218,6 +218,7 @@ impl Workspace {
     pub async fn remove_stale_temporaries(&self, older_than: Duration, cancel: &CancellationToken) -> Result<u64, WorkspaceError>;
     pub async fn remove(&self, approval: DeletionApproval) -> Result<(), WorkspaceError>;
     pub async fn import_external(&self, source: &Path, target: &WorkspacePath, cancel: &CancellationToken) -> Result<FileInfo, WorkspaceError>;
+    pub async fn import_external_with_revision(&self, source: &Path, target: &WorkspacePath, cancel: &CancellationToken) -> Result<ImportedFile, WorkspaceError>;
     pub async fn stage_project_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, cancel: &CancellationToken) -> Result<StagedProject, WorkspaceError>;
     pub async fn stage_executable_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel: &CancellationToken) -> Result<StagedProject, WorkspaceError>;
     pub async fn inspect_executable_archive(&self, target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel: &CancellationToken) -> Result<ArchiveTreeInspection, WorkspaceError>;

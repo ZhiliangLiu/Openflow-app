@@ -7,12 +7,15 @@ use std::time::SystemTime;
 
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
+use sha2::Digest;
+use sha2::Sha256;
 use types::CancellationToken;
 use uuid::Uuid;
 
 use crate::directories::DirectoryIdentity;
 use crate::error::WorkspaceError;
 use crate::files::FileInfo;
+use crate::files::FileRevision;
 use crate::files::Workspace;
 use crate::files::blocking;
 use crate::files::file_info;
@@ -66,6 +69,26 @@ pub struct DeletionApproval {
     path: WorkspacePath,
     identity: EntryIdentity,
     recursive: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportedFile {
+    info: FileInfo,
+    revision: FileRevision,
+}
+
+impl ImportedFile {
+    pub fn info(&self) -> &FileInfo {
+        &self.info
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
+    }
+
+    pub fn into_info(self) -> FileInfo {
+        self.info
+    }
 }
 
 impl Workspace {
@@ -321,6 +344,18 @@ impl Workspace {
         target: &WorkspacePath,
         cancel: &CancellationToken,
     ) -> Result<FileInfo, WorkspaceError> {
+        Ok(self
+            .import_external_with_revision(source, target, cancel)
+            .await?
+            .into_info())
+    }
+
+    pub async fn import_external_with_revision(
+        &self,
+        source: &Path,
+        target: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<ImportedFile, WorkspaceError> {
         if target.as_str().is_empty() {
             return Err(WorkspaceError::Protected);
         }
@@ -373,7 +408,7 @@ impl Workspace {
         blocking("import file", move || {
             let _permit = permit;
             let started = Instant::now();
-            import_file(&parent, &leaf, source_file, source_len, &cancel)?;
+            let revision = import_file(&parent, &leaf, source_file, source_len, &cancel)?;
             let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             logging::debug!(
@@ -382,7 +417,10 @@ impl Workspace {
                 duration_ms,
                 "import finished"
             );
-            Ok(file_info(target_path, info))
+            Ok(ImportedFile {
+                info: file_info(target_path, info),
+                revision,
+            })
         })
         .await
     }
@@ -528,7 +566,7 @@ fn import_file(
     mut source: std::fs::File,
     source_len: u64,
     cancel: &CancellationToken,
-) -> Result<(), WorkspaceError> {
+) -> Result<FileRevision, WorkspaceError> {
     let temp = temp_name();
     let mut target_file = parent.create_temp_file(&temp, 0o600)?;
     let temp_identity = target_file
@@ -536,6 +574,7 @@ fn import_file(
         .map(|metadata| EntryIdentity::from_std_metadata(&metadata))
         .map_err(|error| WorkspaceError::io("read import temporary metadata", None, error))?;
     let copy_result = (|| {
+        let mut hasher = Sha256::new();
         let mut total = 0_u64;
         let mut buffer = [0_u8; COPY_CHUNK];
         loop {
@@ -552,6 +591,7 @@ fn import_file(
             if total > MAX_IMPORT_BYTES {
                 return Err(WorkspaceError::FileTooLarge);
             }
+            hasher.update(&buffer[..read]);
             io::Write::write_all(&mut target_file, &buffer[..read])
                 .map_err(|error| WorkspaceError::io("write import", None, error))?;
         }
@@ -560,13 +600,17 @@ fn import_file(
         }
         target_file
             .sync_all()
-            .map_err(|error| WorkspaceError::io("sync import", None, error))
+            .map_err(|error| WorkspaceError::io("sync import", None, error))?;
+        Ok(FileRevision::from_digest(hasher.finalize()))
     })();
-    if let Err(error) = copy_result {
-        drop(target_file);
-        cleanup_temp(parent, &temp, temp_identity);
-        return Err(error);
-    }
+    let revision = match copy_result {
+        Ok(revision) => revision,
+        Err(error) => {
+            drop(target_file);
+            cleanup_temp(parent, &temp, temp_identity);
+            return Err(error);
+        }
+    };
     drop(target_file);
     if let Err(error) = parent.rename(&temp, parent, leaf, false) {
         cleanup_temp(parent, &temp, temp_identity);
@@ -579,7 +623,7 @@ fn import_file(
             "import sync failed"
         );
     }
-    Ok(())
+    Ok(revision)
 }
 
 fn copy_file(

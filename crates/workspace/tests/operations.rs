@@ -388,6 +388,31 @@ async fn import_is_exclusive_and_cancel_leaves_destination() {
 }
 
 #[tokio::test]
+async fn import_external_with_revision_hashes_the_copied_bytes() {
+    let (_directory, workspace) = temporary_workspace().await;
+    workspace
+        .create_directory(&path("assets"))
+        .await
+        .expect("assets");
+    let source_directory = tempfile::tempdir().expect("source");
+    let source = source_directory.path().join("image.bin");
+    std::fs::write(&source, b"image").expect("source");
+    let imported = workspace
+        .import_external_with_revision(
+            &source,
+            &path("assets/image.bin"),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("import");
+    assert_eq!(imported.info().size(), 5);
+    assert_eq!(
+        imported.revision(),
+        &workspace::FileRevision::from_bytes(b"image")
+    );
+}
+
+#[tokio::test]
 async fn import_rejects_oversize_source() {
     let (_directory, workspace) = temporary_workspace().await;
     let source_directory = tempfile::tempdir().expect("source");

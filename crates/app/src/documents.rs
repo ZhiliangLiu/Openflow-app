@@ -449,7 +449,7 @@ impl AppHandle {
         from: &WorkspacePath,
         to: Option<&WorkspacePath>,
     ) {
-        let (workspace, slots) = {
+        let (workspace, slots, semantic) = {
             let state = self.state();
             let Ok(project) = state.project() else {
                 return;
@@ -460,8 +460,16 @@ impl AppHandle {
                 .filter(|slot| paths_match(&slot.path(), from))
                 .cloned()
                 .collect::<Vec<_>>();
-            (project.workspace.clone(), slots)
+            (
+                project.workspace.clone(),
+                slots,
+                Arc::clone(&project.semantic),
+            )
         };
+        semantic.forget_file_revisions_below(from);
+        if let Some(target) = to {
+            semantic.forget_file_revisions_below(target);
+        }
         for slot in slots {
             let lane = Arc::clone(&slot.lane);
             let _lane = lane.lock().await;
