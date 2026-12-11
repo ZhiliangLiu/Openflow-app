@@ -229,9 +229,6 @@ impl AgentPanel {
                     return None;
                 }
                 panel.session = Some(session.clone());
-                if let Some(prompt) = panel.pending_prompt.take() {
-                    panel.send(prompt, None, cx);
-                }
                 let running = snapshot.running;
                 let context_usage = snapshot.context_usage.clone();
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
@@ -248,7 +245,21 @@ impl AgentPanel {
                 Some(load)
             });
             match accepted {
-                Ok(Some(load)) => load.await,
+                Ok(Some(load)) => {
+                    load.await;
+                    if let Err(error) = this.update(cx, |panel, cx| {
+                        if panel.generation == generation
+                            && let Some(prompt) = panel.pending_prompt.take()
+                        {
+                            panel.send(prompt, None, cx);
+                        }
+                    }) {
+                        logging::warn!(
+                            reason = ?error,
+                            "agent panel released before pending prompt dispatch"
+                        );
+                    }
+                }
                 Ok(None) => return,
                 Err(error) => {
                     logging::warn!(reason = ?error, "agent panel released before transcript load");

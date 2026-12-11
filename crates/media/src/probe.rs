@@ -193,8 +193,8 @@ pub fn build_rough_cut_ffmpeg_args(
     output_path: &Path,
 ) -> Vec<String> {
     let mut args = vec!["-y".to_string()];
-    let safe_w = width.max(2);
-    let safe_h = height.max(2);
+    let safe_w = (width.max(2).saturating_add(1)) & !1;
+    let safe_h = (height.max(2).saturating_add(1)) & !1;
     let safe_fps = fps.max(1);
     let mut video_inputs = Vec::with_capacity(segments.len());
     let mut audio_inputs: Vec<Option<usize>> = Vec::with_capacity(segments.len());
@@ -256,10 +256,10 @@ pub fn build_rough_cut_ffmpeg_args(
                 let dur_s = ((segments[index].duration_ms.max(100)) as f64) / 1000.0;
                 match input {
                     Some(input) => filter_parts.push(format!(
-                        "[{input}:a]atrim=duration={dur_s:.3},asetpts=PTS-STARTPTS,aresample=48000,apad=whole_dur={dur_s:.3}[a{index}]"
+                        "[{input}:a]atrim=duration={dur_s:.3},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={dur_s:.3}[a{index}]"
                     )),
                     None => filter_parts.push(format!(
-                        "aevalsrc=0:d={dur_s:.3}:s=48000[a{index}]"
+                        "aevalsrc=0|0:d={dur_s:.3}:s=48000:c=stereo[a{index}]"
                     )),
                 }
                 audio_concat_inputs.push_str(&format!("[a{index}]"));
@@ -375,13 +375,34 @@ format_duration=\"4.500000\"
         assert!(args.iter().any(|a| a == "-loop"));
         assert!(args.iter().any(|a| a.contains("concat=n=2:v=1:a=0[vout]")));
         assert!(args.iter().any(|a| a.contains("[1:a]atrim=duration=3.000")));
+        assert!(
+            args.iter()
+                .any(|a| a.contains("aformat=sample_rates=48000:channel_layouts=stereo"))
+        );
         assert!(args.iter().any(|a| a.contains("apad=whole_dur=3.000")));
         assert!(
             args.iter()
-                .any(|a| a.contains("aevalsrc=0:d=2.000:s=48000[a1]"))
+                .any(|a| a.contains("aevalsrc=0|0:d=2.000:s=48000:c=stereo[a1]"))
         );
         assert!(args.iter().any(|a| a.contains("concat=n=2:v=0:a=1[aout]")));
         assert!(args.iter().any(|a| a == "[aout]"));
         assert!(args.iter().any(|a| a == "aac"));
+    }
+
+    #[test]
+    fn rounds_odd_dimensions_to_even_for_yuv420p() {
+        let args = build_rough_cut_ffmpeg_args(
+            &[ConcatSegment {
+                visual_path: PathBuf::from("shot_01.mp4"),
+                is_still_image: false,
+                duration_ms: 1000,
+                audio_path: None,
+            }],
+            1081,
+            721,
+            24,
+            Path::new("out.mp4"),
+        );
+        assert!(args.iter().any(|a| a.contains("scale=1082:722")));
     }
 }
