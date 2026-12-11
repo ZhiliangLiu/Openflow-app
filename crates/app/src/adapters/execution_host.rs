@@ -1074,7 +1074,6 @@ impl AppWorkspaceFiles {
         &self,
         root: &WorkspacePath,
     ) -> Result<bool, AgentError> {
-        let cancel = CancellationToken::new();
         let mut queue = vec![root.clone()];
         while let Some(directory) = queue.pop() {
             let entries = match self.workspace.list(&directory).await {
