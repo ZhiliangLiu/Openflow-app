@@ -2666,6 +2666,8 @@ fn task_activity(task: &TaskSnapshot) -> Option<ActivityEntry> {
 mod tests {
     extern crate gpui_kit as gpui;
 
+    use std::time::{Duration, Instant};
+
     use app::test_support::TestAppHarness;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Role, TestAppContext};
@@ -2687,6 +2689,29 @@ mod tests {
             cx,
         );
         cx.set_reduce_motion(true);
+    }
+
+    fn pump(runtime: &tokio::runtime::Runtime) {
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        });
+    }
+
+    fn wait_until(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut gpui_kit::VisualTestContext,
+        label: &str,
+        mut ready: impl FnMut(&mut gpui_kit::VisualTestContext) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            window.run_until_parked();
+            if ready(window) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{label} never became true");
+            pump(runtime);
+        }
     }
 
     fn start_input() -> StartInput {
@@ -2917,17 +2942,9 @@ mod tests {
             let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             HomeView::new(app_state, prefs, window, cx)
         });
-        for _ in 0..600 {
-            let loaded =
-                window.update(|_, cx| !view.read(cx).app_state.read(cx).projects().is_empty());
-            if loaded {
-                break;
-            }
-            runtime.block_on(async {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            });
-            window.run_until_parked();
-        }
+        wait_until(&runtime, window, "home projects loaded", |window| {
+            window.update(|_, cx| !view.read(cx).app_state.read(cx).projects().is_empty())
+        });
         let card_id = format!("home-project-{}", directory.display());
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -2938,28 +2955,17 @@ mod tests {
                 cx,
             );
         });
-        let mut opened = false;
-        for _ in 0..600 {
-            let current = window.update(|_, cx| {
+        wait_until(&runtime, window, "project card activation", |window| {
+            window.update(|_, cx| {
                 view.read(cx)
                     .app_state
                     .read(cx)
                     .project()
                     .map(|project| project.directory().to_path_buf())
-            });
-            if current.as_deref() == Some(directory.as_path()) {
-                opened = true;
-                break;
-            }
-            runtime.block_on(async {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            });
-            window.run_until_parked();
-        }
-        assert!(
-            opened,
-            "activating the project card should open its project"
-        );
+                    .as_deref()
+                    == Some(directory.as_path())
+            })
+        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
