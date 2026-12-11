@@ -2864,30 +2864,37 @@ fn node_menu(
     multi: bool,
 ) -> AppMenu {
     let delete_panel = panel.clone();
-    let group_panel = panel.clone();
-    let arrange_panel = panel.clone();
-    let mut menu = AppMenu::new()
-        .item(
-            AppMenuItem::new(t!("canvas.semantic.node_menu.group")).on_select(move |_, _, cx| {
-                if let Some(panel) = group_panel.upgrade() {
-                    panel.update(cx, |panel, cx| panel.group_selection(cx));
-                }
-            }),
-        )
-        .item(
-            AppMenuItem::new(t!("canvas.semantic.node_menu.arrange")).on_select(move |_, _, cx| {
-                if let Some(panel) = arrange_panel.upgrade() {
-                    panel.update(cx, |panel, cx| panel.arrange_selection(cx));
-                }
-            }),
-        )
-        .item(
-            AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, _, cx| {
-                if let Some(panel) = delete_panel.upgrade() {
-                    panel.update(cx, |panel, cx| panel.delete_selection(cx));
-                }
-            }),
-        );
+    let mut menu = AppMenu::new();
+    if multi {
+        let group_panel = panel.clone();
+        let arrange_panel = panel.clone();
+        menu = menu
+            .item(
+                AppMenuItem::new(t!("canvas.semantic.node_menu.group")).on_select(
+                    move |_, _, cx| {
+                        if let Some(panel) = group_panel.upgrade() {
+                            panel.update(cx, |panel, cx| panel.group_selection(cx));
+                        }
+                    },
+                ),
+            )
+            .item(
+                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange")).on_select(
+                    move |_, _, cx| {
+                        if let Some(panel) = arrange_panel.upgrade() {
+                            panel.update(cx, |panel, cx| panel.arrange_selection(cx));
+                        }
+                    },
+                ),
+            );
+    }
+    menu = menu.item(
+        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, _, cx| {
+            if let Some(panel) = delete_panel.upgrade() {
+                panel.update(cx, |panel, cx| panel.delete_selection(cx));
+            }
+        }),
+    );
     if let Some(address) = address {
         menu = menu.item(
             AppMenuItem::new(t!("canvas.semantic.node_menu.copy_address")).on_select(
