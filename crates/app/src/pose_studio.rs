@@ -573,9 +573,7 @@ impl AppHandle {
                     == Some(project_model::InputRole::ReferenceImage)
                     && binding.target() == sheet_target
             });
-            if has_sheet_binding {
-                document.compose_two_slot_sheet = true;
-            }
+            document.compose_two_slot_sheet = has_sheet_binding;
             Ok(Some(LoadedPoseDocument { pose_id, document }))
         })
         .await

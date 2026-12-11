@@ -515,6 +515,33 @@ async fn repeated_adoption_replaces_single_value_controls_without_duplicates() {
     assert!(!switched_xml.contains("role=\"reference-image\" target=\"suqing\""));
     assert!(switched_xml.contains("role=\"style-reference\" target=\"linxiao\""));
 
+    let loaded_sheet = handle
+        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .await
+        .expect("reload switched sheet")
+        .expect("sheet document");
+    assert!(loaded_sheet.document().compose_two_slot_sheet);
+
+    let standard_again = PoseAdoptionRequest::new(
+        symbol("pose_repeat"),
+        "Repeat Pose",
+        pose_scene_with_pin(&handle).await,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"))
+    .with_composite_sheet(false);
+    handle
+        .pose_adopt_to_image_node(standard_again, CancellationToken::new())
+        .await
+        .expect("switch back to standard mode");
+    let loaded_standard = handle
+        .pose_load_for_image_node(symbol("shot"), CancellationToken::new())
+        .await
+        .expect("reload switched standard")
+        .expect("standard document");
+    assert!(!loaded_standard.document().compose_two_slot_sheet);
+
     app.shutdown().await.expect("shutdown");
 }
 

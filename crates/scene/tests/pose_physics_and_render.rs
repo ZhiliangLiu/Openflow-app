@@ -372,4 +372,30 @@ fn pose_studio_document_parses_v1_and_legacy_scene_json() {
     assert_eq!(parsed_legacy.camera, OrbitCamera::default());
     assert!(!parsed_legacy.compose_two_slot_sheet);
     assert_eq!(parsed_legacy.scene.subjects.len(), 2);
+
+    let mut future_doc = document.clone();
+    future_doc.version = 2;
+    let future_json = serde_json::to_vec(&future_doc).expect("serialize future document");
+    assert!(matches!(
+        PoseStudioDocument::parse_json(&future_json),
+        Err(error) if error.code() == SceneErrorCode::InvalidPose
+    ));
+
+    let clamped_json = serde_json::json!({
+        "version": 1,
+        "scene": scene,
+        "camera": {
+            "azimuth_degrees": 540.0,
+            "elevation_degrees": 120.0,
+            "distance": -2.0,
+            "target": { "x": 0.0, "y": 0.95, "z": 0.0 },
+            "fov_degrees": 0.0
+        },
+        "compose_two_slot_sheet": false
+    });
+    let clamped_bytes = serde_json::to_vec(&clamped_json).expect("serialize clamped document");
+    let parsed_clamped = PoseStudioDocument::parse_json(&clamped_bytes).expect("clamped camera");
+    assert_eq!(parsed_clamped.camera.elevation_degrees(), 85.0);
+    assert_eq!(parsed_clamped.camera.distance(), 0.8);
+    assert_eq!(parsed_clamped.camera.fov_degrees(), 18.0);
 }
