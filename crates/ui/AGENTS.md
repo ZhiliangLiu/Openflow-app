@@ -41,6 +41,8 @@ GPUI and architecture:
 
 Regenerate `ui_snapshot` for the affected routes and overlays (Light and Dark, `zh-CN` and `en`, 1280 wide and `--size 960x700`) and compare them with [SCREENS.md](../../docs/design/SCREENS.md). Pass `cargo test -p ui --test style_hygiene --test i18n`. The code review that root `AGENTS.md` requires after every change must apply [REVIEW_CHECKLIST.md](../../docs/design/REVIEW_CHECKLIST.md) to UI diffs.
 
+* Every new or changed shared component in `src/design/` has a story in the interactive component gallery ([crates/ui/README.md](README.md#interactive-component-gallery)): update `CATALOG`, the preview and the property controls in `src/design/playground.rs`, and add the component to `COMPONENTS.md`, in the same change.
+
 ## Where to read (in `docs/design/`)
 
 | When you are… | Read |
