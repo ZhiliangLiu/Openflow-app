@@ -359,3 +359,6 @@ canvas.semantic.node_menu.delete:
 canvas.semantic.node_menu.copy_address:
   en: 'Copy address'
   zh-CN: '复制地址'
+canvas.semantic.copied:
+  en: 'Copied %{count} references'
+  zh-CN: '已复制 %{count} 个引用'

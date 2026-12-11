@@ -17,7 +17,7 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention};
-use crate::canvas::nodes::semantic::SemanticCanvasPanel;
+use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
@@ -200,6 +200,7 @@ pub struct WorkspaceShell {
     columns_state: Entity<ResizableState>,
     viewport_width: Pixels,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
+    canvas_subscription: Option<Subscription>,
     canvas_path: Option<app::WorkspacePath>,
     pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
     document: Option<Entity<DocumentPanel>>,
@@ -270,6 +271,7 @@ impl WorkspaceShell {
             columns_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
             semantic_canvas: None,
+            canvas_subscription: None,
             canvas_path: None,
             pending_canvas_focus: None,
             document: None,
@@ -444,6 +446,7 @@ impl WorkspaceShell {
         if project_key != self.active_project_key {
             self.active_project_key = project_key.clone();
             self.semantic_canvas = None;
+            self.canvas_subscription = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
             self.document = None;
@@ -457,6 +460,7 @@ impl WorkspaceShell {
         self.load_layout(cx);
         if project_key.is_none() {
             self.semantic_canvas = None;
+            self.canvas_subscription = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
             self.document = None;
@@ -1355,8 +1359,10 @@ impl WorkspaceShell {
             };
             this.update(cx, |workspace, cx| match result {
                 Ok(view) => {
-                    workspace.semantic_canvas =
-                        Some(cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx)));
+                    let panel = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
+                    let subscription = subscribe_canvas_events(&panel, cx);
+                    workspace.semantic_canvas = Some(panel);
+                    workspace.canvas_subscription = Some(subscription);
                     workspace.canvas_path = Some(path.clone());
                     if let Some(viewport) = workspace.canvas_viewport(path.as_str(), cx)
                         && let Some(canvas) = &workspace.semantic_canvas
@@ -1377,6 +1383,7 @@ impl WorkspaceShell {
                 }
                 Err(error) => {
                     workspace.semantic_canvas = None;
+                    workspace.canvas_subscription = None;
                     workspace.canvas_path = None;
                     workspace
                         .tabs
@@ -2205,6 +2212,33 @@ impl WorkspaceShell {
             .child(child)
             .into_any_element()
     }
+}
+
+fn subscribe_canvas_events(
+    panel: &Entity<SemanticCanvasPanel>,
+    cx: &mut Context<WorkspaceShell>,
+) -> Subscription {
+    cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
+        let SemanticCanvasEvent::OpenInspector(address) = event;
+        let address = address.clone();
+        let workspace = cx.weak_entity();
+        cx.spawn(async move |_this, cx| {
+            let Some(window) = cx.update(|cx| cx.active_window()) else {
+                return;
+            };
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            if let Err(error) = window.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_inspector(address.clone(), window, cx);
+                });
+            }) {
+                logging::warn!(reason = ?error, "canvas inspector open failed");
+            }
+        })
+        .detach();
+    })
 }
 
 fn run_workspace_action(

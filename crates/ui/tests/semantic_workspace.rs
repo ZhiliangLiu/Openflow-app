@@ -13,7 +13,7 @@ use ui::workspace::semantic_library::{
     LibraryEntry, LibraryEntryGroup, SemanticLibrary, entries_from_snapshot, search_entries,
 };
 use ui::workspace::workspace::workspace_key_bindings;
-use ui::workspace::{WorkspacePanel, WorkspaceRightTab, WorkspaceShell};
+use ui::workspace::{WorkspacePanel, WorkspaceRightTab, WorkspaceShell, WorkspaceTabTarget};
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="客栈">
   <alias>The Inn</alias>
@@ -403,5 +403,78 @@ fn inspector_alias_edit_is_undoable(cx: &mut TestAppContext) {
         .expect("undo request");
     let text = wait_for_entity_text(&runtime, &handle, window, "<alias>The Inn</alias>");
     assert!(!text.contains("<alias>Innkeeper</alias>"));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn activating_a_canvas_node_opens_the_inspector(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    refresh_entity_project(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
+    let canvas_path = app::WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    window.update(|window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        shell.update(cx, |shell, cx| {
+            shell.open_target(
+                WorkspaceTabTarget::Canvas(canvas_path.clone()),
+                true,
+                window,
+                cx,
+            );
+        });
+    });
+    for _ in 0..600 {
+        window.run_until_parked();
+        if window.update(|_, cx| shell.read(cx).has_semantic_canvas()) {
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    window.update(|window, _cx| window.activate_window());
+    window.update(|_, cx| {
+        let panel = shell
+            .read(cx)
+            .semantic_canvas_panel()
+            .cloned()
+            .expect("semantic canvas panel");
+        panel.update(cx, |_, cx| {
+            cx.emit(
+                ui::canvas::nodes::semantic::SemanticCanvasEvent::OpenInspector(
+                    "linxiao".to_owned(),
+                ),
+            );
+        });
+    });
+    let mut opened = false;
+    for _ in 0..600 {
+        window.run_until_parked();
+        if window.update(|_, cx| {
+            shell.read(cx).right_tab() == WorkspaceRightTab::Inspector
+                && shell.read(cx).inspector_selection(cx).as_deref() == Some("linxiao")
+        }) {
+            opened = true;
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert!(
+        opened,
+        "activating a node opens the inspector on its address"
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
