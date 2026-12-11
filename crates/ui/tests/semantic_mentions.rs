@@ -7,11 +7,11 @@ use project_model::{
     CreativeDefaults, FileDelta, SemanticSnapshot, SemanticUpdate, SourceFile, parse_source,
     update_snapshot,
 };
-use rich_text::{EditorCommand, ReferenceCategory, RichTextEditor};
+use rich_text::{EditorCommand, ReferenceCategory, ReferenceDisposition, RichTextEditor};
 use theme::{ThemePreference, ThemeRegistry};
 use ui::design::{
     MentionState, ReferenceChip, completion, diagnostic_message, reference_catalog,
-    reference_chips, reference_preview,
+    reference_catalog_for, reference_chips, reference_preview,
 };
 
 const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -160,6 +160,29 @@ fn the_catalog_names_references_and_keeps_their_accessibility_labels() {
         reference_preview(&snapshot, "@{linxiao}").as_deref(),
         Some("主角，左眉尾有一道浅疤")
     );
+}
+
+#[test]
+fn the_catalog_resolves_selector_labels_and_marks_broken_addresses() {
+    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+    let snapshot = project_snapshot();
+    let catalog = reference_catalog_for(
+        &snapshot,
+        &[
+            "@{linxiao#name}".to_owned(),
+            "@{linxiao/elder}".to_owned(),
+            "@{missing#name}".to_owned(),
+        ],
+    );
+    let selector = catalog.display("@{linxiao#name}").expect("selector entry");
+    assert_eq!(selector.name, "林霄 · Name");
+    assert_eq!(selector.category, ReferenceCategory::Entity);
+    let variant = catalog.display("@{linxiao/elder}").expect("variant entry");
+    assert_eq!(variant.name, "林霄 · 老年");
+    let broken = catalog.display("@{missing#name}").expect("broken entry");
+    assert_eq!(broken.name, "missing#name");
+    assert_eq!(broken.disposition, ReferenceDisposition::Broken);
+    assert!(broken.accessibility_label.contains("missing#name"));
 }
 
 #[test]

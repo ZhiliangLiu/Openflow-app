@@ -19,10 +19,11 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, SectionHeader, SegmentedControl, SegmentedItem, StatusTone,
-    ToolbarSeparator, action_button, check_menu_item, completion, icon_button, reference_catalog,
-    typography,
+    ToolbarSeparator, action_button, check_menu_item, completion, icon_button, insert_reference,
+    reference_addresses, reference_catalog_for, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+use crate::workspace::semantic_library::SemanticLibraryDrag;
 
 fn toolbar_height(style: &StyleTokens) -> Pixels {
     style.space.control_height + style.font.size_lg
@@ -218,7 +219,10 @@ impl DocumentPanel {
             .read(cx)
             .semantic_snapshot()
             .cloned()
-            .map(|snapshot| reference_catalog(snapshot.core()))
+            .map(|snapshot| {
+                let sources = reference_addresses(editor.read(cx).source_text());
+                reference_catalog_for(snapshot.core(), &sources)
+            })
             .unwrap_or_default();
         let project_id = self
             .app_state
@@ -287,6 +291,18 @@ impl DocumentPanel {
         if let Err(error) = result {
             logging::warn!(reason = ?error, "mention insertion refused");
         }
+        self.refresh_references(cx);
+        self.refresh_mention(cx);
+    }
+
+    fn drop_reference(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        if let Err(error) = insert_reference(&editor, address, window, cx) {
+            logging::warn!(reason = ?error, "reference drop refused");
+        }
+        self.refresh_references(cx);
         self.refresh_mention(cx);
     }
 
@@ -930,12 +946,16 @@ impl Render for DocumentPanel {
             .min_h_0()
             .w_full()
             .px(style.layout.page_padding_x_compact)
-            .pt(toolbar_height(style))
             .capture_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
                 if panel.handle_mention_key(event, window, cx) {
                     cx.stop_propagation();
                 }
             }))
+            .on_drop::<SemanticLibraryDrag>(cx.listener(
+                |panel, drag: &SemanticLibraryDrag, window, cx| {
+                    panel.drop_reference(drag.address(), window, cx);
+                },
+            ))
             .child(
                 v_flex()
                     .flex_1()

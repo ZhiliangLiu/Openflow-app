@@ -57,8 +57,8 @@ pub use inline_alert::InlineAlert;
 pub use mention_picker::{
     MentionAcceptance, MentionCandidate, MentionCompletion, MentionPicker, MentionState,
     ReferenceChip, apply_mention, category_name, completion, diagnostic_key, diagnostic_message,
-    reference_addresses, reference_catalog, reference_category, reference_chips, reference_preview,
-    reference_source_address,
+    insert_reference, reference_addresses, reference_catalog, reference_catalog_for,
+    reference_category, reference_chips, reference_preview, reference_source_address,
 };
 pub use menu::{AppMenu, AppMenuItem};
 pub use overlay_panel::OverlayPanel;

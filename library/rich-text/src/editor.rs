@@ -287,10 +287,14 @@ impl RichTextEditor {
         let head = self.session.selection().head;
         let block = self.session.document().block(head.block)?;
         let leaf = self.session.document().leaf(head)?;
+        let inline_code = leaf
+            .marks
+            .iter()
+            .any(|span| matches!(span.mark, Mark::Code) && span.range.contains(&head.offset));
         Some(CaretSource {
             text: leaf.text.clone(),
             offset: head.offset,
-            in_code: matches!(block.content, BlockContent::CodeBlock { .. }),
+            in_code: matches!(block.content, BlockContent::CodeBlock { .. }) || inline_code,
         })
     }
 

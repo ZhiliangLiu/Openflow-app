@@ -6,7 +6,7 @@ use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{Disableable as _, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use gpui_kit::{StatefulInteractiveElement as _, *};
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 
@@ -14,9 +14,11 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::design::{
     ActionState, MentionAcceptance, MentionPicker, MentionState, MultiStateButton, action_button,
-    apply_mention, check_menu_item, completion, typography,
+    apply_mention, check_menu_item, completion, insert_reference, reference_addresses,
+    reference_catalog_for, typography,
 };
 use crate::format;
+use crate::workspace::semantic_library::SemanticLibraryDrag;
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 8;
@@ -141,7 +143,26 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         self.snapshot = snapshot;
+        self.refresh_references(cx);
         self.refresh_mention(cx);
+    }
+
+    fn refresh_references(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.input.clone() else {
+            return;
+        };
+        let snapshot = self.snapshot.clone();
+        let catalog = snapshot.as_ref().map(|snapshot| {
+            let sources = reference_addresses(input.read(cx).source_text());
+            reference_catalog_for(snapshot.core(), &sources)
+        });
+        let project_id = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.project_id().to_owned());
+        input.update(cx, |input, cx| {
+            input.set_reference_project(project_id);
+            input.set_references(catalog.unwrap_or_default(), cx);
+        });
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
@@ -172,6 +193,7 @@ impl Composer {
             self.mention
                 .refresh(result.candidates().to_vec(), result.range().clone());
         }
+        cx.notify();
     }
 
     fn apply_mention(
@@ -186,7 +208,20 @@ impl Composer {
         if let Err(error) = apply_mention(&input, &acceptance, window, cx) {
             logging::warn!(reason = ?error, "composer reference insertion refused");
         }
+        self.refresh_references(cx);
         self.refresh_mention(cx);
+    }
+
+    fn drop_reference(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.input.clone() else {
+            return;
+        };
+        if let Err(error) = insert_reference(&input, address, window, cx) {
+            logging::warn!(reason = ?error, "composer reference drop refused");
+        }
+        self.refresh_references(cx);
+        self.refresh_mention(cx);
+        self.focus(window, cx);
     }
 
     fn handle_key(
@@ -267,6 +302,7 @@ impl Composer {
         if let Err(error) = input.update(cx, |input, cx| input.set_source_text(&text, window, cx)) {
             logging::warn!(reason = ?error, "composer text replaced");
         }
+        self.refresh_references(cx);
     }
 
     pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -584,6 +620,11 @@ impl Render for Composer {
                     cx.stop_propagation();
                 }
             }))
+            .on_drop::<SemanticLibraryDrag>(cx.listener(
+                |composer, drag: &SemanticLibraryDrag, window, cx| {
+                    composer.drop_reference(drag.address(), window, cx);
+                },
+            ))
             .child(
                 v_flex()
                     .relative()
@@ -601,9 +642,15 @@ impl Render for Composer {
                     .when(empty, |composer| {
                         composer.child(
                             div()
+                                .id("agent-composer-placeholder")
                                 .absolute()
                                 .top(theme.style.space.control_padding_x)
                                 .left(theme.style.space.control_padding_x)
+                                .on_click(
+                                    cx.listener(|composer, _, window, cx| {
+                                        composer.focus(window, cx)
+                                    }),
+                                )
                                 .child(
                                     typography(div(), TypographyRole::Control, size, cx)
                                         .text_color(colors.text.muted)

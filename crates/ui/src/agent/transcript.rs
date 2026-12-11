@@ -881,13 +881,43 @@ impl TranscriptModel {
 mod tests {
     use std::sync::Arc;
 
-    use app::AgentEvent;
+    use app::{AgentEvent, SessionMessage, SessionMessageRole};
     use gpui_kit::{AppContext, TestAppContext};
 
     use super::{
-        FlushGate, TextStream, TranscriptModel, markdown_seal_offset, split_markdown_chunks,
+        FlushGate, PreparedContent, TextStream, TranscriptModel, markdown_seal_offset,
+        prepare_rows, split_markdown_chunks,
     };
     use crate::perf::WorkloadCounters;
+
+    #[test]
+    fn assistant_references_become_a_trailing_read_only_row() {
+        let message = SessionMessage {
+            id: "assistant-1".to_owned(),
+            entry_id: "assistant-1".to_owned(),
+            role: SessionMessageRole::Assistant,
+            content: "见 @{linxiao} 与 @{inn#name}".to_owned(),
+            parts: Vec::new(),
+            reply_to: None,
+            error: None,
+            streaming: false,
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            automation: None,
+            queue_id: None,
+            delivery: None,
+            report: None,
+            peer_message: None,
+        };
+        let rows = prepare_rows(vec![message]);
+        assert!(rows.iter().any(|row| matches!(
+            &row.content,
+            PreparedContent::References { message_id, references }
+                if message_id == "assistant-1"
+                    && references.as_slice()
+                        == ["@{linxiao}".to_owned(), "@{inn#name}".to_owned()]
+        )));
+    }
 
     #[gpui_kit::test]
     fn streamed_deltas_coalesce_into_one_flush(cx: &mut TestAppContext) {

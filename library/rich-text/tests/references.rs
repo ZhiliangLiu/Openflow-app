@@ -866,6 +866,21 @@ fn caret_source_marks_code_blocks(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn caret_source_marks_inline_code(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "前 `@{lin` 后\n");
+    draw(test_cx);
+    let bounds = text_bounds_containing(test_cx, "@{lin");
+    test_cx.simulate_click(
+        point(bounds.left() + px(0.5), bounds.center().y),
+        Modifiers::default(),
+    );
+    let caret = host
+        .read_with(test_cx, |host, cx| host.editor.read(cx).caret_source())
+        .expect("caret source");
+    assert!(caret.in_code());
+}
+
+#[gpui_kit::test]
 fn replacing_the_caret_source_range_keeps_the_reference_whole(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "甲 @{lin\n");
     draw(test_cx);

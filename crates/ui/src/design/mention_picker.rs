@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -11,8 +12,12 @@ use gpui_kit::{
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window, div,
 };
-use project_model::{CompletionItem, CompletionQuery, SymbolCategory};
-use rich_text::{ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceSpan};
+use project_model::{
+    CompletionItem, CompletionQuery, SelectorLabel, SymbolCategory, Target, resolve,
+};
+use rich_text::{
+    ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
+};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
@@ -209,23 +214,139 @@ pub fn apply_mention(
     })
 }
 
+pub fn insert_reference(
+    editor: &gpui_kit::Entity<rich_text::RichTextEditor>,
+    address: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<(), rich_text::EditError> {
+    let caret = editor
+        .read(cx)
+        .caret_source()
+        .ok_or(rich_text::EditError::InvalidEdit)?;
+    let text = format!("@{{{address}}}");
+    editor.update(cx, |editor, cx| {
+        editor.replace_caret_source_range(caret.offset()..caret.offset(), &text, window, cx)
+    })
+}
+
 pub fn reference_catalog(snapshot: &project_model::SemanticSnapshot) -> ReferenceCatalog {
+    reference_catalog_for(snapshot, &[])
+}
+
+pub fn reference_catalog_for(
+    snapshot: &project_model::SemanticSnapshot,
+    sources: &[String],
+) -> ReferenceCatalog {
     let mut spans = Vec::new();
     for row in snapshot.symbols() {
-        let display = ReferenceDisplay::new(row.display_name())
-            .category(reference_category(row.category()))
-            .accessibility_label(format!(
-                "{} {}",
-                category_name(row.category()),
-                row.display_name()
-            ))
-            .interactive(true);
-        spans.push(ReferenceSpan::new(
-            format!("@{{{}}}", row.address()),
-            display,
-        ));
+        let source = format!("@{{{}}}", row.address());
+        let display = resolved_display(snapshot, &source).unwrap_or_else(|| {
+            ReferenceDisplay::new(row.display_name())
+                .category(reference_category(row.category()))
+                .accessibility_label(accessibility_label(row.category(), row.display_name()))
+                .interactive(true)
+        });
+        spans.push(ReferenceSpan::new(source, display));
+    }
+    for source in sources {
+        let display = resolved_display(snapshot, source).unwrap_or_else(|| {
+            let address = reference_source_address(source).unwrap_or(source);
+            ReferenceDisplay::new(address)
+                .category(ReferenceCategory::Unknown)
+                .disposition(ReferenceDisposition::Broken)
+                .accessibility_label(invalid_reference_label(address))
+                .interactive(true)
+        });
+        spans.push(ReferenceSpan::new(source.clone(), display));
     }
     ReferenceCatalog::from_spans(spans)
+}
+
+fn resolved_display(
+    snapshot: &project_model::SemanticSnapshot,
+    source: &str,
+) -> Option<ReferenceDisplay> {
+    let address = reference_source_address(source)?;
+    let target = Target::parse(address).ok()?;
+    let resolved = resolve(snapshot, &target).ok()?;
+    let mut name = resolved.display_path().to_owned();
+    if let Some(selector) = resolved.selector_label() {
+        let label = selector_label_text(selector);
+        if !label.is_empty() {
+            name = format!("{name} · {label}");
+        }
+    }
+    Some(
+        ReferenceDisplay::new(name)
+            .category(reference_category(resolved.category()))
+            .accessibility_label(accessibility_label(
+                resolved.category(),
+                resolved.display_path(),
+            ))
+            .interactive(true),
+    )
+}
+
+fn accessibility_label(category: SymbolCategory, name: &str) -> String {
+    format!("{} {name}", category_name(category))
+}
+
+fn invalid_reference_label(address: &str) -> String {
+    t!("doc.reference.invalid", address = address).into_owned()
+}
+
+fn selector_label_text(label: SelectorLabel) -> String {
+    match label {
+        SelectorLabel::Name => t!("doc.reference.selector.name").into_owned(),
+        SelectorLabel::Summary => t!("doc.reference.selector.summary").into_owned(),
+        SelectorLabel::Description => t!("doc.reference.selector.desc").into_owned(),
+        SelectorLabel::Image => t!("doc.reference.selector.image").into_owned(),
+        SelectorLabel::Output => t!("doc.reference.selector.output").into_owned(),
+        SelectorLabel::FirstFrame => t!("doc.reference.selector.first").into_owned(),
+        SelectorLabel::LastFrame => t!("doc.reference.selector.last").into_owned(),
+        SelectorLabel::Time { milliseconds } => t!(
+            "doc.reference.selector.time",
+            value = selector_seconds(milliseconds)
+        )
+        .into_owned(),
+        SelectorLabel::Frame { index } => {
+            t!("doc.reference.selector.frame", index = index + 1).into_owned()
+        }
+        SelectorLabel::Ratio { basis_points } => t!(
+            "doc.reference.selector.ratio",
+            value = selector_ratio(basis_points)
+        )
+        .into_owned(),
+        _ => String::new(),
+    }
+}
+
+fn selector_seconds(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    let remainder = milliseconds % 1000;
+    let decimal = if remainder == 0 {
+        String::new()
+    } else {
+        let digits = format!("{remainder:03}");
+        format!(".{}", digits.trim_end_matches('0'))
+    };
+    if seconds < 60 {
+        return format!("{seconds}{decimal}s");
+    }
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    format!("{minutes}:{seconds:02}{decimal}")
+}
+
+fn selector_ratio(basis_points: u64) -> String {
+    let whole = basis_points / 100;
+    let remainder = basis_points % 100;
+    if remainder == 0 {
+        return format!("{whole}%");
+    }
+    let digits = format!("{remainder:02}");
+    format!("{whole}.{}%", digits.trim_end_matches('0'))
 }
 
 pub fn reference_category(category: SymbolCategory) -> ReferenceCategory {
@@ -242,17 +363,17 @@ pub fn reference_category(category: SymbolCategory) -> ReferenceCategory {
     }
 }
 
-pub fn category_name(category: SymbolCategory) -> &'static str {
+pub fn category_name(category: SymbolCategory) -> String {
     match category {
-        SymbolCategory::Project => "Project",
-        SymbolCategory::Entity => "Entity",
-        SymbolCategory::Variant => "Variant",
-        SymbolCategory::Media => "Media",
-        SymbolCategory::GenerationNode => "Generation",
-        SymbolCategory::Document => "Document",
-        SymbolCategory::Section => "Section",
-        SymbolCategory::TimeMarker => "Time marker",
-        _ => "Reference",
+        SymbolCategory::Project => t!("doc.reference.category.unknown").into_owned(),
+        SymbolCategory::Entity => t!("doc.reference.category.entity").into_owned(),
+        SymbolCategory::Variant => t!("doc.reference.category.variant").into_owned(),
+        SymbolCategory::Media => t!("doc.reference.category.media").into_owned(),
+        SymbolCategory::GenerationNode => t!("doc.reference.category.generation").into_owned(),
+        SymbolCategory::Document => t!("doc.reference.category.document").into_owned(),
+        SymbolCategory::Section => t!("doc.reference.category.section").into_owned(),
+        SymbolCategory::TimeMarker => t!("doc.reference.category.time_marker").into_owned(),
+        _ => t!("doc.reference.category.unknown").into_owned(),
     }
 }
 
@@ -329,6 +450,12 @@ impl RenderOnce for MentionPicker {
                         .text_color(muted),
                 )
                 .selected(index == selected)
+                .label(format!(
+                    "{} {}",
+                    category_name(candidate.category()),
+                    candidate.label()
+                ))
+                .hide_label()
                 .child(
                     typography(
                         div().min_w_0().truncate(),
@@ -464,7 +591,7 @@ impl RenderOnce for ReferenceChip {
         div()
             .id(self.id)
             .test_support()
-            .role(Role::Button)
+            .role(if clickable { Role::Button } else { Role::Label })
             .aria_label(self.accessibility_label)
             .when(clickable, |element| element.tab_index(0))
             .when(clickable, |element| {
@@ -528,11 +655,13 @@ pub fn reference_preview(
     source: &str,
 ) -> Option<String> {
     let address = reference_source_address(source)?;
-    let row = snapshot.row(address)?;
+    let target = Target::parse(address).ok()?;
+    let resolved = resolve(snapshot, &target).ok()?;
     Some(
-        row.summary()
-            .or_else(|| row.description())
-            .unwrap_or_else(|| row.address())
+        resolved
+            .summary()
+            .or_else(|| resolved.description())
+            .unwrap_or_else(|| resolved.address())
             .to_owned(),
     )
 }
@@ -548,21 +677,32 @@ pub fn reference_chips(
     if sources.is_empty() {
         return None;
     }
-    let chips = sources.iter().enumerate().map(|(index, source)| {
+    let mut occurrences: HashMap<&str, usize> = HashMap::new();
+    let chips = sources.iter().map(|source| {
         let address = reference_source_address(source).unwrap_or(source);
-        let label = snapshot
-            .and_then(|snapshot| snapshot.row(address))
-            .map(|row| row.display_name().to_owned())
+        let resolved = snapshot.and_then(|snapshot| chip_display(snapshot, source));
+        let label = resolved
+            .as_ref()
+            .map(|resolved| resolved.name.clone())
             .unwrap_or_else(|| address.to_owned());
-        let category = snapshot
-            .and_then(|snapshot| snapshot.row(address))
-            .map(|row| reference_category(row.category()))
+        let category = resolved
+            .as_ref()
+            .map(|resolved| resolved.category)
             .unwrap_or(ReferenceCategory::Unknown);
-        let accessibility_label = format!("{} {label}", category_name_from_reference(category));
+        let occurrence = occurrences.entry(address).or_default();
+        *occurrence += 1;
+        let identifier = if *occurrence == 1 {
+            format!("{id_prefix}-{address}")
+        } else {
+            format!("{id_prefix}-{address}-{occurrence}")
+        };
         let chip = ReferenceChip::new(
-            ElementId::Name(format!("{id_prefix}-{index}").into()),
+            ElementId::Name(identifier.into()),
             label,
-            accessibility_label,
+            resolved
+                .as_ref()
+                .map(|resolved| resolved.accessibility.clone())
+                .unwrap_or_else(|| invalid_reference_label(address)),
             category,
         )
         .when_some(
@@ -587,18 +727,28 @@ pub fn reference_chips(
     )
 }
 
-fn category_name_from_reference(category: ReferenceCategory) -> &'static str {
-    match category {
-        ReferenceCategory::Entity => "Entity",
-        ReferenceCategory::Variant => "Variant",
-        ReferenceCategory::Document => "Document",
-        ReferenceCategory::Section => "Section",
-        ReferenceCategory::Generation => "Generation",
-        ReferenceCategory::Media => "Media",
-        ReferenceCategory::Selector => "Selector",
-        ReferenceCategory::Unknown => "Reference",
-        _ => "Reference",
+struct ChipDisplay {
+    name: String,
+    category: ReferenceCategory,
+    accessibility: String,
+}
+
+fn chip_display(snapshot: &project_model::SemanticSnapshot, source: &str) -> Option<ChipDisplay> {
+    let address = reference_source_address(source)?;
+    let target = Target::parse(address).ok()?;
+    let resolved = resolve(snapshot, &target).ok()?;
+    let mut name = resolved.display_path().to_owned();
+    if let Some(selector) = resolved.selector_label() {
+        let label = selector_label_text(selector);
+        if !label.is_empty() {
+            name = format!("{name} · {label}");
+        }
     }
+    Some(ChipDisplay {
+        name,
+        category: reference_category(resolved.category()),
+        accessibility: accessibility_label(resolved.category(), resolved.display_path()),
+    })
 }
 
 #[cfg(test)]

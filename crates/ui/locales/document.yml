@@ -185,6 +185,42 @@ doc.reference.category.media:
 doc.reference.category.selector:
   en: 'Selector'
   zh-CN: '选择器'
+doc.reference.category.time_marker:
+  en: 'Time marker'
+  zh-CN: '时间标记'
 doc.reference.category.unknown:
   en: 'Reference'
   zh-CN: '引用'
+doc.reference.invalid:
+  en: 'Invalid reference %{address}'
+  zh-CN: '无效引用 %{address}'
+doc.reference.selector.name:
+  en: 'Name'
+  zh-CN: '名称'
+doc.reference.selector.summary:
+  en: 'Summary'
+  zh-CN: '摘要'
+doc.reference.selector.desc:
+  en: 'Description'
+  zh-CN: '描述'
+doc.reference.selector.image:
+  en: 'Image'
+  zh-CN: '图'
+doc.reference.selector.output:
+  en: 'Output'
+  zh-CN: '产出'
+doc.reference.selector.first:
+  en: 'First frame'
+  zh-CN: '首帧'
+doc.reference.selector.last:
+  en: 'Last frame'
+  zh-CN: '尾帧'
+doc.reference.selector.time:
+  en: 'Frame at %{value}'
+  zh-CN: '%{value} 处的帧'
+doc.reference.selector.frame:
+  en: 'Frame %{index}'
+  zh-CN: '第 %{index} 帧'
+doc.reference.selector.ratio:
+  en: 'Frame at %{value}'
+  zh-CN: '%{value} 处的帧'
