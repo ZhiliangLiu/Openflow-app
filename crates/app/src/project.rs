@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 
-use types::CancellationToken;
-
 use super::*;
 
 impl AppHandle {

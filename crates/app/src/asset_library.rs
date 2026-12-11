@@ -635,37 +635,6 @@ fn mime_type_for_path(path: &str) -> &'static str {
     }
 }
 
-fn canvas_kind(name: &str, bytes: &[u8]) -> Option<&'static str> {
-    let mime = mime_type_for_path(name);
-    if mime.starts_with("image/") {
-        Some("image")
-    } else if mime.starts_with("audio/") {
-        Some("audio")
-    } else if mime.starts_with("video/") {
-        Some("video")
-    } else if mime.starts_with("text/")
-        || matches!(
-            mime,
-            "application/json" | "application/xml" | "text/javascript"
-        )
-        || std::str::from_utf8(bytes).is_ok()
-    {
-        Some("text")
-    } else {
-        None
-    }
-}
-
-fn sanitize_file_name(name: &str) -> String {
-    let name = name.replace(['/', '\\'], "_");
-    let name = name.trim();
-    if name.is_empty() {
-        "asset".to_owned()
-    } else {
-        name.to_owned()
-    }
-}
-
 fn suffixed_name(name: &str, number: usize) -> String {
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
