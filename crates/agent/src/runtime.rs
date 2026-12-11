@@ -24,8 +24,11 @@ use crate::contracts::{
     SessionDelivery, SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot,
     SessionSummary, SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents,
     TemporaryHandle, TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView,
-    ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus,
-    UserMessage, UserMessageView, usage_from_value,
+    ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope,
+    ToolStatus, UserMessage, UserMessageView, usage_from_value,
+};
+use crate::memory::{
+    MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
 };
 use crate::modes;
 use crate::turn::{Turn, TurnCall};
@@ -35,6 +38,9 @@ use crate::session::{
 };
 
 const EVENT_CAPACITY: usize = 256;
+const MAX_TURNS_PER_RUN: usize = 64;
+const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
+const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
 
 const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "exec_command",
@@ -54,6 +60,11 @@ const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "stop_agent",
     "list_agents",
     "manageAutomation",
+    "memory_list",
+    "memory_read",
+    "memory_search",
+    "memory_save",
+    "memory_delete",
 ];
 const CHILD_BUILTIN_TOOLS: &[&str] = &[
     "exec_command",
@@ -70,6 +81,9 @@ const CHILD_BUILTIN_TOOLS: &[&str] = &[
     "stop_agent",
     "list_agents",
     "report",
+    "memory_list",
+    "memory_read",
+    "memory_search",
 ];
 const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "exec_command",
@@ -88,6 +102,11 @@ const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "interrupt_agent",
     "stop_agent",
     "list_agents",
+    "memory_list",
+    "memory_read",
+    "memory_search",
+    "memory_save",
+    "memory_delete",
 ];
 const TEMPORARY_BUILTIN_TOOLS: &[&str] = &[];
 
@@ -206,6 +225,7 @@ pub(crate) struct SessionState {
     pub(crate) streaming: Mutex<Option<StreamingMessage>>,
     project_epoch: Mutex<Option<String>>,
     closed: AtomicBool,
+    commit: tokio::sync::Mutex<()>,
 }
 
 impl SessionState {
@@ -228,18 +248,22 @@ impl SessionState {
             streaming: Mutex::new(None),
             project_epoch: Mutex::new(None),
             closed: AtomicBool::new(false),
+            commit: tokio::sync::Mutex::new(()),
         }
     }
 
     pub(crate) fn project_epoch(&self) -> Option<String> {
         self.project_epoch
             .lock()
-            .expect("agent project epoch lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
     pub(crate) fn set_project_epoch(&self, epoch: String) {
-        *self.project_epoch.lock().expect("agent project epoch lock") = Some(epoch);
+        *self
+            .project_epoch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(epoch);
     }
 
     pub(crate) fn publish(&self, event: AgentEvent) {
@@ -254,26 +278,42 @@ impl SessionState {
         self.sequence.load(Ordering::SeqCst)
     }
 
-    fn clear_active(&self, run_id: &types::RunId) {
-        let mut active = self.active.lock().expect("agent active lock");
+    fn try_clear_active_if_queue_empty(&self, run_id: &types::RunId) -> bool {
+        let queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if queue.run_id.as_ref() == Some(run_id)
+            && (!queue.steering.is_empty() || !queue.follow_up.is_empty())
+        {
+            return false;
+        }
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if active
             .as_ref()
             .is_some_and(|active| &active.run_id == run_id)
         {
             *active = None;
         }
+        true
     }
 
     pub(crate) fn active_run_id(&self) -> Option<types::RunId> {
         self.active
             .lock()
-            .expect("agent active lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .map(|active| active.run_id.clone())
     }
 
     pub(crate) fn is_running(&self) -> bool {
-        self.active.lock().expect("agent active lock").is_some()
+        self.active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
     }
 
     pub(crate) fn has_steering(&self, run_id: &types::RunId) -> bool {
@@ -355,20 +395,36 @@ impl RunControl {
             return;
         }
         if let Some(session) = self.session.as_ref().and_then(Weak::upgrade) {
-            *session.terminal.lock().expect("agent terminal lock") = Some(outcome.clone());
-            if let RunOutcome::Failed(error)
-            | RunOutcome::Limited(error)
-            | RunOutcome::ResultUnknown(error) = &outcome
-            {
-                session.publish(AgentEvent::Error {
-                    error: error.clone().into(),
+            let mut active = session
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut terminal = session
+                .terminal
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let owns_active = active
+                .as_ref()
+                .is_some_and(|current| current.run_id == self.id);
+            let owns_session = owns_active || (active.is_none() && terminal.is_none());
+            if owns_session {
+                *terminal = Some(outcome.clone());
+                if let RunOutcome::Failed(error)
+                | RunOutcome::Limited(error)
+                | RunOutcome::ResultUnknown(error) = &outcome
+                {
+                    session.publish(AgentEvent::Error {
+                        error: error.clone().into(),
+                    });
+                }
+                session.publish(AgentEvent::Done {
+                    run_id: self.id.clone(),
+                    outcome: outcome.clone(),
                 });
+                if owns_active {
+                    *active = None;
+                }
             }
-            session.publish(AgentEvent::Done {
-                run_id: self.id.clone(),
-                outcome: outcome.clone(),
-            });
-            session.clear_active(&self.id);
         }
         if let Some(observer) = self.observer.as_ref().and_then(Weak::upgrade) {
             observer.run_finished(&self.id, &outcome);
@@ -762,7 +818,10 @@ impl AgentRuntime {
                 return Err(AgentError::InvalidCommand("queued_message".to_owned()));
             }
             let message_id = uuid::Uuid::new_v4().to_string();
-            let mut queue = state.queue.lock().expect("agent queue lock");
+            let mut queue = state
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if state.active_run_id().as_ref() != Some(&active_run) {
                 return Err(AgentError::RunActive);
             }
@@ -851,7 +910,11 @@ impl AgentRuntime {
 
     pub async fn queue(&self, session: &SessionHandle) -> Result<AgentQueue, AgentError> {
         let state = self.session_state(session)?;
-        Ok(state.queue.lock().expect("agent queue lock").view())
+        Ok(state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .view())
     }
 
     pub async fn edit_queued(
@@ -891,14 +954,17 @@ impl AgentRuntime {
         } else if state
             .queue
             .lock()
-            .expect("agent queue lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .run_id
             .as_ref()
             != Some(&run_id)
         {
             return Err(AgentError::QueueConflict);
         }
-        let mut queue = state.queue.lock().expect("agent queue lock");
+        let mut queue = state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if queue.revision != revision {
             return Err(AgentError::QueueConflict);
         }
@@ -955,7 +1021,10 @@ impl AgentRuntime {
     ) -> Result<CommandOutcome, AgentError> {
         let state = self.session_state(session)?;
         {
-            let document = state.document.lock().expect("agent document lock");
+            let document = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if document.document.readonly() {
                 return Err(AgentError::SessionInvalid);
             }
@@ -986,7 +1055,10 @@ impl AgentRuntime {
                 let new_file = crate::contracts::SessionFile::new();
                 let new_id = uuid::Uuid::new_v4().to_string();
                 let bytes = {
-                    let document = state.document.lock().expect("agent document lock");
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let branch = document.document.branch_document(
                         entry_id.as_deref(),
                         reply_to.as_deref(),
@@ -1018,7 +1090,10 @@ impl AgentRuntime {
                     .ok_or(AgentError::ModelUnavailable)?;
                 selection.validate()?;
                 let (content, attachments, mentions, stored) = {
-                    let document = state.document.lock().expect("agent document lock");
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let entry = document
                         .document
                         .entry(&message_id)
@@ -1151,8 +1226,11 @@ impl AgentRuntime {
                     match &command {
                         crate::contracts::GoalCommand::Pause { .. }
                         | crate::contracts::GoalCommand::Clear { .. } => {
-                            if let Some(active) =
-                                state.active.lock().expect("agent active lock").as_ref()
+                            if let Some(active) = state
+                                .active
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .as_ref()
                             {
                                 active.control.cancel();
                             }
@@ -1182,7 +1260,10 @@ impl AgentRuntime {
                     .ok_or(AgentError::ModelUnavailable)?;
                 selection.validate()?;
                 let (content, goal_id) = {
-                    let document = state.document.lock().expect("agent document lock");
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let goal = modes::read_goal(&document.document, false)
                         .ok_or(AgentError::GoalConflict)?;
                     if goal.id != id
@@ -1337,7 +1418,7 @@ impl RuntimeInner {
         if let Some(existing) = self
             .sessions
             .lock()
-            .expect("agent sessions lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&key)
             .cloned()
         {
@@ -1393,7 +1474,7 @@ impl RuntimeInner {
         let key = SessionKey::new(&handle);
         self.sessions
             .lock()
-            .expect("agent sessions lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(key, state);
         logging::info!(
             session_id = %handle.session_id(),
@@ -1408,7 +1489,7 @@ impl RuntimeInner {
         let key = SessionKey::new(handle);
         self.sessions
             .lock()
-            .expect("agent sessions lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(&key)
             .filter(|state| !state.is_closed())
             .cloned()
@@ -1429,14 +1510,17 @@ impl RuntimeInner {
         if state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .readonly()
         {
             return Err(AgentError::SessionInvalid);
         }
         self.prune_runs();
-        let mut active = state.active.lock().expect("agent active lock");
+        let mut active = state
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if active.is_some() {
             return Err(AgentError::RunActive);
         }
@@ -1456,10 +1540,13 @@ impl RuntimeInner {
             context_window,
         });
         drop(active);
-        *state.terminal.lock().expect("agent terminal lock") = None;
+        *state
+            .terminal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.runs
             .lock()
-            .expect("agent runs lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(run_id.clone(), RunSlot::new(&control));
         let prepared = PreparedRun {
             state,
@@ -1578,8 +1665,12 @@ impl RuntimeInner {
         expected_revision: Option<&crate::contracts::SessionRevision>,
         mutate: impl FnOnce(&mut SessionDocument) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
+        let _commit = state.commit.lock().await;
         let (value, bytes, expected) = {
-            let mut loaded = state.document.lock().expect("agent document lock");
+            let mut loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(expected_revision) = expected_revision
                 && &loaded.revision != expected_revision
             {
@@ -1599,7 +1690,11 @@ impl RuntimeInner {
                 bytes,
             )
             .await?;
-        state.document.lock().expect("agent document lock").revision = revision;
+        state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .revision = revision;
         Ok(value)
     }
 }
@@ -1723,15 +1818,26 @@ impl RuntimeInner {
             run_id: run_id.clone(),
         });
         state.publish(AgentEvent::Plan(modes::read_plan(
-            &state.document.lock().expect("agent document lock").document,
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
         )));
         state.publish(AgentEvent::Goal(modes::read_goal(
-            &state.document.lock().expect("agent document lock").document,
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
             false,
         )));
         if let RunKind::Resend { original_id } = &kind {
             let parent = {
-                let document = state.document.lock().expect("agent document lock");
+                let document = state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let entry = document
                     .document
                     .entry(original_id)
@@ -1865,7 +1971,11 @@ impl RuntimeInner {
                 logging::warn!(error.code = error.code(), "goal finish commit failed");
             }
             state.publish(AgentEvent::Goal(modes::read_goal(
-                &state.document.lock().expect("agent document lock").document,
+                &state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .document,
                 false,
             )));
         }
@@ -1887,9 +1997,20 @@ impl RuntimeInner {
         goal_round: &mut Option<GoalRoundState>,
     ) -> RunOutcome {
         let mut turn_index = 0usize;
+        let mut length_compacted = false;
+        let mut last_failed_signature: Option<String> = None;
+        let mut repeated_failures: u8 = 0;
         loop {
+            if turn_index >= MAX_TURNS_PER_RUN {
+                logging::warn!(turns = turn_index, "agent run reached maximum turn limit");
+                return RunOutcome::Limited(AgentError::RunFailed);
+            }
             if cancel.is_cancelled() {
-                state.streaming.lock().expect("agent streaming lock").take();
+                state
+                    .streaming
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
                 return RunOutcome::Cancelled;
             }
             if let Some(message_id) = self
@@ -1916,11 +2037,19 @@ impl RuntimeInner {
             {
                 Ok(turn) => turn,
                 Err(AgentError::Cancelled) => {
-                    state.streaming.lock().expect("agent streaming lock").take();
+                    state
+                        .streaming
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
                     return RunOutcome::Cancelled;
                 }
                 Err(error) => {
-                    state.streaming.lock().expect("agent streaming lock").take();
+                    state
+                        .streaming
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
                     return RunOutcome::Failed(error);
                 }
             };
@@ -1933,7 +2062,11 @@ impl RuntimeInner {
                 Ok(assistant_id) => assistant_id,
                 Err(error) => return RunOutcome::Failed(error),
             };
-            state.streaming.lock().expect("agent streaming lock").take();
+            state
+                .streaming
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
             self.publish_stats(state, selection);
             if let Some(reason) = &turn.reason {
                 match reason {
@@ -1941,11 +2074,30 @@ impl RuntimeInner {
                         if turn.all_calls_complete() && !turn.calls.is_empty() =>
                     {
                         let task_id = logical.task_id(run_id);
-                        if let Some(outcome) = self
+                        let (outcome, all_failed) = self
                             .execute_tools(state, run_id, tools, &turn, cancel, &task_id)
-                            .await
-                        {
+                            .await;
+                        if let Some(outcome) = outcome {
                             return outcome;
+                        }
+                        if all_failed {
+                            let signature = turn_tool_signature(&turn.calls);
+                            if last_failed_signature.as_deref() == Some(signature.as_str()) {
+                                repeated_failures = repeated_failures.saturating_add(1);
+                            } else {
+                                last_failed_signature = Some(signature);
+                                repeated_failures = 1;
+                            }
+                            if repeated_failures >= MAX_REPEATED_TOOL_FAILURES {
+                                logging::warn!(
+                                    repeated_failures,
+                                    "agent loop guard stopped repeated failing tool calls"
+                                );
+                                return RunOutcome::Limited(AgentError::RunFailed);
+                            }
+                        } else {
+                            last_failed_signature = None;
+                            repeated_failures = 0;
                         }
                         if let Some(limit) = self.maybe_compact(state, selection, cancel).await {
                             return limit;
@@ -1953,6 +2105,16 @@ impl RuntimeInner {
                         continue;
                     }
                     providers::FinishReason::Length => {
+                        if !length_compacted {
+                            match self.compact_run(state, selection, None, cancel).await {
+                                Ok(true) => {
+                                    length_compacted = true;
+                                    continue;
+                                }
+                                Ok(false) => {}
+                                Err(error) => return RunOutcome::Failed(error),
+                            }
+                        }
                         return RunOutcome::Limited(AgentError::ContextOverflow);
                     }
                     providers::FinishReason::ContentFilter => {
@@ -1989,12 +2151,24 @@ impl RuntimeInner {
                 }
             }
             if let Some(next) = self
+                .drain_queue(state, run_id, DeliveryMode::Steer, logical)
+                .await
+            {
+                if let Err(error) = next {
+                    return RunOutcome::Failed(error);
+                }
+                continue;
+            }
+            if let Some(next) = self
                 .drain_queue(state, run_id, DeliveryMode::FollowUp, logical)
                 .await
             {
                 if let Err(error) = next {
                     return RunOutcome::Failed(error);
                 }
+                continue;
+            }
+            if !state.try_clear_active_if_queue_empty(run_id) {
                 continue;
             }
             if assistant_id.is_some() {
@@ -2140,7 +2314,11 @@ impl RuntimeInner {
         logical.set(entry_id.clone());
         state.publish(AgentEvent::GoalRound { reply_to: entry_id });
         state.publish(AgentEvent::Goal(modes::read_goal(
-            &state.document.lock().expect("agent document lock").document,
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
             true,
         )));
         Ok(Some(GoalRoundState {
@@ -2179,9 +2357,10 @@ impl RuntimeInner {
         turn: &Turn,
         cancel: &types::CancellationToken,
         task_id: &str,
-    ) -> Option<RunOutcome> {
+    ) -> (Option<RunOutcome>, bool) {
         let plan_active = self.plan_active_for(state);
         let mut index = 0usize;
+        let mut all_failed = !turn.calls.is_empty();
         while index < turn.calls.len() {
             let mode = tools
                 .iter()
@@ -2207,11 +2386,16 @@ impl RuntimeInner {
                 });
                 let results = futures::future::join_all(futures).await;
                 for (call, execution) in calls.iter().zip(results) {
+                    if let ToolExecution::Output(output) = &execution
+                        && !output.failed
+                    {
+                        all_failed = false;
+                    }
                     if let Some(outcome) = self
                         .finish_tool_execution(state, call, execution, cancel)
                         .await
                     {
-                        return Some(outcome);
+                        return (Some(outcome), all_failed);
                     }
                 }
                 index = end;
@@ -2220,16 +2404,21 @@ impl RuntimeInner {
                 let execution = self
                     .execute_one_tool(state, run_id, tools, call, plan_active, cancel, task_id)
                     .await;
+                if let ToolExecution::Output(output) = &execution
+                    && !output.failed
+                {
+                    all_failed = false;
+                }
                 if let Some(outcome) = self
                     .finish_tool_execution(state, call, execution, cancel)
                     .await
                 {
-                    return Some(outcome);
+                    return (Some(outcome), all_failed);
                 }
                 index += 1;
             }
         }
-        None
+        (None, all_failed)
     }
 
     #[expect(
@@ -2262,6 +2451,32 @@ impl RuntimeInner {
         if let Err(message) = validate_arguments(&definition.parameters, &call.arguments) {
             return ToolExecution::Output(ToolOutput::failure(format!("工具参数无效：{message}")));
         }
+        let progress_state = state.clone();
+        let progress_call_id = call.id.clone();
+        let progress_name = call.name.clone();
+        let progress_arguments = call.arguments.clone();
+        let progress = Arc::new(move |update: crate::contracts::ToolUpdate| {
+            let text = update
+                .content
+                .iter()
+                .filter_map(|item| match item {
+                    ToolContent::Text(text) => Some(text.as_str()),
+                    ToolContent::Image { .. } => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            progress_state.publish(AgentEvent::Tool {
+                block_id: progress_call_id.clone(),
+                call: ToolCallView {
+                    id: progress_call_id.clone(),
+                    name: progress_name.clone(),
+                    arguments: progress_arguments.clone(),
+                    status: ToolStatus::Running,
+                    result: Some(text),
+                    question: None,
+                },
+            });
+        });
         let context = ToolContext::new(
             run_id.clone(),
             state.handle.clone(),
@@ -2272,6 +2487,7 @@ impl RuntimeInner {
             }),
         )
         .with_plan_active(plan_active)
+        .with_progress(progress)
         .with_turn_id(task_id);
         let invocation = ToolInvocation {
             call_id: call.id.clone(),
@@ -2433,7 +2649,10 @@ impl RuntimeInner {
         logical: &mut TurnState,
     ) -> Option<Result<(), AgentError>> {
         let items = {
-            let mut queue = state.queue.lock().expect("agent queue lock");
+            let mut queue = state
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if queue.run_id.as_ref() != Some(run_id) {
                 return None;
             }
@@ -2452,7 +2671,11 @@ impl RuntimeInner {
             queue.revision += 1;
             items
         };
-        let queue_view = state.queue.lock().expect("agent queue lock").view();
+        let queue_view = state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .view();
         state.publish(AgentEvent::Queue(queue_view));
         for item in items {
             logical.finish_active(self, state, run_id).await;
@@ -2682,6 +2905,36 @@ fn builtin_tool(
             inner: Arc::downgrade(inner),
             selection: selection.clone(),
         })),
+        "memory_list" => inner.dependencies.memory_store().map(|store| {
+            Arc::new(MemoryListTool::new(
+                store.clone(),
+                state.handle.workspace().clone(),
+            )) as Arc<dyn crate::contracts::Tool>
+        }),
+        "memory_read" => inner.dependencies.memory_store().map(|store| {
+            Arc::new(MemoryReadTool::new(
+                store.clone(),
+                state.handle.workspace().clone(),
+            )) as Arc<dyn crate::contracts::Tool>
+        }),
+        "memory_search" => inner.dependencies.memory_store().map(|store| {
+            Arc::new(MemorySearchTool::new(
+                store.clone(),
+                state.handle.workspace().clone(),
+            )) as Arc<dyn crate::contracts::Tool>
+        }),
+        "memory_save" => inner.dependencies.memory_store().map(|store| {
+            Arc::new(MemorySaveTool::new(
+                store.clone(),
+                state.handle.workspace().clone(),
+            )) as Arc<dyn crate::contracts::Tool>
+        }),
+        "memory_delete" => inner.dependencies.memory_store().map(|store| {
+            Arc::new(MemoryDeleteTool::new(
+                store.clone(),
+                state.handle.workspace().clone(),
+            )) as Arc<dyn crate::contracts::Tool>
+        }),
         _ => None,
     }
 }
@@ -2786,7 +3039,7 @@ impl RuntimeInner {
         let tokens = state
             .document
             .lock()
-            .expect("agent document lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .document
             .branch()
             .iter()
@@ -2810,8 +3063,11 @@ impl RuntimeInner {
         instructions: Option<&str>,
         cancel: &types::CancellationToken,
     ) -> Result<bool, AgentError> {
-        let (transcript, first_kept, tokens_before) = {
-            let loaded = state.document.lock().expect("agent document lock");
+        let (transcript, first_kept, first_kept_is_first, tokens_before) = {
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
             let transcript = branch
                 .iter()
@@ -2824,20 +3080,15 @@ impl RuntimeInner {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let first_kept = branch
-                .iter()
-                .rev()
-                .take(4)
-                .next_back()
-                .map(|entry| entry.id.clone())
-                .unwrap_or_default();
+            let first_kept = select_first_kept_entry(&branch).unwrap_or_default();
+            let first_kept_is_first = branch.first().is_some_and(|entry| entry.id == first_kept);
             let tokens = branch
                 .iter()
                 .map(|entry| estimate_entry_tokens(entry))
                 .sum();
-            (transcript, first_kept, tokens)
+            (transcript, first_kept, first_kept_is_first, tokens)
         };
-        if transcript.trim().is_empty() || first_kept.is_empty() {
+        if transcript.trim().is_empty() || first_kept.is_empty() || first_kept_is_first {
             return Ok(false);
         }
         state.publish(AgentEvent::Compaction { active: true });
@@ -2849,7 +3100,8 @@ impl RuntimeInner {
             vec![providers::Message::new(
                 providers::MessageRole::User,
                 vec![providers::MessageBlock::text(format!(
-                    "{prompt}\n\n{transcript}"
+                    "{prompt}\n\n{}",
+                    bounded_compaction_transcript(&transcript, selection.context_window)
                 ))],
             )],
         )
@@ -2908,7 +3160,10 @@ impl RuntimeInner {
     }
 
     pub(crate) fn publish_stats(&self, state: &SessionState, selection: &ModelSelection) {
-        let loaded = state.document.lock().expect("agent document lock");
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stats = compute_stats(&loaded.document);
         let context = compute_context(&loaded.document, selection.context_window);
         drop(loaded);
@@ -2998,13 +3253,16 @@ fn compute_context(document: &SessionDocument, context_window: u64) -> Option<Co
 }
 
 pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
-    let loaded = state.document.lock().expect("agent document lock");
+    let loaded = state
+        .document
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let document = &loaded.document;
     let mut messages = project_messages(document);
     if let Some(streaming) = state
         .streaming
         .lock()
-        .expect("agent streaming lock")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
     {
         messages.push(partial_message(streaming));
@@ -3012,7 +3270,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     let (running, run_id, scheduled, context_window) = state
         .active
         .lock()
-        .expect("agent active lock")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_ref()
         .map(|active| {
             (
@@ -3057,7 +3315,11 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         running,
         scheduled,
         run_id,
-        queue: state.queue.lock().expect("agent queue lock").view(),
+        queue: state
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .view(),
         stats: compute_stats(document),
         context_usage: compute_context(document, context_window),
         checklist: document
@@ -3068,7 +3330,11 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
             .and_then(|entry| entry.data())
             .and_then(|data| serde_json::from_value(data.clone()).ok()),
         readonly: document.readonly(),
-        terminal: state.terminal.lock().expect("agent terminal lock").clone(),
+        terminal: state
+            .terminal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone(),
     }
 }
 
@@ -3517,6 +3783,263 @@ fn report(entry: &SessionEntry) -> Option<ReportView> {
     })
 }
 
+fn turn_tool_signature(calls: &[TurnCall]) -> String {
+    calls
+        .iter()
+        .map(|call| format!("{}:{}", call.name, call.arguments))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn select_first_kept_entry(branch: &[&SessionEntry]) -> Option<String> {
+    if branch.is_empty() {
+        return None;
+    }
+    let mut index = branch.len().saturating_sub(4);
+    while index > 0 {
+        let role = branch[index].role();
+        if role == Some("user") {
+            return Some(branch[index].id.clone());
+        }
+        if role == Some("assistant") && !entry_has_tool_calls(branch[index]) {
+            return Some(branch[index].id.clone());
+        }
+        index -= 1;
+    }
+    branch.first().map(|entry| entry.id.clone())
+}
+
+fn entry_has_tool_calls(entry: &SessionEntry) -> bool {
+    entry
+        .content()
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value == "toolCall" || value == "tool_use")
+            })
+        })
+}
+
+fn bounded_compaction_transcript(transcript: &str, context_window: u64) -> String {
+    let window_chars = if context_window > 0 {
+        usize::try_from(context_window / 2)
+            .unwrap_or(MAX_COMPACTION_TRANSCRIPT_CHARS)
+            .clamp(512, MAX_COMPACTION_TRANSCRIPT_CHARS)
+    } else {
+        MAX_COMPACTION_TRANSCRIPT_CHARS
+    };
+    if transcript.chars().count() <= window_chars {
+        return transcript.to_owned();
+    }
+    let half = window_chars / 2;
+    let head: String = transcript.chars().take(half).collect();
+    let tail: String = transcript
+        .chars()
+        .rev()
+        .take(half)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{head}\n\n[上下文已截断]\n\n{tail}")
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn append_path(document: &mut SessionDocument) -> Vec<String> {
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let mut ids = Vec::new();
+        ids.push(
+            document
+                .append_message("user", Value::String("start".to_owned()), timestamp)
+                .expect("user"),
+        );
+        ids.push(
+            document
+                .append_message_map(
+                    json!({
+                        "role": "assistant",
+                        "content": [{"type": "toolCall", "id": "call-1", "name": "exec_command", "arguments": {}}],
+                    })
+                    .as_object()
+                    .expect("assistant")
+                    .clone(),
+                    timestamp,
+                )
+                .expect("call"),
+        );
+        ids.push(
+            document
+                .append_message_map(
+                    json!({"role": "toolResult", "toolCallId": "call-1", "content": "ok"})
+                        .as_object()
+                        .expect("tool")
+                        .clone(),
+                    timestamp,
+                )
+                .expect("result"),
+        );
+        ids.push(
+            document
+                .append_message("user", Value::String("next".to_owned()), timestamp)
+                .expect("user"),
+        );
+        ids.push(
+            document
+                .append_message_map(
+                    json!({
+                        "role": "assistant",
+                        "content": [{"type": "toolCall", "id": "call-2", "name": "exec_command", "arguments": {}}],
+                    })
+                    .as_object()
+                    .expect("assistant")
+                    .clone(),
+                    timestamp,
+                )
+                .expect("call"),
+        );
+        ids.push(
+            document
+                .append_message_map(
+                    json!({"role": "toolResult", "toolCallId": "call-2", "content": "ok"})
+                        .as_object()
+                        .expect("tool")
+                        .clone(),
+                    timestamp,
+                )
+                .expect("result"),
+        );
+        ids.push(
+            document
+                .append_message("user", Value::String("more".to_owned()), timestamp)
+                .expect("user"),
+        );
+        ids.push(
+            document
+                .append_message("assistant", Value::String("done".to_owned()), timestamp)
+                .expect("assistant"),
+        );
+        ids
+    }
+
+    #[test]
+    fn compaction_boundary_moves_before_tool_call_pair() {
+        let mut document = new_session_document(
+            "session".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        let ids = append_path(&mut document);
+        let branch = document.branch();
+        assert_eq!(branch.len(), 8);
+        assert!(entry_has_tool_calls(branch[4]));
+        let first_kept = select_first_kept_entry(&branch).expect("boundary");
+        assert_eq!(first_kept, ids[3]);
+        let kept_start = branch
+            .iter()
+            .position(|entry| entry.id == first_kept)
+            .expect("kept start");
+        assert_ne!(branch[kept_start].role(), Some("toolResult"));
+    }
+
+    #[test]
+    fn compaction_transcript_keeps_head_and_tail_within_limit() {
+        let oversized = format!(
+            "HEAD{}TAIL",
+            "x".repeat(MAX_COMPACTION_TRANSCRIPT_CHARS * 2)
+        );
+        let bounded = bounded_compaction_transcript(&oversized, 0);
+        assert!(bounded.starts_with("HEAD"));
+        assert!(bounded.ends_with("TAIL"));
+        assert!(bounded.chars().count() <= MAX_COMPACTION_TRANSCRIPT_CHARS + 32);
+    }
+
+    #[test]
+    fn compaction_transcript_respects_small_context_windows() {
+        let oversized = format!("HEAD{}TAIL", "x".repeat(20_000));
+        let bounded = bounded_compaction_transcript(&oversized, 4_096);
+        assert!(bounded.starts_with("HEAD"));
+        assert!(bounded.ends_with("TAIL"));
+        assert!(bounded.chars().count() <= 2_048 + 32);
+        let tiny = bounded_compaction_transcript(&oversized, 2_048);
+        assert!(tiny.chars().count() <= 1_024 + 32);
+    }
+}
+
+#[cfg(test)]
+mod run_control_tests {
+    use super::*;
+    use crate::contracts::{SessionFile, SessionRevision, WorkspaceId};
+
+    #[test]
+    fn old_run_finish_does_not_clobber_newer_active_run() {
+        let handle = SessionHandle::new(
+            WorkspaceId::new(),
+            SessionFile::new(),
+            types::SessionId::new(),
+        );
+        let document = new_session_document(
+            "session".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+        );
+        let state = Arc::new(SessionState::new(
+            handle,
+            document,
+            SessionRevision::from_host("revision-1"),
+        ));
+        let old_id = types::RunId::new();
+        let new_id = types::RunId::new();
+        let old_control = Arc::new(RunControl::new(old_id, &state));
+        let new_control = Arc::new(RunControl::new(new_id.clone(), &state));
+        *state
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ActiveRun {
+            run_id: new_id.clone(),
+            control: new_control.clone(),
+            scheduled: false,
+            context_window: 0,
+        });
+        old_control.finish(RunOutcome::Completed);
+        assert!(
+            state
+                .terminal
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_none()
+        );
+        assert_eq!(state.active_run_id(), Some(new_id));
+        new_control.finish(RunOutcome::Completed);
+        assert!(matches!(
+            state
+                .terminal
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref(),
+            Some(RunOutcome::Completed)
+        ));
+        assert!(state.active_run_id().is_none());
+        let late_old = Arc::new(RunControl::new(types::RunId::new(), &state));
+        late_old.finish(RunOutcome::Failed(AgentError::RunFailed));
+        assert!(matches!(
+            state
+                .terminal
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref(),
+            Some(RunOutcome::Completed)
+        ));
+    }
+}
+
 #[cfg(test)]
 mod scope_tests {
     use super::*;
@@ -3543,6 +4066,11 @@ mod scope_tests {
                 "stop_agent",
                 "list_agents",
                 "manageAutomation",
+                "memory_list",
+                "memory_read",
+                "memory_search",
+                "memory_save",
+                "memory_delete",
             ]
         );
         assert_eq!(
@@ -3561,7 +4089,10 @@ mod scope_tests {
                 "interrupt_agent",
                 "stop_agent",
                 "list_agents",
-                "report"
+                "report",
+                "memory_list",
+                "memory_read",
+                "memory_search",
             ]
         );
         assert_eq!(
@@ -3583,6 +4114,11 @@ mod scope_tests {
                 "interrupt_agent",
                 "stop_agent",
                 "list_agents",
+                "memory_list",
+                "memory_read",
+                "memory_search",
+                "memory_save",
+                "memory_delete",
             ]
         );
         assert!(builtin_tool_names(ToolScope::Temporary).is_empty());

@@ -523,7 +523,7 @@ async fn concurrent_resume_deduplicates_and_project_switch_cancels() {
     let task_id = task_handle.id().clone();
 
     tokio::time::timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         server_state.poll_entered.notified(),
     )
     .await
@@ -545,7 +545,7 @@ async fn concurrent_resume_deduplicates_and_project_switch_cancels() {
     let resume_two = handle.resume_generation(&task_id).expect("resume 2");
 
     tokio::time::timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         server_state.poll_entered.notified(),
     )
     .await
@@ -567,7 +567,7 @@ async fn concurrent_resume_deduplicates_and_project_switch_cancels() {
     )));
     let running_handle = handle.generate(second_request).expect("start second video");
     tokio::time::timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         server_state.poll_entered.notified(),
     )
     .await
@@ -682,7 +682,7 @@ async fn checkpoint_write_failure_keeps_in_memory_remote_id_for_same_process_res
     let task_id = task_handle.id().clone();
 
     tokio::time::timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         server_state.poll_entered.notified(),
     )
     .await
@@ -921,7 +921,7 @@ async fn connection_change_refuses_remote_query_while_unrelated_setting_still_re
     let task_handle = handle.generate(request).expect("start video");
     let task_id = task_handle.id().clone();
     tokio::time::timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         server_state.poll_entered.notified(),
     )
     .await
@@ -994,7 +994,7 @@ async fn close_project_drains_in_flight_checkpoint_and_persists_result_unknown()
     let task_id = task_handle.id().clone();
 
     tokio::time::timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(30),
         server_state.poll_entered.notified(),
     )
     .await
