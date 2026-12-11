@@ -4,7 +4,7 @@ use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -66,8 +66,8 @@ pub use types::{
     StageCode, TaskId, TaskProgress,
 };
 pub use workspace::{
-    BlobId, CheckpointSummary as CommitSummary, CommitId, EntryType, ExportSummary, FileRevision,
-    RepositoryAuthor, RepositoryCommit, SettingsRevision, WorkspacePath,
+    BlobId, CheckpointSummary as CommitSummary, CommitId, EntryType, ExportSummary, FileIdentity,
+    FileInfo, FileRevision, RepositoryAuthor, RepositoryCommit, SettingsRevision, WorkspacePath,
 };
 
 use crate::project_history::RepositoryStatus;
@@ -1529,8 +1529,7 @@ impl ProjectEntry {
 pub struct ProjectFileSource {
     pub(crate) path: WorkspacePath,
     pub(crate) absolute_path: PathBuf,
-    pub(crate) size: u64,
-    pub(crate) modified_ms: u64,
+    pub(crate) info: FileInfo,
     pub(crate) mime_type: String,
     pub(crate) revision: Option<FileRevision>,
 }
@@ -1544,12 +1543,20 @@ impl ProjectFileSource {
         &self.absolute_path
     }
 
+    pub fn info(&self) -> &FileInfo {
+        &self.info
+    }
+
     pub fn size(&self) -> u64 {
-        self.size
+        self.info.size()
     }
 
     pub fn modified_ms(&self) -> u64 {
-        self.modified_ms
+        self.info
+            .modified()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or_default()
     }
 
     pub fn mime_type(&self) -> &str {

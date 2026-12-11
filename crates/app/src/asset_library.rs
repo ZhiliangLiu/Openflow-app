@@ -388,13 +388,12 @@ impl AppHandle {
         }
         let mut request = MediaTrashRequest::new();
         for file in &files {
-            let content = workspace.read(file, &CancellationToken::new()).await?;
-            let (_, revision) = content.into_parts();
-            request = request.with_candidate(MediaTrashCandidate::new(
-                file.clone(),
-                revision,
-                TrashReason::Manual,
-            ));
+            let info = match workspace.stat(file).await? {
+                Some(info) => info,
+                None => return Err(app_error("app.not_found")),
+            };
+            request = request
+                .with_candidate(MediaTrashCandidate::from_listing(info, TrashReason::Manual));
         }
         if !files.is_empty() {
             self.trash_media(request, CancellationToken::new()).await?;

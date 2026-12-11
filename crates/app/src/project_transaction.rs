@@ -692,6 +692,13 @@ impl WorkingFile {
 struct WorkingSet {
     workspace: Workspace,
     files: BTreeMap<String, WorkingFile>,
+    movements: Vec<Movement>,
+}
+
+struct Movement {
+    from: WorkspacePath,
+    to: WorkspacePath,
+    expected: FileRevision,
 }
 
 enum MutationChange {
@@ -742,6 +749,7 @@ impl WorkingSet {
         Self {
             workspace,
             files: BTreeMap::new(),
+            movements: Vec::new(),
         }
     }
 
@@ -1013,6 +1021,21 @@ impl WorkingSet {
                 Ok(())
             }
             ProjectPatch::MoveFile { from, to, expected } => {
+                if !is_semantic_source_path(from) && !is_semantic_source_path(to) {
+                    match self.workspace.stat(from).await? {
+                        Some(info) if info.entry_type() == EntryType::File => {}
+                        Some(_) | None => return Err(self.conflict(from)),
+                    }
+                    if self.workspace.stat(to).await?.is_some() {
+                        return Err(self.conflict(to));
+                    }
+                    self.movements.push(Movement {
+                        from: from.clone(),
+                        to: to.clone(),
+                        expected: expected.clone(),
+                    });
+                    return Ok(());
+                }
                 self.load(from).await?;
                 self.load(to).await?;
                 self.require_revision(from, expected)?;
@@ -1247,7 +1270,17 @@ impl WorkingSet {
                 }
             }
         }
-        let mut mutations = Vec::new();
+        let mut mutations = self
+            .movements
+            .iter()
+            .map(|movement| Mutation {
+                path: movement.to.clone(),
+                expected: Some(movement.expected.clone()),
+                change: MutationChange::Move {
+                    from: movement.from.clone(),
+                },
+            })
+            .collect::<Vec<_>>();
         for (path, bytes, expected, entry) in writes {
             if expected.is_none() {
                 let revision = FileRevision::from_bytes(&bytes);

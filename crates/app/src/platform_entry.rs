@@ -443,12 +443,7 @@ impl AppHandle {
             let revision = semantic.cached_file_revision(&path, &info);
             Ok(ProjectFileSource {
                 absolute_path: absolute_path(root.path(), &path),
-                size: info.size(),
-                modified_ms: info
-                    .modified()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_millis() as u64)
-                    .unwrap_or_default(),
+                info,
                 mime_type: mime_type(&path).to_owned(),
                 revision,
                 path,

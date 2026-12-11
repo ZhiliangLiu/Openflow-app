@@ -132,6 +132,18 @@ impl FileInfo {
     pub fn identity(&self) -> &FileIdentity {
         &self.identity
     }
+
+    pub fn matches(&self, other: &FileInfo) -> bool {
+        self.size == other.size
+            && self.modified == other.modified
+            && self.identity == other.identity
+    }
+
+    pub fn matches_metadata(&self, metadata: &FileMetadata) -> bool {
+        self.size == metadata.size
+            && self.modified == metadata.modified
+            && self.identity == metadata.identity
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -183,6 +195,7 @@ impl FileMetadata {
 pub struct FileDigest {
     path: WorkspacePath,
     blake3: String,
+    revision: Option<FileRevision>,
     metadata_before: FileMetadata,
     metadata_after: FileMetadata,
 }
@@ -194,6 +207,10 @@ impl FileDigest {
 
     pub fn blake3(&self) -> &str {
         &self.blake3
+    }
+
+    pub fn revision(&self) -> Option<&FileRevision> {
+        self.revision.as_ref()
     }
 
     pub fn metadata_before(&self) -> &FileMetadata {
@@ -555,6 +572,36 @@ impl Workspace {
         let cancel = cancel.clone();
         blocking("digest file", move || {
             Self::digest_prepared(prepared, permit, cancel)
+        })
+        .await
+    }
+
+    pub async fn digest_file_checked(
+        &self,
+        path: &WorkspacePath,
+        expected: Option<&FileRevision>,
+        cancel: &CancellationToken,
+    ) -> Result<FileDigest, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepared = blocking("prepare checked digest", move || {
+            workspace.prepare_read(&requested)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .await?;
+        let expected = expected.cloned();
+        let cancel = cancel.clone();
+        blocking("digest checked file", move || {
+            Self::digest_checked_prepared(prepared, permit, expected.as_ref(), cancel)
         })
         .await
     }
@@ -962,10 +1009,29 @@ impl Workspace {
         cancel: CancellationToken,
     ) -> Result<FileDigest, WorkspaceError> {
         let _permit = permit;
-        let streamed = stream_source::<std::fs::File>(&prepared, &cancel, None, None)?;
+        let streamed = stream_source::<std::fs::File>(&prepared, &cancel, None, None, false, None)?;
         Ok(FileDigest {
             path: prepared.path,
             blake3: streamed.blake3,
+            revision: streamed.revision,
+            metadata_before: streamed.metadata_before,
+            metadata_after: streamed.metadata_after,
+        })
+    }
+
+    fn digest_checked_prepared(
+        prepared: PreparedRead,
+        permit: ReadPermit,
+        expected: Option<&FileRevision>,
+        cancel: CancellationToken,
+    ) -> Result<FileDigest, WorkspaceError> {
+        let _permit = permit;
+        let streamed =
+            stream_source::<std::fs::File>(&prepared, &cancel, None, None, true, expected)?;
+        Ok(FileDigest {
+            path: prepared.path,
+            blake3: streamed.blake3,
+            revision: streamed.revision,
             metadata_before: streamed.metadata_before,
             metadata_after: streamed.metadata_after,
         })
@@ -982,7 +1048,14 @@ impl Workspace {
         let file_name = staged_input_name(&prepared.path);
         let mut file = target.create_file(&file_name, 0o600)?;
         let staged = (|| {
-            let streamed = stream_source(&prepared, &cancel, Some(max_bytes), Some(&mut file))?;
+            let streamed = stream_source(
+                &prepared,
+                &cancel,
+                Some(max_bytes),
+                Some(&mut file),
+                false,
+                None,
+            )?;
             file.sync_all()
                 .map_err(|error| WorkspaceError::io("sync staged input", None, error))?;
             target.sync()?;
@@ -996,6 +1069,7 @@ impl Workspace {
                 digest: FileDigest {
                     path: prepared.path,
                     blake3: streamed.blake3,
+                    revision: streamed.revision,
                     metadata_before: streamed.metadata_before,
                     metadata_after: streamed.metadata_after,
                 },
@@ -1385,6 +1459,7 @@ struct StreamedSource {
     metadata_before: FileMetadata,
     metadata_after: FileMetadata,
     blake3: String,
+    revision: Option<FileRevision>,
 }
 
 fn stream_source<W: Write>(
@@ -1392,6 +1467,8 @@ fn stream_source<W: Write>(
     cancel: &CancellationToken,
     max_bytes: Option<u64>,
     mut sink: Option<&mut W>,
+    compute_revision: bool,
+    expected: Option<&FileRevision>,
 ) -> Result<StreamedSource, WorkspaceError> {
     let mut file = prepared.parent.open_regular_file(&prepared.leaf)?;
     let metadata = file
@@ -1404,6 +1481,7 @@ fn stream_source<W: Write>(
         return Err(WorkspaceError::FileTooLarge);
     }
     let mut hasher = blake3::Hasher::new();
+    let mut revision_hasher = compute_revision.then(Sha256::new);
     let mut buffer = [0_u8; READ_CHUNK];
     let mut read_total = 0_u64;
     loop {
@@ -1423,6 +1501,9 @@ fn stream_source<W: Write>(
             return Err(WorkspaceError::FileTooLarge);
         }
         hasher.update(&buffer[..read]);
+        if let Some(hasher) = revision_hasher.as_mut() {
+            hasher.update(&buffer[..read]);
+        }
         if let Some(writer) = sink.as_deref_mut() {
             writer
                 .write_all(&buffer[..read])
@@ -1437,10 +1518,17 @@ fn stream_source<W: Write>(
         return Err(WorkspaceError::FileChanged);
     }
     verify_source_entry(prepared, &metadata_before)?;
+    let revision = revision_hasher.map(|hasher| FileRevision::from_digest(hasher.finalize()));
+    if let (Some(expected), Some(revision)) = (expected, revision.as_ref())
+        && expected != revision
+    {
+        return Err(WorkspaceError::Conflict);
+    }
     Ok(StreamedSource {
         metadata_before,
         metadata_after,
         blake3: hasher.finalize().to_hex().to_string(),
+        revision,
     })
 }
 

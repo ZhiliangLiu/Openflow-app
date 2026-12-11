@@ -1204,6 +1204,23 @@ impl SemanticProject {
         data.revisions.remove(path.as_str());
     }
 
+    pub(crate) fn forget_stale_file_revision(&self, path: &WorkspacePath, info: Option<&FileInfo>) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        let stale = match (data.revisions.get(path.as_str()), info) {
+            (Some(cached), Some(info)) => !cached.matches(info),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if stale {
+            data.revisions.remove(path.as_str());
+        }
+    }
+
+    pub(crate) fn forget_all_file_revisions(&self) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions.clear();
+    }
+
     pub(crate) fn forget_file_revisions_below(&self, path: &WorkspacePath) {
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         let prefix = path.as_str();
@@ -2426,6 +2443,17 @@ impl AppHandle {
         semantic.history.note_activity();
         match change {
             WorkspaceChange::PathChanged(path) => {
+                match workspace.stat(path).await {
+                    Ok(Some(info)) if info.entry_type() == EntryType::Directory => {
+                        semantic.forget_file_revisions_below(path);
+                    }
+                    Ok(Some(info)) => semantic.forget_stale_file_revision(path, Some(&info)),
+                    Ok(None) => semantic.forget_stale_file_revision(path, None),
+                    Err(WorkspaceError::NotFound) => {
+                        semantic.forget_stale_file_revision(path, None);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
                 if source_kind(path).is_some() {
                     self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
                         .await?;
@@ -2435,6 +2463,7 @@ impl AppHandle {
                 }
             }
             WorkspaceChange::RescanRequired => {
+                semantic.forget_all_file_revisions();
                 semantic.bump_watch_generation();
                 let updated = self.rescan_semantic(&workspace, &semantic, None).await?;
                 if updated.is_none() {
