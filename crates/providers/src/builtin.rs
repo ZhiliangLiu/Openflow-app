@@ -177,7 +177,6 @@ impl VolcengineAdapter {
             .output_format
             .clone()
             .or_else(|| string_other(&request.selection.other, "output-format"))
-            .or_else(|| string_other(&request.selection.other, "output_format"))
             .unwrap_or_else(|| "png".to_owned());
         if !matches!(output_format.as_str(), "png" | "jpeg") {
             return Err(ProviderError::invalid_config(
@@ -215,7 +214,6 @@ impl VolcengineAdapter {
             Value::String(output_format.clone()),
         );
         let response_format = string_other(&request.selection.other, "response-format")
-            .or_else(|| string_other(&request.selection.other, "response_format"))
             .unwrap_or_else(|| "url".to_owned());
         body.insert("response_format".to_owned(), Value::String(response_format));
         body.insert(
@@ -370,13 +368,7 @@ impl VolcengineAdapter {
         for key in ["output-format", "aspect-ratio", "generate-audio", "fps"] {
             body.remove(key);
         }
-        if let Some(output_format) = request
-            .selection
-            .other
-            .get("output-format")
-            .or_else(|| request.selection.other.get("output_format"))
-            .cloned()
-        {
+        if let Some(output_format) = request.selection.other.get("output-format").cloned() {
             body.insert("output_format".to_owned(), output_format);
         }
         body.insert(

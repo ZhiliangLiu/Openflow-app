@@ -83,7 +83,7 @@ pub(crate) fn generate(
             yield failed(&task_id, error);
             return;
         }
-        let schema = match client.registry.model_schema(&selection.provider_id, &selection.model) {
+        let schema = match client.registry.semantic_model_schema(&selection.provider_id, &selection.model) {
             Ok(schema) => schema,
             Err(_) => {
                 yield failed(&task_id, ProviderError::unsupported("selected media model has no parameter schema"));
@@ -510,7 +510,7 @@ pub(crate) async fn price(
     };
     let schema = client
         .registry
-        .model_schema(&request.provider_id, &request.model)
+        .semantic_model_schema(&request.provider_id, &request.model)
         .map_err(|_| ProviderError::unsupported("selected media model has no parameter schema"))?;
     if request
         .kind
