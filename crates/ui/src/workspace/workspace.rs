@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Side, h_flex, v_flex};
 use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
-use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -18,10 +18,7 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention};
 use crate::canvas::nodes::semantic::SemanticCanvasPanel;
-use crate::canvas::panel::CanvasPanel;
-use crate::canvas::save_status::{
-    CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
-};
+use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
 use crate::design::media::frame::{MediaItem, MediaSource};
@@ -178,10 +175,15 @@ impl WorkspaceRegion {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceSaveState {
+    Saved,
+    Unsaved,
+}
+
 struct SaveBadge {
-    state: CanvasSaveBadgeState,
+    state: WorkspaceSaveState,
     label: SharedString,
-    tooltip: SharedString,
     highlight: bool,
 }
 
@@ -193,7 +195,6 @@ pub struct WorkspaceShell {
     layout: WorkspaceLayoutState,
     columns_state: Entity<ResizableState>,
     viewport_width: Pixels,
-    canvas: Option<Entity<CanvasPanel>>,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
     canvas_path: Option<app::WorkspacePath>,
     pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
@@ -215,13 +216,13 @@ pub struct WorkspaceShell {
     library_width: f32,
     right_tab: WorkspaceRightTab,
     local_state: Option<app::ProjectLocalState>,
+    active_project: Option<String>,
     region: WorkspaceRegion,
     left_focus: FocusHandle,
     main_focus: FocusHandle,
     right_focus: FocusHandle,
     status_focus: FocusHandle,
     show_search: bool,
-    run_task: Option<app::TaskHandle<app::CanvasRunOutput>>,
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -262,7 +263,6 @@ impl WorkspaceShell {
             layout: WorkspaceLayoutState::default(),
             columns_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
-            canvas: None,
             semantic_canvas: None,
             canvas_path: None,
             pending_canvas_focus: None,
@@ -284,13 +284,13 @@ impl WorkspaceShell {
             library_width: LIBRARY_WIDTH_DEFAULT,
             right_tab: WorkspaceRightTab::Assistant,
             local_state: None,
+            active_project: None,
             region: WorkspaceRegion::Main,
             left_focus: cx.focus_handle(),
             main_focus: cx.focus_handle(),
             right_focus: cx.focus_handle(),
             status_focus: cx.focus_handle(),
             show_search: false,
-            run_task: None,
             error: None,
             save_badge_settle: None,
             _subscriptions: Vec::new(),
@@ -298,17 +298,13 @@ impl WorkspaceShell {
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(
                 event,
-                AppStateEvent::ProjectChanged
-                    | AppStateEvent::SnapshotReplaced
-                    | AppStateEvent::CanvasSaveStateChanged { .. }
+                AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
             ) {
                 this.refresh_project(cx);
             }
             if matches!(
                 event,
-                AppStateEvent::SnapshotReplaced
-                    | AppStateEvent::CanvasSaveStateChanged { .. }
-                    | AppStateEvent::DocumentChanged
+                AppStateEvent::SnapshotReplaced | AppStateEvent::DocumentChanged
             ) {
                 this.arm_save_badge_settle(cx);
             }
@@ -424,10 +420,14 @@ impl WorkspaceShell {
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
-        self.local_state = self.app_state.read(cx).local_project_state();
-        self.load_layout(cx);
-        if self.app_state.read(cx).project().is_none() {
-            self.canvas = None;
+        let project_id = self
+            .app_state
+            .read(cx)
+            .project()
+            .and_then(|project| project.project_id())
+            .map(str::to_owned);
+        if project_id != self.active_project {
+            self.active_project = project_id.clone();
             self.semantic_canvas = None;
             self.canvas_path = None;
             self.pending_canvas_focus = None;
@@ -436,57 +436,87 @@ impl WorkspaceShell {
             self.library_overlay = false;
             self.left_auto_collapsed = false;
             self.local_state = None;
+        }
+        self.local_state = self.app_state.read(cx).local_project_state();
+        self.load_layout(cx);
+        if project_id.is_none() {
+            self.semantic_canvas = None;
+            self.canvas_path = None;
+            self.pending_canvas_focus = None;
+            self.document = None;
+            self.tabs = TabStripModel::new();
             self.sync_file_tree_tab(cx);
             return;
         }
-        if let Some(path) = self.canvas_path.clone() {
-            let current = self
-                .canvas
-                .as_ref()
-                .map(|canvas| canvas.read(cx).canvas_id());
-            if let Some(canvas_id) = self.canvas_for_path(&path, cx)
-                && Some(canvas_id) != current
-            {
-                let counters = crate::perf::counters();
-                self.canvas = Some(cx.new(|cx| {
-                    CanvasPanel::new(
-                        canvas_id,
-                        self.app_state.clone(),
-                        self.prefs.clone(),
-                        counters,
-                        cx,
-                    )
-                }));
-                cx.notify();
-            }
+        if self.semantic_canvas.is_none() {
+            self.restore_canvas(cx);
         }
-        if self.canvas.is_none() {
-            let canvas_id = self
-                .app_state
-                .read(cx)
-                .snapshot()
-                .canvases()
-                .first()
-                .map(|state| *state.canvas());
-            if let Some(canvas_id) = canvas_id
-                && let Ok(view) = self.app_state.read(cx).handle().canvas_view(&canvas_id)
+        cx.notify();
+    }
+
+    fn restore_canvas(&mut self, cx: &mut Context<Self>) {
+        let last = self
+            .local_state
+            .as_ref()
+            .and_then(|state| state.last_canvas())
+            .map(str::to_owned);
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let mut found = None;
+            if let Some(last) = last
+                && let Ok(path) = app::WorkspacePath::parse(&last)
+                && handle.open_semantic_canvas(&path).await.is_ok()
             {
-                let path = view.path().clone();
-                let counters = crate::perf::counters();
-                self.canvas = Some(cx.new(|cx| {
-                    CanvasPanel::new(
-                        canvas_id,
-                        self.app_state.clone(),
-                        self.prefs.clone(),
-                        counters,
-                        cx,
-                    )
-                }));
-                self.canvas_path = Some(path.clone());
-                self.tabs.open_pinned(WorkspaceTabTarget::Canvas(path));
-                self.sync_file_tree_tab(cx);
+                found = Some(path);
             }
-        }
+            if found.is_none() {
+                let mut queue = match app::WorkspacePath::parse("canvases") {
+                    Ok(path) => vec![path],
+                    Err(_) => return,
+                };
+                while let Some(directory) = queue.pop() {
+                    let Ok(entries) = handle.list_project_entries(&directory).await else {
+                        continue;
+                    };
+                    for entry in entries {
+                        if entry.is_directory() {
+                            queue.push(entry.path().clone());
+                            continue;
+                        }
+                        if !entry
+                            .path()
+                            .as_str()
+                            .to_ascii_lowercase()
+                            .ends_with(".json")
+                        {
+                            continue;
+                        }
+                        if handle.open_semantic_canvas(entry.path()).await.is_ok() {
+                            found = Some(entry.path().clone());
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+            }
+            let Some(path) = found else {
+                return;
+            };
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |workspace, cx| workspace.open_canvas_target(path, cx));
+        })
+        .detach();
+    }
+
+    fn open_canvas_target(&mut self, path: app::WorkspacePath, cx: &mut Context<Self>) {
+        self.tabs.open_pinned(WorkspaceTabTarget::Canvas(path.clone()));
+        self.sync_file_tree_tab(cx);
+        self.mode = CenterMode::Canvas;
+        self.open_canvas(path, cx);
         cx.notify();
     }
 
@@ -560,21 +590,6 @@ impl WorkspaceShell {
             .read(cx)
             .project()
             .map(|project| project.directory().to_string_lossy().into_owned())
-    }
-
-    fn canvas_for_path(&self, path: &app::WorkspacePath, cx: &App) -> Option<app::CanvasId> {
-        let state = self.app_state.read(cx);
-        let handle = state.handle();
-        state
-            .snapshot()
-            .canvases()
-            .iter()
-            .map(|save| *save.canvas())
-            .find(|canvas| {
-                handle
-                    .canvas_view(canvas)
-                    .is_ok_and(|view| view.path() == path)
-            })
     }
 
     fn persist_layout(&mut self, cx: &mut Context<Self>) {
@@ -774,6 +789,10 @@ impl WorkspaceShell {
 
     pub fn has_semantic_canvas(&self) -> bool {
         self.semantic_canvas.is_some()
+    }
+
+    pub fn semantic_canvas_panel(&self) -> Option<&Entity<SemanticCanvasPanel>> {
+        self.semantic_canvas.as_ref()
     }
 
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
@@ -993,8 +1012,11 @@ impl WorkspaceShell {
         cx.notify();
     }
 
-    pub fn canvas_viewport(&self, canvas: &str) -> Option<app::Viewport> {
-        self.local_state.as_ref()?.viewport(canvas)
+    pub fn canvas_viewport(&self, canvas: &str, cx: &App) -> Option<app::Viewport> {
+        self.app_state
+            .read(cx)
+            .local_project_state()?
+            .viewport(canvas)
     }
 
     pub fn last_canvas(&self) -> Option<&str> {
@@ -1088,7 +1110,7 @@ impl WorkspaceShell {
         match &target {
             WorkspaceTabTarget::Canvas(path) => {
                 self.mode = CenterMode::Canvas;
-                self.open_canvas(path.clone(), window, cx);
+                self.open_canvas(path.clone(), cx);
             }
             WorkspaceTabTarget::Document(path) => {
                 self.mode = CenterMode::Document;
@@ -1172,8 +1194,6 @@ impl WorkspaceShell {
         if current {
             if let Some(canvas) = &self.semantic_canvas {
                 canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
-            } else if let Some(canvas) = &self.canvas {
-                canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
             }
             return;
         }
@@ -1236,58 +1256,37 @@ impl WorkspaceShell {
         .detach();
     }
 
-    fn open_canvas(
-        &mut self,
-        path: app::WorkspacePath,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.canvas_path.as_ref() == Some(&path) {
-            if let Some(canvas) = &self.semantic_canvas {
-                if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
-                    if pending_path == path {
-                        canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
-                    } else {
-                        self.pending_canvas_focus = Some((pending_path, node));
-                    }
-                }
-                return;
-            }
-            if let Some(canvas) = &self.canvas {
-                let id = canvas.read(cx).canvas_id();
-                if let Ok(view) = self.app_state.read(cx).handle().canvas_view(&id)
-                    && view.path() == &path
-                {
-                    if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
-                        if pending_path == path {
-                            canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
-                        } else {
-                            self.pending_canvas_focus = Some((pending_path, node));
-                        }
-                    }
-                    return;
+    fn open_canvas(&mut self, path: app::WorkspacePath, cx: &mut Context<Self>) {
+        if self.canvas_path.as_ref() == Some(&path)
+            && let Some(canvas) = &self.semantic_canvas
+        {
+            if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
+                if pending_path == path {
+                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                } else {
+                    self.pending_canvas_focus = Some((pending_path, node));
                 }
             }
+            return;
         }
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
-        let prefs = self.prefs.clone();
-        let semantic_project = self.app_state.read(cx).semantic_snapshot().is_some();
-        cx.spawn_in(window, async move |this, cx| {
-            let semantic_view = if semantic_project {
-                handle.open_semantic_canvas(&path).await.ok()
-            } else {
-                None
+        cx.spawn(async move |this, cx| {
+            let result = handle.open_semantic_canvas(&path).await;
+            let Some(this) = this.upgrade() else {
+                return;
             };
-            if let Some(view) = semantic_view {
-                let Some(this) = this.upgrade() else {
-                    return;
-                };
-                if let Err(error) = this.update_in(cx, |workspace, _window, cx| {
+            this.update(cx, |workspace, cx| match result {
+                Ok(view) => {
                     workspace.semantic_canvas =
                         Some(cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx)));
-                    workspace.canvas = None;
                     workspace.canvas_path = Some(path.clone());
+                    if let Some(viewport) = workspace.canvas_viewport(path.as_str(), cx)
+                        && let Some(canvas) = &workspace.semantic_canvas
+                    {
+                        canvas.update(cx, |panel, cx| panel.apply_viewport(viewport, cx));
+                    }
+                    workspace.set_last_canvas(Some(path.as_str()), cx);
                     if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
                         if pending_path == path {
                             if let Some(canvas) = &workspace.semantic_canvas {
@@ -1298,37 +1297,17 @@ impl WorkspaceShell {
                         }
                     }
                     cx.notify();
-                }) {
-                    logging::warn!(reason = ?error, "workspace semantic canvas update failed");
                 }
-                return;
-            }
-            let Ok(view) = handle.open_canvas(&path).await else {
-                return;
-            };
-            let id = *view.id();
-            let counters = crate::perf::counters();
-            let Some(this) = this.upgrade() else {
-                return;
-            };
-            if let Err(error) = this.update_in(cx, |workspace, window, cx| {
-                workspace.canvas =
-                    Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
-                workspace.semantic_canvas = None;
-                workspace.canvas_path = Some(path.clone());
-                if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
-                    if pending_path == path {
-                        if let Some(canvas) = &workspace.canvas {
-                            canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
-                        }
-                    } else {
-                        workspace.pending_canvas_focus = Some((pending_path, node));
-                    }
+                Err(error) => {
+                    workspace.semantic_canvas = None;
+                    workspace.canvas_path = None;
+                    workspace
+                        .tabs
+                        .close(&WorkspaceTabTarget::Canvas(path.clone()));
+                    workspace.sync_file_tree_tab(cx);
+                    ErrorCenter::report("canvas.semantic.load", error, cx);
                 }
-                cx.notify();
-            }) {
-                logging::warn!(reason = ?error, "workspace canvas update failed");
-            }
+            });
         })
         .detach();
     }
@@ -1373,7 +1352,7 @@ impl WorkspaceShell {
         match &target {
             WorkspaceTabTarget::Canvas(path) => {
                 self.mode = CenterMode::Canvas;
-                self.open_canvas(path.clone(), window, cx);
+                self.open_canvas(path.clone(), cx);
             }
             WorkspaceTabTarget::Document(path) => {
                 self.mode = CenterMode::Document;
@@ -1422,57 +1401,44 @@ impl WorkspaceShell {
     }
 
     fn run_canvas(&mut self, cx: &mut Context<Self>) {
-        let Some(canvas) = self
-            .canvas
+        let Some(run_bar) = self
+            .semantic_canvas
             .as_ref()
-            .map(|canvas| canvas.read(cx).canvas_id())
+            .map(|canvas| canvas.read(cx).run_bar().clone())
         else {
             return;
         };
-        let handle = self.app_state.read(cx).handle().clone();
-        match handle.run_canvas(&canvas, app::RunScope::All) {
-            Ok(task) => self.run_task = Some(task),
-            Err(error) => self.error = Some(error),
-        }
+        run_bar.update(cx, |bar, cx| bar.plan(cx));
         cx.notify();
     }
 
     fn stop_run(&mut self, cx: &mut Context<Self>) {
-        if let Some(task) = self.run_task.take() {
-            task.cancel();
-        }
+        let Some(run_bar) = self
+            .semantic_canvas
+            .as_ref()
+            .map(|canvas| canvas.read(cx).run_bar().clone())
+        else {
+            return;
+        };
+        run_bar.update(cx, |bar, cx| bar.cancel(cx));
         cx.notify();
     }
 
     fn run_active(&self, cx: &App) -> bool {
-        self.run_task.as_ref().is_some_and(|run| {
-            self.app_state
-                .read(cx)
-                .snapshot()
-                .tasks()
-                .iter()
-                .any(|task| {
-                    task.id() == run.id()
-                        && matches!(
-                            task.state(),
-                            app::TaskState::Queued | app::TaskState::Running
-                        )
-                })
+        self.semantic_canvas.as_ref().is_some_and(|canvas| {
+            matches!(
+                canvas.read(cx).run_bar().read(cx).phase(),
+                RunBarPhase::Planning
+                    | RunBarPhase::Running
+                    | RunBarPhase::Gate
+                    | RunBarPhase::Requote
+            )
         })
     }
 
     fn target_modified(&self, target: &WorkspaceTabTarget, cx: &App) -> bool {
         match target {
-            WorkspaceTabTarget::Canvas(path) => {
-                if self.canvas_path.as_ref() != Some(path) {
-                    return false;
-                }
-                self.canvas
-                    .as_ref()
-                    .map(|canvas| canvas.read(cx).canvas_id())
-                    .and_then(|canvas| self.app_state.read(cx).canvas_save_state(&canvas))
-                    .is_some_and(|state| state.is_modified())
-            }
+            WorkspaceTabTarget::Canvas(_) => false,
             WorkspaceTabTarget::Document(path) => self.document.as_ref().is_some_and(|document| {
                 let document = document.read(cx);
                 document.path() == path && document.is_dirty()
@@ -1492,49 +1458,25 @@ impl WorkspaceShell {
             let highlight = !document.is_dirty()
                 && saved_status_active(self.document_saved_at(cx), cx.background_executor().now());
             let (state, label) = if document.is_dirty() {
-                (
-                    CanvasSaveBadgeState::Unsaved,
-                    t!("workspace.status.unsaved"),
-                )
+                (WorkspaceSaveState::Unsaved, t!("workspace.status.unsaved"))
             } else {
-                (CanvasSaveBadgeState::Saved, t!("workspace.status.saved"))
+                (WorkspaceSaveState::Saved, t!("workspace.status.saved"))
             };
             let label = label.into_owned();
             return Some(SaveBadge {
                 state,
                 label: SharedString::from(label.clone()),
-                tooltip: SharedString::from(label),
                 highlight,
             });
         }
-        let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
-        let state = self.app_state.read(cx).canvas_save_state(&canvas)?;
-        let badge = canvas_save_badge_state(state);
-        let highlight = badge == CanvasSaveBadgeState::Saved
-            && saved_status_active(state.saved_at(), cx.background_executor().now());
-        let label = match badge {
-            CanvasSaveBadgeState::Saved => t!("workspace.status.saved"),
-            CanvasSaveBadgeState::Unsaved => t!("workspace.status.unsaved"),
-            CanvasSaveBadgeState::Saving => t!("workspace.status.saving"),
-            CanvasSaveBadgeState::Conflict => t!("workspace.status.conflict"),
-            CanvasSaveBadgeState::Failed => t!("workspace.status.failed"),
+        if self.semantic_canvas.is_none() {
+            return None;
         }
-        .into_owned();
-        let tooltip = match badge {
-            CanvasSaveBadgeState::Failed => state
-                .save_error()
-                .map(|error| crate::i18n::localize_error(error).message)
-                .unwrap_or_else(|| t!("workspace.status.retry_save").into_owned()),
-            CanvasSaveBadgeState::Saved
-            | CanvasSaveBadgeState::Unsaved
-            | CanvasSaveBadgeState::Saving
-            | CanvasSaveBadgeState::Conflict => label.clone(),
-        };
+        let label = t!("workspace.status.saved").into_owned();
         Some(SaveBadge {
-            state: badge,
-            label: SharedString::from(label),
-            tooltip: SharedString::from(tooltip),
-            highlight,
+            state: WorkspaceSaveState::Saved,
+            label: SharedString::from(label.clone()),
+            highlight: false,
         })
     }
 
@@ -1549,13 +1491,7 @@ impl WorkspaceShell {
 
     fn active_saved_at(&self, cx: &App) -> Option<Instant> {
         match self.tabs.active_target()? {
-            WorkspaceTabTarget::Canvas(_) => {
-                let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
-                self.app_state
-                    .read(cx)
-                    .canvas_save_state(&canvas)
-                    .and_then(|state| state.saved_at())
-            }
+            WorkspaceTabTarget::Canvas(_) => None,
             WorkspaceTabTarget::Document(_) => self.document_saved_at(cx),
         }
     }
@@ -1583,13 +1519,6 @@ impl WorkspaceShell {
         let theme = cx.global::<AppTheme>();
         let tone = save_status_tone(badge.state, badge.highlight);
         let dot_color = tone.color(theme);
-        let interactive_variant = match badge.state {
-            CanvasSaveBadgeState::Conflict => Some(ButtonVariant::Warning),
-            CanvasSaveBadgeState::Failed => Some(ButtonVariant::Danger),
-            CanvasSaveBadgeState::Saved
-            | CanvasSaveBadgeState::Unsaved
-            | CanvasSaveBadgeState::Saving => None,
-        };
         let dot = StatusDot::new(tone);
         let label = typography(
             Label::new(badge.label.clone()),
@@ -1598,85 +1527,21 @@ impl WorkspaceShell {
             cx,
         )
         .text_color(dot_color);
-        match interactive_variant {
-            Some(variant) => action_button("workspace-save-badge", true, cx)
-                .with_variant(variant)
-                .outline()
-                .xsmall()
-                .px_2()
-                .rounded(cx.global::<AppTheme>().style.radius.sm)
-                .tooltip(badge.tooltip.clone())
-                .accessibility_label(badge.tooltip.clone())
-                .child(h_flex().items_center().gap_1p5().child(dot).child(label))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_save_badge_dialog(window, cx);
-                }))
-                .into_any_element(),
-            None => Tag::new()
-                .with_variant(TagVariant::Custom {
-                    color: theme.colors.surface.panel,
-                    foreground: dot_color,
-                    border: dot_color.opacity(0.5),
-                })
-                .outline()
-                .small()
-                .rounded(theme.style.radius.xs)
-                .gap_1p5()
-                .px_2()
-                .py_0p5()
-                .child(dot)
-                .child(label)
-                .into_any_element(),
-        }
-    }
-
-    fn open_save_badge_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(canvas) = self
-            .canvas
-            .as_ref()
-            .map(|canvas| canvas.read(cx).canvas_id())
-        else {
-            return;
-        };
-        let Some(state) = self.app_state.read(cx).canvas_save_state(&canvas).cloned() else {
-            return;
-        };
-        let file_name = self
-            .canvas_path
-            .as_ref()
-            .and_then(|path| path.as_str().rsplit('/').next())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_default()
-            .to_owned();
-        match canvas_save_badge_state(&state) {
-            CanvasSaveBadgeState::Conflict => {
-                let external_removed = match state.external_change() {
-                    Some(app::ExternalFileChange::Removed) => true,
-                    Some(app::ExternalFileChange::Modified { .. }) | None => false,
-                    _ => false,
-                };
-                open_canvas_conflict_dialog(
-                    canvas,
-                    file_name,
-                    external_removed,
-                    self.app_state.clone(),
-                    window,
-                    cx,
-                );
-            }
-            CanvasSaveBadgeState::Failed => {
-                let handle = self.app_state.read(cx).handle().clone();
-                cx.spawn(async move |_this, cx| {
-                    if let Err(error) = handle.save_canvas(&canvas, None).await {
-                        cx.update(|cx| ErrorCenter::report("canvas.save", error, cx));
-                    }
-                })
-                .detach();
-            }
-            CanvasSaveBadgeState::Saved
-            | CanvasSaveBadgeState::Unsaved
-            | CanvasSaveBadgeState::Saving => {}
-        }
+        Tag::new()
+            .with_variant(TagVariant::Custom {
+                color: theme.colors.surface.panel,
+                foreground: dot_color,
+                border: dot_color.opacity(0.5),
+            })
+            .outline()
+            .small()
+            .rounded(theme.style.radius.xs)
+            .gap_1p5()
+            .px_2()
+            .py_0p5()
+            .child(dot)
+            .child(label)
+            .into_any_element()
     }
 
     fn share(&mut self, cx: &mut Context<Self>) {
@@ -1931,11 +1796,6 @@ impl WorkspaceShell {
                 .semantic_canvas
                 .as_ref()
                 .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
-                .or_else(|| {
-                    self.canvas
-                        .as_ref()
-                        .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
-                })
                 .unwrap_or_else(|| {
                     v_flex()
                         .size_full()
@@ -1964,11 +1824,6 @@ impl WorkspaceShell {
                         self.semantic_canvas
                             .as_ref()
                             .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
-                            .or_else(|| {
-                                self.canvas.as_ref().map(|canvas| {
-                                    canvas.clone().cached(full_size()).into_any_element()
-                                })
-                            })
                             .unwrap_or_else(|| div().into_any_element()),
                     ),
                 )
@@ -2300,13 +2155,11 @@ fn mention_target(source: &app::MentionSource) -> Option<MentionTarget> {
     }
 }
 
-fn save_status_tone(state: CanvasSaveBadgeState, highlight: bool) -> StatusTone {
+fn save_status_tone(state: WorkspaceSaveState, highlight: bool) -> StatusTone {
     match state {
-        CanvasSaveBadgeState::Saved if highlight => StatusTone::Success,
-        CanvasSaveBadgeState::Saved => StatusTone::Neutral,
-        CanvasSaveBadgeState::Unsaved | CanvasSaveBadgeState::Conflict => StatusTone::Warning,
-        CanvasSaveBadgeState::Saving => StatusTone::Info,
-        CanvasSaveBadgeState::Failed => StatusTone::Danger,
+        WorkspaceSaveState::Saved if highlight => StatusTone::Success,
+        WorkspaceSaveState::Saved => StatusTone::Neutral,
+        WorkspaceSaveState::Unsaved => StatusTone::Warning,
     }
 }
 
@@ -2373,19 +2226,19 @@ impl Render for WorkspaceShell {
         let degraded_label =
             localize_count("workspace.status.capabilities_degraded", degraded_count);
         let nodes_edges = self
-            .canvas
+            .semantic_canvas
             .as_ref()
             .map(|canvas| {
-                let canvas = canvas.read(cx);
+                let projection = canvas.read(cx).projection();
                 t!(
                     "workspace.status.nodes_edges",
-                    nodes = localize_count("workspace.status.nodes", canvas.node_count()),
-                    edges = localize_count("workspace.status.edges", canvas.edge_count())
+                    nodes = localize_count("workspace.status.nodes", projection.cards().len()),
+                    edges = localize_count("workspace.status.edges", projection.lines().len())
                 )
                 .into_owned()
             })
             .unwrap_or_default();
-        let show_canvas = self.canvas.is_some() && self.mode != CenterMode::Document;
+        let show_canvas = self.semantic_canvas.is_some() && self.mode != CenterMode::Document;
         let show_document = self.document.is_some() && self.mode != CenterMode::Canvas;
         let document_type = if show_document {
             self.document.as_ref().and_then(|document| {
@@ -2414,7 +2267,7 @@ impl Render for WorkspaceShell {
         } else {
             action_button(
                 "workspace-run",
-                self.mode == CenterMode::Canvas && self.canvas.is_some(),
+                self.mode == CenterMode::Canvas && self.semantic_canvas.is_some(),
                 cx,
             )
             .primary()
@@ -2697,7 +2550,6 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{WorkspaceRegion, WorkspaceShell};
-    use crate::canvas::save_status::CanvasSaveBadgeState;
     use crate::design::StatusTone;
     use crate::state::{AppState, UiPreferences};
     use std::time::{Duration, Instant};
@@ -2784,24 +2636,16 @@ mod tests {
     #[test]
     fn saved_status_highlights_only_a_saved_badge() {
         assert_eq!(
-            super::save_status_tone(CanvasSaveBadgeState::Saved, true),
+            super::save_status_tone(super::WorkspaceSaveState::Saved, true),
             StatusTone::Success
         );
         assert_eq!(
-            super::save_status_tone(CanvasSaveBadgeState::Saved, false),
+            super::save_status_tone(super::WorkspaceSaveState::Saved, false),
             StatusTone::Neutral
         );
         assert_eq!(
-            super::save_status_tone(CanvasSaveBadgeState::Unsaved, true),
+            super::save_status_tone(super::WorkspaceSaveState::Unsaved, true),
             StatusTone::Warning
-        );
-        assert_eq!(
-            super::save_status_tone(CanvasSaveBadgeState::Saving, true),
-            StatusTone::Info
-        );
-        assert_eq!(
-            super::save_status_tone(CanvasSaveBadgeState::Failed, true),
-            StatusTone::Danger
         );
     }
 

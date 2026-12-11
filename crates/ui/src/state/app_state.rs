@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use app::{
-    AppError, AppEvent, AppEventDelivery, AppHandle, AppSnapshot, ApprovalId, CanvasChange,
-    CanvasId, CanvasSaveState, ExternalFileChange, PendingApproval, PendingQuestion,
-    ProjectSummary, SemanticSnapshot, TaskSnapshot, UpdateStatus, WorkspacePath,
+    AppError, AppEvent, AppEventDelivery, AppHandle, AppSnapshot, ApprovalId, ExternalFileChange,
+    PendingApproval, PendingQuestion, ProjectSummary, SemanticSnapshot, TaskSnapshot, UpdateStatus,
+    WorkspacePath,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,18 +20,7 @@ pub enum AppStateEvent {
     SnapshotReplaced,
     ProjectChanged,
     ProjectsListChanged,
-    CanvasChanged {
-        canvas: CanvasId,
-        change: CanvasChange,
-    },
-    CanvasSaveStateChanged {
-        canvas: CanvasId,
-    },
     DocumentChanged,
-    NodeRunBatchUpdated {
-        canvas: CanvasId,
-        nodes: Vec<app::NodeId>,
-    },
     TasksUpdated,
     PendingInteractionsUpdated,
     ExternalChange {
@@ -54,7 +43,6 @@ pub struct AppState {
     tasks: Vec<TaskSnapshot>,
     approvals: Vec<PendingApproval>,
     questions: Vec<PendingQuestion>,
-    canvas_saves: HashMap<CanvasId, CanvasSaveState>,
     document_saves: HashMap<app::DocumentId, app::DocumentSaveState>,
     local_model: LocalModelSummary,
     asr_ready: bool,
@@ -84,11 +72,6 @@ impl AppState {
             tasks,
             approvals: snapshot.pending_approvals().to_vec(),
             questions: snapshot.pending_questions().to_vec(),
-            canvas_saves: snapshot
-                .canvases()
-                .iter()
-                .map(|save| (*save.canvas(), save.clone()))
-                .collect(),
             document_saves: snapshot
                 .documents()
                 .iter()
@@ -167,30 +150,17 @@ impl AppState {
     fn flush(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let queued = std::mem::take(&mut self.queue);
         let mut changed = false;
-        let mut node_runs: HashMap<CanvasId, Vec<app::NodeId>> = HashMap::new();
         for delivery in queued {
             match delivery {
                 AppEventDelivery::ResyncRequired => {
                     self.resync(cx);
                     return;
                 }
-                AppEventDelivery::Event {
-                    event: AppEvent::NodeRunChanged { canvas, node, .. },
-                    ..
-                } => {
-                    let nodes = node_runs.entry(canvas).or_default();
-                    if !nodes.contains(&node) {
-                        nodes.push(node);
-                    }
-                }
                 AppEventDelivery::Event { event, .. } => {
                     changed |= self.apply_event(event, cx);
                 }
                 _ => {}
             }
-        }
-        for (canvas, nodes) in node_runs {
-            cx.emit(AppStateEvent::NodeRunBatchUpdated { canvas, nodes });
         }
         if changed {
             self.notifications = self.notifications.saturating_add(1);
@@ -231,27 +201,7 @@ impl AppState {
                 cx.emit(AppStateEvent::PendingInteractionsUpdated);
                 true
             }
-            AppEvent::CanvasChanged { canvas, change } => {
-                cx.emit(AppStateEvent::CanvasChanged { canvas, change });
-                false
-            }
             AppEvent::SemanticCanvasChanged { .. } => true,
-            AppEvent::CanvasOpened { canvas }
-            | AppEvent::CanvasDirty { canvas, .. }
-            | AppEvent::SaveSucceeded { canvas }
-            | AppEvent::CanvasReloaded { canvas, .. } => {
-                let changed = self.refresh_canvas_save(canvas);
-                cx.emit(AppStateEvent::CanvasSaveStateChanged { canvas });
-                changed
-            }
-            AppEvent::SaveFailed { canvas, error }
-            | AppEvent::CanvasCheckFailed { canvas, error } => {
-                self.refresh_canvas_save(canvas);
-                self.last_error = Some(error);
-                cx.emit(AppStateEvent::CanvasSaveStateChanged { canvas });
-                cx.emit(AppStateEvent::CapabilitiesChanged);
-                true
-            }
             AppEvent::ExternalChange { path, change } => {
                 cx.emit(AppStateEvent::ExternalChange { path, change });
                 false
@@ -278,13 +228,6 @@ impl AppState {
                 cx.emit(AppStateEvent::DocumentChanged);
                 false
             }
-            AppEvent::NodeRunChanged { canvas, node, .. } => {
-                cx.emit(AppStateEvent::NodeRunBatchUpdated {
-                    canvas,
-                    nodes: vec![node],
-                });
-                false
-            }
             AppEvent::SemanticSnapshotChanged { snapshot, .. } => {
                 self.semantic_snapshot = Some(snapshot);
                 true
@@ -309,22 +252,6 @@ impl AppState {
                 false
             }
             _ => false,
-        }
-    }
-
-    fn refresh_canvas_save(&mut self, canvas: CanvasId) -> bool {
-        match self.handle.canvas_save_state(&canvas) {
-            Ok(save) => {
-                self.canvas_saves.insert(canvas, save);
-                true
-            }
-            Err(error) => {
-                logging::debug!(
-                    error.code = %error.code(),
-                    "canvas save state unavailable"
-                );
-                false
-            }
         }
     }
 
@@ -406,21 +333,11 @@ impl AppState {
         &self.questions
     }
 
-    pub fn canvas_save_state(&self, canvas: &CanvasId) -> Option<&CanvasSaveState> {
-        self.canvas_saves.get(canvas)
-    }
-
     pub fn document_save_state(
         &self,
         document: &app::DocumentId,
     ) -> Option<&app::DocumentSaveState> {
         self.document_saves.get(document)
-    }
-
-    pub fn canvas_save_failure(&self) -> bool {
-        self.canvas_saves
-            .values()
-            .any(|state| state.save_error().is_some())
     }
 
     pub fn local_model_status(&self) -> &LocalModelSummary {
@@ -453,12 +370,6 @@ impl AppState {
         prune_finished_tasks(&mut self.tasks);
         self.approvals = self.snapshot.pending_approvals().to_vec();
         self.questions = self.snapshot.pending_questions().to_vec();
-        self.canvas_saves = self
-            .snapshot
-            .canvases()
-            .iter()
-            .map(|save| (*save.canvas(), save.clone()))
-            .collect();
         self.document_saves = self
             .snapshot
             .documents()

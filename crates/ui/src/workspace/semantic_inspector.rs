@@ -17,6 +17,7 @@ use theme::{AppTheme, Elevation, TypographyRole};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::canvas::nodes::semantic::SemanticCardStatus;
 use crate::design::toast::Toast;
 use crate::design::{
     EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, MentionAcceptance,
@@ -309,10 +310,7 @@ impl SemanticInspector {
                     this.sync_from_snapshot(window, cx);
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
-                | crate::state::AppStateEvent::CanvasChanged { .. }
-                | crate::state::AppStateEvent::CanvasSaveStateChanged { .. }
                 | crate::state::AppStateEvent::DocumentChanged
-                | crate::state::AppStateEvent::NodeRunBatchUpdated { .. }
                 | crate::state::AppStateEvent::TasksUpdated
                 | crate::state::AppStateEvent::PendingInteractionsUpdated
                 | crate::state::AppStateEvent::ExternalChange { .. }
@@ -3566,10 +3564,14 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let state = crate::canvas::nodes::generation::semantic_card_state(
-            snapshot.freshness(row.root()).as_ref(),
-            row.generation_locked(),
-        );
+        let freshness = snapshot.freshness(row.root());
+        let status = SemanticCardStatus::from_freshness(freshness);
+        let state_stale = matches!(status, SemanticCardStatus::Stale);
+        let (state_tone, state_label) = if row.generation_locked() {
+            (StatusTone::Warning, "canvas.semantic.status.locked")
+        } else {
+            (status.tone(), status.label_key())
+        };
         let picker = self.prompt_mention.is_active().then(|| {
             let panel = cx.weak_entity();
             MentionPicker::new("generation-prompt-mention", &self.prompt_mention).on_pick(
@@ -3792,7 +3794,7 @@ impl SemanticInspector {
                         )
                         .child(t!("workspace.inspector.generation.title")),
                     )
-                    .child(StatusBadge::new(state.tone(), t!(state.label_key()))),
+                    .child(StatusBadge::new(state_tone, t!(state_label))),
             )
             .child(
                 Field::new(t!("workspace.inspector.generation.model"))
@@ -3988,7 +3990,7 @@ impl SemanticInspector {
                     ),
             )
             .when(
-                state == crate::canvas::nodes::generation::GenerationCardState::Stale,
+                state_stale,
                 |panel| {
                     panel.child(
                         typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
