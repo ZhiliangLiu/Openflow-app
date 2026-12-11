@@ -101,7 +101,8 @@ async fn start(root: &Path) -> (App, AppHandle, PathBuf) {
             installation,
             LogConfig::new(root.join("logs"), "test").with_stderr(false),
         )
-        .with_credential_store(Arc::new(common::MemoryCredentials::default())),
+        .with_credential_store(Arc::new(common::MemoryCredentials::default()))
+        .with_lock_directory(data.join("locks")),
         PlatformPorts::default(),
     )
     .await
@@ -412,10 +413,6 @@ async fn closes_project_scoped_browser_on_switch() {
         .close_connector_browser()
         .await
         .expect("close browser");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !browser_profiles(&data).is_empty() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
     assert!(browser_profiles(&data).is_empty());
     app.shutdown().await.expect("shutdown");
 }

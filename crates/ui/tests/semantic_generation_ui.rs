@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app::FinishReason;
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
@@ -93,19 +93,23 @@ fn app_state(handle: &AppHandle, cx: &mut TestAppContext) -> Entity<AppState> {
     cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)))
 }
 
+const WAIT_DEADLINE: Duration = Duration::from_secs(120);
+
 fn wait_until(
     runtime: &tokio::runtime::Runtime,
     window: &mut gpui_kit::VisualTestContext,
+    label: &str,
     mut ready: impl FnMut(&mut gpui_kit::VisualTestContext) -> bool,
 ) {
-    for _ in 0..800 {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
         window.run_until_parked();
         if ready(window) {
             return;
         }
+        assert!(Instant::now() < deadline, "{label} never became true");
         pump(runtime);
     }
-    panic!("condition never became true");
 }
 
 fn advance_to(
@@ -114,7 +118,8 @@ fn advance_to(
     bar: &Entity<RunBar>,
     phase: RunBarPhase,
 ) {
-    for _ in 0..1200 {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
         window.run_until_parked();
         let current = window.update(|_, cx| bar.read(cx).phase());
         if current == phase {
@@ -127,13 +132,15 @@ fn advance_to(
             let error = window.update(|_, cx| bar.read(cx).last_error().cloned());
             panic!("run failed before {phase:?}: {error:?}");
         }
+        if Instant::now() >= deadline {
+            let (actual, error) = window.update(|_, cx| {
+                let bar = bar.read(cx);
+                (bar.phase(), bar.last_error().cloned())
+            });
+            panic!("phase never became {phase:?}: {actual:?} {error:?}");
+        }
         pump(runtime);
     }
-    let (actual, error) = window.update(|_, cx| {
-        let bar = bar.read(cx);
-        (bar.phase(), bar.last_error().cloned())
-    });
-    panic!("phase never became {phase:?}: {actual:?} {error:?}");
 }
 
 fn install_text_provider(
@@ -297,18 +304,14 @@ fn the_inspector_builds_schema_fields_with_defaults(cx: &mut TestAppContext) {
             inspector.select("line", window, cx);
         });
     });
-    for _ in 0..200 {
-        window.run_until_parked();
-        if window.update(|_, cx| {
+    wait_until(&runtime, window, "generation schema fields", |window| {
+        window.update(|_, cx| {
             inspector
                 .read(cx)
                 .generation_schema()
                 .is_some_and(|schema| schema.parameters().len() >= 2)
-        }) {
-            break;
-        }
-        pump(&runtime);
-    }
+        })
+    });
     window.update(|_, cx| {
         let inspector = inspector.read(cx);
         let schema = inspector.generation_schema().expect("schema loaded");
@@ -369,13 +372,9 @@ fn switching_generation_nodes_rebuilds_the_schema_values_for_the_new_recipe(
     window.update(|window, cx| {
         inspector.update(cx, |inspector, cx| inspector.select("first", window, cx));
     });
-    for _ in 0..200 {
-        window.run_until_parked();
-        if window.update(|_, cx| inspector.read(cx).generation_schema().is_some()) {
-            break;
-        }
-        pump(&runtime);
-    }
+    wait_until(&runtime, window, "first generation schema", |window| {
+        window.update(|_, cx| inspector.read(cx).generation_schema().is_some())
+    });
     window.update(|_, cx| {
         assert_eq!(
             inspector.read(cx).generation_parameter_value("vision", cx),
@@ -461,7 +460,7 @@ fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut Test
     install_test_theme(cx);
     let state = app_state(&handle, cx);
     let (strip, window) = cx.add_window_view(|_, cx| CandidateStrip::new(state, node.clone(), cx));
-    wait_until(&runtime, window, |window| {
+    wait_until(&runtime, window, "candidate strip loads", |window| {
         window.update(|_, cx| {
             let strip = strip.read(cx);
             !strip.is_loading() && strip.candidates().len() == 1
@@ -479,8 +478,20 @@ fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut Test
     window.update(|window, cx| {
         strip.update(cx, |strip, cx| strip.adopt_selected(window, cx));
     });
-    wait_until(&runtime, window, |window| {
-        window.update(|_, cx| strip.read(cx).last_adopted().is_some())
+    wait_until(&runtime, window, "candidate adoption", |window| {
+        window.update(|_, cx| {
+            let strip = strip.read(cx);
+            assert!(
+                strip.stale_choice().is_none(),
+                "adoption required a stale confirmation"
+            );
+            assert!(
+                strip.last_error().is_none(),
+                "adoption failed: {:?}",
+                strip.last_error()
+            );
+            strip.last_adopted().is_some()
+        })
     });
     let result = WorkspacePath::parse("results/line.md").expect("result path");
     assert!(
@@ -747,7 +758,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
             );
         });
     });
-    wait_until(&runtime, window, |window| {
+    wait_until(&runtime, window, "workspace semantic canvas", |window| {
         window.update(|_, cx| shell.read(cx).has_semantic_canvas())
     });
     let (bar, has_input_line) = window.update(|_, cx| {

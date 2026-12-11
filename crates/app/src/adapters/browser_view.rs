@@ -19,7 +19,7 @@ struct BrowserEntry {
     revision: ConnectorSettingsRevision,
     client: BrowserClient,
     owner_id: TaskId,
-    _temporary: PrivateTemporaryDirectory,
+    temporary: PrivateTemporaryDirectory,
 }
 
 static BROWSERS: OnceLock<Mutex<Vec<BrowserEntry>>> = OnceLock::new();
@@ -320,6 +320,12 @@ impl AppHandle {
                     "connector browser shutdown failed"
                 );
             }
+            if let Err(error) = entry.temporary.remove().await {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "connector browser profile cleanup failed"
+                );
+            }
         }
         Ok(())
     }
@@ -379,6 +385,12 @@ impl AppHandle {
                     "connector browser shutdown failed"
                 );
             }
+            if let Err(error) = entry.temporary.remove().await {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "connector browser profile cleanup failed"
+                );
+            }
             logging::info!("connector browser recycled");
         }
         if let Some(reused) = reused {
@@ -418,7 +430,7 @@ impl AppHandle {
                 revision,
                 client: client.clone(),
                 owner_id: owner_id.clone(),
-                _temporary: temporary,
+                temporary,
             });
         logging::info!("connector browser state changed");
         Ok((client, owner_id))

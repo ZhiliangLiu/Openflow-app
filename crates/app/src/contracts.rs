@@ -144,6 +144,7 @@ pub struct AppConfig {
     pub(crate) data_directory: PathBuf,
     pub(crate) installation_directory: PathBuf,
     pub(crate) user_directory: Option<PathBuf>,
+    pub(crate) lock_directory: Option<PathBuf>,
     pub(crate) log_config: LogConfig,
     pub(crate) runtime: Option<tokio::runtime::Handle>,
     pub(crate) credential_store: Option<Arc<dyn CredentialStore>>,
@@ -161,6 +162,7 @@ impl AppConfig {
             data_directory,
             installation_directory,
             user_directory: None,
+            lock_directory: None,
             log_config,
             runtime: None,
             credential_store: None,
@@ -171,6 +173,11 @@ impl AppConfig {
 
     pub fn with_user_directory(mut self, directory: PathBuf) -> Self {
         self.user_directory = Some(directory);
+        self
+    }
+
+    pub fn with_lock_directory(mut self, directory: PathBuf) -> Self {
+        self.lock_directory = Some(directory);
         self
     }
 
