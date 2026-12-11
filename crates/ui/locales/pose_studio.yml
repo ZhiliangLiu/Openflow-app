@@ -1,0 +1,129 @@
+pose.studio.title:
+  en: "3D Pose Studio"
+  zh-CN: "3D 物理人偶姿势台"
+pose.studio.add_subject:
+  en: "Add Mannequin"
+  zh-CN: "添加人偶"
+pose.studio.remove_subject:
+  en: "Remove Mannequin"
+  zh-CN: "移除人偶"
+pose.studio.anatomical_limits:
+  en: "Anatomical Limits"
+  zh-CN: "人体关节限位"
+pose.studio.identity_badges:
+  en: "Identity Badges"
+  zh-CN: "显示编号徽章"
+pose.studio.composite_sheet:
+  en: "Two-Slot Reference Sheet"
+  zh-CN: "双槽位角色对照卡"
+pose.studio.adopt_to_node:
+  en: "Adopt to Image Node"
+  zh-CN: "采纳并绑定到生图节点"
+pose.studio.channel.mannequin:
+  en: "Mannequin"
+  zh-CN: "分色人偶"
+pose.studio.channel.depth:
+  en: "Depth"
+  zh-CN: "深度图"
+pose.studio.channel.openpose:
+  en: "OpenPose"
+  zh-CN: "骨骼图"
+pose.studio.preset.single_standing:
+  en: "Single Standing"
+  zh-CN: "单人站姿"
+pose.studio.preset.single_action:
+  en: "Single Action"
+  zh-CN: "单人动态"
+pose.studio.preset.single_sitting:
+  en: "Single Sitting"
+  zh-CN: "单人坐姿"
+pose.studio.preset.dual_confrontation:
+  en: "Dual Confrontation"
+  zh-CN: "双人对峙"
+pose.studio.preset.dual_hand_hold:
+  en: "Dual Hand Hold"
+  zh-CN: "双人牵手"
+pose.studio.preset.dual_shoulder_rest:
+  en: "Dual Shoulder Rest"
+  zh-CN: "双人搭肩"
+pose.studio.preset.dual_back_to_back:
+  en: "Dual Back to Back"
+  zh-CN: "双人背靠背"
+pose.studio.mapping_header:
+  en: "Character-to-Mannequin Mapping"
+  zh-CN: "人偶与角色身份映射"
+pose.studio.unbound_character:
+  en: "Unbound character"
+  zh-CN: "未绑定角色"
+pose.studio.collisions_summary:
+  en: "3D collision solver active"
+  zh-CN: "3D 碰撞物理防穿模已启用"
+pose.studio.preset:
+  en: "Pose Preset"
+  zh-CN: "姿势预设"
+pose.studio.subject_count:
+  en: "{count} of {limit} mannequins"
+  zh-CN: "人偶 {count}/{limit}"
+pose.studio.badge_number:
+  en: "Badge #{number}"
+  zh-CN: "编号 #{number}"
+pose.studio.bind_character:
+  en: "Bind Character"
+  zh-CN: "绑定角色"
+pose.studio.preview_pending:
+  en: "Rendering 3D mannequins"
+  zh-CN: "正在渲染 3D 人偶"
+pose.studio.mapping_pending:
+  en: "Character mapping appears after the first render."
+  zh-CN: "首次渲染后显示角色映射。"
+pose.studio.mapping_row:
+  en: "#{badge} {color} mannequin, {horizontal}, {depth} to {reference}"
+  zh-CN: "#{badge} {color}人偶，{horizontal}，{depth}，绑定 {reference}"
+pose.studio.position.left:
+  en: "on the left"
+  zh-CN: "画面左侧"
+pose.studio.position.center:
+  en: "in the center"
+  zh-CN: "画面中央"
+pose.studio.position.right:
+  en: "on the right"
+  zh-CN: "画面右侧"
+pose.studio.position.foreground:
+  en: "in the foreground"
+  zh-CN: "前景"
+pose.studio.position.midground:
+  en: "in the midground"
+  zh-CN: "中景"
+pose.studio.position.background:
+  en: "in the background"
+  zh-CN: "背景"
+pose.studio.solve_summary:
+  en: "XPBD {iterations} iterations, {self_collisions} self contacts, {cross_collisions} cross-character contacts, {environment_collisions} ground or prop contacts"
+  zh-CN: "XPBD {iterations} 次迭代，自身碰撞 {self_collisions} 次，跨人偶碰撞 {cross_collisions} 次，地面或道具碰撞 {environment_collisions} 次"
+pose.studio.adopt_success:
+  en: "Pose adopted as {pose}"
+  zh-CN: "姿势已采纳为 {pose}"
+pose.studio.color.blue:
+  en: "Blue"
+  zh-CN: "蓝色"
+pose.studio.color.orange:
+  en: "Orange"
+  zh-CN: "橙色"
+pose.studio.color.green:
+  en: "Green"
+  zh-CN: "绿色"
+pose.studio.color.purple:
+  en: "Purple"
+  zh-CN: "紫色"
+pose.studio.open:
+  en: "Open Pose Studio"
+  zh-CN: "打开姿势台"
+pose.studio.close:
+  en: "Close Pose Studio"
+  zh-CN: "关闭姿势台"
+pose.studio.section_description:
+  en: "Arrange up to four physics mannequins, bind characters, and adopt the pose controls to this image node."
+  zh-CN: "摆放最多四具物理人偶，绑定角色，并把姿势控制采纳到该生图节点。"
+pose.studio.display_name:
+  en: "{node} Pose"
+  zh-CN: "{node} 姿势"

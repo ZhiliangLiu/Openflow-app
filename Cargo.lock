@@ -412,6 +412,7 @@ dependencies = [
  "minisign",
  "project-model",
  "providers",
+ "scene",
  "semver",
  "serde",
  "serde_json",
@@ -9376,7 +9377,10 @@ dependencies = [
 name = "scene"
 version = "0.1.0"
 dependencies = [
- "logging",
+ "image",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
  "types",
 ]
 

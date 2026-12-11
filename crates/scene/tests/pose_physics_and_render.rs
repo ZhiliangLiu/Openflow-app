@@ -1,0 +1,241 @@
+use scene::{
+    ContactPin, ContactPinTarget, HorizontalPlacement, JointDragTarget, OrbitCamera, PosePreset,
+    PoseRenderChannel, PoseRenderer, PoseScene, PoseSubject, PreviewQuality, PreviewSize,
+    SceneConfig, SceneContext, SceneErrorCode, SkeletonJoint, Vec3, build_pose_prompt,
+    compose_color_coded_reference_sheet, encode_frame_png, solve_pose_scene,
+};
+use types::CancellationToken;
+
+#[test]
+fn dual_mannequin_collision_resolves_penetration() {
+    let mut scene = PoseScene::dual_default();
+    if let Some(first) = scene.subjects.get_mut(0) {
+        first.root_position = Vec3::new(-0.04, 0.96, 0.0);
+        first.joint_positions =
+            scene::rest_joint_positions(first.root_position, 0.0, first.proportions);
+    }
+    if let Some(second) = scene.subjects.get_mut(1) {
+        second.root_position = Vec3::new(0.04, 0.96, 0.0);
+        second.joint_positions =
+            scene::rest_joint_positions(second.root_position, 0.0, second.proportions);
+    }
+
+    let report = solve_pose_scene(&mut scene, None);
+    assert!(report.is_ok());
+    if let Ok(summary) = report {
+        assert!(summary.cross_subject_collisions_resolved > 0);
+        assert!(summary.max_residual_penetration < 0.05);
+    }
+    let first_pelvis = scene.subjects[0].joint_position(SkeletonJoint::Pelvis);
+    let second_pelvis = scene.subjects[1].joint_position(SkeletonJoint::Pelvis);
+    assert!(first_pelvis.distance(second_pelvis) > 0.18);
+}
+
+#[test]
+fn ground_collision_keeps_feet_above_floor() {
+    let mut scene = PoseScene::default();
+    let drag = JointDragTarget::new(
+        "subject_1",
+        SkeletonJoint::FootLeft,
+        Vec3::new(-0.15, -0.60, 0.0),
+        1.0,
+    );
+    let report = solve_pose_scene(&mut scene, Some(&drag));
+    assert!(report.is_ok());
+    if let Ok(summary) = report {
+        assert!(summary.environment_collisions_resolved > 0);
+    }
+    let foot_y = scene.subjects[0].joint_position(SkeletonJoint::FootLeft).y;
+    assert!(foot_y >= 0.03);
+}
+
+#[test]
+fn contact_pin_links_dual_mannequin_hands_during_drag() {
+    let mut scene = PoseScene::from_preset(PosePreset::DualHandHold);
+    scene.subjects[0].pins.push(ContactPin::new(
+        SkeletonJoint::HandRight,
+        ContactPinTarget::SubjectJoint {
+            target_subject_id: String::from("subject_2"),
+            target_joint: SkeletonJoint::HandLeft,
+            offset: Vec3::new(-0.04, 0.0, 0.0),
+        },
+        0.95,
+    ));
+    let drag = JointDragTarget::new(
+        "subject_2",
+        SkeletonJoint::HandLeft,
+        Vec3::new(0.18, 1.32, 0.15),
+        0.9,
+    );
+    let report = solve_pose_scene(&mut scene, Some(&drag));
+    assert!(report.is_ok());
+    let hand_a = scene.subjects[0].joint_position(SkeletonJoint::HandRight);
+    let hand_b = scene.subjects[1].joint_position(SkeletonJoint::HandLeft);
+    assert!(hand_a.distance(hand_b) < 0.25);
+}
+
+#[test]
+fn multi_person_prompt_binds_color_badge_and_screen_position() {
+    let mut scene = PoseScene::dual_default();
+    scene.subjects[0].entity_reference = Some(String::from("@{linxiao}"));
+    scene.subjects[1].entity_reference = Some(String::from("@{suqing}"));
+    let camera = OrbitCamera::default();
+
+    let direct = build_pose_prompt(&scene, camera, false);
+    assert!(direct.is_ok());
+    if let Ok(compiled) = direct {
+        assert_eq!(compiled.required_reference_images, 3);
+        assert!(compiled.requires_composite_sheet_for_two_slot_models);
+        assert_eq!(compiled.mappings.len(), 2);
+        assert_eq!(compiled.mappings[0].horizontal, HorizontalPlacement::Left);
+        assert_eq!(compiled.mappings[1].horizontal, HorizontalPlacement::Right);
+        assert!(compiled.prompt.contains("blue mannequin"));
+        assert!(compiled.prompt.contains("orange mannequin"));
+        assert!(compiled.prompt.contains("Image 2 (@{linxiao})"));
+        assert!(compiled.prompt.contains("Image 3 (@{suqing})"));
+    }
+
+    let sheet = build_pose_prompt(&scene, camera, true);
+    assert!(sheet.is_ok());
+    if let Ok(compiled) = sheet {
+        assert_eq!(compiled.required_reference_images, 2);
+        assert!(
+            compiled
+                .prompt
+                .contains("panel #1 (blue border, @{linxiao})")
+        );
+        assert!(
+            compiled
+                .prompt
+                .contains("panel #2 (orange border, @{suqing})")
+        );
+    }
+}
+
+#[test]
+fn prompt_mapping_follows_orbit_camera_direction() {
+    let scene = PoseScene::dual_default();
+    let front = build_pose_prompt(&scene, OrbitCamera::default(), false);
+    assert!(front.is_ok());
+    if let Ok(compiled) = front {
+        assert_eq!(compiled.mappings[0].horizontal, HorizontalPlacement::Left);
+        assert_eq!(compiled.mappings[1].horizontal, HorizontalPlacement::Right);
+    }
+
+    let reversed = OrbitCamera::default().orbit_by(180.0, 0.0);
+    let back = build_pose_prompt(&scene, reversed, false);
+    assert!(back.is_ok());
+    if let Ok(compiled) = back {
+        assert_eq!(compiled.mappings[0].horizontal, HorizontalPlacement::Right);
+        assert_eq!(compiled.mappings[1].horizontal, HorizontalPlacement::Left);
+    }
+}
+
+#[test]
+fn subject_limit_rejects_five_mannequins() {
+    let mut scene = PoseScene::default();
+    for index in 1..5 {
+        scene.subjects.push(PoseSubject::standing(
+            format!("subject_{}", index + 1),
+            index,
+            Vec3::ZERO,
+        ));
+    }
+    let result = solve_pose_scene(&mut scene, None);
+    assert!(matches!(
+        result,
+        Err(error) if error.code() == SceneErrorCode::SubjectLimitExceeded
+    ));
+}
+
+#[tokio::test]
+async fn depth_channel_rasterizes_simple_scene_props() {
+    let context = SceneContext::new_sync(SceneConfig::new());
+    let renderer = PoseRenderer::new(&context).expect("renderer");
+    let mut scene = PoseScene::default();
+    for subject in &mut scene.subjects {
+        subject.root_position = Vec3::new(12.0, 0.96, 0.0);
+        subject.joint_positions =
+            scene::rest_joint_positions(subject.root_position, 0.0, subject.proportions);
+    }
+    scene.props.push(scene::SceneProp::default());
+    let size = PreviewSize::new(160, 120).expect("size");
+    let (frame, _) = renderer
+        .render(
+            &scene,
+            OrbitCamera::default(),
+            size,
+            PreviewQuality::Final,
+            PoseRenderChannel::Depth,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("depth render");
+    assert!(
+        frame
+            .rgba8()
+            .chunks(4)
+            .any(|pixel| pixel[0] > 0 || pixel[1] > 0 || pixel[2] > 0)
+    );
+}
+
+#[tokio::test]
+async fn pose_renderer_exports_three_channels_and_reference_sheet() {
+    let context = SceneContext::new_sync(SceneConfig::new());
+    let renderer = PoseRenderer::new(&context);
+    assert!(renderer.is_ok());
+    let Ok(renderer) = renderer else {
+        return;
+    };
+
+    let scene = PoseScene::dual_default();
+    let camera = OrbitCamera::default();
+    let size = PreviewSize::new(320, 240);
+    assert!(size.is_ok());
+    let Ok(size) = size else {
+        return;
+    };
+
+    let preview = renderer
+        .render(
+            &scene,
+            camera,
+            size,
+            PreviewQuality::Interactive,
+            PoseRenderChannel::Mannequin,
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(preview.is_ok());
+    if let Ok((frame, projection)) = preview {
+        assert!(frame.size().width() < size.width());
+        assert_eq!(projection.joints.len(), 42);
+        let png = encode_frame_png(&frame);
+        assert!(png.is_ok());
+        if let Ok(bytes) = png {
+            let sheet = compose_color_coded_reference_sheet(
+                &[(&bytes, [74, 144, 217], 1), (&bytes, [230, 126, 34], 2)],
+                128,
+                160,
+            );
+            assert!(sheet.is_ok());
+            if let Ok(sheet) = sheet {
+                let decoded = image::load_from_memory(&sheet)
+                    .expect("decode sheet")
+                    .to_rgba8();
+                assert_eq!(decoded.get_pixel(0, 0).0, [74, 144, 217, 255]);
+                assert_eq!(decoded.get_pixel(156, 0).0, [230, 126, 34, 255]);
+            }
+        }
+    }
+
+    let bundle = renderer
+        .export_bundle(&scene, camera, size, false, CancellationToken::new())
+        .await;
+    assert!(bundle.is_ok());
+    if let Ok(exported) = bundle {
+        assert!(!exported.mannequin_png.is_empty());
+        assert!(!exported.depth_png.is_empty());
+        assert!(!exported.openpose_png.is_empty());
+    }
+}

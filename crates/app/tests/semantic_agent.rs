@@ -525,6 +525,11 @@ async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
             json!({"names": ["workflow"], "reference": "references/responseStyle.md"}),
         ),
         sse_tool_call_response(
+            "call-dot-reference",
+            "read_skill",
+            json!({"names": ["workflow"], "reference": "./references/responseStyle.md"}),
+        ),
+        sse_tool_call_response(
             "call-name-traversal",
             "read_skill",
             json!({"names": ["../escape"]}),
@@ -549,7 +554,7 @@ async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
 
     run_agent(&handle, selection).await;
 
-    assert_eq!(server.count(), 5);
+    assert_eq!(server.count(), 6);
     let recorded = server.recorded_requests();
     assert!(recorded[0].contains("<available_skills>"));
     assert!(recorded[0].contains("protocol/entity"));
@@ -559,8 +564,10 @@ async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
     assert!(recorded[1].contains("Generation Node XML Protocol"));
     assert!(recorded[1].contains("Project workflow override."));
     assert!(recorded[2].contains("The user is a beginner who does not understand production."));
-    assert!(recorded[3].contains("../escape"));
-    assert!(recorded[4].contains("../../escape.md"));
+    assert!(recorded[3].contains("./references/responseStyle.md"));
+    assert!(recorded[3].contains("The user is a beginner who does not understand production."));
+    assert!(recorded[4].contains("../escape"));
+    assert!(recorded[5].contains("../../escape.md"));
     app.shutdown().await.expect("shutdown");
 }
 
