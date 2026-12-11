@@ -27,17 +27,17 @@ Profile directories hold the cookies and site storage of isolated browser sessio
 
 ## Suggested next steps
 
-1. `app` calls `sweep_abandoned` once on the private temporary root at startup and calls `remove` on a `PrivateTemporaryDirectory` it still holds at exit, implemented by [remediation `APP-8`](../docs/migration/tasks/remediation.md#app-8).
+1. `app` calls `sweep_abandoned` once on the private temporary root at startup and calls `remove` on a `PrivateTemporaryDirectory` it still holds at exit, implemented by [remediation `APP-8`](../../docs/migration/tasks/remediation.md#app-8).
 2. `connectors` raises profile directory deletion failures to `warn`, recording the stage and a stable code but not the path; change the cleanup in `create_profile_directory` so it does not block synchronously inside an async context (hand it to `tokio::fs` or the blocking thread pool).
 3. Implement the Windows ACL check after the [`workspace` `owner_only` design](workspace-published-file-mode.md) is decided.
 4. Closing condition: `cargo test -p connectors --locked --test browser profile_directory_is_private` still passes; `app` gains `startup_sweeps_abandoned_browser_profiles`, and `cargo test -p app --locked --test startup` asserts that a `connector-browser-*` directory left by a crash is deleted on the next startup.
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#browser-contract)
-- [connectors work order](../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
-- [remediation CN-7](../docs/migration/tasks/remediation.md#cn-7)
-- [remediation APP-8](../docs/migration/tasks/remediation.md#app-8)
-- [workspace module specification: data directory, asset library and private temporary root](../docs/migration/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)
+- [connectors module specification](../../docs/migration/modules/connectors.md#browser-contract)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
+- [remediation CN-7](../../docs/migration/tasks/remediation.md#cn-7)
+- [remediation APP-8](../../docs/migration/tasks/remediation.md#app-8)
+- [workspace module specification: data directory, asset library and private temporary root](../../docs/migration/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)
 - `crates/connectors/src/browser.rs`
 - `crates/app/src/adapters/browser_view.rs`

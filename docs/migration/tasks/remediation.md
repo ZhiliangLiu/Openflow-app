@@ -1732,7 +1732,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Process startup, reclamation and limit hits log state, owner scope ID and duration, without paths or URLs.
 - **i18n**: Follow `error.connectors.browser_busy`.
 - **master source**: Browser session management in `apps/server/src/agent/tools/browser/` (the legacy version used a single browser); popup handling is new behavior.
-- **Closed issue**: [connectors-browser-cdp-message-limit](../../../archive/issues/connectors-browser-cdp-message-limit.md), [connectors-browser-popup-first-navigation](../../../issues/connectors-browser-popup-first-navigation.md), [connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md) (connectors side).
+- **Closed issue**: [connectors-browser-cdp-message-limit](../../../archive/issues/connectors-browser-cdp-message-limit.md), [connectors-browser-popup-first-navigation](../../../archive/issues/connectors-browser-popup-first-navigation.md), [connectors-browser-profile-temp](../../../archive/issues/connectors-browser-profile-temp.md) (connectors side).
 
 ### CN-8
 **Portable stdio fake server and three-platform verification**
@@ -1943,7 +1943,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: State changes of the browser and connections log `info`, degradations log `warn`.
 - **i18n**: Follow `state.connectors.browser.<state>`.
 - **master source**: `apps/server/src/agent/tools/`, `apps/server/src/agent/remote/`.
-- **Closed issue**: [app-connectors-integration](../../../issues/app-connectors-integration.md) (tool part), [app-connectors-boundary](../../../issues/app-connectors-boundary.md) (plugin HTTP part), [connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md) (app side), [app-agent-port-integration](../../../archive/issues/app-agent-port-integration.md) (ports outside the connector part are completed by [app work order I2](../tasks/app.md#i2-assemble-agent-sessions-and-tools)).
+- **Closed issue**: [app-connectors-integration](../../../issues/app-connectors-integration.md) (tool part), [app-connectors-boundary](../../../issues/app-connectors-boundary.md) (plugin HTTP part), [connectors-browser-profile-temp](../../../archive/issues/connectors-browser-profile-temp.md) (app side), [app-agent-port-integration](../../../archive/issues/app-agent-port-integration.md) (ports outside the connector part are completed by [app work order I2](../tasks/app.md#i2-assemble-agent-sessions-and-tools)).
 
 ### APP-9
 **Legacy connector settings import**

@@ -20,13 +20,13 @@ Reasoning signatures or encrypted data may be replayed on the wrong connection, 
 
 ## Suggested next steps
 
-1. After the [agent work order](../docs/migration/tasks/agent.md) is complete, add a scripted model that records `TextRequest` in `crates/agent/tests/replay.rs`, and read `openflowReasoningReplay` from assistant thinking.
+1. After the [agent work order](../../docs/migration/tasks/agent.md) is complete, add a scripted model that records `TextRequest` in `crates/agent/tests/replay.rs`, and read `openflowReasoningReplay` from assistant thinking.
 2. Cover reopen with the same provider and protocol, switching provider, switching protocol, changing the connection revision, failed streams, cancelled streams and tool arguments; assert that snapshots, `AgentEvent`s and captured logs contain no raw `data` node.
 3. Closing condition: `cargo test -p agent --locked --test replay` passes, and the next request for the same session is compared with the old version.
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
-- [agent work order](../docs/migration/tasks/agent.md)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
 - `crates/agent/src/runtime.rs`
 - `crates/agent/src/session.rs`

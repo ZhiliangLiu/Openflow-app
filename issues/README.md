@@ -9,19 +9,15 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`agent-event-resubscribe-coverage.md`](agent-event-resubscribe-coverage.md) | agent | There are no concurrency cases for snapshot and event resubscription, lag recovery, in-flight questions and terminal states. |
 | [`agent-image-attachment-persistence.md`](agent-image-attachment-persistence.md) | agent | `openflowImageAttachment` and `openflowImageOffload` are read-only; there is no write path for new images or budget-driven offload. |
 | [`agent-legacy-fixtures.md`](agent-legacy-fixtures.md) | agent | Legacy automation fixtures are still synthetic samples and lack real recordings. |
-| [`agent-lock-poison-panics.md`](agent-lock-poison-panics.md) | agent | The session state lock has 49 `expect` calls; once the lock is poisoned, every call in that session panics. |
 | [`agent-logging-redaction.md`](agent-logging-redaction.md) | agent | Log fields have no regression tests proving prompts, replies, attachment bodies and tool arguments do not leak. |
 | [`agent-mentions-snapshot.md`](agent-mentions-snapshot.md) | agent | Mentions have no validation or snapshot, and video attachments have no request projection. |
 | [`agent-patch-grammar.md`](agent-patch-grammar.md) | agent | `apply_patch` supports only a core subset of Codex patch syntax. |
 | [`agent-prompt-snapshot.md`](agent-prompt-snapshot.md) | agent | System-prompt conditional blocks, interpolation and length limits have no snapshot acceptance. |
-| [`agent-reasoning-replay-coverage.md`](agent-reasoning-replay-coverage.md) | agent | There is no automated verification of provider, protocol and connection revision scope and exclusions for reasoning replay. |
 | [`agent-run-preparation.md`](agent-run-preparation.md) | agent | Run preparation lacks session naming, thinking-level semantics, skill commands and resource priority. |
-| [`agent-run-queue-delivery.md`](agent-run-queue-delivery.md) | agent | Messages accepted during the last-turn interjection and wrap-up window are not delivered, and an interjection already dequeued is lost when the write fails. |
 | [`agent-spawn-wait.md`](agent-spawn-wait.md) | agent | `spawn_agent` returns only after the child agent finishes; there is no parallel spawn path. |
 | [`agent-session-list-full-loads.md`](agent-session-list-full-loads.md) | agent | The session list reads complete JSONL files one by one, so the history panel for large sessions is expensive. |
 | [`agent-team-definition.md`](agent-team-definition.md) | agent | Team definitions, subAgent parameters and tool intermediate progress differ from the old version. |
 | [`agent-team-peer-messaging.md`](agent-team-peer-messaging.md) | agent | Team `listAgents`, `sendAgentMessage`, peer-message persistence and `inputRequired` are not wired up. |
-| [`agent-write-stdin.md`](agent-write-stdin.md) | agent | `write_stdin` cannot write to a session left behind by `exec_command`. |
 | [`agent-temporary-session.md`](agent-temporary-session.md) | agent | There is no temporary session for AI scene setup. |
 | [`agent-text-attachment-inlining.md`](agent-text-attachment-inlining.md) | agent | Plain-text attachment bodies do not enter the context, and the old version's size and character limits are missing. |
 | [`app-connectors-boundary.md`](app-connectors-boundary.md) | app | The connector boundary is inconsistent with the described HTTP and approval wiring for app, plugins and workspace. |
@@ -30,8 +26,6 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`canvas-app-ui-integration.md`](canvas-app-ui-integration.md) | canvas | GPUI operations, real clipboard tokens, asset authorization and conflict/cancel integration are not accepted. |
 | [`canvas-layout-verification.md`](canvas-layout-verification.md) | canvas | Layout verification covers only small single-line graphs; multi-line and tall components and `rust-sugiyama` geometry on all three platforms are not covered. |
 | [`canvas-performance.md`](canvas-performance.md) | canvas | Parse, edit, undo and save time and memory for 2k/5k nodes are unmeasured. |
-| [`connectors-browser-popup-first-navigation.md`](connectors-browser-popup-first-navigation.md) | connectors | The first top-level request of a popup page may bypass the navigation policy. |
-| [`connectors-browser-profile-temp.md`](connectors-browser-profile-temp.md) | connectors | Startup cleanup of browser profile directories is not wired up, deletion failures are logged only at `debug`, and Windows ACLs are unchecked. |
 | [`connectors-cross-platform-verification.md`](connectors-cross-platform-verification.md) | connectors | MCP and browser child processes are verified only on macOS. |
 | [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | There is no redacted integration testing against real MCP, A2A and search services. |
 | [`connectors-web-tls-verification.md`](connectors-web-tls-verification.md) | connectors | Web fetching has no end-to-end fixture for TLS peer verification. |
