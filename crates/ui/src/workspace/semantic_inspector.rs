@@ -608,6 +608,10 @@ impl SemanticInspector {
         self.error.as_ref().or(self.rename_error.as_ref())
     }
 
+    pub fn is_saving(&self) -> bool {
+        self.saving
+    }
+
     pub fn generation_recipe(&self) -> Option<&GenerationRecipe> {
         self.generation_recipe.as_ref()
     }
