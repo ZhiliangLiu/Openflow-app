@@ -1916,7 +1916,11 @@ fn capture_all_snapshots(
             apply_snapshot_mode(&preferences, *mode, cx);
             current_mode = Some(*mode);
         }
-        for spec in &options.routes {
+        for spec in options
+            .routes
+            .iter()
+            .filter(|spec| !is_deferred_route(**spec))
+        {
             capture_route(window_handle, &environment, *mode, *spec, cx)?;
         }
         for overlay in options
@@ -1990,6 +1994,16 @@ fn capture_all_snapshots(
             )?;
         }
     }
+    for mode in &options.modes {
+        apply_snapshot_mode(&preferences, *mode, cx);
+        for spec in options
+            .routes
+            .iter()
+            .filter(|spec| is_deferred_route(**spec))
+        {
+            capture_route(window_handle, &environment, *mode, *spec, cx)?;
+        }
+    }
     Ok(())
 }
 
@@ -2014,6 +2028,10 @@ fn captures_in_panel_window(overlay: SnapshotOverlay) -> bool {
         overlay,
         SnapshotOverlay::WorkspaceVersionHistory | SnapshotOverlay::WorkspaceTrash
     )
+}
+
+fn is_deferred_route(spec: RouteSpec) -> bool {
+    spec.fixture == FixtureState::ReferenceDocument
 }
 
 fn open_snapshot_window(
