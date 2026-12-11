@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use app::{
     AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, ErrorCode, Freshness,
-    NodeId, Point, ProjectPatch, ProjectTransaction, ReferenceView, SemanticEntityReceipt,
-    SemanticEntityRequest, SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target,
-    ViewPatch, WorkspacePath,
+    NodeId, Point, ProjectPatch, ProjectTransaction, ReferenceView, SemanticEntityRequest,
+    SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::label::Label;
@@ -23,6 +22,8 @@ use node_graph::{
 use rust_i18n::t;
 use theme::{AppTheme, Category, Elevation, TypographyRole};
 
+use crate::canvas::candidate_strip::CandidateStrip;
+use crate::canvas::run_bar::RunBar;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, StatusDot, StatusTone, Surface,
@@ -944,13 +945,8 @@ impl SemanticCanvasActions {
         Self { handle, path }
     }
 
-    pub fn path(&self) -> &WorkspacePath {
-        &self.path
-    }
-
-    pub async fn load(&self) -> Result<CanvasDocumentV2, AppError> {
-        let bytes = self.handle.read_project_file(&self.path).await?;
-        CanvasDocumentV2::parse(&bytes).map_err(AppError::from)
+    pub async fn load(&self) -> Result<app::SemanticCanvasView, AppError> {
+        self.handle.open_semantic_canvas(&self.path).await
     }
 
     pub async fn mount(
@@ -961,39 +957,54 @@ impl SemanticCanvasActions {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        let document = self.load().await?;
-        let patches = plan_mounts(&document, entries, drop)?;
-        let nodes = mount_node_ids(&patches);
-        self.commit(patches).await?;
-        Ok(nodes)
+        let view = self.load().await?;
+        let patches = plan_mounts(view.document(), entries, drop)?;
+        let edit = app::SemanticCanvasEdit::new(self.path.clone())
+            .expected_revision(view.revision().clone())
+            .with_patches(patches);
+        let receipt = self
+            .handle
+            .apply_semantic_canvas_edit(edit, Default::default())
+            .await?;
+        Ok(receipt.node_ids().to_vec())
     }
 
     pub async fn unmount(&self, nodes: &[NodeId]) -> Result<(), AppError> {
         if nodes.is_empty() {
             return Ok(());
         }
-        self.commit(plan_unmount(nodes)).await
-    }
-
-    pub async fn create_entity(
-        &self,
-        request: SemanticEntityRequest,
-    ) -> Result<SemanticEntityReceipt, AppError> {
+        let view = self.load().await?;
+        let edit = app::SemanticCanvasEdit::new(self.path.clone())
+            .expected_revision(view.revision().clone())
+            .with_patches(plan_unmount(nodes));
         self.handle
-            .create_semantic_entity(request, Default::default())
-            .await
+            .apply_semantic_canvas_edit(edit, Default::default())
+            .await?;
+        Ok(())
     }
 
     pub async fn create_entity_and_mount(
         &self,
         request: SemanticEntityRequest,
         drop: Point,
-    ) -> Result<(SemanticEntityReceipt, Vec<NodeId>), AppError> {
-        let receipt = self.create_entity(request).await?;
-        let entry = MountEntry::new(receipt.id().as_str().to_owned())
-            .map_err(|refusal| app_error(refusal.message_key()))?;
-        let nodes = self.mount(&[entry], drop).await?;
-        Ok((receipt, nodes))
+    ) -> Result<app::SemanticEntityMountReceipt, AppError> {
+        let mount = app::SemanticCanvasMount::new(self.path.clone(), drop);
+        self.handle
+            .create_semantic_entity_on_canvas(request, mount, Default::default())
+            .await
+    }
+
+    pub async fn bind_role(
+        &self,
+        node: SymbolId,
+        role: &str,
+        target: &str,
+    ) -> Result<(), AppError> {
+        let request = app::SemanticInputBindingRequest::new(node, role, target);
+        self.handle
+            .bind_semantic_generation_input(request, Default::default())
+            .await?;
+        Ok(())
     }
 
     pub async fn append_prompt_reference(
@@ -1022,26 +1033,6 @@ impl SemanticCanvasActions {
             .commit_project_edit(transaction, Default::default())
             .await?;
         Ok(preview)
-    }
-
-    async fn commit(&self, patches: Vec<ViewPatch>) -> Result<(), AppError> {
-        if patches.is_empty() {
-            return Ok(());
-        }
-        let revision = self
-            .handle
-            .semantic_source_revision(&self.path)?
-            .ok_or_else(|| app_error("canvas.invalid_document"))?;
-        let epoch = self.handle.project_epoch()?;
-        let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::canvas(
-            self.path.clone(),
-            revision,
-            patches,
-        ));
-        self.handle
-            .commit_project_edit(transaction, Default::default())
-            .await?;
-        Ok(())
     }
 }
 
@@ -1100,28 +1091,122 @@ struct PendingPromptDrop {
     preview: PromptDropPreview,
 }
 
+struct PendingRoleDrop {
+    node: SymbolId,
+    target: String,
+}
+
 pub struct SemanticCanvasPanel {
     app_state: Entity<AppState>,
     path: WorkspacePath,
     document: Option<Arc<CanvasDocumentV2>>,
+    revision: Option<app::FileRevision>,
+    snapshot_version: Option<u64>,
     projection: SemanticProjection,
     graph: Entity<GraphData>,
     controller: GraphController,
     selection: Selection,
     viewport: Viewport,
+    run_bar: Entity<RunBar>,
+    candidate_strip: Option<Entity<CandidateStrip>>,
+    candidate_node: Option<SymbolId>,
     focus_handle: FocusHandle,
     surface_origin: Rc<Cell<Option<(f32, f32)>>>,
     surface_size: Rc<Cell<Option<(f32, f32)>>>,
     menu: Option<SemanticOverlayMenu>,
     pending_prompt: Option<PendingPromptDrop>,
-    role_selector_open: bool,
+    pending_role: Option<PendingRoleDrop>,
     notice: Option<SharedString>,
     loading: bool,
     add_at: Option<Point>,
+    viewport_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SemanticCanvasPanel {
+    pub fn from_view(
+        app_state: Entity<AppState>,
+        view: app::SemanticCanvasView,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let revision = Some(view.revision().clone());
+        let mut panel = Self::build(
+            app_state,
+            view.path().clone(),
+            view.document().clone(),
+            Some(view.revision().clone()),
+            cx,
+        );
+        panel.revision = revision;
+        panel
+    }
+
+    fn build(
+        app_state: Entity<AppState>,
+        path: WorkspacePath,
+        document: CanvasDocumentV2,
+        revision: Option<app::FileRevision>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let run_bar = cx.new(|cx| RunBar::new(app_state.clone(), cx));
+        let mut panel = Self {
+            app_state,
+            path,
+            document: Some(Arc::new(document)),
+            revision,
+            snapshot_version: None,
+            projection: SemanticProjection::default(),
+            graph,
+            controller: GraphController::new(),
+            selection: Selection::default(),
+            viewport: Viewport::default(),
+            run_bar,
+            candidate_strip: None,
+            candidate_node: None,
+            focus_handle,
+            surface_origin: Rc::new(Cell::new(None)),
+            surface_size: Rc::new(Cell::new(None)),
+            menu: None,
+            pending_prompt: None,
+            pending_role: None,
+            notice: None,
+            loading: false,
+            add_at: None,
+            viewport_save: None,
+            _subscriptions: Vec::new(),
+        };
+        cx.bind_keys([
+            KeyBinding::new("tab", SemanticCanvasAddNode, Some("SemanticCanvas")),
+            KeyBinding::new("delete", SemanticCanvasDelete, Some("SemanticCanvas")),
+            KeyBinding::new("backspace", SemanticCanvasDelete, Some("SemanticCanvas")),
+        ]);
+        panel.refresh_projection(cx);
+        panel
+    }
+
+    fn refresh_projection(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.as_ref().cloned() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        self.projection = project_semantic_canvas(&document, &snapshot);
+        self.rebuild_graph(cx);
+    }
+
+    pub fn focus_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
+        let selection = Selection::new(
+            std::iter::once(node_graph::NodeId::new(node.as_str().to_owned())),
+            std::iter::empty(),
+        );
+        self.selection = selection;
+        self.sync_generation_targets(cx);
+        cx.notify();
+    }
+
     pub fn from_projection(
         app_state: Entity<AppState>,
         path: WorkspacePath,
@@ -1131,24 +1216,31 @@ impl SemanticCanvasPanel {
     ) -> Self {
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let run_bar = cx.new(|cx| RunBar::new(app_state.clone(), cx));
         let mut panel = Self {
             app_state,
             path,
             document: Some(Arc::new(document)),
+            revision: None,
+            snapshot_version: None,
             projection,
             graph,
             controller: GraphController::new(),
             selection: Selection::default(),
             viewport: Viewport::default(),
+            run_bar,
+            candidate_strip: None,
+            candidate_node: None,
             focus_handle,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
             menu: None,
             pending_prompt: None,
-            role_selector_open: false,
+            pending_role: None,
             notice: None,
             loading: false,
             add_at: None,
+            viewport_save: None,
             _subscriptions: Vec::new(),
         };
         cx.bind_keys([
@@ -1163,24 +1255,31 @@ impl SemanticCanvasPanel {
     pub fn new(app_state: Entity<AppState>, path: WorkspacePath, cx: &mut Context<Self>) -> Self {
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let run_bar = cx.new(|cx| RunBar::new(app_state.clone(), cx));
         let mut panel = Self {
             app_state: app_state.clone(),
             path,
             document: None,
+            revision: None,
+            snapshot_version: None,
             projection: SemanticProjection::default(),
             graph,
             controller: GraphController::new(),
             selection: Selection::default(),
             viewport: Viewport::default(),
+            run_bar,
+            candidate_strip: None,
+            candidate_node: None,
             focus_handle,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
             menu: None,
             pending_prompt: None,
-            role_selector_open: false,
+            pending_role: None,
             notice: None,
             loading: false,
             add_at: None,
+            viewport_save: None,
             _subscriptions: Vec::new(),
         };
         cx.bind_keys([
@@ -1199,6 +1298,14 @@ impl SemanticCanvasPanel {
             }
         });
         panel._subscriptions.push(subscription);
+        let snapshot = cx.observe(&app_state, |this, _, cx| {
+            let version = this.app_state.read(cx).semantic_snapshot_version();
+            if version != this.snapshot_version {
+                this.snapshot_version = version;
+                this.reload(cx);
+            }
+        });
+        panel._subscriptions.push(snapshot);
         panel.reload(cx);
         panel
     }
@@ -1226,7 +1333,13 @@ impl SemanticCanvasPanel {
             let result = actions.load().await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
-                    Ok(document) => panel.apply_document(document, cx),
+                    Ok(view) => {
+                        panel.apply_document(
+                            view.document().clone(),
+                            Some(view.revision().clone()),
+                            cx,
+                        );
+                    }
                     Err(error) => {
                         panel.loading = false;
                         ErrorCenter::report("canvas.semantic.load", error, cx);
@@ -1238,15 +1351,22 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
-    fn apply_document(&mut self, document: CanvasDocumentV2, cx: &mut Context<Self>) {
+    fn apply_document(
+        &mut self,
+        document: CanvasDocumentV2,
+        revision: Option<app::FileRevision>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             self.loading = false;
             cx.notify();
             return;
         };
         self.projection = project_semantic_canvas(&document, &snapshot);
+        self.snapshot_version = Some(snapshot.version());
         self.rebuild_graph(cx);
         self.document = Some(Arc::new(document));
+        self.revision = revision;
         self.loading = false;
         cx.notify();
     }
@@ -1322,6 +1442,60 @@ impl SemanticCanvasPanel {
             graph.replace(nodes, edges);
             cx.notify();
         });
+        self.sync_generation_targets(cx);
+    }
+
+    fn sync_generation_targets(&mut self, cx: &mut Context<Self>) {
+        let mut selected = Vec::new();
+        for id in self.selection.nodes() {
+            if let Ok(id) = NodeId::parse(id.as_str())
+                && let Some(card) = self.projection.card(&id)
+                && card.generation().is_some()
+                && let Some(address) = card.address()
+                && let Ok(symbol) = SymbolId::parse(address)
+            {
+                selected.push(symbol);
+            }
+        }
+        let selection_targets = selected.clone();
+        let targets = if selected.is_empty() {
+            let mut all = Vec::new();
+            for card in self.projection.cards() {
+                if card.generation().is_some()
+                    && let Some(address) = card.address()
+                    && let Ok(symbol) = SymbolId::parse(address)
+                    && !all.contains(&symbol)
+                {
+                    all.push(symbol);
+                }
+            }
+            all
+        } else {
+            selected
+        };
+        self.run_bar
+            .update(cx, |bar, cx| bar.set_targets(targets, cx));
+        if selection_targets.len() == 1
+            && let Some(symbol) = selection_targets.first().cloned()
+        {
+            if self.candidate_node.as_ref() != Some(&symbol) {
+                let app_state = self.app_state.clone();
+                self.candidate_strip =
+                    Some(cx.new(|cx| CandidateStrip::new(app_state, symbol.clone(), cx)));
+                self.candidate_node = Some(symbol);
+            }
+        } else {
+            self.candidate_strip = None;
+            self.candidate_node = None;
+        }
+    }
+
+    pub fn run_bar(&self) -> &Entity<RunBar> {
+        &self.run_bar
+    }
+
+    pub fn candidate_strip(&self) -> Option<&Entity<CandidateStrip>> {
+        self.candidate_strip.as_ref()
     }
 
     fn world_under_pointer(&self, window: &Window) -> Option<Point> {
@@ -1375,21 +1549,24 @@ impl SemanticCanvasPanel {
         )
     }
 
-    fn mount_at(&mut self, address: String, at: Option<Point>, cx: &mut Context<Self>) {
+    fn mount_at(&mut self, addresses: Vec<String>, at: Option<Point>, cx: &mut Context<Self>) {
         let Some(at) = at.or_else(|| self.viewport_center()) else {
             return;
         };
-        let entry = match MountEntry::new(address) {
-            Ok(entry) => entry,
-            Err(refusal) => {
-                self.notice = Some(t!(refusal.message_key()).into());
-                cx.notify();
-                return;
+        let mut entries = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            match MountEntry::new(address) {
+                Ok(entry) => entries.push(entry),
+                Err(refusal) => {
+                    self.notice = Some(t!(refusal.message_key()).into());
+                    cx.notify();
+                    return;
+                }
             }
-        };
+        }
         let actions = self.actions(cx);
         cx.spawn(async move |this, cx| {
-            let result = actions.mount(&[entry], at).await;
+            let result = actions.mount(&entries, at).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
                     Ok(_) => panel.reload(cx),
@@ -1400,6 +1577,10 @@ impl SemanticCanvasPanel {
             }
         })
         .detach();
+    }
+
+    pub fn mount_at_center(&mut self, addresses: Vec<String>, cx: &mut Context<Self>) {
+        self.mount_at(addresses, None, cx);
     }
 
     fn delete_selection(&mut self, cx: &mut Context<Self>) {
@@ -1471,7 +1652,7 @@ impl SemanticCanvasPanel {
                     address,
                     preview,
                 });
-                self.role_selector_open = false;
+                self.pending_role = None;
                 cx.notify();
             }
             Err(refusal) => {
@@ -1513,7 +1694,11 @@ impl SemanticCanvasPanel {
             cx.notify();
             return;
         }
-        self.role_selector_open = true;
+        let node = row.root().clone();
+        self.pending_role = Some(PendingRoleDrop {
+            node,
+            target: address,
+        });
         self.pending_prompt = None;
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
@@ -1522,7 +1707,7 @@ impl SemanticCanvasPanel {
                 .min_w(px(220.0))
         });
         let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
-            this.role_selector_open = false;
+            this.pending_role = None;
             this.menu = None;
             cx.notify();
         });
@@ -1535,6 +1720,29 @@ impl SemanticCanvasPanel {
             menu: menu_entity,
             _subscription: subscription,
         });
+        cx.notify();
+    }
+
+    fn confirm_role(&mut self, role: SemanticRole, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_role.take() else {
+            return;
+        };
+        self.menu = None;
+        let actions = self.actions(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions
+                .bind_role(pending.node, role.as_str(), &pending.target)
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match result {
+                    Ok(()) => panel.reload(cx),
+                    Err(error) => {
+                        ErrorCenter::report("canvas.semantic.bind_role", error, cx);
+                    }
+                });
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1560,14 +1768,35 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    fn commit_viewport(&mut self, cx: &mut Context<Self>) {
+        let Ok(viewport) = app::Viewport::new(
+            f64::from(self.viewport.offset.x),
+            f64::from(self.viewport.offset.y),
+            f64::from(self.viewport.zoom),
+        ) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let path = self.path.clone();
+        let delay = cx.global::<AppTheme>().style.motion.slow;
+        self.viewport_save = Some(cx.spawn(async move |_this, cx| {
+            cx.background_executor().timer(delay).await;
+            if let Err(error) = handle.set_semantic_canvas_viewport(path, viewport).await {
+                logging::warn!(error.code = %error.code(), "semantic canvas viewport save failed");
+            }
+        }));
+    }
+
     fn handle_event(&mut self, event: &GraphEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             GraphEvent::SelectionChanged(selection) => {
                 self.selection = selection.clone();
+                self.sync_generation_targets(cx);
                 cx.notify();
             }
             GraphEvent::ViewportChanged(viewport) => {
                 self.viewport = *viewport;
+                self.commit_viewport(cx);
                 cx.notify();
             }
             GraphEvent::CanvasDoubleClicked { position } => {
@@ -1762,7 +1991,7 @@ impl SemanticCanvasPanel {
             .on_drop(
                 cx.listener(|this, value: &SemanticLibraryDrag, window, cx| {
                     let at = this.world_under_pointer(window);
-                    this.mount_at(value.address().to_owned(), at, cx);
+                    this.mount_at(value.addresses().to_vec(), at, cx);
                 }),
             )
             .child(element)
@@ -1859,11 +2088,40 @@ impl Render for SemanticCanvasPanel {
         let header = self.header(cx);
         let canvas = self.canvas(cx);
         let overlays = self.overlays(cx);
+        let has_generation = self
+            .projection
+            .cards()
+            .iter()
+            .any(|card| card.generation().is_some());
+        let candidate = self.candidate_strip.clone();
+        let run_bar = self.run_bar.clone();
         v_flex()
             .size_full()
             .bg(theme.colors.surface.canvas)
             .child(header)
             .child(canvas)
+            .when_some(candidate, |layout, strip| {
+                layout.child(
+                    div()
+                        .flex_shrink_0()
+                        .border_t(theme.style.border.width)
+                        .border_color(theme.colors.border.subtle)
+                        .bg(theme.colors.surface.panel)
+                        .p(theme.style.space.panel_padding)
+                        .child(strip),
+                )
+            })
+            .when(has_generation, |layout| {
+                layout.child(
+                    div()
+                        .flex_shrink_0()
+                        .border_t(theme.style.border.width)
+                        .border_color(theme.colors.border.subtle)
+                        .bg(theme.colors.surface.panel)
+                        .p(theme.style.space.panel_padding)
+                        .child(run_bar),
+                )
+            })
             .children(overlays)
     }
 }
@@ -2147,12 +2405,7 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
             move |_, _, cx| {
                 if let Some(panel) = panel.upgrade() {
                     panel.update(cx, |panel, cx| {
-                        panel.notice = Some(
-                            t!("canvas.semantic.input.unavailable", role = role.as_str()).into(),
-                        );
-                        panel.menu = None;
-                        panel.role_selector_open = false;
-                        cx.notify();
+                        panel.confirm_role(role, cx);
                     });
                 }
             }

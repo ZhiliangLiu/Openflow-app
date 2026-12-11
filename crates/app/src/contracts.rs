@@ -68,6 +68,10 @@ pub use crate::semantic::{
     BrokenSemanticReference, SemanticEntityReceipt, SemanticEntityRequest, SemanticRelinkRequest,
     SemanticRelinkScope,
 };
+pub use crate::semantic_canvas::{
+    SemanticCanvasEdit, SemanticCanvasMount, SemanticCanvasReceipt, SemanticCanvasView,
+    SemanticEntityMountReceipt, SemanticInputBindingRequest,
+};
 
 use crate::AppHandle;
 use crate::project_transaction::{ProjectEpoch, TransactionReceipt};
@@ -806,6 +810,11 @@ pub enum AppEvent {
     CanvasChanged {
         canvas: CanvasId,
         change: CanvasChange,
+    },
+    SemanticCanvasChanged {
+        path: WorkspacePath,
+        revision: FileRevision,
+        snapshot_version: u64,
     },
     CanvasDirty {
         canvas: CanvasId,

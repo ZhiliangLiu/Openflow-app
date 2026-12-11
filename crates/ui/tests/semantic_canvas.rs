@@ -6,13 +6,15 @@ use app::{
     CreativeDefaults, Freshness, NewSemanticProject, NodeId, Point, ReferenceView,
     SemanticEntityRequest, SemanticSnapshot, Target, WorkspacePath,
 };
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
 use ui::canvas::nodes::semantic::{
     DropRefusal, MountEntry, ProjectionPurpose, ReferenceMedia, ReferenceTransfer, SceneTool,
-    SemanticCanvasActions, SemanticCardStatus, SemanticGenerationCategory, SemanticRole,
-    existing_input_roles, generation_prompt, plan_mounts, plan_reference_transfer, plan_unmount,
-    preview_prompt_drop, project_semantic_canvas, role_options, scene_tools,
+    SemanticCanvasActions, SemanticCanvasPanel, SemanticCardStatus, SemanticGenerationCategory,
+    SemanticRole, existing_input_roles, generation_prompt, plan_mounts, plan_reference_transfer,
+    plan_unmount, preview_prompt_drop, project_semantic_canvas, role_options, scene_tools,
 };
+use ui::state::AppState;
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <summary>主角</summary>
@@ -404,10 +406,11 @@ fn create_on_canvas_writes_the_entity_and_the_reference() {
     let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
     let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
     let request = SemanticEntityRequest::new("林霄的师父", "character");
-    let (receipt, nodes) = runtime
+    let mounted = runtime
         .block_on(actions.create_entity_and_mount(request, Point::new(120.0, 80.0).expect("point")))
         .expect("created and mounted");
-    assert_eq!(nodes.len(), 1);
+    let receipt = mounted.entity();
+    assert_eq!(mounted.canvas().node_ids().len(), 1);
     assert_eq!(
         receipt.path().as_str(),
         format!("entities/{}.xml", receipt.id().as_str())
@@ -475,5 +478,81 @@ fn prompt_drop_appends_through_one_text_patch() {
     let row = snapshot.row("shot").expect("generation row");
     assert_eq!(existing_input_roles(&snapshot, row), ["first-frame"]);
 
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn the_semantic_panel_hosts_the_run_bar_and_candidate_strip(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let bytes = canvas_with_mounts().to_bytes().expect("canvas bytes");
+    let text = String::from_utf8(bytes).expect("canvas text");
+    let revision = handle
+        .semantic_source_revision(&path)
+        .expect("canvas revision")
+        .expect("revision");
+    runtime
+        .block_on(handle.write_project_file(&path, &text, Some(revision)))
+        .expect("canvas written");
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    panel.update(cx, |panel, cx| {
+        assert!(panel.candidate_strip().is_none());
+        panel.focus_node(&NodeId::parse("c2").expect("generation card"), cx);
+        assert!(panel.candidate_strip().is_some());
+        let _run_bar: Entity<ui::canvas::run_bar::RunBar> = panel.run_bar().clone();
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn multi_selection_mounts_in_a_row_as_one_undo_step() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
+    let entries = vec![
+        MountEntry::new("linxiao").expect("first"),
+        MountEntry::new("inn").expect("second"),
+    ];
+    let nodes = runtime
+        .block_on(actions.mount(&entries, Point::new(40.0, 60.0).expect("point")))
+        .expect("mounted row");
+    assert_eq!(nodes.len(), 2);
+    let bytes = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+    let positions = document
+        .nodes()
+        .iter()
+        .map(|node| (node.position().x(), node.position().y()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, vec![(40.0, 60.0), (40.0 + 288.0, 60.0)]);
+    runtime
+        .block_on(handle.undo_project())
+        .expect("undo")
+        .expect("undo step");
+    let bytes = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+    assert!(document.nodes().is_empty());
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

@@ -139,7 +139,7 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
       "type": "ref",
       "position": {
         "x": 64,
-        "y": 416
+        "y": 340
       },
       "data": {
         "target": "inn"
@@ -164,7 +164,7 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
       "type": "note",
       "position": {
         "x": 360,
-        "y": 416
+        "y": 340
       },
       "data": {
         "text": "雨停之后重拍这一场。"
@@ -2855,6 +2855,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             &mut cx,
         )
         .and_then(|(window_handle, shell, preferences)| {
+            eprintln!("snapshot: capturing");
             capture_all_snapshots(
                 window_handle,
                 shell,

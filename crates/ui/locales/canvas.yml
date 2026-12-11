@@ -344,3 +344,9 @@ canvas.semantic.prompt_drop.confirm:
 canvas.semantic.prompt_drop.cancel:
   en: 'Cancel'
   zh-CN: '取消'
+canvas.semantic.add_to_canvas:
+  en: 'Add to canvas'
+  zh-CN: '添加到画布'
+canvas.semantic.selection.count:
+  en: '%{count} selected'
+  zh-CN: '已选 %{count} 项'
