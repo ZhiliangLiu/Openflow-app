@@ -767,15 +767,18 @@ fn media_item(entry: &MediaEntry) -> MediaItem {
         AssetType::Directory => MediaSource::Placeholder(MediaState::Ready),
         _ => project_media_source(entry),
     };
-    MediaItem::new(
+    let item = MediaItem::new(
         entry_id(entry.path()),
         entry.name().to_owned(),
         entry.asset_type(),
         source,
     )
     .revision(entry.modified_ms().unwrap_or_default())
-    .metadata(metadata_for(entry))
-    .reveal_target(RevealTarget::Asset(entry.path().clone()))
+    .metadata(metadata_for(entry));
+    match WorkspacePath::parse(entry.path().as_str()) {
+        Ok(path) => item.reveal_target(RevealTarget::ProjectFile(path)),
+        Err(_) => item,
+    }
 }
 
 fn viewer_sequence(items: &[MediaItem], selected: &ElementId) -> Option<(Vec<MediaItem>, usize)> {
@@ -3994,6 +3997,25 @@ mod tests {
         ]);
         assert_eq!(appended.count(None), 5);
         assert_eq!(appended.count(Some(AssetType::Audio)), 1);
+    }
+
+    #[test]
+    fn managed_media_items_reveal_their_project_file() {
+        let entry = MediaEntry {
+            path: path("media/imports/one.txt"),
+            name: "one.txt".to_owned(),
+            asset_type: AssetType::Other,
+            size: None,
+            modified_ms: None,
+            mime_type: None,
+        };
+        let item = media_item(&entry);
+        assert_eq!(
+            item.reveal(),
+            Some(&RevealTarget::ProjectFile(
+                WorkspacePath::parse("media/imports/one.txt").expect("project path")
+            ))
+        );
     }
 
     #[test]
