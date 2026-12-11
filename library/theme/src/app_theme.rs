@@ -64,6 +64,167 @@ pub enum MediaBackdrop {
 
 const MEDIA_LIGHT: Hsla = hsla(0., 0., 0.96, 1.);
 
+#[derive(Clone, Copy)]
+struct CuratedCoverStop {
+    from_hue: f32,
+    to_hue: f32,
+    accent_hue: f32,
+    angle: f32,
+    light_saturation: f32,
+    light_from: f32,
+    light_to: f32,
+    dark_saturation: f32,
+    dark_from: f32,
+    dark_to: f32,
+}
+
+const CURATED_COVER_STOPS: [CuratedCoverStop; 12] = [
+    CuratedCoverStop {
+        from_hue: 22.,
+        to_hue: 36.,
+        accent_hue: 16.,
+        angle: 135.,
+        light_saturation: 0.40,
+        light_from: 0.87,
+        light_to: 0.77,
+        dark_saturation: 0.34,
+        dark_from: 0.23,
+        dark_to: 0.14,
+    },
+    CuratedCoverStop {
+        from_hue: 218.,
+        to_hue: 242.,
+        accent_hue: 38.,
+        angle: 145.,
+        light_saturation: 0.38,
+        light_from: 0.88,
+        light_to: 0.78,
+        dark_saturation: 0.42,
+        dark_from: 0.22,
+        dark_to: 0.13,
+    },
+    CuratedCoverStop {
+        from_hue: 164.,
+        to_hue: 190.,
+        accent_hue: 176.,
+        angle: 130.,
+        light_saturation: 0.26,
+        light_from: 0.88,
+        light_to: 0.79,
+        dark_saturation: 0.28,
+        dark_from: 0.21,
+        dark_to: 0.13,
+    },
+    CuratedCoverStop {
+        from_hue: 342.,
+        to_hue: 14.,
+        accent_hue: 348.,
+        angle: 140.,
+        light_saturation: 0.32,
+        light_from: 0.89,
+        light_to: 0.80,
+        dark_saturation: 0.34,
+        dark_from: 0.22,
+        dark_to: 0.13,
+    },
+    CuratedCoverStop {
+        from_hue: 264.,
+        to_hue: 230.,
+        accent_hue: 256.,
+        angle: 150.,
+        light_saturation: 0.34,
+        light_from: 0.88,
+        light_to: 0.79,
+        dark_saturation: 0.36,
+        dark_from: 0.22,
+        dark_to: 0.14,
+    },
+    CuratedCoverStop {
+        from_hue: 34.,
+        to_hue: 18.,
+        accent_hue: 28.,
+        angle: 125.,
+        light_saturation: 0.42,
+        light_from: 0.87,
+        light_to: 0.76,
+        dark_saturation: 0.36,
+        dark_from: 0.22,
+        dark_to: 0.13,
+    },
+    CuratedCoverStop {
+        from_hue: 198.,
+        to_hue: 218.,
+        accent_hue: 204.,
+        angle: 135.,
+        light_saturation: 0.34,
+        light_from: 0.88,
+        light_to: 0.78,
+        dark_saturation: 0.38,
+        dark_from: 0.21,
+        dark_to: 0.13,
+    },
+    CuratedCoverStop {
+        from_hue: 292.,
+        to_hue: 326.,
+        accent_hue: 312.,
+        angle: 145.,
+        light_saturation: 0.28,
+        light_from: 0.89,
+        light_to: 0.80,
+        dark_saturation: 0.30,
+        dark_from: 0.22,
+        dark_to: 0.14,
+    },
+    CuratedCoverStop {
+        from_hue: 148.,
+        to_hue: 172.,
+        accent_hue: 158.,
+        angle: 140.,
+        light_saturation: 0.24,
+        light_from: 0.88,
+        light_to: 0.79,
+        dark_saturation: 0.26,
+        dark_from: 0.20,
+        dark_to: 0.12,
+    },
+    CuratedCoverStop {
+        from_hue: 12.,
+        to_hue: 344.,
+        accent_hue: 18.,
+        angle: 135.,
+        light_saturation: 0.36,
+        light_from: 0.88,
+        light_to: 0.78,
+        dark_saturation: 0.34,
+        dark_from: 0.22,
+        dark_to: 0.13,
+    },
+    CuratedCoverStop {
+        from_hue: 234.,
+        to_hue: 266.,
+        accent_hue: 244.,
+        angle: 155.,
+        light_saturation: 0.36,
+        light_from: 0.87,
+        light_to: 0.77,
+        dark_saturation: 0.40,
+        dark_from: 0.22,
+        dark_to: 0.13,
+    },
+    CuratedCoverStop {
+        from_hue: 184.,
+        to_hue: 208.,
+        accent_hue: 36.,
+        angle: 128.,
+        light_saturation: 0.30,
+        light_from: 0.88,
+        light_to: 0.78,
+        dark_saturation: 0.32,
+        dark_from: 0.21,
+        dark_to: 0.13,
+    },
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppTheme {
     pub style_theme: StyleTheme,
@@ -254,6 +415,82 @@ impl AppTheme {
         let accent = self.colors.accent.default;
         let end = mix_srgb(accent.into(), self.category(Category::Language).into(), 0.5);
         gradient(135., accent, end.into())
+    }
+
+    pub fn curated_cover_gradient(&self, seed: u64) -> Background {
+        let stop = CURATED_COVER_STOPS[(seed as usize) % CURATED_COVER_STOPS.len()];
+        let (from, to) = match self.mode {
+            ResolvedMode::Light => (
+                hsla(
+                    stop.from_hue / 360.,
+                    stop.light_saturation,
+                    stop.light_from,
+                    1.,
+                ),
+                hsla(stop.to_hue / 360., stop.light_saturation, stop.light_to, 1.),
+            ),
+            ResolvedMode::Dark => (
+                hsla(
+                    stop.from_hue / 360.,
+                    stop.dark_saturation,
+                    stop.dark_from,
+                    1.,
+                ),
+                hsla(stop.to_hue / 360., stop.dark_saturation, stop.dark_to, 1.),
+            ),
+        };
+        gradient(stop.angle, from, to)
+    }
+
+    pub fn curated_cover_accent(&self, seed: u64) -> Hsla {
+        let stop = CURATED_COVER_STOPS[(seed as usize) % CURATED_COVER_STOPS.len()];
+        match self.mode {
+            ResolvedMode::Light => hsla(stop.accent_hue / 360., 0.56, 0.46, 1.),
+            ResolvedMode::Dark => hsla(stop.accent_hue / 360., 0.68, 0.68, 1.),
+        }
+    }
+
+    pub fn hero_atmosphere(&self) -> [Background; 3] {
+        let accent = self.colors.accent.default;
+        let language = self.category(Category::Language);
+        let warm = self.category(Category::Image);
+        let (primary_alpha, secondary_alpha, warm_alpha) = match self.mode {
+            ResolvedMode::Light => (0.11, 0.07, 0.04),
+            ResolvedMode::Dark => (0.16, 0.11, 0.05),
+        };
+        [
+            gradient(150., accent.alpha(primary_alpha), accent.alpha(0.)),
+            gradient(215., language.alpha(secondary_alpha), language.alpha(0.)),
+            gradient(325., warm.alpha(warm_alpha), warm.alpha(0.)),
+        ]
+    }
+
+    pub fn cover_scrim(&self) -> Background {
+        let base = self.colors.surface.panel;
+        let bottom_alpha = match self.mode {
+            ResolvedMode::Light => 0.78,
+            ResolvedMode::Dark => 0.72,
+        };
+        gradient(180., base.alpha(0.), base.alpha(bottom_alpha))
+    }
+
+    pub fn cover_top_scrim(&self) -> Background {
+        let base = self.colors.surface.panel;
+        let top_alpha = match self.mode {
+            ResolvedMode::Light => 0.82,
+            ResolvedMode::Dark => 0.86,
+        };
+        gradient(0., base.alpha(0.), base.alpha(top_alpha))
+    }
+
+    pub fn composer_focus_shadow(&self, surface: Hsla) -> Vec<BoxShadow> {
+        let mut shadows = self.focus_ring(FocusRingPlacement::Inset, surface);
+        shadows.push(
+            BoxShadow::new(px(0.), px(0.), self.accent_glow())
+                .blur_radius(px(20.))
+                .spread_radius(px(2.)),
+        );
+        shadows
     }
 
     pub fn media_backdrop(&self, backdrop: MediaBackdrop) -> Background {
@@ -783,6 +1020,35 @@ mod tests {
             ));
         }
         insta::assert_snapshot!(sections.join("\n\n"));
+    }
+
+    #[test]
+    fn curated_studio_tokens_adapt_to_light_and_dark() {
+        let palette = palette_by_id("graphite");
+        let light = AppTheme::resolve(StyleTheme::Precision, &palette, ResolvedMode::Light, None);
+        let dark = AppTheme::resolve(StyleTheme::Precision, &palette, ResolvedMode::Dark, None);
+        assert_ne!(
+            light.curated_cover_gradient(0),
+            dark.curated_cover_gradient(0)
+        );
+        assert_ne!(
+            light.curated_cover_gradient(0),
+            light.curated_cover_gradient(1)
+        );
+        assert_ne!(light.curated_cover_accent(0), dark.curated_cover_accent(0));
+        assert_ne!(light.hero_atmosphere(), dark.hero_atmosphere());
+        assert_ne!(light.cover_scrim(), dark.cover_scrim());
+        assert_ne!(light.cover_top_scrim(), light.cover_scrim());
+        assert_eq!(
+            light
+                .composer_focus_shadow(light.colors.surface.panel)
+                .len(),
+            2
+        );
+        assert_eq!(
+            dark.composer_focus_shadow(dark.colors.surface.panel).len(),
+            2
+        );
     }
 
     #[test]

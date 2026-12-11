@@ -8,8 +8,8 @@ use gpui::component::button::Button;
 use gpui::component::shimmer::ShimmerText;
 use gpui::component::{Disableable, Icon, Sizable, Size, v_flex};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, InteractiveElement as _,
+    IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -414,9 +414,18 @@ impl RenderOnce for GenerationFrame {
             ),
             GenerationStatus::Queued => {
                 if ambient {
-                    GenerativeArt::new(seed)
-                        .tone(ArtTone::Soft)
-                        .opacity(0.35)
+                    let breath = theme.style.motion.slow * 4;
+                    div()
+                        .size_full()
+                        .child(GenerativeArt::new(seed).tone(ArtTone::Soft).size_full())
+                        .with_animation(
+                            ElementId::NamedChild(Arc::new(id.clone()), "queued-breath".into()),
+                            Animation::new(breath).repeat(),
+                            |layer, progress| {
+                                let wave = (progress * std::f32::consts::PI).sin();
+                                layer.opacity(0.26 + 0.24 * wave)
+                            },
+                        )
                         .into_any_element()
                 } else {
                     placeholder_icon(&theme).into_any_element()
@@ -424,12 +433,36 @@ impl RenderOnce for GenerationFrame {
             }
             GenerationStatus::Running => {
                 if ambient {
-                    ShimmerText::new(rust_i18n::t!("media.generation.running").into_owned())
-                        .id(ElementId::NamedChild(
-                            Arc::new(id.clone()),
-                            "shimmer".into(),
-                        ))
-                        .duration(theme.style.motion.hold)
+                    let breath = theme.style.motion.slow * 4;
+                    let aura = div()
+                        .absolute()
+                        .inset_0()
+                        .child(GenerativeArt::new(seed).tone(ArtTone::Soft).size_full())
+                        .with_animation(
+                            ElementId::NamedChild(Arc::new(id.clone()), "running-breath".into()),
+                            Animation::new(breath).repeat(),
+                            |layer, progress| {
+                                let wave = (progress * std::f32::consts::PI).sin();
+                                layer.opacity(0.14 + 0.12 * wave)
+                            },
+                        );
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(aura)
+                        .child(
+                            ShimmerText::new(
+                                rust_i18n::t!("media.generation.running").into_owned(),
+                            )
+                            .id(ElementId::NamedChild(
+                                Arc::new(id.clone()),
+                                "shimmer".into(),
+                            ))
+                            .duration(theme.style.motion.hold),
+                        )
                         .into_any_element()
                 } else {
                     caption_text(
@@ -453,10 +486,18 @@ impl RenderOnce for GenerationFrame {
                 .into_any_element(),
             GenerationStatus::Cancelled => placeholder_icon(&theme).into_any_element(),
         };
+        let fills_frame =
+            matches!(status, GenerationStatus::Queued | GenerationStatus::Running) && ambient;
         let content = if shows_result {
             div()
                 .size_full()
                 .opacity(result_opacity)
+                .child(content)
+                .into_any_element()
+        } else if fills_frame {
+            div()
+                .size_full()
+                .opacity(placeholder_opacity)
                 .child(content)
                 .into_any_element()
         } else {
@@ -483,6 +524,21 @@ impl RenderOnce for GenerationFrame {
         if status == GenerationStatus::Running
             && let Some(value) = progress
         {
+            let target = value.clamp(0.0, 1.0);
+            let smooth_progress = if active {
+                motion::transition(
+                    ElementId::NamedChild(Arc::new(id.clone()), "progress-fill".into()),
+                    target,
+                    MotionDuration::Normal,
+                    MotionEasing::Move,
+                    MotionChannel::Spatial,
+                    window,
+                    cx,
+                )
+                .clamp(0.0, 1.0)
+            } else {
+                target
+            };
             area = area.child(
                 div()
                     .absolute()
@@ -494,7 +550,7 @@ impl RenderOnce for GenerationFrame {
                     .child(
                         div()
                             .h_full()
-                            .w(gpui::relative(value))
+                            .w(gpui::relative(smooth_progress))
                             .bg(theme.accent_gradient()),
                     ),
             );

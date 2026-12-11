@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{SceneError, SceneErrorCode};
+use crate::frame::OrbitCamera;
 use crate::math::{Quat, Vec3, closest_point_on_segment, closest_points_between_segments};
 
 pub const MAX_POSE_SUBJECTS: usize = 4;
@@ -627,6 +628,58 @@ impl PoseScene {
                 scene
             }
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PoseStudioDocument {
+    pub version: u32,
+    pub scene: PoseScene,
+    pub camera: OrbitCamera,
+    pub compose_two_slot_sheet: bool,
+}
+
+impl Default for PoseStudioDocument {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            scene: PoseScene::dual_default(),
+            camera: OrbitCamera::default(),
+            compose_two_slot_sheet: false,
+        }
+    }
+}
+
+impl PoseStudioDocument {
+    pub fn new(scene: PoseScene, camera: OrbitCamera, compose_two_slot_sheet: bool) -> Self {
+        Self {
+            version: 1,
+            scene,
+            camera,
+            compose_two_slot_sheet,
+        }
+    }
+
+    pub fn parse_json(bytes: &[u8]) -> Result<Self, SceneError> {
+        if let Ok(document) = serde_json::from_slice::<Self>(bytes) {
+            if document.version != 1 {
+                return Err(SceneError::new(
+                    SceneErrorCode::InvalidPose,
+                    "unsupported pose document version",
+                ));
+            }
+            document.scene.validate()?;
+            return Ok(document);
+        }
+        let scene = serde_json::from_slice::<PoseScene>(bytes).map_err(|error| {
+            SceneError::new(
+                SceneErrorCode::InvalidPose,
+                format!("failed to parse pose document: {error}"),
+            )
+        })?;
+        scene.validate()?;
+        Ok(Self::new(scene, OrbitCamera::default(), false))
     }
 }
 

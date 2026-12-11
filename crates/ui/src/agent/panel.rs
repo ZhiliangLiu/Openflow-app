@@ -17,6 +17,7 @@ use theme::{AppTheme, Elevation, TypographyRole};
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel};
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
+use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::BrandBackdrop;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
@@ -25,6 +26,7 @@ use crate::design::{
     SurfaceVariant, action_button, diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
+use crate::motion::MotionEasing;
 use crate::perf::WorkloadCounters;
 use crate::shell::root::control_size;
 use crate::state::errors::ErrorClass;
@@ -229,9 +231,6 @@ impl AgentPanel {
                     return None;
                 }
                 panel.session = Some(session.clone());
-                if let Some(prompt) = panel.pending_prompt.take() {
-                    panel.send(prompt, None, cx);
-                }
                 let running = snapshot.running;
                 let context_usage = snapshot.context_usage.clone();
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
@@ -248,7 +247,21 @@ impl AgentPanel {
                 Some(load)
             });
             match accepted {
-                Ok(Some(load)) => load.await,
+                Ok(Some(load)) => {
+                    load.await;
+                    if let Err(error) = this.update(cx, |panel, cx| {
+                        if panel.generation == generation
+                            && let Some(prompt) = panel.pending_prompt.take()
+                        {
+                            panel.send(prompt, None, cx);
+                        }
+                    }) {
+                        logging::warn!(
+                            reason = ?error,
+                            "agent panel released before pending prompt dispatch"
+                        );
+                    }
+                }
                 Ok(None) => return,
                 Err(error) => {
                     logging::warn!(reason = ?error, "agent panel released before transcript load");
@@ -691,9 +704,12 @@ fn surface_inset(cx: &App) -> Surface {
         .gap(theme.style.space.control_gap)
 }
 
-fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElement {
+fn render_empty_conversation(composer: &Entity<Composer>, animate: bool, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
+    let motion_tokens = theme.style.motion;
+    let enter_easing = crate::motion::easing(MotionEasing::Enter, cx);
+    let banner_path = empty_art_path(EmptyArtScene::Agent, theme.mode);
     let title = SharedString::from(t!("agent.welcome").into_owned());
     let description = SharedString::from(t!("agent.empty.description").into_owned());
     let suggestions = [
@@ -701,46 +717,89 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
         ("agent.empty.suggestion.scene", Concept::Scene),
         ("agent.empty.suggestion.review", Concept::Document),
     ];
+    let banner = div()
+        .w_full()
+        .h(px(124.))
+        .rounded(theme.style.radius.card)
+        .border_1()
+        .border_color(theme.colors.border.subtle)
+        .overflow_hidden()
+        .child(img(banner_path).object_fit(ObjectFit::Cover).size_full());
     let body = v_flex()
         .w_full()
         .min_w_0()
         .p(theme.style.space.panel_padding)
         .gap_3()
+        .child(banner)
         .child(typography(div(), TypographyRole::SectionTitle, size, cx).child(title))
         .child(
             typography(div(), TypographyRole::Body, size, cx)
                 .text_color(theme.colors.text.secondary)
                 .child(description),
         )
-        .children(suggestions.into_iter().map(|(key, icon)| {
-            let prompt = t!(key).into_owned();
-            let composer = composer.clone();
-            let label = SharedString::from(prompt.clone());
-            Surface::new()
-                .variant(SurfaceVariant::Card)
-                .padding(theme.style.space.control_gap)
-                .interactive(ElementId::Name(format!("agent-suggestion-{key}").into()))
-                .gap_2()
-                .on_click(move |_, window, cx| {
-                    composer.update(cx, |composer, cx| {
-                        composer.insert_text(&prompt, window, cx);
-                    });
-                })
-                .child(
-                    h_flex()
+        .children(
+            suggestions
+                .into_iter()
+                .enumerate()
+                .map(|(index, (key, icon))| {
+                    let prompt = t!(key).into_owned();
+                    let composer = composer.clone();
+                    let label = SharedString::from(prompt.clone());
+                    let card = Surface::new()
+                        .variant(SurfaceVariant::Card)
+                        .padding(theme.style.space.control_gap)
+                        .interactive(ElementId::Name(format!("agent-suggestion-{key}").into()))
                         .gap_2()
-                        .items_center()
+                        .on_click(move |_, window, cx| {
+                            composer.update(cx, |composer, cx| {
+                                composer.insert_text(&prompt, window, cx);
+                            });
+                        })
                         .child(
-                            Icon::new(concept(icon))
-                                .xsmall()
-                                .text_color(theme.colors.text.secondary),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Icon::new(concept(icon))
+                                        .xsmall()
+                                        .text_color(theme.colors.text.secondary),
+                                )
+                                .child(
+                                    typography(div().min_w_0(), TypographyRole::Control, size, cx)
+                                        .child(label),
+                                ),
+                        );
+                    if !animate {
+                        return card.into_any_element();
+                    }
+                    let delay = crate::motion::stagger_delay(index, cx);
+                    let total = motion_tokens.normal + delay;
+                    let total_secs = total.as_secs_f32().max(0.001);
+                    let delay_secs = delay.as_secs_f32();
+                    let normal_secs = motion_tokens.normal.as_secs_f32().max(0.001);
+                    let distance = motion_tokens.distance_short;
+                    let enter_easing = enter_easing.clone();
+                    div()
+                        .w_full()
+                        .child(card)
+                        .with_animation(
+                            ElementId::Name(format!("agent-suggestion-reveal-{key}").into()),
+                            Animation::new(total).with_easing(move |progress| {
+                                let local = ((progress * total_secs - delay_secs) / normal_secs)
+                                    .clamp(0.0, 1.0);
+                                enter_easing.sample(local)
+                            }),
+                            move |element, delta| {
+                                let delta = delta.clamp(0.0, 1.0);
+                                element
+                                    .relative()
+                                    .top(distance * (1.0 - delta))
+                                    .opacity(delta)
+                            },
                         )
-                        .child(
-                            typography(div().min_w_0(), TypographyRole::Control, size, cx)
-                                .child(label),
-                        ),
-                )
-        }));
+                        .into_any_element()
+                }),
+        );
     BrandBackdrop::new().child(body).into_any_element()
 }
 
@@ -889,6 +948,7 @@ struct RowRenderContext<'a> {
     panel: &'a WeakEntity<AgentPanel>,
     app: &'a AppHandle,
     window: &'a Window,
+    suggestions_animate: bool,
 }
 
 fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> AnyElement {
@@ -899,6 +959,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
         panel,
         app,
         window,
+        suggestions_animate,
     } = *context;
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
@@ -909,7 +970,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
     let stream_fade = theme.style.motion.normal;
     let stream_stagger = theme.style.motion.stagger_step;
     match row {
-        TranscriptRow::Welcome => render_empty_conversation(composer, cx),
+        TranscriptRow::Welcome => render_empty_conversation(composer, suggestions_animate, cx),
         TranscriptRow::UserMessage {
             view,
             steered,
@@ -1158,13 +1219,19 @@ fn image_requests(transcript: &TranscriptModel, scale: f32) -> Vec<ThumbnailRequ
 }
 
 impl Render for AgentPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let transcript = self.transcript.clone();
         let composer = self.composer.clone();
         let thumbnails = self.thumbnails.clone();
         let handle = self.app_state.read(cx).handle().clone();
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
         let panel = cx.weak_entity();
+        let suggestions_animate = !cx.reduce_motion() && {
+            let active = window.is_window_active();
+            *window
+                .use_keyed_state("agent-suggestions-latch", cx, |_, _| active)
+                .read(cx)
+        };
         let theme = cx.global::<AppTheme>();
         let surface = theme.colors.surface.panel;
         let padding = theme.style.space.panel_padding;
@@ -1205,6 +1272,7 @@ impl Render for AgentPanel {
                                 panel: &panel,
                                 app: &handle,
                                 window: &*window,
+                                suggestions_animate,
                             },
                             cx,
                         ))

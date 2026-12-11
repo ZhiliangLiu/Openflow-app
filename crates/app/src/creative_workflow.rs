@@ -346,7 +346,7 @@ impl AppHandle {
             .await
     }
 
-    pub fn probe_and_check_continuity(
+    pub async fn probe_and_check_continuity(
         &self,
         node_id: impl Into<String>,
         take_id: impl Into<String>,
@@ -355,24 +355,34 @@ impl AppHandle {
         reference_entity: Option<String>,
         thresholds: ContinuityThresholds,
     ) -> Result<ContinuityReport, AppError> {
-        let prober = FfmpegQualityProber::from_system_path()
-            .map_err(|_| app_error("media.capability_unavailable"))?;
-        let probe = prober
-            .probe_media_quality(media_path)
-            .map_err(|_| app_error("media.probe_failed"))?;
-        let metrics = ContinuityProbeMetrics {
-            reference_entity,
-            face_similarity: None,
-            wardrobe_similarity: None,
-            lighting_delta: None,
-            expected_aspect_ratio,
-            actual_dimensions: probe.width.zip(probe.height),
-            black_frame_ratio: probe.black_frame_ratio,
-            peak_audio_dbfs: probe.peak_audio_dbfs,
-        };
-        Ok(CreativeWorkflowService::check_take_continuity(
-            node_id, take_id, &metrics, thresholds,
-        ))
+        let node_id = node_id.into();
+        let take_id = take_id.into();
+        let media_path = media_path.to_path_buf();
+        self.on_runtime(async move {
+            let probe = tokio::task::spawn_blocking(move || {
+                let prober = FfmpegQualityProber::from_system_path()
+                    .map_err(|_| app_error("media.capability_unavailable"))?;
+                prober
+                    .probe_media_quality(&media_path)
+                    .map_err(|_| app_error("media.probe_failed"))
+            })
+            .await
+            .map_err(|_| app_error("media.probe_failed"))??;
+            let metrics = ContinuityProbeMetrics {
+                reference_entity,
+                face_similarity: None,
+                wardrobe_similarity: None,
+                lighting_delta: None,
+                expected_aspect_ratio,
+                actual_dimensions: probe.width.zip(probe.height),
+                black_frame_ratio: probe.black_frame_ratio,
+                peak_audio_dbfs: probe.peak_audio_dbfs,
+            };
+            Ok(CreativeWorkflowService::check_take_continuity(
+                node_id, take_id, &metrics, thresholds,
+            ))
+        })
+        .await
     }
 
     pub async fn export_rough_cut_to_path(

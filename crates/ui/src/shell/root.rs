@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
@@ -120,6 +121,10 @@ pub enum Route {
 }
 
 impl Route {
+    fn stage_id(self) -> ElementId {
+        ElementId::Name(SharedString::from(format!("route-stage-{self:?}")))
+    }
+
     pub fn shows_home_sidebar(self) -> bool {
         match self {
             Route::Home

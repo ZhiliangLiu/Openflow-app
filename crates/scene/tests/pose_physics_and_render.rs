@@ -1,7 +1,7 @@
 use scene::{
     ContactPin, ContactPinTarget, HorizontalPlacement, JointDragTarget, OrbitCamera, PosePreset,
-    PoseRenderChannel, PoseRenderer, PoseScene, PoseSubject, PreviewQuality, PreviewSize,
-    SceneConfig, SceneContext, SceneErrorCode, SkeletonJoint, Vec3, build_pose_prompt,
+    PoseRenderChannel, PoseRenderer, PoseScene, PoseStudioDocument, PoseSubject, PreviewQuality,
+    PreviewSize, SceneConfig, SceneContext, SceneErrorCode, SkeletonJoint, Vec3, build_pose_prompt,
     build_pose_prompt_with_slots, compose_color_coded_reference_sheet, encode_frame_png,
     solve_pose_scene,
 };
@@ -351,4 +351,25 @@ async fn near_plane_clipping_handles_close_camera_and_straddling_props() {
         .expect("close depth render");
     assert_eq!(depth_frame.rgba8().len(), 160 * 120 * 4);
     assert_eq!(depth_frame.rgba8()[0..4], [0, 0, 0, 255]);
+}
+
+#[test]
+fn pose_studio_document_parses_v1_and_legacy_scene_json() {
+    let scene = PoseScene::from_preset(PosePreset::DualHandHold);
+    let camera = OrbitCamera::default().orbit_by(35.0, 12.0).zoom_by(-0.4);
+    let document = PoseStudioDocument::new(scene.clone(), camera, true);
+
+    let v1_json = serde_json::to_vec(&document).expect("serialize v1 document");
+    let parsed_v1 = PoseStudioDocument::parse_json(&v1_json).expect("parse v1 document");
+    assert_eq!(parsed_v1.version, 1);
+    assert_eq!(parsed_v1.camera, camera);
+    assert!(parsed_v1.compose_two_slot_sheet);
+    assert_eq!(parsed_v1.scene.subjects.len(), 2);
+
+    let legacy_json = serde_json::to_vec(&scene).expect("serialize legacy scene");
+    let parsed_legacy = PoseStudioDocument::parse_json(&legacy_json).expect("parse legacy scene");
+    assert_eq!(parsed_legacy.version, 1);
+    assert_eq!(parsed_legacy.camera, OrbitCamera::default());
+    assert!(!parsed_legacy.compose_two_slot_sheet);
+    assert_eq!(parsed_legacy.scene.subjects.len(), 2);
 }

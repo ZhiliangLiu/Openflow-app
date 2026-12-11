@@ -2,12 +2,13 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement, Pixels,
-    RenderOnce, SharedString, Size as Dimensions, Styled as _, StyledImage as _, Window, canvas,
-    div, fill, img, point,
+    AnyElement, App, Bounds, ImageSource, IntoElement, ObjectFit, ParentElement, Path, PathBuilder,
+    Pixels, RenderOnce, SharedString, Styled as _, StyledImage as _, Window, canvas, div, img,
+    point, px, relative,
 };
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, ResolvedMode, TypographyRole};
 
+use crate::assets::cover_art_path;
 use crate::design::status::StatusBadge;
 use crate::design::typography;
 
@@ -16,8 +17,10 @@ use super::generative_art::{ArtTone, GenerativeArt};
 const FNV_OFFSET_BASIS: u64 = 14_695_981_039_346_656_037;
 const FNV_PRIME: u64 = 1_099_511_628_211;
 const COVER_ASPECT: f32 = 4.0 / 3.0;
-const DOT_OPACITY: f32 = 0.40;
-const MONOGRAM_OPACITY: f32 = 0.7;
+const SCRIM_HEIGHT_FRACTION: f32 = 0.44;
+const TOP_SCRIM_HEIGHT_FRACTION: f32 = 0.32;
+const MONOGRAM_OPACITY: f32 = 0.88;
+const WATERMARK_STROKE_PX: f32 = 1.25;
 
 fn cover_seed(project_id: &str) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
@@ -59,12 +62,15 @@ impl CoverArt {
 
 impl RenderOnce for CoverArt {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (radius, gap, text_primary) = {
+        let (radius, gap, text_primary, mode, scrim, top_scrim) = {
             let theme = cx.global::<AppTheme>();
             (
                 theme.style.radius.card,
                 theme.style.size_metrics(Size::Medium).gap,
                 theme.colors.text.primary,
+                theme.mode,
+                theme.cover_scrim(),
+                theme.cover_top_scrim(),
             )
         };
         let has_image = self.image.is_some();
@@ -75,6 +81,7 @@ impl RenderOnce for CoverArt {
             .filter(|_| !has_image)
             .map(|character| SharedString::from(character.to_string()));
         let seed = self.seed;
+        let curated_cover = cover_art_path(seed, mode);
         let image = self.image;
         let status = self.status;
 
@@ -91,17 +98,37 @@ impl RenderOnce for CoverArt {
                 cover
             })
             .when(!has_image, |cover| {
-                cover.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .child(GenerativeArt::new(seed).tone(ArtTone::Soft)),
-                )
+                cover
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .child(GenerativeArt::new(seed).tone(ArtTone::Soft)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .child(img(curated_cover).object_fit(ObjectFit::Cover).size_full()),
+                    )
             })
             .when_some(image, |cover, image| {
                 cover.child(img(image).object_fit(ObjectFit::Cover).size_full())
+            })
+            .when(monogram.is_some(), |cover| {
+                cover.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .w_full()
+                        .h(relative(SCRIM_HEIGHT_FRACTION))
+                        .bg(scrim),
+                )
             })
             .when_some(monogram, |cover, monogram| {
                 cover.child(
@@ -113,7 +140,17 @@ impl RenderOnce for CoverArt {
                 )
             })
             .when_some(status, |cover, status| {
-                cover.child(div().absolute().top(gap).right(gap).child(status))
+                cover
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(relative(TOP_SCRIM_HEIGHT_FRACTION))
+                            .bg(top_scrim),
+                    )
+                    .child(div().absolute().top(gap).right(gap).child(status))
             })
     }
 }
@@ -137,13 +174,13 @@ impl ParentElement for BrandBackdrop {
 
 impl RenderOnce for BrandBackdrop {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (wash, grid_color, grid_size, dot_size) = {
+        let (atmosphere, line_color, accent_color, mode) = {
             let theme = cx.global::<AppTheme>();
             (
-                theme.hero_wash(),
-                theme.colors.canvas.grid,
-                theme.style.canvas.grid_size,
-                theme.style.canvas.grid_dot,
+                theme.hero_atmosphere(),
+                theme.colors.text.primary,
+                theme.colors.accent.default,
+                theme.mode,
             )
         };
 
@@ -154,13 +191,43 @@ impl RenderOnce for BrandBackdrop {
             .w_full()
             .h_full()
             .overflow_hidden()
-            .child(div().absolute().top_0().left_0().size_full().bg(wash[0]))
-            .child(div().absolute().top_0().left_0().size_full().bg(wash[1]))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(atmosphere[0]),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(atmosphere[1]),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(atmosphere[2]),
+            )
             .child(
                 canvas(
-                    |_bounds, _window, _cx| (),
-                    move |bounds, _, window, _cx| {
-                        paint_dots(bounds, grid_color, grid_size, dot_size, window);
+                    move |bounds, _window, _cx| watermark_paths(bounds, mode),
+                    move |_bounds, paths, window, _cx| {
+                        if let Some(path) = paths.arch {
+                            window.paint_path(path, line_color.opacity(paths.line_alpha));
+                        }
+                        if let Some(path) = paths.flow {
+                            window.paint_path(path, accent_color.opacity(paths.accent_alpha));
+                        }
+                        if let Some(path) = paths.orb {
+                            window.paint_path(path, accent_color.opacity(paths.accent_alpha * 1.4));
+                        }
                     },
                 )
                 .absolute()
@@ -172,66 +239,102 @@ impl RenderOnce for BrandBackdrop {
     }
 }
 
-fn dot_opacity(normalized_distance: f32) -> f32 {
-    DOT_OPACITY * (1.0 - normalized_distance).clamp(0.0, 1.0)
+fn watermark_opacity(mode: ResolvedMode) -> (f32, f32) {
+    match mode {
+        ResolvedMode::Light => (0.075, 0.16),
+        ResolvedMode::Dark => (0.095, 0.22),
+    }
 }
 
-fn paint_dots(bounds: Bounds<Pixels>, color: Hsla, grid: Pixels, dot: Pixels, window: &mut Window) {
-    if bounds.size.width <= Pixels::ZERO
-        || bounds.size.height <= Pixels::ZERO
-        || grid <= Pixels::ZERO
-        || dot <= Pixels::ZERO
-    {
-        return;
+struct WatermarkPaths {
+    arch: Option<Path>,
+    flow: Option<Path>,
+    orb: Option<Path>,
+    line_alpha: f32,
+    accent_alpha: f32,
+}
+
+fn watermark_paths(bounds: Bounds<Pixels>, mode: ResolvedMode) -> WatermarkPaths {
+    let (line_alpha, accent_alpha) = watermark_opacity(mode);
+    if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+        return WatermarkPaths {
+            arch: None,
+            flow: None,
+            orb: None,
+            line_alpha,
+            accent_alpha,
+        };
     }
-    let center = bounds.center();
-    let half_width: f32 = (bounds.size.width / 2.0).into();
-    let half_height: f32 = (bounds.size.height / 2.0).into();
-    let half_diagonal = (half_width * half_width + half_height * half_height).sqrt();
-    if half_diagonal <= f32::EPSILON {
-        return;
-    }
-    let columns = (half_width / f32::from(grid)).ceil() as i32;
-    let rows = (half_height / f32::from(grid)).ceil() as i32;
-    let half_dot = dot / 2.0;
-    let right = bounds.origin.x + bounds.size.width;
-    let bottom = bounds.origin.y + bounds.size.height;
-    for column in -columns..=columns {
-        for row in -rows..=rows {
-            let dot_center = point(
-                center.x + grid * column as f32,
-                center.y + grid * row as f32,
-            );
-            if dot_center.x < bounds.origin.x
-                || dot_center.x > right
-                || dot_center.y < bounds.origin.y
-                || dot_center.y > bottom
-            {
-                continue;
-            }
-            let delta_x: f32 = (dot_center.x - center.x).into();
-            let delta_y: f32 = (dot_center.y - center.y).into();
-            let distance = (delta_x * delta_x + delta_y * delta_y).sqrt() / half_diagonal;
-            let opacity = dot_opacity(distance);
-            if opacity <= 0.0 {
-                continue;
-            }
-            let origin = point(dot_center.x - half_dot, dot_center.y - half_dot);
-            window.paint_quad(
-                fill(
-                    Bounds::new(origin, Dimensions::new(dot, dot)),
-                    color.opacity(opacity),
-                )
-                .corner_radii(half_dot),
-            );
-        }
+    let width: f32 = bounds.size.width.into();
+    let height: f32 = bounds.size.height.into();
+
+    let arch_height = (height * 0.82).min(width * 0.56).max(64.0);
+    let arch_width = arch_height * 0.72;
+    let radius = arch_width * 0.5;
+    let right_margin = (width * 0.08).max(16.0);
+    let center_x = f32::from(bounds.origin.x) + width - right_margin - radius;
+    let bottom_y = f32::from(bounds.origin.y) + height + arch_height * 0.12;
+    let spring_y = bottom_y - (arch_height - radius);
+    let left_x = center_x - radius;
+    let right_x = center_x + radius;
+
+    let mut arch_builder = PathBuilder::stroke(px(WATERMARK_STROKE_PX));
+    arch_builder.move_to(point(px(left_x), px(bottom_y)));
+    arch_builder.line_to(point(px(left_x), px(spring_y)));
+    arch_builder.arc_to(
+        point(px(radius), px(radius)),
+        px(0.),
+        false,
+        true,
+        point(px(right_x), px(spring_y)),
+    );
+    arch_builder.line_to(point(px(right_x), px(bottom_y)));
+
+    let flow_start_x = left_x + arch_width * 0.36;
+    let focal_x = left_x + arch_width * 0.65;
+    let focal_y = spring_y;
+    let mut flow_builder = PathBuilder::stroke(px(WATERMARK_STROKE_PX));
+    flow_builder.move_to(point(px(flow_start_x), px(bottom_y)));
+    flow_builder.cubic_bezier_to(
+        point(px(focal_x), px(focal_y)),
+        point(px(flow_start_x), px(spring_y + radius * 0.55)),
+        point(px(focal_x - radius * 0.18), px(focal_y + radius * 0.28)),
+    );
+
+    let orb_radius = (arch_width * 0.045).clamp(3.0, 7.0);
+    let mut orb_builder = PathBuilder::fill();
+    orb_builder.move_to(point(px(focal_x - orb_radius), px(focal_y)));
+    orb_builder.arc_to(
+        point(px(orb_radius), px(orb_radius)),
+        px(0.),
+        false,
+        true,
+        point(px(focal_x + orb_radius), px(focal_y)),
+    );
+    orb_builder.arc_to(
+        point(px(orb_radius), px(orb_radius)),
+        px(0.),
+        false,
+        true,
+        point(px(focal_x - orb_radius), px(focal_y)),
+    );
+    orb_builder.close();
+
+    WatermarkPaths {
+        arch: arch_builder.build().ok(),
+        flow: flow_builder.build().ok(),
+        orb: orb_builder.build().ok(),
+        line_alpha,
+        accent_alpha,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cover_seed, dot_opacity};
+    use super::{Bounds, cover_seed, point, px, watermark_opacity, watermark_paths};
+    use gpui_kit::Size as Dimensions;
     use std::collections::HashSet;
+    use theme::ResolvedMode;
 
     #[test]
     fn same_project_identifier_keeps_cover_seed() {
@@ -248,11 +351,28 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_dot_opacity_falls_toward_corners() {
-        assert!((dot_opacity(0.0) - 0.40).abs() < 1e-6);
-        assert!((dot_opacity(0.5) - 0.20).abs() < 1e-6);
-        assert_eq!(dot_opacity(1.0), 0.0);
-        assert_eq!(dot_opacity(2.0), 0.0);
-        assert!(dot_opacity(0.75) < dot_opacity(0.25));
+    fn watermark_paths_build_once_for_valid_bounds() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), Dimensions::new(px(400.), px(300.)));
+        let paths = watermark_paths(bounds, ResolvedMode::Light);
+        assert!(paths.arch.is_some());
+        assert!(paths.flow.is_some());
+        assert!(paths.orb.is_some());
+
+        let empty = watermark_paths(
+            Bounds::new(point(px(0.), px(0.)), Dimensions::new(px(0.), px(0.))),
+            ResolvedMode::Dark,
+        );
+        assert!(empty.arch.is_none());
+        assert!(empty.flow.is_none());
+        assert!(empty.orb.is_none());
+    }
+
+    #[test]
+    fn watermark_opacity_adapts_for_light_and_dark() {
+        let (light_line, light_accent) = watermark_opacity(ResolvedMode::Light);
+        let (dark_line, dark_accent) = watermark_opacity(ResolvedMode::Dark);
+        assert!((0.0..0.15).contains(&light_line));
+        assert!(dark_line > light_line);
+        assert!(dark_accent > light_accent);
     }
 }
