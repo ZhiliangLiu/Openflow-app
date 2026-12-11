@@ -175,7 +175,8 @@ fn async_methods_work_outside_tokio() {
     assert!(
         futures::executor::block_on(handle.list_skills())
             .expect("skills")
-            .is_empty()
+            .iter()
+            .any(|skill| skill.name == "protocol/entity")
     );
     assert!(
         futures::executor::block_on(handle.list_agent_sessions())

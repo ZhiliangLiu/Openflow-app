@@ -73,7 +73,14 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
             .expect("sessions")
             .is_empty()
     );
-    assert!(handle.list_skills().await.expect("skills").is_empty());
+    assert!(
+        handle
+            .list_skills()
+            .await
+            .expect("skills")
+            .iter()
+            .any(|skill| skill.name == "protocol/entity")
+    );
     assert!(handle.automations().await.expect("automations").is_empty());
 
     let page = handle

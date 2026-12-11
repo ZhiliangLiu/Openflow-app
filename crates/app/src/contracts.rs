@@ -133,6 +133,7 @@ impl StoragePaths {
 pub struct AppConfig {
     pub(crate) data_directory: PathBuf,
     pub(crate) installation_directory: PathBuf,
+    pub(crate) user_directory: Option<PathBuf>,
     pub(crate) log_config: LogConfig,
     pub(crate) runtime: Option<tokio::runtime::Handle>,
     pub(crate) credential_store: Option<Arc<dyn CredentialStore>>,
@@ -148,11 +149,17 @@ impl AppConfig {
         Self {
             data_directory,
             installation_directory,
+            user_directory: None,
             log_config,
             runtime: None,
             credential_store: None,
             update_config: UpdateConfig::from_build(),
         }
+    }
+
+    pub fn with_user_directory(mut self, directory: PathBuf) -> Self {
+        self.user_directory = Some(directory);
+        self
     }
 
     pub fn with_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
@@ -3087,6 +3094,7 @@ pub enum MentionScope {
     ProjectCanvases,
     CanvasFile { path: WorkspacePath },
     Assets { directory: AssetPath },
+    Templates,
 }
 
 #[derive(Clone, Debug)]
@@ -3149,6 +3157,9 @@ pub enum MentionCandidateRef {
     },
     AssetDirectory {
         path: AssetPath,
+    },
+    Template {
+        id: String,
     },
 }
 

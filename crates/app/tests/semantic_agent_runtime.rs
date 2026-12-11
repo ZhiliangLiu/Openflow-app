@@ -389,7 +389,7 @@ async fn frozen_project_context_persists_and_reuses_on_retry() {
     assert_eq!(output.outcome(), &RunOutcome::Completed);
     let first_requests = server.recorded_requests();
     assert_eq!(first_requests.len(), 1);
-    assert!(first_requests[0].contains("Semantic project references"));
+    assert!(first_requests[0].contains("V2: entities/*.xml"));
     assert!(first_requests[0].contains("Frozen Project"));
     assert!(first_requests[0].contains("Frozen Hero"));
 

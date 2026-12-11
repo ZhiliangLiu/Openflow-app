@@ -31,6 +31,7 @@ pub(crate) mod semantic_tools;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod session_store;
 pub(crate) mod skill_catalog;
+pub(crate) mod skill_tools;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod team_catalog;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]

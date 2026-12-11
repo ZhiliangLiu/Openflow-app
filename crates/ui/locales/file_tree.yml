@@ -14,12 +14,18 @@ file_tree.tab.skills:
 file_tree.skill.workflow:
   en: "Video production workflow"
   zh-CN: "视频制作工作流"
-file_tree.skill.canvas:
-  en: "Canvas operations guide"
-  zh-CN: "画布操作手册"
-file_tree.skill.v118workflow:
-  en: "v1.1.8 episode production workflow"
-  zh-CN: "v1.1.8 分集制作流程"
+file_tree.skill.asset_design:
+  en: "Asset design"
+  zh-CN: "资产设计"
+file_tree.skill.storyboard_shot:
+  en: "Storyboard and shot design"
+  zh-CN: "分镜与镜头设计"
+file_tree.skill.video_prompting:
+  en: "Video prompt syntax"
+  zh-CN: "视频提示词规范"
+file_tree.skill.project_migration:
+  en: "Project migration guide"
+  zh-CN: "项目迁移指南"
 file_tree.action.new_file:
   en: 'New file…'
   zh-CN: '新建文件…'

@@ -897,23 +897,16 @@ impl Render for LeftSidebarPanel {
             LeftTab::Skills => {
                 let mut list = v_flex().flex_1().min_h_0().gap_1();
                 for skill in &self.skills {
+                    if skill.name.starts_with("protocol/") {
+                        continue;
+                    }
                     let name = skill.name.clone();
-                    let label: SharedString = match (
-                        name.as_str(),
-                        skill.location.as_str(),
-                        skill.display_name.as_str(),
-                    ) {
-                        ("workflow", "skills/workflow/SKILL.md", "Video production workflow") => {
-                            t!("file_tree.skill.workflow").into()
-                        }
-                        ("canvas", "skills/canvas/SKILL.md", "Canvas operations guide") => {
-                            t!("file_tree.skill.canvas").into()
-                        }
-                        (
-                            "v118workflow",
-                            "skills/v118workflow/SKILL.md",
-                            "v1.1.8 episode production workflow",
-                        ) => t!("file_tree.skill.v118workflow").into(),
+                    let label: SharedString = match name.as_str() {
+                        "workflow" => t!("file_tree.skill.workflow").into(),
+                        "asset-design" => t!("file_tree.skill.asset_design").into(),
+                        "storyboard-shot" => t!("file_tree.skill.storyboard_shot").into(),
+                        "video-prompting" => t!("file_tree.skill.video_prompting").into(),
+                        "project-migration" => t!("file_tree.skill.project_migration").into(),
                         _ => skill.display_name.as_str().into(),
                     };
                     list = list.child(
