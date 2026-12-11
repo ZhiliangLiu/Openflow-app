@@ -1655,7 +1655,6 @@ impl AppHandle {
         Ok(change)
     }
 
-    #[expect(dead_code, reason = "generation wiring consumes this seam")]
     pub(crate) fn apply_freshness_inputs(
         &self,
         expected_version: u64,
@@ -2467,9 +2466,16 @@ impl AppHandle {
             SemanticRenameRequest::Rename { .. } => None,
         };
         if let Some((from, to)) = rekey {
-            crate::project_transaction::rekey_generation_ownership(&workspace, &epoch, &from, &to)
-                .await
-                .map_err(AgentEditError::from)?;
+            crate::media_generation::rekey_generation_ownership(
+                &workspace,
+                &self.0.media,
+                epoch.project(),
+                &from,
+                &to,
+                &cancel,
+            )
+            .await
+            .map_err(AgentEditError::from)?;
         }
         drop(lane);
         if let SemanticRenameRequest::Rename {

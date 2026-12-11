@@ -1,0 +1,145 @@
+_version: 2
+semantic_diagnostics.project_model.unknown:
+  en: 'The reference could not be checked (%{code})'
+  zh-CN: '无法检查该引用（%{code}）'
+semantic_diagnostics.project_model.invalid_xml:
+  en: 'The XML source is invalid'
+  zh-CN: 'XML 源文件无效'
+semantic_diagnostics.project_model.invalid_manifest:
+  en: 'The project manifest is invalid'
+  zh-CN: '项目清单无效'
+semantic_diagnostics.project_model.invalid_schema:
+  en: 'The source does not match the schema'
+  zh-CN: '源文件不符合结构定义'
+semantic_diagnostics.project_model.identity.invalid_alias:
+  en: 'Alias "%{expected}" is not allowed'
+  zh-CN: '不允许使用别名“%{expected}”'
+semantic_diagnostics.project_model.identity.duplicate_search_name:
+  en: 'Two objects share the search name "%{expected}"'
+  zh-CN: '两个对象使用了相同的搜索名“%{expected}”'
+semantic_diagnostics.project_model.xml.unknown_attribute:
+  en: 'Unknown attribute "%{field}"'
+  zh-CN: '未知属性“%{field}”'
+semantic_diagnostics.project_model.entity.default_variant_missing:
+  en: 'The default variant is missing'
+  zh-CN: '缺少默认变体'
+semantic_diagnostics.project_model.entity.default_variant_duplicate:
+  en: 'The default variant is defined more than once'
+  zh-CN: '默认变体被重复定义'
+semantic_diagnostics.project_model.duplicate_id:
+  en: 'The ID "%{expected}" is already in use'
+  zh-CN: 'ID“%{expected}”已被使用'
+semantic_diagnostics.project_model.output_owner_conflict:
+  en: 'Two generation nodes claim the same output'
+  zh-CN: '两个生成节点声明了同一输出'
+semantic_diagnostics.project_model.manifest.unknown_key:
+  en: 'Unknown manifest key "%{field}"'
+  zh-CN: '未知的清单字段“%{field}”'
+semantic_diagnostics.project_model.manifest.required_field:
+  en: 'The manifest field "%{field}" is required'
+  zh-CN: '清单字段“%{field}”为必填项'
+semantic_diagnostics.project_model.manifest.invalid_value:
+  en: 'Invalid value for "%{field}"; expected %{expected}'
+  zh-CN: '“%{field}”的值无效，应为 %{expected}'
+semantic_diagnostics.project_model.manifest.unsupported_version:
+  en: 'This project uses an unsupported schema version'
+  zh-CN: '此项目使用了不支持的清单版本'
+semantic_diagnostics.project_model.manifest.model_pair:
+  en: 'Provider and model must be set together'
+  zh-CN: '提供方与模型必须成对设置'
+semantic_diagnostics.project_model.invalid_markdown:
+  en: 'The Markdown source is invalid'
+  zh-CN: 'Markdown 源文件无效'
+semantic_diagnostics.project_model.upstream_source_invalid:
+  en: 'An upstream source is invalid'
+  zh-CN: '上游源文件无效'
+semantic_diagnostics.project_model.generation.invalid_creative_default:
+  en: 'The creative default is invalid'
+  zh-CN: '创作默认值无效'
+semantic_diagnostics.project_model.dependency_cycle:
+  en: 'The dependency graph contains a cycle'
+  zh-CN: '依赖图存在循环'
+semantic_diagnostics.project_model.missing_output:
+  en: 'The generated output is missing'
+  zh-CN: '缺少生成的输出'
+semantic_diagnostics.project_model.output_unverified:
+  en: 'The generated output has not been verified'
+  zh-CN: '生成的输出尚未校验'
+semantic_diagnostics.project_model.model_unavailable:
+  en: 'The selected model is unavailable'
+  zh-CN: '所选模型不可用'
+semantic_diagnostics.project_model.invalid_parameter:
+  en: 'Parameter "%{field}" is invalid'
+  zh-CN: '参数“%{field}”无效'
+semantic_diagnostics.project_model.required_slot_unavailable:
+  en: 'A required input has no reference'
+  zh-CN: '必填输入缺少引用'
+semantic_diagnostics.project_model.limit_exceeded:
+  en: 'The source exceeds a size limit'
+  zh-CN: '源文件超出大小限制'
+semantic_diagnostics.project_model.implicit_slot_dropped:
+  en: 'An implicit input was dropped'
+  zh-CN: '隐式输入已被丢弃'
+semantic_diagnostics.project_model.no_variant_media:
+  en: 'The variant has no media'
+  zh-CN: '该变体没有媒体'
+semantic_diagnostics.project_model.stale_plan:
+  en: 'The plan is out of date'
+  zh-CN: '计划已过期'
+semantic_diagnostics.project_model.manifest.identity_changed:
+  en: 'The project identity changed'
+  zh-CN: '项目标识已变更'
+semantic_diagnostics.project_model.manifest.read_only_field:
+  en: 'The field "%{field}" is read-only'
+  zh-CN: '字段“%{field}”为只读'
+semantic_diagnostics.project_model.ref.unclosed:
+  en: 'The reference is missing its closing brace'
+  zh-CN: '引用缺少右花括号'
+semantic_diagnostics.project_model.ref.too_long:
+  en: 'The reference is too long'
+  zh-CN: '引用过长'
+semantic_diagnostics.project_model.ref.invalid_id:
+  en: 'The reference contains an invalid identifier'
+  zh-CN: '引用包含无效标识符'
+semantic_diagnostics.project_model.ref.unexpected_token:
+  en: 'The reference contains an unexpected token'
+  zh-CN: '引用包含意外符号'
+semantic_diagnostics.project_model.ref.invalid_path_escape:
+  en: 'The media path escape is invalid'
+  zh-CN: '媒体路径转义无效'
+semantic_diagnostics.project_model.ref.invalid_path:
+  en: 'The media path is invalid'
+  zh-CN: '媒体路径无效'
+semantic_diagnostics.project_model.ref.unknown_selector:
+  en: 'The selector is unknown'
+  zh-CN: '未知选择器'
+semantic_diagnostics.project_model.ref.invalid_argument:
+  en: 'The selector argument is invalid'
+  zh-CN: '选择器参数无效'
+semantic_diagnostics.project_model.ref.numeric_overflow:
+  en: 'The selector number is out of range'
+  zh-CN: '选择器数值超出范围'
+semantic_diagnostics.project_model.ref.root_missing:
+  en: 'The referenced object was not found'
+  zh-CN: '找不到引用的对象'
+semantic_diagnostics.project_model.ref.root_ambiguous:
+  en: 'The reference matches more than one object'
+  zh-CN: '引用匹配到多个对象'
+semantic_diagnostics.project_model.ref.member_missing:
+  en: 'The referenced member was not found'
+  zh-CN: '找不到引用的成员'
+semantic_diagnostics.project_model.ref.selector_forbidden:
+  en: 'The selector cannot be used here'
+  zh-CN: '此处不能使用该选择器'
+semantic_diagnostics.project_model.ref.media_missing:
+  en: 'The referenced media file is missing'
+  zh-CN: '引用的媒体文件缺失'
+semantic_diagnostics.project_model.ref.selector_out_of_bounds:
+  en: 'The selector points outside the media'
+  zh-CN: '选择器指向媒体范围之外'
+semantic_diagnostics.project_model.ref.context_forbidden:
+  en: 'The reference cannot be used in this context'
+  zh-CN: '此上下文中不能使用该引用'
+semantic_diagnostics.project_model.ref.slot_unavailable:
+  en: 'The reference cannot fill this input'
+  zh-CN: '该引用无法填入此输入'

@@ -18,6 +18,7 @@ logging.workspace = true
 app.workspace = true
 theme.workspace = true
 node-graph.workspace = true
+project-model.workspace = true
 rich-text.workspace = true
 gpui-kit = { workspace = true, features = ["assets", "syntect"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "fs"] }

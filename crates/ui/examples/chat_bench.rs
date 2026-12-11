@@ -111,6 +111,7 @@ fn transcript_row(row: &TranscriptRow) -> AnyElement {
         | TranscriptRow::Question { .. }
         | TranscriptRow::PlanChecklist { .. }
         | TranscriptRow::SubAgent { .. }
+        | TranscriptRow::AssistantReferences { .. }
         | TranscriptRow::StatusNotice { .. } => div().into_any_element(),
     }
 }
