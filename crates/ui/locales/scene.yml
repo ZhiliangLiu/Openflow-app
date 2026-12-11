@@ -17,3 +17,21 @@ scene.preview.empty:
 scene.generate.unavailable:
   en: 'Scene generation is unavailable in this build.'
   zh-CN: '此版本暂不支持生成场景。'
+scene.tool.panorama:
+  en: 'Panorama'
+  zh-CN: '全景'
+scene.tool.relighting:
+  en: 'Relighting'
+  zh-CN: '重打光'
+scene.tool.multi_angle:
+  en: 'Multi-angle'
+  zh-CN: '多角度'
+scene.tool.panorama_description:
+  en: 'Render a panorama of the scene for this shot.'
+  zh-CN: '为这个镜头生成场景全景图。'
+scene.tool.relighting_description:
+  en: 'Preview the scene under new lighting.'
+  zh-CN: '在新光照下预览场景。'
+scene.tool.multi_angle_description:
+  en: 'Preview the scene from other camera angles.'
+  zh-CN: '从其他机位预览场景。'
