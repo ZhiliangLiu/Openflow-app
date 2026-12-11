@@ -96,7 +96,7 @@ impl Row {
         self
     }
 
-    pub(super) fn hide_label(mut self) -> Self {
+    pub(crate) fn hide_label(mut self) -> Self {
         self.label_hidden = true;
         self
     }

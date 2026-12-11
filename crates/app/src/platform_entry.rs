@@ -703,7 +703,7 @@ fn deletion_affects(
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn absolute_path(root: &Path, path: &WorkspacePath) -> PathBuf {
+pub(crate) fn absolute_path(root: &Path, path: &WorkspacePath) -> PathBuf {
     path.as_str()
         .split('/')
         .filter(|segment| !segment.is_empty())

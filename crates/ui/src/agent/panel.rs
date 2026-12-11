@@ -15,7 +15,7 @@ use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
 use crate::agent::cards;
-use crate::agent::composer::{Composer, ComposerEvent, ComposerModel};
+use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::BrandBackdrop;
@@ -38,6 +38,7 @@ const RETRY_TICK: Duration = Duration::from_secs(1);
 #[derive(Clone)]
 struct LastMessage {
     text: String,
+    mentions: Vec<PendingMention>,
     selection: Option<app::ModelSelection>,
 }
 
@@ -69,6 +70,8 @@ pub struct AgentPanel {
     generation: u64,
     error: Option<ChatError>,
     retry_task: Option<Task<()>>,
+    mention_query_task: Option<Task<()>>,
+    templates: Vec<app::TemplateEntry>,
     last_message: Option<LastMessage>,
     pending_prompt: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -99,6 +102,8 @@ impl AgentPanel {
             generation: 0,
             error: None,
             retry_task: None,
+            mention_query_task: None,
+            templates: Vec::new(),
             last_message: None,
             pending_prompt: None,
             _subscriptions: Vec::new(),
@@ -113,6 +118,7 @@ impl AgentPanel {
                     }
                     AppStateEvent::SnapshotReplaced => {
                         this.open_session(cx);
+                        this.load_templates(cx);
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
                         this.approvals = this.app_state.read(cx).approvals().to_vec();
@@ -134,10 +140,34 @@ impl AgentPanel {
         let composer_subscription = cx.subscribe(
             &composer,
             |this, _, event: &ComposerEvent, cx| match event {
-                ComposerEvent::Send { text, selection } => {
-                    this.send(text.to_string(), selection.clone(), cx);
+                ComposerEvent::Send {
+                    text,
+                    mentions,
+                    selection,
+                } => {
+                    this.send(text.to_string(), mentions.clone(), selection.clone(), cx);
                 }
                 ComposerEvent::Stop => this.stop(cx),
+                ComposerEvent::PreviewTemplate { id } => {
+                    let mention = app::AgentMention {
+                        id: format!("preview-{id}"),
+                        label: format!("template:{id}"),
+                        source: app::MentionSource::Template {
+                            id: id.clone(),
+                            template_kind: String::new(),
+                        },
+                        data_type: "STRING".to_owned(),
+                        value: serde_json::Value::Null,
+                    };
+                    this.locate_mention(mention, cx);
+                }
+                ComposerEvent::QueryMentions {
+                    request_id,
+                    scope,
+                    text,
+                } => {
+                    this.query_mentions(*request_id, scope.clone(), text.clone(), cx);
+                }
             },
         );
         panel._subscriptions.push(composer_subscription);
@@ -147,6 +177,7 @@ impl AgentPanel {
         panel._subscriptions.push(activation_subscription);
         panel.open_session(cx);
         panel.load_models(cx);
+        panel.load_templates(cx);
         panel
     }
 
@@ -253,7 +284,7 @@ impl AgentPanel {
                         if panel.generation == generation
                             && let Some(prompt) = panel.pending_prompt.take()
                         {
-                            panel.send(prompt, None, cx);
+                            panel.send(prompt, Vec::new(), None, cx);
                         }
                     }) {
                         logging::warn!(
@@ -383,7 +414,90 @@ impl AgentPanel {
     }
 
     pub fn submit_external_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
-        self.send(prompt, None, cx);
+        self.send(prompt, Vec::new(), None, cx);
+    }
+
+    pub fn refresh_templates(&mut self, cx: &mut Context<Self>) {
+        self.load_templates(cx);
+    }
+
+    pub fn attach_template(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self
+            .templates
+            .iter()
+            .find(|entry| entry.id() == id)
+            .cloned()
+        {
+            self.composer.update(cx, |composer, cx| {
+                composer.attach_template(&entry, window, cx);
+            });
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let id = id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(document) = handle.read_template(&id).await else {
+                return;
+            };
+            let entry = document.entry().clone();
+            if let Err(error) = cx.update(|window, cx| {
+                if let Some(panel) = this.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.composer.update(cx, |composer, cx| {
+                            composer.attach_template(&entry, window, cx);
+                        });
+                    });
+                }
+            }) {
+                logging::warn!(reason = ?error, "agent panel template attach dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn load_templates(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(templates) = handle.list_templates().await else {
+                return;
+            };
+            if let Err(error) = this.update(cx, |panel, cx| {
+                panel.templates = templates.clone();
+                panel
+                    .composer
+                    .update(cx, |composer, cx| composer.set_templates(templates, cx));
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before templates loaded");
+            }
+        })
+        .detach();
+    }
+
+    fn query_mentions(
+        &mut self,
+        request_id: u64,
+        scope: app::MentionScope,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        self.mention_query_task = Some(cx.spawn(async move |this, cx| {
+            let mut query = app::MentionQuery::new(scope).with_limit(20);
+            if !text.trim().is_empty() {
+                query = query.with_text(text);
+            }
+            let Ok(page) = handle.mention_candidates(query).await else {
+                return;
+            };
+            let items = page.items().to_vec();
+            if let Err(error) = this.update(cx, |panel, cx| {
+                panel.composer.update(cx, |composer, cx| {
+                    composer.apply_remote_mentions(request_id, items, cx);
+                });
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before mention query finished");
+            }
+        }));
     }
 
     pub fn jump_to_approval(&mut self, _approval_id: &app::ApprovalId, _cx: &mut Context<Self>) {}
@@ -426,7 +540,7 @@ impl AgentPanel {
         };
         self.retry_task = None;
         self.error = None;
-        self.send(last.text, last.selection, cx);
+        self.send(last.text, last.mentions, last.selection, cx);
     }
 
     fn locate_mention(&mut self, mention: app::AgentMention, cx: &mut Context<Self>) {
@@ -436,10 +550,11 @@ impl AgentPanel {
     fn send(
         &mut self,
         text: String,
+        mentions: Vec<PendingMention>,
         selection: Option<app::ModelSelection>,
         cx: &mut Context<Self>,
     ) {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && mentions.is_empty() {
             return;
         }
         let Some(session) = self.session.clone() else {
@@ -453,14 +568,35 @@ impl AgentPanel {
         self.error = None;
         self.last_message = Some(LastMessage {
             text: text.clone(),
+            mentions: mentions.clone(),
             selection: selection.clone(),
         });
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
         cx.spawn(async move |this, cx| {
+            let mut resolved = Vec::with_capacity(mentions.len());
+            for item in mentions {
+                match handle.resolve_mention(item.reference).await {
+                    Ok(mention) => resolved.push(mention),
+                    Err(error) => {
+                        if let Err(update_error) = this.update(cx, |panel, cx| {
+                            panel.report_error(error, cx);
+                            panel
+                                .composer
+                                .update(cx, |composer, cx| composer.set_running(false, cx));
+                        }) {
+                            logging::warn!(
+                                reason = ?update_error,
+                                "agent panel released after mention resolution error"
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
             let request = app::AgentMessage::new(
                 session,
-                app::UserMessage::new(text),
+                app::UserMessage::new(text).with_mentions(resolved),
                 app::RunOptions {
                     delivery: None,
                     selection,

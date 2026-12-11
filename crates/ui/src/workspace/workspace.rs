@@ -25,6 +25,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
 use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::ViewerOpenResult;
+use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
     OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, action_button, icon_button,
@@ -52,6 +53,7 @@ use crate::workspace::semantic_library::{
 use crate::workspace::tabs::{
     CenterMode, TabStripModel, WorkspaceTabTarget, rekey_path, tab_file_name, tab_labels,
 };
+use crate::workspace::template_preview::{TemplatePreviewEvent, TemplatePreviewPanel};
 
 actions!(
     openflow_workspace,
@@ -105,6 +107,7 @@ const CENTER_WIDTH_MIN: f32 = 420.0;
 const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
 const HISTORY_PANEL_WIDTH: f32 = 440.0;
 const TRASH_PANEL_WIDTH: f32 = 420.0;
+const TEMPLATE_PREVIEW_WIDTH: f32 = 380.0;
 const STATUS_SEPARATOR: &str = " · ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,8 +237,10 @@ pub struct WorkspaceShell {
     history: Entity<ProjectHistoryPanel>,
     trash: Entity<ProjectTrashPanel>,
     creative_studio: Entity<CreativeStudioPanel>,
+    template_preview: Entity<TemplatePreviewPanel>,
     history_open: bool,
     trash_open: bool,
+    template_preview_open: bool,
     compact_left_visible: bool,
     compact_left_overlay: bool,
     compact_right_open: bool,
@@ -285,6 +290,7 @@ impl WorkspaceShell {
         let history = cx.new(|cx| ProjectHistoryPanel::new(app_state.clone(), window, cx));
         let trash = cx.new(|cx| ProjectTrashPanel::new(app_state.clone(), window, cx));
         let creative_studio = cx.new(|cx| CreativeStudioPanel::new(window, cx));
+        let template_preview = cx.new(|cx| TemplatePreviewPanel::new(app_state.clone(), cx));
         let search_for_subscription = search.clone();
         let mut shell = Self {
             app_state: app_state.clone(),
@@ -313,8 +319,10 @@ impl WorkspaceShell {
             history,
             trash,
             creative_studio,
+            template_preview,
             history_open: false,
             trash_open: false,
+            template_preview_open: false,
             compact_left_visible: true,
             compact_left_overlay: false,
             compact_right_open: false,
@@ -367,6 +375,15 @@ impl WorkspaceShell {
                 FileTreeEvent::InsertSkill(skill) => this.agent.update(cx, |agent, cx| {
                     agent.insert_skill_command(skill, window, cx);
                 }),
+                FileTreeEvent::PreviewTemplate(id) => {
+                    this.open_template_preview(id.clone(), cx);
+                }
+                FileTreeEvent::InsertTemplate(id) => {
+                    this.attach_template_to_chat(id, window, cx);
+                }
+                FileTreeEvent::EditTemplateExternal(id) => {
+                    this.edit_template_external(id.clone(), window, cx);
+                }
                 FileTreeEvent::TabChanged(key) => {
                     this.left_tab_changed(key, cx);
                 }
@@ -376,6 +393,27 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(tree_subscription);
+        let template_preview_sub = cx.subscribe_in(
+            &shell.template_preview,
+            window,
+            |this, _, event: &TemplatePreviewEvent, window, cx| match event {
+                TemplatePreviewEvent::Insert(id) => {
+                    this.attach_template_to_chat(id, window, cx);
+                }
+                TemplatePreviewEvent::OpenDocument(path) => {
+                    this.open_target(
+                        WorkspaceTabTarget::Document(path.clone()),
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+                TemplatePreviewEvent::TemplatesChanged => {
+                    this.refresh_templates(cx);
+                }
+            },
+        );
+        shell._subscriptions.push(template_preview_sub);
         let library_subscription = cx.subscribe_in(
             &shell.library,
             window,
@@ -1460,12 +1498,80 @@ impl WorkspaceShell {
         }
     }
 
+    fn open_template_preview(&mut self, id: String, cx: &mut Context<Self>) {
+        self.template_preview_open = true;
+        self.template_preview
+            .update(cx, |panel, cx| panel.open(id, cx));
+        cx.notify();
+    }
+
+    fn refresh_templates(&mut self, cx: &mut Context<Self>) {
+        self.left.update(cx, |left, cx| left.load_templates(cx));
+        self.agent
+            .update(cx, |agent, cx| agent.refresh_templates(cx));
+    }
+
+    fn attach_template_to_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_tab != WorkspaceRightTab::Assistant {
+            self.right_tab = WorkspaceRightTab::Assistant;
+            if self.is_compact() {
+                self.compact_right_open = true;
+                self.compact_left_overlay = false;
+            }
+            self.persist_local_state(cx);
+            self.reset_columns(cx);
+        }
+        self.agent.update(cx, |agent, cx| {
+            agent.attach_template(id, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn edit_template_external(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle.open_template_in_editor(&id).await;
+            if let Err(error) = cx.update(|window, cx| match result {
+                Ok(entry) => {
+                    Toast::success(
+                        t!(
+                            "file_tree.template.toast.opened_editor",
+                            location = entry.location()
+                        )
+                        .into_owned(),
+                    )
+                    .push(window, cx);
+                    if let Some(workspace) = this.upgrade() {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.refresh_templates(cx);
+                            if workspace.template_preview_open {
+                                workspace
+                                    .template_preview
+                                    .update(cx, |panel, cx| panel.reload(cx));
+                            }
+                        });
+                    }
+                }
+                Err(error) => {
+                    ErrorCenter::report("templates.edit", error, cx);
+                }
+            }) {
+                logging::warn!(reason = ?error, "template external edit result dropped");
+            }
+        })
+        .detach();
+    }
+
     fn locate_mention(
         &mut self,
         mention: app::AgentMention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let app::MentionSource::Template { id, .. } = &mention.source {
+            self.open_template_preview(id.clone(), cx);
+            return;
+        }
         match mention_target(&mention.source) {
             Some(MentionTarget::Canvas(path, node)) => {
                 self.locate_canvas_node(path, node, window, cx)
@@ -2302,6 +2408,9 @@ impl WorkspaceShell {
                     .child(div().w(px(560.0)).child(inline_bar)),
             );
         }
+        if self.template_preview_open {
+            container = container.child(self.template_preview_overlay(cx));
+        }
         container.into_any_element()
     }
 
@@ -2907,6 +3016,33 @@ impl WorkspaceShell {
                     .min_h_0()
                     .p(padding)
                     .child(self.trash.clone().cached(full_size())),
+            )
+            .into_any_element()
+    }
+
+    fn template_preview_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let focus = self.template_preview.read(cx).focus_handle();
+        OverlayPanel::new("template-preview-overlay", Side::Left)
+            .width(px(TEMPLATE_PREVIEW_WIDTH))
+            .focus_handle(focus)
+            .restore_focus(self.main_focus.clone())
+            .on_dismiss(move |_, cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.template_preview_open = false;
+                    cx.notify();
+                });
+            })
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .p(padding)
+                    .child(self.template_preview.clone().cached(full_size())),
             )
             .into_any_element()
     }

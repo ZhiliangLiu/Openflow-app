@@ -9,6 +9,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -18,9 +19,11 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Row, SearchField,
-    SectionHeader, action_button, icon_button, input_style, tab_style, typography,
+    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
+    EmptyStateVariant, InlineAlert, Row, ScrollRegion, SearchField, SectionHeader, StatusTone,
+    action_button, icon_button, input_style, tab_style, typography,
 };
+use crate::i18n::localize_error;
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::SemanticLibrary;
@@ -30,6 +33,9 @@ pub enum FileTreeEvent {
     OpenCanvas(app::WorkspacePath),
     OpenDocument(app::WorkspacePath),
     InsertSkill(String),
+    PreviewTemplate(String),
+    InsertTemplate(String),
+    EditTemplateExternal(String),
     TabChanged(String),
     PathsRekeyed { from: String, to: String },
 }
@@ -44,6 +50,7 @@ enum LeftTab {
     Outline,
     Assets,
     Skills,
+    Templates,
     Library,
 }
 
@@ -54,6 +61,7 @@ impl LeftTab {
             LeftTab::Outline => "outline",
             LeftTab::Assets => "assets",
             LeftTab::Skills => "skills",
+            LeftTab::Templates => "templates",
             LeftTab::Library => "library",
         }
     }
@@ -64,6 +72,7 @@ impl LeftTab {
             "outline" => Some(LeftTab::Outline),
             "assets" => Some(LeftTab::Assets),
             "skills" => Some(LeftTab::Skills),
+            "templates" => Some(LeftTab::Templates),
             "library" => Some(LeftTab::Library),
             _ => None,
         }
@@ -126,6 +135,12 @@ pub struct LeftSidebarPanel {
     scroll: UniformListScrollHandle,
     tab: LeftTab,
     skills: Vec<app::SkillEntry>,
+    templates: Vec<app::TemplateEntry>,
+    templates_loading: bool,
+    templates_error: Option<app::AppError>,
+    template_filter: Entity<InputState>,
+    template_query: String,
+    template_kind: Option<app::TemplateKind>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,6 +159,22 @@ impl LeftSidebarPanel {
             InputEvent::Focus | InputEvent::Blur => cx.notify(),
             InputEvent::PressEnter { .. } => {}
         });
+        let template_filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("file_tree.template.filter_placeholder").into_owned())
+        });
+        let template_subscription = cx.subscribe_in(
+            &template_filter,
+            window,
+            |this, input, event, _, cx| match event {
+                InputEvent::Change => {
+                    this.template_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
+            },
+        );
         let focus_handle = cx.focus_handle().tab_stop(true);
         let focus_in = cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify());
         let focus_out = cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify());
@@ -166,7 +197,13 @@ impl LeftSidebarPanel {
             scroll: UniformListScrollHandle::new(),
             tab: LeftTab::Files,
             skills: Vec::new(),
-            _subscriptions: vec![subscription, focus_in, focus_out],
+            templates: Vec::new(),
+            templates_loading: false,
+            templates_error: None,
+            template_filter,
+            template_query: String::new(),
+            template_kind: None,
+            _subscriptions: vec![subscription, template_subscription, focus_in, focus_out],
         };
         let subscription = cx.subscribe(
             &app_state,
@@ -174,10 +211,12 @@ impl LeftSidebarPanel {
                 AppStateEvent::ProjectChanged => {
                     this.refresh(true, cx);
                     this.load_skills(cx);
+                    this.load_templates(cx);
                 }
                 AppStateEvent::SnapshotReplaced => {
                     this.refresh(false, cx);
                     this.load_skills(cx);
+                    this.load_templates(cx);
                 }
                 AppStateEvent::ExternalChange { path, .. } => this.invalidate_external(path, cx),
                 AppStateEvent::ProjectsListChanged
@@ -200,6 +239,7 @@ impl LeftSidebarPanel {
         panel.refresh_semantic_labels(cx);
         panel.refresh(true, cx);
         panel.load_skills(cx);
+        panel.load_templates(cx);
         panel
     }
 
@@ -373,6 +413,290 @@ impl LeftSidebarPanel {
             }
         })
         .detach();
+    }
+
+    pub fn load_templates(&mut self, cx: &mut Context<Self>) {
+        self.templates_loading = true;
+        self.templates_error = None;
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle.list_templates().await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    panel.templates_loading = false;
+                    match result {
+                        Ok(templates) => {
+                            panel.templates = templates;
+                            panel.templates_error = None;
+                        }
+                        Err(error) => {
+                            panel.templates_error = Some(error);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn templates_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let muted = theme.colors.text.muted;
+        let query = self.template_query.trim().to_ascii_lowercase();
+        let kind_filter = self.template_kind;
+        let matching: Vec<&app::TemplateEntry> = self
+            .templates
+            .iter()
+            .filter(|entry| kind_filter.is_none_or(|kind| entry.kind() == kind))
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.id().to_ascii_lowercase().contains(&query)
+                    || entry.display_name().to_ascii_lowercase().contains(&query)
+                    || entry.description().to_ascii_lowercase().contains(&query)
+            })
+            .collect();
+        let filter_row = h_flex()
+            .w_full()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(SearchField::new(&self.template_filter).with_size(Size::XSmall)),
+            )
+            .child(
+                icon_button(
+                    "file-tree-templates-refresh",
+                    Icon::new(concept(Concept::Retry)).xsmall(),
+                    t!("file_tree.action.refresh").into_owned(),
+                    !self.templates_loading,
+                    cx,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.load_templates(cx);
+                })),
+            );
+        let kind_buttons = h_flex()
+            .w_full()
+            .items_center()
+            .gap_1()
+            .child(
+                action_button("template-filter-all", true, cx)
+                    .xsmall()
+                    .when(kind_filter.is_none(), |btn| btn.outline())
+                    .when(kind_filter.is_some(), |btn| btn.ghost())
+                    .label(t!("file_tree.template.filter.all"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.template_kind = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("template-filter-drafting", true, cx)
+                    .xsmall()
+                    .when(kind_filter == Some(app::TemplateKind::Drafting), |btn| {
+                        btn.outline()
+                    })
+                    .when(kind_filter != Some(app::TemplateKind::Drafting), |btn| {
+                        btn.ghost()
+                    })
+                    .label(t!("file_tree.template.kind.drafting"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.template_kind = Some(app::TemplateKind::Drafting);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("template-filter-fragment", true, cx)
+                    .xsmall()
+                    .when(kind_filter == Some(app::TemplateKind::Fragment), |btn| {
+                        btn.outline()
+                    })
+                    .when(kind_filter != Some(app::TemplateKind::Fragment), |btn| {
+                        btn.ghost()
+                    })
+                    .label(t!("file_tree.template.kind.fragment"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.template_kind = Some(app::TemplateKind::Fragment);
+                        cx.notify();
+                    })),
+            );
+        let body: AnyElement = if self.templates_loading && self.templates.is_empty() {
+            typography(div().p_2(), TypographyRole::Caption, size, cx)
+                .text_color(muted)
+                .child(t!("file_tree.template.loading").into_owned())
+                .into_any_element()
+        } else if let Some(error) = &self.templates_error {
+            InlineAlert::new("file-tree-templates-error", localize_error(error).message)
+                .tone(StatusTone::Danger)
+                .action(
+                    action_button("file-tree-templates-retry", true, cx)
+                        .outline()
+                        .xsmall()
+                        .label(t!("agent.retry.button"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_templates(cx);
+                        })),
+                )
+                .into_any_element()
+        } else if matching.is_empty() {
+            EmptyState::new(
+                "file-tree-templates-empty",
+                Icon::new(concept(Concept::Document)),
+                t!("file_tree.template.empty").into_owned(),
+            )
+            .variant(EmptyStateVariant::Compact)
+            .into_any_element()
+        } else {
+            let mut list = v_flex().w_full().gap_1();
+            let groups = [
+                (
+                    app::TemplateKind::Drafting,
+                    t!("file_tree.template.group.drafting").into_owned(),
+                ),
+                (
+                    app::TemplateKind::Fragment,
+                    t!("file_tree.template.group.fragment").into_owned(),
+                ),
+            ];
+            for (group_kind, heading) in groups {
+                let items: Vec<&app::TemplateEntry> = matching
+                    .iter()
+                    .copied()
+                    .filter(|entry| entry.kind() == group_kind)
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
+                list = list.child(SectionHeader::new(heading));
+                for entry in items {
+                    let id = entry.id().to_owned();
+                    let preview_id = id.clone();
+                    let insert_id = id.clone();
+                    let edit_id = id.clone();
+                    let scope_label = match entry.scope() {
+                        app::TemplateScope::Builtin => {
+                            t!("file_tree.template.scope.builtin").into_owned()
+                        }
+                        app::TemplateScope::Global => {
+                            t!("file_tree.template.scope.global").into_owned()
+                        }
+                        app::TemplateScope::Project => {
+                            t!("file_tree.template.scope.project").into_owned()
+                        }
+                    };
+                    let edit_tooltip = if entry.scope() == app::TemplateScope::Builtin {
+                        t!("file_tree.template.action.copy_and_edit").into_owned()
+                    } else {
+                        t!("file_tree.template.action.edit_external").into_owned()
+                    };
+                    list = list.child(
+                        Row::new(ElementId::Name(format!("template-row-{id}").into()))
+                            .leading(
+                                Icon::new(concept(Concept::Document))
+                                    .xsmall()
+                                    .text_color(muted),
+                            )
+                            .label(entry.display_name().to_owned())
+                            .hide_label()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        typography(
+                                            div().min_w_0().truncate(),
+                                            TypographyRole::Control,
+                                            size,
+                                            cx,
+                                        )
+                                        .child(SharedString::from(entry.display_name().to_owned())),
+                                    )
+                                    .when(!entry.description().is_empty(), |col| {
+                                        col.child(
+                                            typography(
+                                                div().min_w_0().truncate(),
+                                                TypographyRole::Metadata,
+                                                size,
+                                                cx,
+                                            )
+                                            .text_color(muted)
+                                            .child(
+                                                SharedString::from(entry.description().to_owned()),
+                                            ),
+                                        )
+                                    }),
+                            )
+                            .trailing(
+                                Tag::new()
+                                    .outline()
+                                    .with_size(Size::XSmall)
+                                    .child(SharedString::from(scope_label)),
+                            )
+                            .trailing_actions(
+                                h_flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child(
+                                        icon_button(
+                                            ElementId::Name(format!("template-attach-{id}").into()),
+                                            Icon::new(concept(Concept::Add)).xsmall(),
+                                            t!("file_tree.template.action.attach").into_owned(),
+                                            true,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.emit(FileTreeEvent::InsertTemplate(
+                                                    insert_id.clone(),
+                                                ));
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_button(
+                                            ElementId::Name(format!("template-edit-{id}").into()),
+                                            Icon::new(concept(Concept::Personalization)).xsmall(),
+                                            edit_tooltip,
+                                            true,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.emit(FileTreeEvent::EditTemplateExternal(
+                                                    edit_id.clone(),
+                                                ));
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(FileTreeEvent::PreviewTemplate(preview_id.clone()));
+                            })),
+                    );
+                }
+            }
+            ScrollRegion::new("file-tree-templates-scroll")
+                .child(list)
+                .into_any_element()
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(filter_row)
+            .child(kind_buttons)
+            .child(v_flex().flex_1().min_h_0().child(body))
+            .into_any_element()
     }
 
     pub(super) fn set_active_tab(&mut self, path: Option<String>, cx: &mut Context<Self>) {
@@ -860,6 +1184,7 @@ impl Render for LeftSidebarPanel {
             (LeftTab::Outline, "file_tree.tab.outline"),
             (LeftTab::Assets, "file_tree.tab.assets"),
             (LeftTab::Skills, "file_tree.tab.skills"),
+            (LeftTab::Templates, "file_tree.tab.templates"),
             (LeftTab::Library, "file_tree.tab.library"),
         ];
         let content = match self.tab {
@@ -894,6 +1219,7 @@ impl Render for LeftSidebarPanel {
                 .into_any_element()
             }
             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
+            LeftTab::Templates => self.templates_tab(cx),
             LeftTab::Skills => {
                 let mut list = v_flex().flex_1().min_h_0().gap_1();
                 for skill in &self.skills {

@@ -1,9 +1,12 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
 
+use crate::adapters::file_manager;
 use crate::builtin_assets::{builtin_templates, find_builtin_template};
+use crate::platform_entry::absolute_path;
 use crate::{AppError, AppHandle, app_error};
 
 const PROJECT_TEMPLATE_ROOTS: [&str; 2] = [".agents/templates", ".openflow/templates"];
@@ -121,6 +124,20 @@ impl AppHandle {
         let handle = self.clone();
         let id = id.to_owned();
         self.on_runtime(async move { handle.copy_template_to_global_in_runtime(&id).await })
+            .await
+    }
+
+    pub async fn open_template_in_editor(&self, id: &str) -> Result<TemplateEntry, AppError> {
+        let handle = self.clone();
+        let id = id.to_owned();
+        self.on_runtime(async move { handle.open_template_in_editor_in_runtime(&id).await })
+            .await
+    }
+
+    pub async fn reveal_template(&self, id: &str) -> Result<(), AppError> {
+        let handle = self.clone();
+        let id = id.to_owned();
+        self.on_runtime(async move { handle.reveal_template_in_runtime(&id).await })
             .await
     }
 
@@ -268,6 +285,55 @@ impl AppHandle {
             scope: TemplateScope::Global,
             location: target_text,
         })
+    }
+
+    async fn resolve_template_file_path(&self, entry: &TemplateEntry) -> Result<PathBuf, AppError> {
+        let relative = WorkspacePath::parse(entry.location())?;
+        match entry.scope() {
+            TemplateScope::Project => {
+                let state = self.state();
+                let project = state.project()?;
+                Ok(absolute_path(project.root.path(), &relative))
+            }
+            TemplateScope::Global => {
+                let user_dir = self
+                    .0
+                    .user_directory
+                    .as_deref()
+                    .ok_or_else(|| app_error("app.lock_directory_unavailable"))?;
+                Ok(absolute_path(user_dir, &relative))
+            }
+            TemplateScope::Builtin => Err(app_error("app.invalid_path")),
+        }
+    }
+
+    async fn open_template_in_editor_in_runtime(
+        &self,
+        id: &str,
+    ) -> Result<TemplateEntry, AppError> {
+        let document = self.read_template_in_runtime(id).await?;
+        let entry = match document.entry().scope() {
+            TemplateScope::Builtin => match self.copy_template_to_global_in_runtime(id).await {
+                Ok(copied) => copied,
+                Err(error) if error.code().as_str() == "workspace.already_exists" => {
+                    self.read_template_in_runtime(id).await?.entry().clone()
+                }
+                Err(error) => return Err(error),
+            },
+            TemplateScope::Global | TemplateScope::Project => document.entry().clone(),
+        };
+        let path = self.resolve_template_file_path(&entry).await?;
+        let port = self.0.ports.file_manager().cloned();
+        let manager = port.ok_or_else(|| app_error("app.port_unavailable"))?;
+        manager.open(path).await?;
+        Ok(entry)
+    }
+
+    async fn reveal_template_in_runtime(&self, id: &str) -> Result<(), AppError> {
+        let document = self.read_template_in_runtime(id).await?;
+        let path = self.resolve_template_file_path(document.entry()).await?;
+        let port = self.0.ports.file_manager().cloned();
+        file_manager::reveal(port.as_ref(), path).await
     }
 }
 
