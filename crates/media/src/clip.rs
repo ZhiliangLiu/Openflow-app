@@ -275,14 +275,17 @@ impl FfmpegClipMaterializer {
             .last()
             .copied()
             .ok_or(ClipMaterializationError::DecodeFailed)?;
-        if first.abs() > TIMESTAMP_TOLERANCE_SECONDS {
+        if !first.is_finite() || first.abs() > TIMESTAMP_TOLERANCE_SECONDS {
             return Err(ClipMaterializationError::ExactBoundaryUnavailable);
         }
         let expected_last = last_frame_offset.as_secs_f64();
-        if (last - expected_last).abs() > TIMESTAMP_TOLERANCE_SECONDS {
+        if !last.is_finite() || (last - expected_last).abs() > TIMESTAMP_TOLERANCE_SECONDS {
             return Err(ClipMaterializationError::ExactBoundaryUnavailable);
         }
-        if times.windows(2).any(|pair| pair[1] <= pair[0]) {
+        if times
+            .windows(2)
+            .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[1] <= pair[0])
+        {
             return Err(ClipMaterializationError::ExactBoundaryUnavailable);
         }
         Ok(())
@@ -306,6 +309,9 @@ impl FfmpegClipMaterializer {
         let probed = self.run_ffprobe(&arguments, output, cancel, started)?;
         let probed_duration =
             first_seconds(&probed).ok_or(ClipMaterializationError::DecodeFailed)?;
+        if !probed_duration.is_finite() || probed_duration < 0.0 {
+            return Err(ClipMaterializationError::DecodeFailed);
+        }
         let expected = expected.as_secs_f64();
         if (probed_duration - expected).abs() > TIMESTAMP_TOLERANCE_SECONDS {
             return Err(ClipMaterializationError::ExactBoundaryUnavailable);
@@ -345,6 +351,7 @@ impl FfmpegClipMaterializer {
             .args(arguments)
             .arg("-protocol_whitelist")
             .arg("file")
+            .arg("-i")
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -537,17 +544,25 @@ fn spawn_error(error: &std::io::Error) -> ClipMaterializationError {
 }
 
 fn first_seconds(bytes: &[u8]) -> Option<f64> {
-    std::str::from_utf8(bytes)
-        .ok()?
-        .lines()
-        .find_map(|line| line.trim().parse::<f64>().ok())
+    std::str::from_utf8(bytes).ok()?.lines().find_map(|line| {
+        line.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+    })
 }
 
 fn frame_times(bytes: &[u8]) -> Vec<f64> {
     std::str::from_utf8(bytes)
         .map(|text| {
             text.lines()
-                .filter_map(|line| line.trim().trim_end_matches(',').parse::<f64>().ok())
+                .filter_map(|line| {
+                    line.trim()
+                        .trim_end_matches(',')
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                })
                 .collect()
         })
         .unwrap_or_default()

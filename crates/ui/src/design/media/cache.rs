@@ -312,6 +312,24 @@ impl ThumbnailCache {
         })
     }
 
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        for job in self.jobs.drain(..) {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        for (_, resident) in self.resident.drain() {
+            cx.drop_image(resident.image, None);
+        }
+        self.bytes_used = 0;
+        self.order.clear();
+        self.states.clear();
+        self.metadata.clear();
+        self.visible.clear();
+        self.prefetch.clear();
+        self.visible_since.clear();
+        self.evicted_while_requested.clear();
+        cx.notify();
+    }
+
     pub fn resident_bytes(&self) -> usize {
         self.bytes_used
     }
@@ -558,11 +576,14 @@ impl ThumbnailCache {
                     rung: decoded.rung,
                 };
                 if self.states.contains_key(&key.revision) {
+                    cx.drop_image(decoded.image, None);
+                    self.launch_jobs(cx);
                     return;
                 }
                 if let Some(existing) = self.resident.get_mut(&resolved) {
                     self.bytes_used = self.bytes_used.saturating_sub(existing.bytes);
-                    existing.image = decoded.image;
+                    let previous = std::mem::replace(&mut existing.image, decoded.image);
+                    cx.drop_image(previous, None);
                     existing.bytes = decoded.bytes;
                     existing.metadata = decoded.metadata;
                     existing.ready_at = cx.background_executor().now();
@@ -597,19 +618,22 @@ impl ThumbnailCache {
         self.order.push(key.clone());
     }
     fn timeout(&mut self, key: CacheKey, generation: u64, cx: &mut Context<Self>) {
-        let Some(job) = self
+        let Some(index) = self
             .jobs
             .iter()
-            .find(|job| job.key == key && job.generation == generation)
+            .position(|job| job.key == key && job.generation == generation)
         else {
             return;
         };
+        let job = self.jobs.remove(index);
         if job.cancel.load(Ordering::Relaxed) {
+            self.launch_jobs(cx);
             return;
         }
         job.cancel.store(true, Ordering::Relaxed);
         self.states.insert(key.revision, MediaState::TooLarge);
         cx.notify();
+        self.launch_jobs(cx);
     }
 
     fn enforce_budget(&mut self) -> Vec<Arc<RenderImage>> {

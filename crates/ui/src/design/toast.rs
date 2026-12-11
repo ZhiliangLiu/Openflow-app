@@ -1,5 +1,6 @@
 use std::any::TypeId;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::{
@@ -342,68 +343,76 @@ impl ToastLayer {
                 layer.dismiss(&id, window, cx);
             })
         };
-        let card = BaseToast::new("toast-card")
-            .transition_status(phase)
-            .aria_label(entry.toast.message.clone())
-            .track_focus(&entry.focus)
-            .occlude()
-            .flex()
-            .items_start()
-            .flex_1()
-            .min_w_0()
-            .gap(theme.style.space.control_gap)
-            .px(theme.style.space.panel_padding)
-            .py(theme.style.space.panel_padding)
-            .child(
-                h_flex()
-                    .h(metrics.button_height)
-                    .flex_shrink_0()
-                    .child(Icon::new(icon).with_size(metrics.icon).text_color(color)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        typography(div(), TypographyRole::Control, Size::Small, cx)
-                            .child(entry.toast.message.clone()),
-                    )
-                    .children(entry.toast.content.as_ref().map(|content| content(cx)))
-                    .when_some(entry.toast.action.as_ref(), |body, action| {
-                        let run = action.run.clone();
-                        body.child(
-                            action_button("toast-action", !closing, cx)
-                                .outline()
-                                .cursor_default()
-                                .small()
-                                .self_start()
-                                .label(action.label.clone())
-                                .on_click(move |_, window, cx| run(window, cx)),
-                        )
-                    }),
-            )
-            .child(
-                icon_button(
-                    "toast-close",
-                    concept(Concept::Close),
-                    t!("shell.action.close"),
-                    !closing,
-                    cx,
-                )
-                .xsmall()
-                .cursor_default()
+        let parent_id = Arc::new(entry.element_id.clone());
+        let card = BaseToast::new(ElementId::NamedChild(
+            parent_id.clone(),
+            "toast-card".into(),
+        ))
+        .transition_status(phase)
+        .aria_label(entry.toast.message.clone())
+        .track_focus(&entry.focus)
+        .occlude()
+        .flex()
+        .items_start()
+        .flex_1()
+        .min_w_0()
+        .gap(theme.style.space.control_gap)
+        .px(theme.style.space.panel_padding)
+        .py(theme.style.space.panel_padding)
+        .child(
+            h_flex()
+                .h(metrics.button_height)
                 .flex_shrink_0()
-                .on_click(close),
+                .child(Icon::new(icon).with_size(metrics.icon).text_color(color)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    typography(div(), TypographyRole::Control, Size::Small, cx)
+                        .child(entry.toast.message.clone()),
+                )
+                .children(entry.toast.content.as_ref().map(|content| content(cx)))
+                .when_some(entry.toast.action.as_ref(), |body, action| {
+                    let run = action.run.clone();
+                    body.child(
+                        action_button(
+                            ElementId::NamedChild(parent_id.clone(), "toast-action".into()),
+                            !closing,
+                            cx,
+                        )
+                        .outline()
+                        .cursor_default()
+                        .small()
+                        .self_start()
+                        .label(action.label.clone())
+                        .on_click(move |_, window, cx| run(window, cx)),
+                    )
+                }),
+        )
+        .child(
+            icon_button(
+                ElementId::NamedChild(parent_id.clone(), "toast-close".into()),
+                concept(Concept::Close),
+                t!("shell.action.close"),
+                !closing,
+                cx,
             )
-            .on_aux_click(cx.listener({
-                let id = id.clone();
-                move |layer, event: &ClickEvent, window, cx| {
-                    if event.is_middle_click() {
-                        layer.dismiss(&id, window, cx);
-                    }
+            .xsmall()
+            .cursor_default()
+            .flex_shrink_0()
+            .on_click(close),
+        )
+        .on_aux_click(cx.listener({
+            let id = id.clone();
+            move |layer, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    layer.dismiss(&id, window, cx);
                 }
-            }));
+            }
+        }));
 
         let card = Surface::new()
             .variant(SurfaceVariant::Floating)
@@ -504,13 +513,14 @@ mod tests {
 
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _,
-        IntoElement, Render, Role, Styled as _, TestAppContext, Window, WindowBounds,
-        WindowOptions, div, point, px, size,
+        AnyWindowHandle, AppContext as _, Bounds, Context, ElementId, FocusHandle,
+        InteractiveElement as _, IntoElement, Render, Role, Styled as _, TestAppContext, Window,
+        WindowBounds, WindowOptions, div, point, px, size,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -522,6 +532,13 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().track_focus(&self.0)
         }
+    }
+
+    fn toast_child(sequence: u64, name: &'static str) -> ElementId {
+        ElementId::NamedChild(
+            Arc::new(ElementId::NamedInteger("toast".into(), sequence)),
+            name.into(),
+        )
     }
 
     fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, FocusHandle) {
@@ -577,7 +594,7 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 window.render_frame(cx);
-                let card = window.find("toast-card");
+                let card = window.find(toast_child(0, "toast-card"));
                 assert_eq!(card.role(), Some(Role::Alert));
                 assert_eq!(card.label(), Some("Added to canvas"));
             })
@@ -585,8 +602,11 @@ mod tests {
         for control in ["toast-action", "toast-close"] {
             window
                 .update(cx, |_, window, cx| {
-                    window.hover(control, cx);
-                    assert_eq!(window.find(control).role(), Some(Role::Button));
+                    window.hover(toast_child(0, control), cx);
+                    assert_eq!(
+                        window.find(toast_child(0, control)).role(),
+                        Some(Role::Button)
+                    );
                 })
                 .expect("hover a toast control");
             cx.update(|cx| {
@@ -599,13 +619,16 @@ mod tests {
         }
         window
             .update(cx, |_, window, cx| {
-                window.click("toast-action", cx);
+                window.click(toast_child(0, "toast-action"), cx);
                 assert_eq!(actions.get(), 1);
-                assert!(window.try_find("toast-card").is_some());
+                assert!(window.try_find(toast_child(0, "toast-card")).is_some());
                 trigger.focus(window, cx);
                 window.render_frame(cx);
                 window.press("tab", cx);
-                assert_eq!(window.find("toast-action").focused(), Some(true));
+                assert_eq!(
+                    window.find(toast_child(0, "toast-action")).focused(),
+                    Some(true)
+                );
                 window.press("escape", cx);
                 assert!(trigger.is_focused(window));
             })
@@ -614,7 +637,7 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(window.try_find("toast-card").is_none());
+                assert!(window.try_find(toast_child(0, "toast-card")).is_none());
                 assert_eq!(closes.get(), 1);
             })
             .expect("verify dismissal");
@@ -638,13 +661,10 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 window.render_frame(cx);
-                let cards = window.find_all("toast-card");
-                assert_eq!(cards.len(), 2);
-                assert_eq!(
-                    cards.first().and_then(|card| card.label()),
-                    Some("Temporary")
-                );
-                assert_eq!(cards.last().and_then(|card| card.label()), Some("Updated"));
+                let temporary = window.find(toast_child(1, "toast-card"));
+                let updated = window.find(toast_child(0, "toast-card"));
+                assert_eq!(temporary.label(), Some("Temporary"));
+                assert_eq!(updated.label(), Some("Updated"));
             })
             .expect("verify stack order and replacement");
 
@@ -653,15 +673,18 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 window.render_frame(cx);
-                assert_eq!(window.find("toast-card").label(), Some("Updated"));
-                window.click("toast-close", cx);
+                assert_eq!(
+                    window.find(toast_child(0, "toast-card")).label(),
+                    Some("Updated")
+                );
+                window.click(toast_child(0, "toast-close"), cx);
             })
             .expect("close the persistent toast");
         elapse(cx, Duration::from_millis(250));
         window
             .update(cx, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(window.try_find("toast-card").is_none());
+                assert!(window.try_find(toast_child(0, "toast-card")).is_none());
             })
             .expect("verify close button dismissal");
     }
@@ -705,7 +728,7 @@ mod tests {
         elapse(cx, Duration::from_millis(450));
         window
             .update(cx, |_, window, cx| {
-                window.hover("toast-card", cx);
+                window.hover(toast_child(0, "toast-card"), cx);
                 window.render_frame(cx);
             })
             .expect("hover the toast");
@@ -713,7 +736,7 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(window.try_find("toast-card").is_some());
+                assert!(window.try_find(toast_child(0, "toast-card")).is_some());
             })
             .expect("verify the paused timer");
 
@@ -728,7 +751,7 @@ mod tests {
         window
             .update(cx, |_, window, cx| {
                 window.render_frame(cx);
-                assert!(window.try_find("toast-card").is_none());
+                assert!(window.try_find(toast_child(0, "toast-card")).is_none());
             })
             .expect("verify the resumed timer");
     }

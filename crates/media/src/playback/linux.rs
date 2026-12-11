@@ -137,7 +137,7 @@ impl MediaFactsBackend for GStreamerFactsBackend {
             DecodeKind::Video,
             frame_caps(output_caps(source, Some(request.max_size())))?,
         )?;
-        let raw = frame_at(&session, request.presentation_time(), cancel)?;
+        let raw = frame_at(&session, request.media_time(), cancel)?;
         let (media_time, frame) = convert_frame(raw)?;
         let presentation_time = media_time.saturating_sub(request.timeline_origin());
         let result = ExtractedFrame::new(presentation_time, media_time, frame);
@@ -515,7 +515,13 @@ impl PlaybackBackend for GStreamerBackend {
         }
         self.emit_state(session, &shared);
         if let Err(error) = self.dispatch(PlaybackCommand::Open(session, request, shared)) {
-            *lock(&self.control.live) = None;
+            let mut live = lock(&self.control.live);
+            if live
+                .as_ref()
+                .is_some_and(|current| current.session == session)
+            {
+                *live = None;
+            }
             return Err(error);
         }
         Ok(())
@@ -658,23 +664,27 @@ impl PlaybackBackend for GStreamerBackend {
     }
 
     fn close(&self, session: SessionId) {
-        let current = {
+        let should_close = {
             let mut live = lock(&self.control.live);
             if live
                 .as_ref()
                 .is_some_and(|current| current.session == session)
             {
-                live.take()
+                *lock(&self.control.closing) = Some(session);
+                live.take();
+                true
             } else {
-                None
+                false
             }
         };
-        if current.is_none() {
+        if !should_close {
             return;
         }
-        *lock(&self.control.closing) = Some(session);
         if self.dispatch(PlaybackCommand::Close(session)).is_err() {
-            *lock(&self.control.closing) = None;
+            let mut closing = lock(&self.control.closing);
+            if *closing == Some(session) {
+                *closing = None;
+            }
         }
     }
 
@@ -741,8 +751,13 @@ fn handle_playback_command(
             let current = active.take();
             match current {
                 Some(current) if current.session == session => current.teardown(control),
-                Some(current) => *active = Some(current),
-                None => {}
+                Some(current) => {
+                    *active = Some(current);
+                    control.emit(PlaybackEvent::Closed(session));
+                }
+                None => {
+                    control.emit(PlaybackEvent::Closed(session));
+                }
             }
         }
         PlaybackCommand::Play(session)
@@ -798,6 +813,8 @@ struct PendingSeek {
     target: Duration,
     mode: SeekMode,
     step: bool,
+    seqnum: gst::Seqnum,
+    started: Instant,
 }
 
 struct SeekRequest {
@@ -1077,12 +1094,14 @@ impl ActiveSession {
             };
         }
         match self.send_seek(request.target, request.mode) {
-            Ok(()) => {
+            Ok(seqnum) => {
                 self.pending = Some(PendingSeek {
                     revision: request.revision,
                     target: request.target,
                     mode: request.mode,
                     step: request.step,
+                    seqnum,
+                    started: Instant::now(),
                 });
             }
             Err(error) => {
@@ -1141,7 +1160,7 @@ impl ActiveSession {
         );
     }
 
-    fn send_seek(&self, target: Duration, mode: SeekMode) -> Result<(), PlaybackError> {
+    fn send_seek(&self, target: Duration, mode: SeekMode) -> Result<gst::Seqnum, PlaybackError> {
         let Some(pipeline) = self.pipeline.as_ref() else {
             return Err(PlaybackError::InvalidRequest);
         };
@@ -1151,6 +1170,7 @@ impl ActiveSession {
                 gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_NEAREST
             }
         };
+        let seqnum = gst::Seqnum::next();
         let event = gst::event::Seek::builder(
             self.rate,
             flags,
@@ -1159,12 +1179,12 @@ impl ActiveSession {
             gst::SeekType::None,
             gst::ClockTime::NONE,
         )
-        .seqnum(gst::Seqnum::next())
+        .seqnum(seqnum)
         .build();
         if !pipeline.send_event(event) {
             return Err(PlaybackError::Interrupted);
         }
-        Ok(())
+        Ok(seqnum)
     }
 
     fn change_transport_state(&mut self, control: &Control) {
@@ -1265,6 +1285,26 @@ impl ActiveSession {
         if self.pipeline.is_none() {
             return;
         }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.started.elapsed() >= SEEK_TIMEOUT)
+            && let Some(pending) = self.pending.take()
+        {
+            control.emit(PlaybackEvent::SeekFailed {
+                session: self.session,
+                revision: pending.revision,
+                error: PlaybackError::TimedOut,
+            });
+            self.change_transport_state(control);
+            if self.rate_pending {
+                self.rate_pending = false;
+                self.apply_rate(control);
+            }
+            if let Some(request) = self.queued.take() {
+                self.issue(control, request);
+            }
+        }
         if self.last_stamp_check.elapsed() >= SOURCE_CHECK_INTERVAL {
             self.last_stamp_check = Instant::now();
             if !self.verify_source(control) {
@@ -1299,7 +1339,7 @@ impl ActiveSession {
                 }
             }
             gst::MessageView::Eos(..) => self.handle_eos(control),
-            gst::MessageView::AsyncDone(..) => self.handle_async_done(control),
+            gst::MessageView::AsyncDone(..) => self.handle_async_done(control, message.seqnum()),
             _ => {}
         }
     }
@@ -1348,18 +1388,19 @@ impl ActiveSession {
         control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
     }
 
-    fn handle_async_done(&mut self, control: &Control) {
+    fn handle_async_done(&mut self, control: &Control, seqnum: gst::Seqnum) {
         let Some(pending) = self.pending.as_ref() else {
             return;
         };
         let observed = self.query_position().unwrap_or(pending.target);
-        let plausible = match pending.mode {
-            SeekMode::Accurate => {
-                observed.saturating_add(SEEK_ACK_TOLERANCE) >= pending.target
-                    && observed <= pending.target.saturating_add(SEEK_ACK_TOLERANCE)
-            }
-            SeekMode::Keyframe => observed <= pending.target,
-        };
+        let plausible = seqnum == pending.seqnum
+            || match pending.mode {
+                SeekMode::Accurate => {
+                    observed.saturating_add(SEEK_ACK_TOLERANCE) >= pending.target
+                        && observed <= pending.target.saturating_add(SEEK_ACK_TOLERANCE)
+                }
+                SeekMode::Keyframe => observed <= pending.target.saturating_add(SEEK_ACK_TOLERANCE),
+            };
         if !plausible {
             return;
         }
@@ -1368,7 +1409,7 @@ impl ActiveSession {
         };
         let position = match pending.mode {
             SeekMode::Accurate => pending.target,
-            SeekMode::Keyframe => observed.min(pending.target),
+            SeekMode::Keyframe => super::clamp_time(observed, self.duration),
         };
         {
             let mut gate = lock(&self.shared.gate);
@@ -2259,8 +2300,8 @@ impl Waveform {
             channels,
             total_frames,
             seen: 0,
-            minima: vec![0.0; bins * channels],
-            maxima: vec![0.0; bins * channels],
+            minima: vec![0.0; bins],
+            maxima: vec![0.0; bins],
         }
     }
 
@@ -2295,11 +2336,10 @@ impl Waveform {
                 if !value.is_finite() {
                     continue;
                 }
-                let at = bin * self.channels + channel;
-                if let Some(minimum) = self.minima.get_mut(at) {
+                if let Some(minimum) = self.minima.get_mut(bin) {
                     *minimum = minimum.min(value);
                 }
-                if let Some(maximum) = self.maxima.get_mut(at) {
+                if let Some(maximum) = self.maxima.get_mut(bin) {
                     *maximum = maximum.max(value);
                 }
             }
@@ -2309,13 +2349,10 @@ impl Waveform {
     }
 
     fn finish(self) -> Arc<[f32]> {
-        let mut values = Vec::with_capacity(self.bins * self.channels * 2);
+        let mut values = Vec::with_capacity(self.bins * 2);
         for bin in 0..self.bins {
-            for channel in 0..self.channels {
-                let at = bin * self.channels + channel;
-                values.push(self.minima.get(at).copied().unwrap_or(0.0));
-                values.push(self.maxima.get(at).copied().unwrap_or(0.0));
-            }
+            values.push(self.minima.get(bin).copied().unwrap_or(0.0));
+            values.push(self.maxima.get(bin).copied().unwrap_or(0.0));
         }
         Arc::from(values)
     }
@@ -3310,7 +3347,7 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("waveform result"));
-        assert_eq!(waveform.len(), 64 * 2 * 2);
+        assert_eq!(waveform.len(), 64 * 2);
         let mut loud = 0;
         for pair in waveform.as_chunks::<2>().0 {
             assert!(pair[0] <= pair[1]);

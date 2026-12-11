@@ -148,12 +148,15 @@ pub(crate) async fn stop(inner: Arc<RuntimeInner>, timeout: Duration) -> Result<
     }
     let deadline = tokio::time::Instant::now() + timeout;
     let mut scheduler = scheduler;
+    let mut scheduler_completed = false;
     let mut handles = Vec::new();
+    let mut completed_handles = 0usize;
     let result = tokio::time::timeout_at(deadline, async {
-        if let Some(scheduler) = scheduler.as_mut()
-            && scheduler.await.is_err()
-        {
-            logging::warn!("agent automation scheduler task ended unexpectedly");
+        if let Some(handle) = scheduler.as_mut() {
+            if handle.await.is_err() {
+                logging::warn!("agent automation scheduler task ended unexpectedly");
+            }
+            scheduler_completed = true;
         }
         handles = {
             let mut manager = manager(&inner);
@@ -169,6 +172,7 @@ pub(crate) async fn stop(inner: Arc<RuntimeInner>, timeout: Duration) -> Result<
                     "agent automation run task ended unexpectedly"
                 );
             }
+            completed_handles += 1;
         }
         let gate = manager(&inner).write_gate.clone();
         let _guard = gate.lock().await;
@@ -187,11 +191,17 @@ pub(crate) async fn stop(inner: Arc<RuntimeInner>, timeout: Duration) -> Result<
     if result.is_err() {
         {
             let mut manager = manager(&inner);
-            for (run_id, handle) in handles {
-                manager.active.insert(run_id, handle);
+            for (run_id, handle) in handles.into_iter().skip(completed_handles) {
+                if !handle.is_finished() {
+                    manager.active.insert(run_id, handle);
+                }
             }
-            if manager.scheduler.is_none() {
-                manager.scheduler = scheduler;
+            if !scheduler_completed
+                && manager.scheduler.is_none()
+                && let Some(handle) = scheduler
+                && !handle.is_finished()
+            {
+                manager.scheduler = Some(handle);
             }
         }
         let active = manager(&inner).active.keys().cloned().collect::<Vec<_>>();
@@ -1076,19 +1086,13 @@ async fn write_document(
     let gate = manager(inner).write_gate.clone();
     let _guard = gate.lock().await;
     let lease = {
-        let mut manager = manager(inner);
+        let manager = manager(inner);
         manager
             .lease
-            .take()
+            .clone()
             .ok_or(AgentError::AutomationUnavailable)?
     };
     let result = lease.replace(expected, &bytes).await;
-    {
-        let mut manager = manager(inner);
-        if manager.lease.is_none() {
-            manager.lease = Some(lease);
-        }
-    }
     if result.is_ok() {
         storage_ok(inner);
     }

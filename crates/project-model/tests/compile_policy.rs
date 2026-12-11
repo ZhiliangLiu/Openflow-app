@@ -859,7 +859,7 @@ fn text_prompts_bind_images_only_when_vision_is_enabled() {
         &text_schema(false),
         &MediaFacts::new(),
     );
-    assert!(plan_text(&explicit_image).contains("reference-image"));
+    assert!(!plan_text(&explicit_image).contains("reference-image"));
 }
 
 #[test]
@@ -2258,7 +2258,7 @@ fn fingerprints_bind_media_bytes_not_output_paths() {
     let incomplete = ready_plan(&snapshot, "consumer", &image_schema(), &MediaFacts::new());
     let incomplete_moved = ready_plan(&moved, "consumer", &image_schema(), &MediaFacts::new());
     assert!(!incomplete.content_bound());
-    assert_eq!(incomplete.fingerprint(), incomplete_moved.fingerprint());
+    assert_ne!(incomplete.fingerprint(), incomplete_moved.fingerprint());
 }
 
 #[test]

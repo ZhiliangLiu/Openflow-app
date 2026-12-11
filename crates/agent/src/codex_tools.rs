@@ -48,6 +48,8 @@ pub(crate) struct ApplyPatchTool {
 pub(crate) struct ViewImageTool {
     host: Arc<dyn ExecutionHost>,
     workspace: crate::contracts::WorkspaceId,
+    run_id: types::RunId,
+    scope: ToolScope,
 }
 
 pub(crate) struct ToolSearchTool {
@@ -121,8 +123,15 @@ impl ViewImageTool {
     pub(crate) fn new(
         host: Arc<dyn ExecutionHost>,
         workspace: crate::contracts::WorkspaceId,
+        run_id: types::RunId,
+        scope: ToolScope,
     ) -> Self {
-        Self { host, workspace }
+        Self {
+            host,
+            workspace,
+            run_id,
+            scope,
+        }
     }
 }
 
@@ -210,6 +219,7 @@ impl Tool for ExecCommandTool {
                         working_directory.display().to_string(),
                     )
                     .with_unsandboxed(unsandboxed)
+                    .with_run_id(self.run_id.clone())
                     .with_optional_reason(
                         call.arguments
                             .get("justification")
@@ -410,6 +420,28 @@ impl Tool for WriteStdinTool {
                 .and_then(Value::as_u64)
                 .map(|value| value.clamp(256, 200_000) as usize)
                 .unwrap_or(MAX_OUTPUT_CHARS);
+            if context.cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            {
+                let mut sessions = self.sessions.lock().await;
+                let Some(session) = sessions.get_mut(session_id) else {
+                    return Ok(ToolOutput::failure("命令会话不存在"));
+                };
+                if session.run_id != context.run_id {
+                    return Ok(ToolOutput::failure("命令会话不存在"));
+                }
+                if !chars.is_empty()
+                    && let Some(stdin) = session.child.stdin.as_mut()
+                {
+                    stdin
+                        .write_all(chars.as_bytes())
+                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                    stdin
+                        .flush()
+                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                }
+            }
             let deadline = Instant::now() + yield_time;
             loop {
                 if context.cancel.is_cancelled() {
@@ -419,12 +451,8 @@ impl Tool for WriteStdinTool {
                 let Some(session) = sessions.get_mut(session_id) else {
                     return Ok(ToolOutput::failure("命令会话不存在"));
                 };
-                if !chars.is_empty()
-                    && let Some(stdin) = session.child.stdin.as_mut()
-                {
-                    stdin
-                        .write_all(chars.as_bytes())
-                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                if session.run_id != context.run_id {
+                    return Ok(ToolOutput::failure("命令会话不存在"));
                 }
                 match session.child.try_wait() {
                     Ok(Some(status)) => {
@@ -491,8 +519,10 @@ impl Tool for ApplyPatchTool {
                 .map(|prepared| prepared.views.clone())
                 .unwrap_or_else(|| patch.views());
             if self.scope != ToolScope::Scheduled {
-                let approval =
-                    ApprovalRequest::Patch(PatchApproval::new(call.call_id.clone(), views.clone()));
+                let approval = ApprovalRequest::Patch(
+                    PatchApproval::new(call.call_id.clone(), views.clone())
+                        .with_run_id(self.run_id.clone()),
+                );
                 match self
                     .questions
                     .approve(approval, context.cancel.clone())
@@ -577,11 +607,18 @@ impl Tool for ViewImageTool {
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("path".to_owned()))?;
+            let request =
+                ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope);
+            let environment = self
+                .host
+                .environment(request, context.cancel.clone())
+                .await?;
             let files = self
                 .host
                 .files(self.workspace.clone(), context.cancel.clone())
                 .await?;
-            let bytes = files
+            let sandboxed = SandboxedFiles::new(files, environment);
+            let bytes = sandboxed
                 .read(PathBuf::from(path))
                 .await
                 .map_err(|_| ToolError::Failed("图片读取失败".to_owned()))?;
@@ -777,10 +814,11 @@ fn known_safe(argv: &[String]) -> bool {
     let argv = if argv.len() == 3 && argv[0] == "/bin/sh" && argv[1] == "-c" {
         let command = &argv[2];
         if command.chars().any(|character| {
-            matches!(
-                character,
-                '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`'
-            )
+            character.is_control()
+                || matches!(
+                    character,
+                    '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`' | '\n' | '\r'
+                )
         }) {
             return false;
         }
@@ -795,24 +833,247 @@ fn known_safe(argv: &[String]) -> bool {
         return false;
     };
     let program = program.to_string_lossy();
-    matches!(
-        program.as_ref(),
-        "ls" | "cat"
-            | "head"
-            | "tail"
-            | "wc"
-            | "pwd"
-            | "echo"
-            | "which"
-            | "stat"
-            | "file"
-            | "grep"
-            | "rg"
-            | "diff"
-    ) || (program == "git"
-        && argv
-            .get(1)
-            .is_some_and(|value| matches!(value.as_str(), "status" | "diff" | "log" | "show")))
+    match program.as_ref() {
+        "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "stat" | "file"
+        | "grep" | "diff" => true,
+        "rg" => safe_rg_args(&argv[1..]),
+        "git" => match argv.get(1).map(String::as_str) {
+            Some("status") => safe_git_readonly_args(&argv[2..]),
+            Some("log") => {
+                safe_git_readonly_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], false)
+            }
+            Some("show") => {
+                safe_git_readonly_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], true)
+            }
+            Some("diff") => {
+                safe_git_diff_args(&argv[2..]) && safe_git_diff_drivers(&argv[2..], true)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn safe_rg_args(args: &[String]) -> bool {
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--" {
+            return true;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            index += 1;
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (flag, has_value) = match long.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long, false),
+            };
+            match flag {
+                "ignore-case"
+                | "case-sensitive"
+                | "smart-case"
+                | "line-number"
+                | "no-line-number"
+                | "with-filename"
+                | "no-filename"
+                | "files-with-matches"
+                | "files-without-match"
+                | "count"
+                | "count-matches"
+                | "invert-match"
+                | "word-regexp"
+                | "line-regexp"
+                | "fixed-strings"
+                | "only-matching"
+                | "quiet"
+                | "hidden"
+                | "no-ignore"
+                | "files"
+                | "heading"
+                | "no-heading"
+                | "vimgrep"
+                | "json"
+                | "stats"
+                | "multiline"
+                | "follow"
+                | "text"
+                | "null"
+                | "no-messages"
+                | "column"
+                | "no-column" => {
+                    if has_value {
+                        return false;
+                    }
+                    index += 1;
+                }
+                "after-context" | "before-context" | "context" | "max-count" | "glob" | "iglob"
+                | "type" | "type-not" | "regexp" | "file" | "max-depth" | "max-columns"
+                | "color" | "sort" | "sortr" | "threads" => {
+                    index += if has_value { 1 } else { 2 };
+                }
+                _ => return false,
+            }
+            continue;
+        }
+        let short = &arg[1..];
+        let mut chars = short.chars().peekable();
+        let mut consumes_next = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                'i' | 's' | 'S' | 'n' | 'N' | 'H' | 'I' | 'l' | 'c' | 'v' | 'w' | 'x' | 'F'
+                | 'o' | 'q' | 'u' | 'a' | 'L' | 'p' | 'z' | '0' | 'U' => {}
+                'A' | 'B' | 'C' | 'm' | 'g' | 't' | 'T' | 'e' | 'f' | 'd' | 'M' | 'j' => {
+                    if chars.peek().is_none() {
+                        consumes_next = true;
+                    }
+                    break;
+                }
+                _ => return false,
+            }
+        }
+        index += if consumes_next { 2 } else { 1 };
+    }
+    true
+}
+
+fn safe_git_readonly_args(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            return true;
+        }
+        if !arg.starts_with('-') {
+            continue;
+        }
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        if matches!(
+            flag,
+            "--output"
+                | "--ext-diff"
+                | "--textconv"
+                | "--exec"
+                | "--upload-pack"
+                | "--no-index"
+                | "--paginate"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn safe_git_diff_args(args: &[String]) -> bool {
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--" {
+            return true;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            index += 1;
+            continue;
+        }
+        let (flag, has_value) = match arg.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (arg, false),
+        };
+        match flag {
+            "--stat"
+            | "--numstat"
+            | "--shortstat"
+            | "--summary"
+            | "--name-only"
+            | "--name-status"
+            | "--cached"
+            | "--staged"
+            | "--patch"
+            | "-p"
+            | "-u"
+            | "--no-patch"
+            | "-s"
+            | "--raw"
+            | "--check"
+            | "--compact-summary"
+            | "--no-color"
+            | "--ignore-space-change"
+            | "-b"
+            | "--ignore-all-space"
+            | "-w"
+            | "--ignore-blank-lines"
+            | "--ignore-cr-at-eol"
+            | "--no-ext-diff"
+            | "--no-textconv"
+            | "--no-renames"
+            | "--relative"
+            | "--full-index"
+            | "--binary"
+            | "--histogram"
+            | "--patience"
+            | "--minimal"
+            | "--pickaxe-regex"
+            | "--no-prefix"
+            | "--ita-invisible-in-index"
+            | "--base"
+            | "--ours"
+            | "--theirs"
+            | "-0"
+            | "-1"
+            | "-2"
+            | "-3" => {
+                if has_value {
+                    return false;
+                }
+                index += 1;
+            }
+            "--color"
+            | "--word-diff"
+            | "--unified"
+            | "--diff-filter"
+            | "--find-renames"
+            | "--find-copies"
+            | "--abbrev"
+            | "--src-prefix"
+            | "--dst-prefix"
+            | "--inter-hunk-context"
+            | "--function-context"
+            | "-W" => {
+                index += 1;
+            }
+            "-U" | "-S" | "-G" | "-M" | "-C" => {
+                index += if has_value { 1 } else { 2 };
+            }
+            _ if arg.starts_with("-U")
+                || arg.starts_with("-S")
+                || arg.starts_with("-G")
+                || arg.starts_with("-M")
+                || arg.starts_with("-C") =>
+            {
+                index += 1;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn safe_git_diff_drivers(args: &[String], default_patch: bool) -> bool {
+    let mut emits_patch = default_patch;
+    let mut no_ext_diff = false;
+    let mut no_textconv = false;
+    for arg in args {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        match flag {
+            "--no-ext-diff" => no_ext_diff = true,
+            "--no-textconv" => no_textconv = true,
+            "-s" | "--no-patch" => emits_patch = false,
+            "-p" | "--patch" | "-u" | "--stat" | "--numstat" | "--shortstat" | "--summary"
+            | "--name-only" | "--name-status" | "--raw" | "--word-diff" | "--dirstat"
+            | "--color-words" => emits_patch = true,
+            _ => {}
+        }
+    }
+    !emits_patch || (no_ext_diff && no_textconv)
 }
 
 fn capture<T: std::io::Read + Send + 'static>(
@@ -1025,6 +1286,81 @@ mod tests {
             "find".to_owned(),
             ".".to_owned(),
             "-delete".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls\ncat /etc/passwd".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls\rwhoami".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "rg".to_owned(),
+            "--pre".to_owned(),
+            "./hook".to_owned(),
+            "needle".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--output=outside".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--ext-diff".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "status".to_owned(),
+            "--output=outside".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "rg".to_owned(),
+            "-n".to_owned(),
+            "needle".to_owned(),
+            "src".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--stat".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned(),
+            "--stat".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "-p".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--oneline".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--no-ext-diff".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned()
+        ]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "show".to_owned(),
+            "--no-patch".to_owned()
         ]));
     }
 

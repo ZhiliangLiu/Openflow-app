@@ -2689,11 +2689,12 @@ async fn list_models_once(
     client: &TextClient,
     cancel: &CancellationToken,
 ) -> Result<Vec<DiscoveredModel>, ProviderError> {
-    let mut url =
+    let base_url =
         reqwest::Url::parse(&request_url(&client.config, Endpoint::Models)).map_err(|error| {
             ProviderError::invalid_config(format!("invalid model list url: {error}"))
         })?;
     let anthropic = client.config.protocol == Protocol::AnthropicMessages;
+    let mut url = base_url.clone();
     if anthropic {
         url.query_pairs_mut().append_pair("limit", "1000");
     }
@@ -2778,7 +2779,10 @@ async fn list_models_once(
                 "model list repeated a pagination cursor",
             ));
         }
-        url.query_pairs_mut().append_pair("after_id", &cursor);
+        url = base_url.clone();
+        url.query_pairs_mut()
+            .append_pair("limit", "1000")
+            .append_pair("after_id", &cursor);
     }
     Ok(models)
 }

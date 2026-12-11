@@ -73,8 +73,11 @@ struct SourceStamp {
 struct ItemEntry {
     duration: Option<Duration>,
     poster: Option<Arc<RenderImage>>,
+    poster_bytes: usize,
     frames: Option<ScrubFrames>,
+    frames_bytes: usize,
     peaks: Option<Arc<[f32]>>,
+    peaks_bytes: usize,
     bytes: usize,
     touched: u64,
 }
@@ -267,6 +270,7 @@ impl ExtractionService {
             };
             let result = this.update(cx, |service, cx| {
                 if let Some(result) = cached {
+                    service.requested.remove(&(key.clone(), kind));
                     service.apply(key, result, cx);
                     return;
                 }
@@ -386,33 +390,55 @@ impl ExtractionService {
 
     fn apply(&mut self, key: ItemKey, result: ExtractionResult, cx: &mut Context<Self>) {
         let touched = self.touch();
-        let entry = self.entries.entry(key).or_default();
-        match result {
-            ExtractionResult::Metadata(metadata) => entry.duration = metadata.duration,
-            ExtractionResult::Poster(_, frame) => {
-                if let Some((image, bytes)) = render_frame(frame) {
-                    entry.bytes = entry.bytes.saturating_add(bytes);
-                    entry.poster = Some(image);
-                }
-            }
-            ExtractionResult::ScrubFrames(frames) => {
-                let mut images = Vec::new();
-                for (position, frame) in frames {
+        let mut replaced_images = Vec::new();
+        let (old_bytes, new_bytes) = {
+            let entry = self.entries.entry(key).or_default();
+            let old_bytes = entry.bytes;
+            match result {
+                ExtractionResult::Metadata(metadata) => entry.duration = metadata.duration,
+                ExtractionResult::Poster(_, frame) => {
                     if let Some((image, bytes)) = render_frame(frame) {
-                        entry.bytes = entry.bytes.saturating_add(bytes);
-                        images.push((position, image));
+                        if let Some(previous) = entry.poster.replace(image) {
+                            replaced_images.push(previous);
+                        }
+                        entry.poster_bytes = bytes;
                     }
                 }
-                if !images.is_empty() {
-                    entry.frames = Some(Arc::from(images));
+                ExtractionResult::ScrubFrames(frames) => {
+                    let mut images = Vec::new();
+                    let mut frame_bytes = 0usize;
+                    for (position, frame) in frames {
+                        if let Some((image, bytes)) = render_frame(frame) {
+                            frame_bytes = frame_bytes.saturating_add(bytes);
+                            images.push((position, image));
+                        }
+                    }
+                    if !images.is_empty() {
+                        if let Some(previous) = entry.frames.replace(Arc::from(images)) {
+                            replaced_images.extend(previous.iter().map(|(_, image)| image.clone()));
+                        }
+                        entry.frames_bytes = frame_bytes;
+                    }
+                }
+                ExtractionResult::Waveform(peaks) => {
+                    entry.peaks_bytes = peaks.len().saturating_mul(4);
+                    entry.peaks = Some(peaks);
                 }
             }
-            ExtractionResult::Waveform(peaks) => {
-                entry.bytes = entry.bytes.saturating_add(peaks.len() * 4);
-                entry.peaks = Some(peaks);
-            }
+            entry.bytes = entry
+                .poster_bytes
+                .saturating_add(entry.frames_bytes)
+                .saturating_add(entry.peaks_bytes);
+            entry.touched = touched;
+            (old_bytes, entry.bytes)
+        };
+        self.bytes = self
+            .bytes
+            .saturating_sub(old_bytes)
+            .saturating_add(new_bytes);
+        for image in replaced_images {
+            cx.drop_image(image, None);
         }
-        entry.touched = touched;
         self.enforce_budget(cx);
         cx.notify();
     }
@@ -434,12 +460,12 @@ impl ExtractionService {
             .collect();
         candidates.sort_by_key(|(_, touched, _)| *touched);
         let mut dropped = Vec::new();
-        for (key, _, bytes) in candidates {
+        for (key, _, _) in candidates {
             if self.bytes <= MEMORY_BUDGET {
                 break;
             }
             if let Some(entry) = self.entries.remove(&key) {
-                self.bytes = self.bytes.saturating_sub(bytes);
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
                 dropped.extend(entry.images());
             }
         }

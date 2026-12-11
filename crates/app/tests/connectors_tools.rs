@@ -1,5 +1,8 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent::{ToolError, ToolRequest, ToolScope, WorkspaceId};
@@ -97,7 +100,8 @@ async fn start(root: &Path) -> (App, AppHandle, PathBuf) {
             data.clone(),
             installation,
             LogConfig::new(root.join("logs"), "test").with_stderr(false),
-        ),
+        )
+        .with_credential_store(Arc::new(common::MemoryCredentials::default())),
         PlatformPorts::default(),
     )
     .await

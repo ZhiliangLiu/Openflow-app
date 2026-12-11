@@ -227,7 +227,6 @@ mod tests {
             ".openflow/tasks",
             ".openflow/sessions",
             ".openflow/attachments",
-            ".openflow/journal",
             ".openflow/trash",
         ] {
             workspace

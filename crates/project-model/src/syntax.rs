@@ -1505,7 +1505,7 @@ fn is_reserved_platform_name(segment: &str) -> bool {
             .is_some_and(|byte| byte.is_ascii_digit() && *byte != b'0')
 }
 
-fn push_encoded_segment(output: &mut String, segment: &str) {
+pub(crate) fn push_encoded_segment(output: &mut String, segment: &str) {
     for byte in segment.bytes() {
         if is_unreserved(byte) {
             output.push(char::from(byte));

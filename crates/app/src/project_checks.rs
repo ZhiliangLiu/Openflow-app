@@ -92,10 +92,10 @@ pub(crate) async fn legacy_canvas_marker(
         return Ok(None);
     }
     let header = workspace
-        .read_limited(path, LEGACY_CANVAS_HEADER_BYTES, cancel)
+        .read_range(path, 0..LEGACY_CANVAS_HEADER_BYTES, cancel)
         .await;
     let header = match header {
-        Ok(content) => content.into_parts().0,
+        Ok(bytes) => bytes,
         Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
         Err(_) => return Ok(None),
     };

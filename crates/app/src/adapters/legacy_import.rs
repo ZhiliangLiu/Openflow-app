@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use types::CancellationToken;
 use workspace::SettingsStore;
 
-use super::connector_settings::servers_from;
+use super::connector_settings::{
+    a2a_token_credential_key, servers_from, web_search_credential_key,
+};
 
 const LEGACY_IMPORT_MARKER: &str = "legacy_import";
 const TEAM_CARD_DEADLINE: Duration = Duration::from_secs(5);
@@ -50,8 +52,8 @@ impl AppHandle {
         let mut updated = current;
         let mut report = LegacyImportReport::default();
         import_mcp_servers(&legacy, &mut updated, &mut report)?;
-        import_remote_teams(&legacy, &mut updated, &mut report).await?;
-        import_tool_configs(&legacy, &mut updated, &mut report)?;
+        import_remote_teams(self, &legacy, &mut updated, &mut report).await?;
+        import_tool_configs(self, &legacy, &mut updated, &mut report)?;
         if legacy.inbound_a2a {
             skip(&mut report, "a2a", "legacy.inbound_not_imported");
         }
@@ -136,9 +138,11 @@ fn import_mcp_servers(
     }
     let mut records = servers_from(updated)?;
     for draft in outcome.drafts() {
-        let duplicate = records
-            .iter()
-            .any(|record| record.name() == draft.name() && record.transport() == draft.transport());
+        let duplicate = records.iter().any(|record| {
+            record.name() == draft.name()
+                && std::mem::discriminant(record.transport())
+                    == std::mem::discriminant(draft.transport())
+        });
         if duplicate {
             skip(report, draft.name().to_owned(), "legacy.duplicate");
             continue;
@@ -189,6 +193,7 @@ fn write_servers(value: &mut Value, records: &[McpServerRecord]) -> Result<(), A
 }
 
 async fn import_remote_teams(
+    handle: &AppHandle,
     legacy: &LegacySettings,
     updated: &mut Value,
     report: &mut LegacyImportReport,
@@ -276,7 +281,11 @@ async fn import_remote_teams(
         };
         let record = A2aTeamRecord::new(card_url, card, now_ms());
         let record = match token {
-            Some(token) => record.with_token(token),
+            Some(token) => {
+                let key = a2a_token_credential_key(name)?;
+                handle.set_credential(&key, &logging::Secret::new(token.to_owned()))?;
+                record.with_token(key.reference())
+            }
             None => record,
         }
         .with_enabled(enabled);
@@ -324,6 +333,7 @@ fn legacy_card(value: Option<&Value>, fallback_name: &str) -> A2aCardSummary {
 }
 
 fn import_tool_configs(
+    handle: &AppHandle,
     legacy: &LegacySettings,
     updated: &mut Value,
     report: &mut LegacyImportReport,
@@ -336,7 +346,7 @@ fn import_tool_configs(
         return Ok(());
     };
     if let Some(search) = configs.get("webSearch") {
-        import_web_search(search, updated, report)?;
+        import_web_search(handle, search, updated, report)?;
     }
     if let Some(fetch) = configs.get("webFetch") {
         import_web_fetch(fetch, updated, report)?;
@@ -348,6 +358,7 @@ fn import_tool_configs(
 }
 
 fn import_web_search(
+    handle: &AppHandle,
     source: &Value,
     updated: &mut Value,
     report: &mut LegacyImportReport,
@@ -404,10 +415,14 @@ fn import_web_search(
     changed |= assign(section, "max_results", Value::from(max_results));
     changed |= assign(section, "timeout_ms", Value::from(timeout_ms));
     if let Some(secret) = deepseek {
-        changed |= assign(section, "deepseek_api_key", Value::String(secret));
+        let key = web_search_credential_key("deepseek_api_key")?;
+        handle.set_credential(&key, &logging::Secret::new(secret))?;
+        changed |= assign(section, "deepseek_api_key", Value::String(key.reference()));
     }
     if let Some(secret) = tavily {
-        changed |= assign(section, "tavily_api_key", Value::String(secret));
+        let key = web_search_credential_key("tavily_api_key")?;
+        handle.set_credential(&key, &logging::Secret::new(secret))?;
+        changed |= assign(section, "tavily_api_key", Value::String(key.reference()));
     }
     if changed {
         report.imported.push("web_search".to_owned());

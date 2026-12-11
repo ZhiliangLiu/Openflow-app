@@ -103,10 +103,11 @@ impl RenderOnce for OverlayPanel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         let side = self.side;
+        let present = self.present;
         let focus = self.focus;
         let restore = self.restore;
         let on_dismiss = self.on_dismiss;
-        let sample = Presence::new(("overlay-panel", id.clone()), self.present)
+        let sample = Presence::new(("overlay-panel", id.clone()), present)
             .transition(transition_policy(
                 MotionDuration::Normal,
                 MotionEasing::Enter,
@@ -147,28 +148,34 @@ impl RenderOnce for OverlayPanel {
                             format!("{id}-close"),
                             concept(Concept::Close),
                             t!("design.overlay.close"),
-                            true,
+                            present,
                             cx,
                         )
-                        .on_click(move |_, window, cx| {
-                            dismiss(close_dismiss.as_ref(), close_restore.as_ref(), window, cx);
+                        .when(present, |button| {
+                            button.on_click(move |_, window, cx| {
+                                dismiss(close_dismiss.as_ref(), close_restore.as_ref(), window, cx);
+                            })
                         }),
                     ),
                 )
             })
-            .on_key_down(
-                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                    if event.keystroke.key != "escape" {
-                        return;
-                    }
-                    cx.stop_propagation();
-                    dismiss(key_dismiss.as_ref(), key_restore.as_ref(), window, cx);
-                },
-            )
+            .when(present, |panel| {
+                panel.on_key_down(
+                    move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                        if event.keystroke.key != "escape" {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        dismiss(key_dismiss.as_ref(), key_restore.as_ref(), window, cx);
+                    },
+                )
+            })
             .children(self.children)
-            .child(PanelDismissArea {
-                handler: click_dismiss,
-                restore: click_restore,
+            .when(present, |panel| {
+                panel.child(PanelDismissArea {
+                    handler: click_dismiss,
+                    restore: click_restore,
+                })
             });
         panel = match side {
             Side::Left => panel
@@ -180,10 +187,11 @@ impl RenderOnce for OverlayPanel {
         };
         let panel = panel.refine_style(&self.style);
         match focus {
-            Some(focus) => panel
+            Some(focus) if present => panel
                 .track_focus(&focus)
                 .focus_trap(id.clone(), &focus)
                 .into_any_element(),
+            Some(focus) => panel.track_focus(&focus).into_any_element(),
             None => panel.into_any_element(),
         }
     }

@@ -64,7 +64,7 @@ impl AppHandle {
         if !record.enabled() {
             return Err(app_error("connectors.a2a_team_disabled"));
         }
-        let endpoint = endpoint_for(&record)?;
+        let endpoint = endpoint_for(self, &record)?;
         let client = A2aClient::new().map_err(AppError::from)?;
         let context = request_context(&cancel);
         let connection = client
@@ -121,7 +121,7 @@ fn record_for(value: &Value, team: &str) -> Result<A2aTeamRecord, AppError> {
     serde_json::from_value(record.clone()).map_err(|_| app_error("connectors.a2a_team_disabled"))
 }
 
-fn endpoint_for(record: &A2aTeamRecord) -> Result<A2aEndpoint, AppError> {
+fn endpoint_for(handle: &AppHandle, record: &A2aTeamRecord) -> Result<A2aEndpoint, AppError> {
     let mut endpoint = A2aEndpoint::new(record.card_url()).map_err(AppError::from)?;
     if let Some(origin) = record.approved_service_origin() {
         endpoint = endpoint
@@ -129,7 +129,8 @@ fn endpoint_for(record: &A2aTeamRecord) -> Result<A2aEndpoint, AppError> {
             .map_err(AppError::from)?;
     }
     if let Some(token) = record.token() {
-        endpoint = endpoint.with_token(token).map_err(AppError::from)?;
+        let resolved = handle.resolve_connector_secret(token)?;
+        endpoint = endpoint.with_token(resolved).map_err(AppError::from)?;
     }
     Ok(endpoint)
 }

@@ -290,7 +290,6 @@ fn compute_connection_digest(config: &providers::ProviderConfig, api_key: &str) 
     push_part(&mut input, &config.id);
     push_part(&mut input, config.protocol.as_str());
     push_part(&mut input, config.api_url.as_str());
-    push_part(&mut input, api_key);
     let mut headers: Vec<(&str, &str)> = config
         .headers
         .iter()
@@ -304,7 +303,10 @@ fn compute_connection_digest(config: &providers::ProviderConfig, api_key: &str) 
     if let Ok(extra) = serde_json::to_string(&config.extra) {
         push_part(&mut input, &extra);
     }
-    sha256_hex(input.as_bytes())
+    let key = blake3::derive_key("openflow.connection_revision.v1", api_key.as_bytes());
+    blake3::keyed_hash(&key, input.as_bytes())
+        .to_hex()
+        .to_string()
 }
 
 fn push_part(input: &mut String, value: &str) {

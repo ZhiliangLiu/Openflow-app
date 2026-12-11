@@ -40,6 +40,7 @@ impl<K: Clone + Eq + Hash> SpatialIndex<K> {
     }
 
     pub(crate) fn insert(&mut self, key: K, rect: Rect, order: u32) {
+        self.remove(&key);
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         self.place(IndexEntry {

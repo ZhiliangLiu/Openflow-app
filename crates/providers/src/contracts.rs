@@ -3996,6 +3996,7 @@ pub struct MediaClient {
     pub(crate) checkpoints: std::sync::Arc<dyn TaskCheckpointSink>,
     pub(crate) inline_assets: Option<std::sync::Arc<dyn InlineAssetDelivery>>,
     pub(crate) http: reqwest::Client,
+    pub(crate) allow_loopback_downloads: bool,
 }
 
 impl Clone for MediaClient {
@@ -4005,6 +4006,7 @@ impl Clone for MediaClient {
             checkpoints: self.checkpoints.clone(),
             inline_assets: self.inline_assets.clone(),
             http: self.http.clone(),
+            allow_loopback_downloads: self.allow_loopback_downloads,
         }
     }
 }
@@ -4019,7 +4021,14 @@ impl MediaClient {
             checkpoints,
             inline_assets: None,
             http: crate::media::http_client()?,
+            allow_loopback_downloads: false,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn with_loopback_downloads_for_tests(mut self) -> Self {
+        self.allow_loopback_downloads = true;
+        self
     }
 
     pub fn generate(

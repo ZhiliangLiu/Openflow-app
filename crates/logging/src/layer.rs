@@ -106,6 +106,20 @@ impl<'a> FieldVisitor<'a> {
 impl Visit for FieldVisitor<'_> {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         let name = field.name();
+        if name == "message" {
+            let Some(module) = self.module else {
+                return;
+            };
+            let Some(text) = formatted_text(value) else {
+                return;
+            };
+            let trimmed = text
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or(&text);
+            self.message = self.vocabulary.message(trimmed, module).map(str::to_owned);
+            return;
+        }
         if !text_field_name(name) {
             return;
         }
@@ -345,6 +359,7 @@ mod tests {
         let subscriber =
             Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
         let formatted = AtomicBool::new(false);
+        let message_formatted = AtomicBool::new(false);
 
         tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(
@@ -375,7 +390,7 @@ mod tests {
                 project_id = %"project-7",
                 "error.source" = "SYNTHETIC_SOURCE"
             );
-            tracing::info!(target: "agent", "{:?}", RawValue(&formatted));
+            tracing::info!(target: "agent", "{:?}", RawValue(&message_formatted));
         });
 
         let entry = stream.try_next().expect("captured event");
