@@ -34,7 +34,9 @@ use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route, control_size};
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
-use crate::workspace::file_tree::{DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry};
+use crate::workspace::file_tree::{
+    DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry, is_canvas_path,
+};
 use crate::workspace::project_history::ProjectHistoryPanel;
 use crate::workspace::project_trash::ProjectTrashPanel;
 use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
@@ -43,7 +45,7 @@ use crate::workspace::semantic_library::{
     BeginEntityCreation, SemanticLibrary, SemanticLibraryEvent,
 };
 use crate::workspace::tabs::{
-    CenterMode, TabStripModel, WorkspaceTabTarget, tab_file_name, tab_labels,
+    CenterMode, TabStripModel, WorkspaceTabTarget, rekey_path, tab_file_name, tab_labels,
 };
 
 actions!(
@@ -203,6 +205,10 @@ pub struct WorkspaceShell {
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
     canvas_subscription: Option<Subscription>,
     canvas_path: Option<app::WorkspacePath>,
+    loading_canvas: Option<app::WorkspacePath>,
+    canvas_load_generation: u64,
+    restoring_canvas: bool,
+    canvas_restore_attempted: bool,
     pending_canvas_focus: Option<(app::WorkspacePath, app::NodeId)>,
     document: Option<Entity<DocumentPanel>>,
     agent: Entity<AgentPanel>,
@@ -233,6 +239,8 @@ pub struct WorkspaceShell {
     show_search: bool,
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
+    local_state_saving: bool,
+    pending_local_state: Option<app::ProjectLocalState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -274,6 +282,10 @@ impl WorkspaceShell {
             semantic_canvas: None,
             canvas_subscription: None,
             canvas_path: None,
+            loading_canvas: None,
+            canvas_load_generation: 0,
+            restoring_canvas: false,
+            canvas_restore_attempted: false,
             pending_canvas_focus: None,
             document: None,
             agent,
@@ -304,14 +316,11 @@ impl WorkspaceShell {
             show_search: false,
             error: None,
             save_badge_settle: None,
+            local_state_saving: false,
+            pending_local_state: None,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(event, AppStateEvent::ProjectChanged) {
-                this.semantic_canvas = None;
-                this.canvas_path = None;
-                this.pending_canvas_focus = None;
-            }
             if matches!(
                 event,
                 AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
@@ -449,6 +458,10 @@ impl WorkspaceShell {
             self.semantic_canvas = None;
             self.canvas_subscription = None;
             self.canvas_path = None;
+            self.loading_canvas = None;
+            self.canvas_load_generation = self.canvas_load_generation.wrapping_add(1);
+            self.restoring_canvas = false;
+            self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
             self.document = None;
             self.tabs = TabStripModel::new();
@@ -456,20 +469,33 @@ impl WorkspaceShell {
             self.library_overlay = false;
             self.left_auto_collapsed = false;
             self.local_state = None;
+            self.pending_local_state = None;
         }
-        self.local_state = self.app_state.read(cx).local_project_state();
+        if self.local_state.is_none() {
+            self.local_state = self.app_state.read(cx).local_project_state();
+        }
         self.load_layout(cx);
         if project_key.is_none() {
             self.semantic_canvas = None;
             self.canvas_subscription = None;
             self.canvas_path = None;
+            self.loading_canvas = None;
+            self.restoring_canvas = false;
+            self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
             self.document = None;
             self.tabs = TabStripModel::new();
+            self.pending_local_state = None;
             self.sync_file_tree_tab(cx);
             return;
         }
-        if self.semantic_canvas.is_none() {
+        if self.semantic_canvas.is_none()
+            && self.loading_canvas.is_none()
+            && !self.restoring_canvas
+            && !self.canvas_restore_attempted
+        {
+            self.restoring_canvas = true;
+            self.canvas_restore_attempted = true;
             self.restore_canvas(cx);
         }
         cx.notify();
@@ -484,18 +510,24 @@ impl WorkspaceShell {
         let handle = self.app_state.read(cx).handle().clone();
         let project_key = self.project_key(cx);
         cx.spawn(async move |this, cx| {
-            let mut found = None;
+            let mut last_path = None;
+            let mut loaded = None;
+            let mut load_error = None;
             if let Some(last) = last
                 && let Ok(path) = app::WorkspacePath::parse(&last)
-                && handle.open_semantic_canvas(&path).await.is_ok()
             {
-                found = Some(path);
+                last_path = Some(path.clone());
+                match handle.open_semantic_canvas(&path).await {
+                    Ok(view) => loaded = Some((path, view)),
+                    Err(error) => load_error = Some(error),
+                }
             }
-            if found.is_none() {
+            if loaded.is_none() {
                 let mut queue = match app::WorkspacePath::parse("canvases") {
                     Ok(path) => vec![path],
-                    Err(_) => return,
+                    Err(_) => Vec::new(),
                 };
+                let mut candidates = Vec::new();
                 while let Some(directory) = queue.pop() {
                     let Ok(entries) = handle.list_project_entries(&directory).await else {
                         continue;
@@ -505,45 +537,106 @@ impl WorkspaceShell {
                             queue.push(entry.path().clone());
                             continue;
                         }
-                        if !entry
-                            .path()
-                            .as_str()
-                            .to_ascii_lowercase()
-                            .ends_with(".json")
-                        {
-                            continue;
-                        }
-                        if handle.open_semantic_canvas(entry.path()).await.is_ok() {
-                            found = Some(entry.path().clone());
-                            break;
+                        if is_canvas_path(entry.path().as_str()) {
+                            candidates.push(entry.path().clone());
                         }
                     }
-                    if found.is_some() {
-                        break;
+                }
+                candidates.sort_by(|left, right| {
+                    let left_main = left.as_str() == "canvases/main.json";
+                    let right_main = right.as_str() == "canvases/main.json";
+                    right_main
+                        .cmp(&left_main)
+                        .then_with(|| left.as_str().cmp(right.as_str()))
+                });
+                for candidate in candidates {
+                    if last_path.as_ref() == Some(&candidate) {
+                        continue;
+                    }
+                    match handle.open_semantic_canvas(&candidate).await {
+                        Ok(view) => {
+                            loaded = Some((candidate, view));
+                            break;
+                        }
+                        Err(error) => {
+                            if load_error.as_ref().is_none_or(canvas_file_missing) {
+                                load_error = Some(error);
+                            }
+                        }
                     }
                 }
             }
-            let Some(path) = found else {
-                return;
-            };
             let Some(this) = this.upgrade() else {
                 return;
             };
             this.update(cx, |workspace, cx| {
-                if workspace.project_key(cx) == project_key {
-                    workspace.open_canvas_target(path, cx);
+                if workspace.project_key(cx) != project_key {
+                    return;
+                }
+                workspace.restoring_canvas = false;
+                if workspace.semantic_canvas.is_some() || workspace.loading_canvas.is_some() {
+                    return;
+                }
+                match loaded {
+                    Some((path, view)) => {
+                        if let Some(error) = load_error.filter(|error| !canvas_file_missing(error))
+                        {
+                            ErrorCenter::report("canvas.semantic.load", error, cx);
+                        }
+                        workspace.install_loaded_canvas(path, view, cx);
+                    }
+                    None => {
+                        if let Some(error) = load_error.filter(|error| !canvas_file_missing(error))
+                        {
+                            ErrorCenter::report("canvas.semantic.load", error, cx);
+                        }
+                    }
                 }
             });
         })
         .detach();
     }
 
-    fn open_canvas_target(&mut self, path: app::WorkspacePath, cx: &mut Context<Self>) {
+    fn install_loaded_canvas(
+        &mut self,
+        path: app::WorkspacePath,
+        view: app::SemanticCanvasView,
+        cx: &mut Context<Self>,
+    ) {
         self.tabs
             .open_pinned(WorkspaceTabTarget::Canvas(path.clone()));
         self.sync_file_tree_tab(cx);
         self.mode = CenterMode::Canvas;
-        self.open_canvas(path, cx);
+        self.install_canvas_view(path, view, false, cx);
+    }
+
+    fn install_canvas_view(
+        &mut self,
+        path: app::WorkspacePath,
+        view: app::SemanticCanvasView,
+        persist_last_canvas: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let app_state = self.app_state.clone();
+        let panel = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
+        let subscription = subscribe_canvas_events(&panel, cx);
+        self.semantic_canvas = Some(panel);
+        self.canvas_subscription = Some(subscription);
+        self.canvas_path = Some(path.clone());
+        if persist_last_canvas {
+            self.set_last_canvas(Some(path.as_str()), cx);
+        } else {
+            self.remember_last_canvas(Some(path.as_str()), cx);
+        }
+        if let Some((pending_path, node)) = self.pending_canvas_focus.take() {
+            if pending_path == path {
+                if let Some(canvas) = &self.semantic_canvas {
+                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
+                }
+            } else {
+                self.pending_canvas_focus = Some((pending_path, node));
+            }
+        }
         cx.notify();
     }
 
@@ -1084,14 +1177,40 @@ impl WorkspaceShell {
         self.save_local_state(state, cx);
     }
 
-    fn save_local_state(&self, state: app::ProjectLocalState, cx: &mut Context<Self>) {
+    fn remember_last_canvas(&mut self, canvas: Option<&str>, cx: &mut Context<Self>) {
+        let Some(mut state) = self.local_project_state(cx) else {
+            return;
+        };
+        state.set_last_canvas(canvas);
+        self.local_state = Some(state);
+    }
+
+    fn save_local_state(&mut self, state: app::ProjectLocalState, cx: &mut Context<Self>) {
+        self.pending_local_state = Some(state);
+        self.start_local_state_save(cx);
+    }
+
+    fn start_local_state_save(&mut self, cx: &mut Context<Self>) {
+        if self.local_state_saving {
+            return;
+        }
+        let Some(state) = self.pending_local_state.take() else {
+            return;
+        };
         let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |_this, _cx| {
+        self.local_state_saving = true;
+        cx.spawn(async move |this, cx| {
             if let Err(error) = handle.save_local_project_state(state).await {
                 logging::warn!(
                     error.code = %error.code(),
                     "local project state save failed"
                 );
+            }
+            if let Err(error) = this.update(cx, |workspace, cx| {
+                workspace.local_state_saving = false;
+                workspace.start_local_state_save(cx);
+            }) {
+                logging::warn!(reason = ?error, "local project state save completion failed");
             }
         })
         .detach();
@@ -1187,7 +1306,20 @@ impl WorkspaceShell {
             .is_some_and(|path| path_matches(path.as_str(), &from))
         {
             self.semantic_canvas = None;
+            self.canvas_subscription = None;
             self.canvas_path = None;
+            self.canvas_load_generation = self.canvas_load_generation.wrapping_add(1);
+        }
+        if self
+            .loading_canvas
+            .as_ref()
+            .is_some_and(|path| path_matches(path.as_str(), &from))
+        {
+            self.loading_canvas = None;
+            self.canvas_load_generation = self.canvas_load_generation.wrapping_add(1);
+        }
+        if let Some((path, node)) = self.pending_canvas_focus.take() {
+            self.pending_canvas_focus = Some((rekey_path(&path, &from, &to), node));
         }
         if self
             .document
@@ -1356,47 +1488,29 @@ impl WorkspaceShell {
             }
             return;
         }
+        if self.loading_canvas.as_ref() == Some(&path) {
+            return;
+        }
         let handle = self.app_state.read(cx).handle().clone();
-        let app_state = self.app_state.clone();
         let project_key = self.project_key(cx);
+        let generation = self.canvas_load_generation.wrapping_add(1);
+        self.canvas_load_generation = generation;
+        self.loading_canvas = Some(path.clone());
         cx.spawn(async move |this, cx| {
             let result = handle.open_semantic_canvas(&path).await;
             let Some(this) = this.upgrade() else {
                 return;
             };
             this.update(cx, |workspace, cx| {
-                if workspace.project_key(cx) != project_key {
+                if workspace.project_key(cx) != project_key
+                    || workspace.canvas_load_generation != generation
+                {
                     return;
                 }
+                workspace.loading_canvas = None;
                 match result {
-                    Ok(view) => {
-                        let panel =
-                            cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
-                        let subscription = subscribe_canvas_events(&panel, cx);
-                        workspace.semantic_canvas = Some(panel);
-                        workspace.canvas_subscription = Some(subscription);
-                        workspace.canvas_path = Some(path.clone());
-                        if let Some(viewport) = workspace.canvas_viewport(path.as_str(), cx)
-                            && let Some(canvas) = &workspace.semantic_canvas
-                        {
-                            canvas.update(cx, |panel, cx| panel.apply_viewport(viewport, cx));
-                        }
-                        workspace.set_last_canvas(Some(path.as_str()), cx);
-                        if let Some((pending_path, node)) = workspace.pending_canvas_focus.take() {
-                            if pending_path == path {
-                                if let Some(canvas) = &workspace.semantic_canvas {
-                                    canvas.update(cx, |panel, cx| panel.focus_node(&node, cx));
-                                }
-                            } else {
-                                workspace.pending_canvas_focus = Some((pending_path, node));
-                            }
-                        }
-                        cx.notify();
-                    }
+                    Ok(view) => workspace.install_canvas_view(path.clone(), view, true, cx),
                     Err(error) => {
-                        workspace.semantic_canvas = None;
-                        workspace.canvas_subscription = None;
-                        workspace.canvas_path = None;
                         workspace
                             .tabs
                             .close(&WorkspaceTabTarget::Canvas(path.clone()));
@@ -1467,6 +1581,7 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         self.tabs.close(&target);
+        self.cancel_unstaged_canvas_load();
         self.show_active_target(window, cx);
     }
 
@@ -1477,12 +1592,25 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         self.tabs.close_others(&keep);
+        self.cancel_unstaged_canvas_load();
         self.show_active_target(window, cx);
     }
 
     fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.close_all();
+        self.cancel_unstaged_canvas_load();
         self.show_active_target(window, cx);
+    }
+
+    fn cancel_unstaged_canvas_load(&mut self) {
+        let Some(path) = self.loading_canvas.as_ref() else {
+            return;
+        };
+        let target = WorkspaceTabTarget::Canvas(path.clone());
+        if !self.tabs.tabs().iter().any(|tab| tab.target == target) {
+            self.loading_canvas = None;
+            self.canvas_load_generation = self.canvas_load_generation.wrapping_add(1);
+        }
     }
 
     fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2340,6 +2468,13 @@ fn path_matches(path: &str, from: &str) -> bool {
         || path
             .strip_prefix(from)
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn canvas_file_missing(error: &app::AppError) -> bool {
+    matches!(
+        error.code().as_str(),
+        "workspace.not_found" | "app.not_found"
+    )
 }
 
 fn document_type_key(path: &str) -> &'static str {

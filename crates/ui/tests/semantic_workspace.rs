@@ -407,6 +407,51 @@ fn inspector_alias_edit_is_undoable(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn opening_a_project_falls_back_when_the_last_canvas_is_invalid(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let broken = WorkspacePath::parse("canvases/broken.json").expect("broken path");
+    runtime
+        .block_on(handle.write_project_file(&broken, r#"{"openflowCanvas":true,"nodes":[]}"#, None))
+        .expect("broken canvas written");
+    let mut local = handle.local_project_state().expect("local state");
+    local.set_last_canvas(Some(broken.as_str()));
+    runtime
+        .block_on(handle.save_local_project_state(local))
+        .expect("local state saved");
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
+    let mut restored = None;
+    for _ in 0..600 {
+        window.run_until_parked();
+        if let Some(path) = window.update(|_, cx| {
+            shell
+                .read(cx)
+                .semantic_canvas_panel()
+                .map(|panel| panel.read(cx).path().as_str().to_owned())
+        }) {
+            restored = Some(path);
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        });
+    }
+    assert_eq!(restored.as_deref(), Some("canvases/main.json"));
+    assert_eq!(
+        window.update(|_, cx| shell.read(cx).last_canvas().map(str::to_owned)),
+        Some("canvases/main.json".to_owned())
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn activating_a_canvas_node_opens_the_inspector(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");

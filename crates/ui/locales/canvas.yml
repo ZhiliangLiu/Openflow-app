@@ -368,3 +368,9 @@ canvas.semantic.node_menu.arrange:
 canvas.semantic.node_menu.group:
   en: 'Group'
   zh-CN: '组合'
+canvas.semantic.scene_unavailable:
+  en: 'Scene editing is not available yet.'
+  zh-CN: '场景编辑暂不可用。'
+canvas.semantic.preview_unavailable:
+  en: 'The preview cannot open here.'
+  zh-CN: '此处无法打开预览。'

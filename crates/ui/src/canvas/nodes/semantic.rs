@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -22,6 +22,7 @@ use node_graph::{
     Selection, Viewport,
 };
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
 use theme::{AppTheme, Category, Elevation, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
@@ -37,6 +38,9 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
 
 pub const MOUNT_STEP_X: f64 = 288.0;
+const GROUP_PADDING: f64 = 40.0;
+const GROUP_MIN_WIDTH: f64 = 320.0;
+const GROUP_MIN_HEIGHT: f64 = 240.0;
 const GENERATION_PROMPT_OPEN: &str = "<prompt>";
 const GENERATION_PROMPT_CLOSE: &str = "</prompt>";
 
@@ -307,8 +311,13 @@ pub fn project_semantic_canvas(
 ) -> SemanticProjection {
     let mut projection = SemanticProjection::default();
     let mut mounts = Vec::new();
+    let positions = world_positions(document);
     for node in document.nodes() {
-        let card = card_for_node(node, snapshot);
+        let position = positions
+            .get(node.id())
+            .copied()
+            .unwrap_or_else(|| node.position());
+        let card = card_for_node(node, snapshot, position);
         match node.data() {
             CanvasNodeData::Reference(view) => {
                 let target = Target::parse(view.target()).ok();
@@ -349,7 +358,7 @@ pub fn project_semantic_canvas(
     projection
 }
 
-fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot) -> SemanticCard {
+fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point) -> SemanticCard {
     match node.data() {
         CanvasNodeData::Reference(view) => {
             let row = snapshot.row(view.target());
@@ -374,7 +383,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot) -> SemanticCard
                 status,
                 locked: row.is_some_and(SymbolRow::generation_locked),
                 generation,
-                position: node.position(),
+                position,
             }
         }
         CanvasNodeData::Media(media) => SemanticCard {
@@ -391,7 +400,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot) -> SemanticCard
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
-            position: node.position(),
+            position,
         },
         CanvasNodeData::Note(note) => SemanticCard {
             id: node.id().clone(),
@@ -402,7 +411,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot) -> SemanticCard
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
-            position: node.position(),
+            position,
         },
         CanvasNodeData::Group(group) => SemanticCard {
             id: node.id().clone(),
@@ -413,7 +422,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot) -> SemanticCard
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
-            position: node.position(),
+            position,
         },
         CanvasNodeData::TrumanMap(scene) => SemanticCard {
             id: node.id().clone(),
@@ -429,7 +438,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot) -> SemanticCard
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
-            position: node.position(),
+            position,
         },
         _ => SemanticCard {
             id: node.id().clone(),
@@ -440,7 +449,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot) -> SemanticCard
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
-            position: node.position(),
+            position,
         },
     }
 }
@@ -610,6 +619,116 @@ fn normalize_media_path(path: &str) -> &str {
     path.strip_prefix("media/").unwrap_or(path)
 }
 
+fn world_positions(document: &CanvasDocumentV2) -> HashMap<NodeId, Point> {
+    let mut positions: HashMap<NodeId, Point> = HashMap::new();
+    for node in document.nodes() {
+        if positions.contains_key(node.id()) {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut visited = HashSet::new();
+        let mut current = Some(node.id());
+        while let Some(id) = current {
+            if positions.contains_key(id) || !visited.insert(id.clone()) {
+                break;
+            }
+            let Some(entry) = document.node(id) else {
+                break;
+            };
+            chain.push(entry);
+            current = entry.parent();
+        }
+        let (mut x, mut y) = chain
+            .last()
+            .and_then(|entry| entry.parent())
+            .and_then(|parent| positions.get(parent))
+            .map_or((0.0, 0.0), |position| (position.x(), position.y()));
+        for entry in chain.iter().rev() {
+            x += entry.position().x();
+            y += entry.position().y();
+            if let Ok(position) = Point::new(x, y) {
+                positions.insert(entry.id().clone(), position);
+            }
+        }
+    }
+    positions
+}
+
+fn local_position(
+    document: &CanvasDocumentV2,
+    positions: &HashMap<NodeId, Point>,
+    node: &NodeId,
+    position: Point,
+) -> Option<Point> {
+    match document
+        .node(node)?
+        .parent()
+        .and_then(|parent| positions.get(parent))
+    {
+        Some(parent) => Point::new(position.x() - parent.x(), position.y() - parent.y()).ok(),
+        None => Some(position),
+    }
+}
+
+fn selection_roots(document: &CanvasDocumentV2, selection: &Selection) -> Vec<NodeId> {
+    let selected: HashSet<NodeId> = selection
+        .nodes()
+        .iter()
+        .filter_map(|id| NodeId::parse(id.as_str()).ok())
+        .collect();
+    selected
+        .iter()
+        .filter(|id| {
+            let mut current = document.node(id).and_then(|node| node.parent()).cloned();
+            let mut visited = HashSet::new();
+            while let Some(parent) = current {
+                if selected.contains(&parent) || !visited.insert(parent.clone()) {
+                    return false;
+                }
+                current = document
+                    .node(&parent)
+                    .and_then(|node| node.parent())
+                    .cloned();
+            }
+            true
+        })
+        .cloned()
+        .collect()
+}
+
+fn group_bounds(cards: &[(NodeId, Point)]) -> Option<(Point, app::Size)> {
+    let (min_x, min_y, max_x, max_y) = cards.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(min_x, min_y, max_x, max_y), (_, position)| {
+            (
+                min_x.min(position.x()),
+                min_y.min(position.y()),
+                max_x.max(position.x()),
+                max_y.max(position.y()),
+            )
+        },
+    );
+    let position = Point::new(min_x - GROUP_PADDING, min_y - GROUP_PADDING).ok()?;
+    let size = app::Size::new(
+        (max_x - min_x + GROUP_PADDING * 2.0).max(GROUP_MIN_WIDTH),
+        (max_y - min_y + GROUP_PADDING * 2.0).max(GROUP_MIN_HEIGHT),
+    )
+    .ok()?;
+    Some((position, size))
+}
+
+fn media_preview_path(address: &str) -> Option<(WorkspacePath, String)> {
+    let target = Target::parse(address).ok()?;
+    let media_path = target.media_path()?.to_owned();
+    let path = if media_path.starts_with("media/") {
+        media_path.clone()
+    } else {
+        format!("media/{media_path}")
+    };
+    let path = WorkspacePath::parse(&path).ok()?;
+    Some((path, media_path))
+}
+
 fn media_asset_type(path: &str) -> app::AssetType {
     let extension = path
         .rsplit('.')
@@ -692,6 +811,15 @@ impl MountEntry {
     pub fn address(&self) -> &str {
         &self.address
     }
+}
+
+const CANVAS_CLIPBOARD_FORMAT: &str = "openflow.canvas-refs";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct CanvasClipboardPayload {
+    format: String,
+    version: u8,
+    project_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1275,7 +1403,10 @@ fn saved_viewport(app_state: &Entity<AppState>, path: &WorkspacePath, cx: &App) 
     };
     let mut viewport = Viewport::default();
     viewport.offset = node_graph::Point::new(saved.x() as f32, saved.y() as f32);
-    viewport.zoom = saved.zoom() as f32;
+    viewport.zoom = (saved.zoom() as f32).clamp(
+        app::Viewport::MIN_ZOOM as f32,
+        app::Viewport::MAX_ZOOM as f32,
+    );
     viewport
 }
 
@@ -1332,6 +1463,7 @@ impl SemanticCanvasPanel {
             _subscriptions: Vec::new(),
         };
         panel.bind_keys(cx);
+        panel.wire_run_bar(cx);
         panel.refresh_projection(cx);
         panel.snapshot_version = panel.app_state.read(cx).semantic_snapshot_version();
         panel.subscribe(cx);
@@ -1347,6 +1479,11 @@ impl SemanticCanvasPanel {
             KeyBinding::new("ctrl-c", SemanticCanvasCopy, Some("SemanticCanvas")),
             KeyBinding::new("cmd-v", SemanticCanvasPaste, Some("SemanticCanvas")),
             KeyBinding::new("ctrl-v", SemanticCanvasPaste, Some("SemanticCanvas")),
+            KeyBinding::new("cmd-z", Undo, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-z", Undo, Some("SemanticCanvas")),
+            KeyBinding::new("cmd-shift-z", Redo, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-shift-z", Redo, Some("SemanticCanvas")),
+            KeyBinding::new("ctrl-y", Redo, Some("SemanticCanvas")),
         ]);
     }
 
@@ -1441,29 +1578,14 @@ impl SemanticCanvasPanel {
             viewport_save: None,
             _subscriptions: Vec::new(),
         };
-        cx.bind_keys([
-            KeyBinding::new("tab", SemanticCanvasAddNode, Some("SemanticCanvas")),
-            KeyBinding::new("delete", SemanticCanvasDelete, Some("SemanticCanvas")),
-            KeyBinding::new("backspace", SemanticCanvasDelete, Some("SemanticCanvas")),
-            KeyBinding::new("cmd-c", SemanticCanvasCopy, Some("SemanticCanvas")),
-            KeyBinding::new("ctrl-c", SemanticCanvasCopy, Some("SemanticCanvas")),
-            KeyBinding::new("cmd-v", SemanticCanvasPaste, Some("SemanticCanvas")),
-            KeyBinding::new("ctrl-v", SemanticCanvasPaste, Some("SemanticCanvas")),
-        ]);
+        panel.bind_keys(cx);
+        panel.wire_run_bar(cx);
         panel.rebuild_graph(cx);
         panel
     }
 
     pub fn path(&self) -> &WorkspacePath {
         &self.path
-    }
-
-    pub fn apply_viewport(&mut self, viewport: app::Viewport, cx: &mut Context<Self>) {
-        let mut applied = Viewport::default();
-        applied.offset = node_graph::Point::new(viewport.x() as f32, viewport.y() as f32);
-        applied.zoom = viewport.zoom().clamp(0.2, 8.0) as f32;
-        self.viewport = applied;
-        cx.notify();
     }
 
     pub fn is_loading(&self) -> bool {
@@ -1476,6 +1598,53 @@ impl SemanticCanvasPanel {
         self.pending_prompt = None;
         self.pending_role = None;
         self.sync_generation_targets(cx);
+        cx.notify();
+    }
+
+    fn wire_run_bar(&mut self, cx: &mut Context<Self>) {
+        let panel = cx.weak_entity();
+        self.run_bar.update(cx, |bar, cx| {
+            bar.set_locate_handler(
+                move |symbol, window, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.locate_symbol(symbol, window, cx);
+                        });
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    fn locate_symbol(&mut self, symbol: &SymbolId, window: &mut Window, cx: &mut Context<Self>) {
+        let card = self
+            .projection
+            .cards()
+            .iter()
+            .find(|card| {
+                card.address()
+                    .and_then(|address| Target::parse(address).ok())
+                    .is_some_and(|target| {
+                        target.root() == Some(symbol) && target.members().is_empty()
+                    })
+            })
+            .cloned();
+        let Some(card) = card else {
+            return;
+        };
+        self.selection = Selection::new(
+            std::iter::once(node_graph::NodeId::new(card.id().as_str().to_owned())),
+            std::iter::empty(),
+        );
+        self.sync_generation_targets(cx);
+        if let Some((width, height)) = self.surface_size.get() {
+            let x = width / 2.0 - card.position().x() as f32 * self.viewport.zoom;
+            let y = height / 2.0 - card.position().y() as f32 * self.viewport.zoom;
+            self.viewport.offset = node_graph::Point::new(x, y);
+            self.commit_viewport(cx);
+        }
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -1715,8 +1884,11 @@ impl SemanticCanvasPanel {
         let Ok(node_id) = NodeId::parse(node.as_str()) else {
             return;
         };
-        self.selection = Selection::new(std::iter::once(node.clone()), std::iter::empty());
-        self.sync_generation_targets(cx);
+        let graph_node = node_graph::NodeId::new(node.as_str().to_owned());
+        if !self.selection.contains_node(&graph_node) {
+            self.selection = Selection::new(std::iter::once(node.clone()), std::iter::empty());
+            self.sync_generation_targets(cx);
+        }
         let address = self
             .projection
             .card(&node_id)
@@ -1749,6 +1921,9 @@ impl SemanticCanvasPanel {
     }
 
     fn mount_at(&mut self, addresses: Vec<String>, at: Option<Point>, cx: &mut Context<Self>) {
+        if addresses.is_empty() {
+            return;
+        }
         let Some(at) = at.or_else(|| self.viewport_center()) else {
             return;
         };
@@ -1783,15 +1958,19 @@ impl SemanticCanvasPanel {
     }
 
     fn open_media_preview(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(path) = WorkspacePath::parse(address) else {
+        let Some((path, media_path)) = media_preview_path(address) else {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
-        let label = address.rsplit('/').next().unwrap_or(address).to_owned();
+        let label = media_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&media_path)
+            .to_owned();
         let item = MediaItem::new(
             ElementId::Name(format!("canvas-media-{address}").into()),
             label,
-            media_asset_type(address),
+            media_asset_type(&media_path),
             MediaSource::ProjectFile(path),
         );
         let result =
@@ -1799,8 +1978,11 @@ impl SemanticCanvasPanel {
         match result {
             ViewerOpenResult::Opened
             | ViewerOpenResult::Empty
-            | ViewerOpenResult::OverlayActive
-            | ViewerOpenResult::HostUnavailable => {}
+            | ViewerOpenResult::OverlayActive => {}
+            ViewerOpenResult::HostUnavailable => {
+                self.notice = Some(t!("canvas.semantic.preview_unavailable").into());
+                cx.notify();
+            }
         }
     }
 
@@ -1837,30 +2019,28 @@ impl SemanticCanvasPanel {
     }
 
     fn group_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.document.as_ref() else {
+            return;
+        };
+        let positions = world_positions(document);
         let cards = self
             .selection
             .nodes()
             .iter()
             .filter_map(|id| NodeId::parse(id.as_str()).ok())
-            .filter_map(|id| self.projection.card(&id).cloned())
+            .filter_map(|id| {
+                let card = self.projection.card(&id)?;
+                let position = positions
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_else(|| card.position());
+                Some((card.id().clone(), position))
+            })
             .collect::<Vec<_>>();
         if cards.len() < 2 {
             return;
         }
-        let (min_x, min_y, max_x, max_y) = cards.iter().fold(
-            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
-            |(min_x, min_y, max_x, max_y), card| {
-                let (x, y) = (card.position().x(), card.position().y());
-                (min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y))
-            },
-        );
-        let Ok(position) = Point::new(min_x, min_y) else {
-            return;
-        };
-        let Ok(size) = app::Size::new(
-            (max_x - min_x).max(320.0) + 80.0,
-            (max_y - min_y).max(240.0) + 80.0,
-        ) else {
+        let Some((position, size)) = group_bounds(&cards) else {
             return;
         };
         let name = t!("canvas.semantic.node_menu.group").into_owned();
@@ -1874,20 +2054,31 @@ impl SemanticCanvasPanel {
             index: 0,
             node: group,
         }];
-        patches.extend(cards.iter().map(|card| ViewPatch::SetParent {
-            node: card.id().clone(),
-            parent: Some(group_id.clone()),
-        }));
+        for (id, world) in &cards {
+            let Ok(local) = Point::new(world.x() - position.x(), world.y() - position.y()) else {
+                continue;
+            };
+            patches.push(ViewPatch::MoveNode {
+                node: id.clone(),
+                position: local,
+            });
+            patches.push(ViewPatch::SetParent {
+                node: id.clone(),
+                parent: Some(group_id.clone()),
+            });
+        }
         self.move_nodes_patches(patches, cx);
     }
 
     fn arrange_selection(&mut self, cx: &mut Context<Self>) {
-        let mut cards = self
-            .selection
-            .nodes()
+        let Some(document) = self.document.as_ref() else {
+            return;
+        };
+        let positions = world_positions(document);
+        let roots = selection_roots(document, &self.selection);
+        let mut cards = roots
             .iter()
-            .filter_map(|id| NodeId::parse(id.as_str()).ok())
-            .filter_map(|id| self.projection.card(&id).cloned())
+            .filter_map(|id| self.projection.card(id).cloned())
             .collect::<Vec<_>>();
         if cards.len() < 2 {
             return;
@@ -1903,6 +2094,7 @@ impl SemanticCanvasPanel {
                         .partial_cmp(&right.position().x())
                         .unwrap_or(std::cmp::Ordering::Equal)
                 })
+                .then_with(|| left.id().as_str().cmp(right.id().as_str()))
         });
         let origin = cards
             .iter()
@@ -1921,6 +2113,7 @@ impl SemanticCanvasPanel {
                     origin.1 + row as f64 * 220.0,
                 )
                 .ok()?;
+                let position = local_position(document, &positions, card.id(), position)?;
                 Some(ViewPatch::MoveNode {
                     node: card.id().clone(),
                     position,
@@ -1963,7 +2156,25 @@ impl SemanticCanvasPanel {
             return;
         }
         let count = addresses.len();
-        cx.write_to_clipboard(ClipboardItem::new_string(addresses.join("\n")));
+        let text = addresses.join("\n");
+        let payload = CanvasClipboardPayload {
+            format: CANVAS_CLIPBOARD_FORMAT.to_owned(),
+            version: 1,
+            project_id: self
+                .app_state
+                .read(cx)
+                .project()
+                .and_then(|project| project.project_id())
+                .map(str::to_owned),
+        };
+        let item = match serde_json::to_string(&payload) {
+            Ok(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
+            Err(error) => {
+                logging::debug!(reason = ?error, "canvas clipboard metadata unavailable");
+                ClipboardItem::new_string(text)
+            }
+        };
+        cx.write_to_clipboard(item);
         self.notice = Some(t!("canvas.semantic.copied", count = count).into());
         cx.notify();
     }
@@ -1975,6 +2186,24 @@ impl SemanticCanvasPanel {
         let Some(text) = item.text() else {
             return;
         };
+        if let Some(payload) = item
+            .metadata()
+            .and_then(|metadata| serde_json::from_str::<CanvasClipboardPayload>(metadata).ok())
+            && payload.format == CANVAS_CLIPBOARD_FORMAT
+            && payload.version == 1
+        {
+            let current = self
+                .app_state
+                .read(cx)
+                .project()
+                .and_then(|project| project.project_id())
+                .map(str::to_owned);
+            if payload.project_id != current {
+                self.notice = Some(t!("canvas.semantic.drop.cross_project").into());
+                cx.notify();
+                return;
+            }
+        }
         let addresses = text
             .lines()
             .map(str::trim)
@@ -2242,14 +2471,21 @@ impl SemanticCanvasPanel {
         moves: &[(node_graph::NodeId, node_graph::Point)],
         cx: &mut Context<Self>,
     ) {
-        let patches = moves
-            .iter()
-            .filter_map(|(id, position)| {
-                let node = NodeId::parse(id.as_str()).ok()?;
-                let position = Point::new(f64::from(position.x), f64::from(position.y)).ok()?;
-                Some(ViewPatch::MoveNode { node, position })
-            })
-            .collect::<Vec<_>>();
+        let patches = {
+            let Some(document) = self.document.as_ref() else {
+                return;
+            };
+            let positions = world_positions(document);
+            moves
+                .iter()
+                .filter_map(|(id, position)| {
+                    let node = NodeId::parse(id.as_str()).ok()?;
+                    let position = Point::new(f64::from(position.x), f64::from(position.y)).ok()?;
+                    let position = local_position(document, &positions, &node, position)?;
+                    Some(ViewPatch::MoveNode { node, position })
+                })
+                .collect::<Vec<_>>()
+        };
         if patches.is_empty() {
             return;
         }
@@ -2303,10 +2539,20 @@ impl SemanticCanvasPanel {
                 let Some(address) = card.address().map(str::to_owned) else {
                     return;
                 };
-                if card.card_type() == SemanticCardType::Media {
-                    self.open_media_preview(&address, window, cx);
-                } else {
-                    cx.emit(SemanticCanvasEvent::OpenInspector(address));
+                match card.card_type() {
+                    SemanticCardType::Media => self.open_media_preview(&address, window, cx),
+                    SemanticCardType::TrumanMap => {
+                        self.notice = Some(t!("canvas.semantic.scene_unavailable").into());
+                        cx.notify();
+                    }
+                    SemanticCardType::Reference => {
+                        if media_preview_path(&address).is_some() {
+                            self.open_media_preview(&address, window, cx);
+                        } else {
+                            cx.emit(SemanticCanvasEvent::OpenInspector(address));
+                        }
+                    }
+                    SemanticCardType::Note | SemanticCardType::Group => {}
                 }
             }
             GraphEvent::NodeMeasured(id, size) => {
@@ -3000,4 +3246,103 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
         }));
     }
     menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        GROUP_PADDING, Selection, group_bounds, local_position, media_preview_path,
+        selection_roots, world_positions,
+    };
+    use app::{CanvasDocumentV2, CanvasNode, CanvasNodeData, GroupContent, NodeId, Point};
+
+    #[test]
+    fn nested_group_positions_are_absolute_and_moves_stay_local() {
+        let group_id = NodeId::parse("group").expect("group id");
+        let child_id = NodeId::parse("child").expect("child id");
+        let group = CanvasNode::new(
+            group_id.clone(),
+            CanvasNodeData::Group(GroupContent::new()),
+            Point::new(100.0, 50.0).expect("point"),
+        );
+        let child = CanvasNode::new(
+            child_id.clone(),
+            CanvasNodeData::Group(GroupContent::new()),
+            Point::new(10.0, 20.0).expect("point"),
+        )
+        .with_parent(group_id.clone());
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![group, child])
+            .expect("nodes");
+        let positions = world_positions(&document);
+        let child_position = positions.get(&child_id).expect("child position");
+        assert_eq!(child_position.x(), 110.0);
+        assert_eq!(child_position.y(), 70.0);
+        let moved = local_position(
+            &document,
+            &positions,
+            &child_id,
+            Point::new(140.0, 120.0).expect("point"),
+        )
+        .expect("local position");
+        assert_eq!(moved.x(), 40.0);
+        assert_eq!(moved.y(), 70.0);
+    }
+
+    #[test]
+    fn grouping_pads_and_keeps_the_children_inside_the_bounds() {
+        let cards = vec![
+            (
+                NodeId::parse("first").expect("first id"),
+                Point::new(100.0, 100.0).expect("point"),
+            ),
+            (
+                NodeId::parse("second").expect("second id"),
+                Point::new(500.0, 400.0).expect("point"),
+            ),
+        ];
+        let (position, size) = group_bounds(&cards).expect("bounds");
+        assert_eq!(position.x(), 100.0 - GROUP_PADDING);
+        assert_eq!(position.y(), 100.0 - GROUP_PADDING);
+        assert_eq!(size.width(), 400.0 + GROUP_PADDING * 2.0);
+        assert_eq!(size.height(), 300.0 + GROUP_PADDING * 2.0);
+    }
+
+    #[test]
+    fn arrangement_roots_skip_selected_descendants() {
+        let group_id = NodeId::parse("group").expect("group id");
+        let child_id = NodeId::parse("child").expect("child id");
+        let group = CanvasNode::new(
+            group_id.clone(),
+            CanvasNodeData::Group(GroupContent::new()),
+            Point::new(0.0, 0.0).expect("point"),
+        );
+        let child = CanvasNode::new(
+            child_id.clone(),
+            CanvasNodeData::Group(GroupContent::new()),
+            Point::new(10.0, 10.0).expect("point"),
+        )
+        .with_parent(group_id.clone());
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![group, child])
+            .expect("nodes");
+        let selection = Selection::new(
+            [group_id.clone(), child_id.clone()]
+                .into_iter()
+                .map(|id| node_graph::NodeId::new(id.as_str().to_owned())),
+            std::iter::empty(),
+        );
+        let roots = selection_roots(&document, &selection);
+        assert_eq!(roots, vec![group_id]);
+    }
+
+    #[test]
+    fn media_card_addresses_resolve_to_project_paths() {
+        let (path, media_path) =
+            media_preview_path("media:imports/portrait.png").expect("media path");
+        assert_eq!(path.as_str(), "media/imports/portrait.png");
+        assert_eq!(media_path, "media/imports/portrait.png");
+    }
 }
