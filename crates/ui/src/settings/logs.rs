@@ -386,8 +386,8 @@ impl TableDelegate for LogsDelegate {
             let outcome = table.update(cx, |state, cx| {
                 match result {
                     Ok(page) => state.delegate_mut().append_page(page),
-                    Err(error) => {
-                        logging::warn!(reason = ?error, "log paging failed");
+                    Err(_) => {
+                        logging::warn!(action = "logs.page", "log paging failed");
                         state.delegate_mut().loading_more = false;
                         return;
                     }
@@ -395,8 +395,8 @@ impl TableDelegate for LogsDelegate {
                 state.refresh(cx);
                 cx.notify();
             });
-            if let Err(error) = outcome {
-                logging::warn!(reason = ?error, "logs table update failed");
+            if outcome.is_err() {
+                logging::warn!(action = "logs.page", "logs table update failed");
             }
         })
         .detach();
@@ -716,8 +716,8 @@ impl LogsDiagnosticsPage {
                                 state.refresh(cx);
                             });
                         }
-                        Err(error) => {
-                            logging::warn!(reason = ?error, "log query failed");
+                        Err(_) => {
+                            logging::warn!(action = "logs.query", "log query failed");
                             page.unavailable = true;
                         }
                     }
@@ -827,9 +827,9 @@ impl LogsDiagnosticsPage {
                                 "diagnostics export cancelled"
                             );
                         }
-                        Err(error) => {
+                        Err(_) => {
                             page.export_state = ActionState::Failed;
-                            logging::warn!(reason = ?error, action = "logs.export", "diagnostics export failed");
+                            logging::warn!(action = "logs.export", "diagnostics export failed");
                             ErrorCenter::report("settings.logs", logging_unavailable(), cx);
                         }
                     }
@@ -1089,8 +1089,11 @@ fn open_export_done_dialog(
                 )
         });
     });
-    if let Err(error) = result {
-        logging::warn!(reason = ?error, "diagnostics export dialog window unavailable");
+    if result.is_err() {
+        logging::warn!(
+            action = "logs.export",
+            "diagnostics export dialog window unavailable"
+        );
     }
 }
 

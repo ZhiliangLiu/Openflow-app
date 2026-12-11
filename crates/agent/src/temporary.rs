@@ -694,7 +694,14 @@ fn build_request(
             }
         }
     }
-    let definitions = tools
+    for tool in &session.client_tools {
+        for guideline in &tool.prompt_guidelines {
+            if !sections.contains(guideline) {
+                sections.push(guideline.clone());
+            }
+        }
+    }
+    let mut definitions: Vec<providers::ToolDefinition> = tools
         .iter()
         .map(|tool| {
             let definition = tool.definition();
@@ -705,6 +712,13 @@ fn build_request(
             )
         })
         .collect();
+    for definition in &session.client_tools {
+        definitions.push(providers::ToolDefinition::new(
+            definition.name.clone(),
+            definition.description.clone(),
+            definition.parameters.clone(),
+        ));
+    }
     providers::TextRequest::new(selection.model_id.clone(), messages)
         .with_system(sections.join("\n\n"))
         .with_tools(definitions)

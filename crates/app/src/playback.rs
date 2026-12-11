@@ -46,7 +46,7 @@ impl AppHandle {
             .storage_paths()
             .data()
             .join(PLAYBACK_CACHE_DIRECTORY)
-            .join(project.id.to_string())
+            .join(stable_project_cache_key(project))
             .join(PLAYBACK_CACHE_SCHEMA))
     }
 
@@ -91,25 +91,36 @@ impl AppHandle {
 
     async fn playback_cache_evict_in_runtime(&self, budget: u64) -> Result<usize, AppError> {
         let directory = self.playback_cache_directory()?;
-        evict_cache_directory(&directory, budget)
-            .await
-            .map_err(|error| {
-                AppError::builder(ErrorCode::from_static("app.io"))
-                    .source(error)
-                    .build()
-            })
+        evict_cache_directory(&directory, budget).await
     }
 }
 
-async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, std::io::Error> {
+fn stable_project_cache_key(project: &Project) -> String {
+    if let Some(project_id) = project.summary.project_id() {
+        blake3::hash(format!("project-id:{project_id}").as_bytes())
+            .to_hex()
+            .to_string()
+    } else {
+        blake3::hash(format!("project-root:{}", project.root.path().to_string_lossy()).as_bytes())
+            .to_hex()
+            .to_string()
+    }
+}
+
+async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, AppError> {
+    let io_error = |error: std::io::Error| {
+        AppError::builder(ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    };
     let root = match tokio::fs::canonicalize(directory).await {
         Ok(root) => root,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
+        Err(error) => return Err(io_error(error)),
     };
     let mut entries = Vec::new();
-    let mut reader = tokio::fs::read_dir(&root).await?;
-    while let Some(entry) = reader.next_entry().await? {
+    let mut reader = tokio::fs::read_dir(&root).await.map_err(io_error)?;
+    while let Some(entry) = reader.next_entry().await.map_err(io_error)? {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.ends_with(CACHE_FILE_SUFFIX) {
             continue;
@@ -133,21 +144,35 @@ async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, s
         entries.push((name, metadata.len(), modified));
     }
     let stale = cache_evictions(&entries, budget);
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let workspace_root = workspace::WorkspaceRoot::open(&root).await?;
+    let workspace = workspace::Workspace::new(workspace_root);
     let mut removed = 0;
     for name in stale {
         let key = name.trim_end_matches(CACHE_FILE_SUFFIX);
-        let path = match cache_entry_path(&root, key) {
-            Ok(path) => path,
-            Err(_) => {
-                logging::warn!("playback cache entry outside the cache directory ignored");
+        if cache_entry_path(&root, key).is_err() {
+            logging::warn!("playback cache entry outside the cache directory ignored");
+            continue;
+        }
+        let Ok(path) = WorkspacePath::parse(&name) else {
+            logging::warn!("playback cache entry outside the cache directory ignored");
+            continue;
+        };
+        let target = match workspace.prepare_deletion(&path, false).await {
+            Ok(target) => target,
+            Err(workspace::WorkspaceError::NotFound) => continue,
+            Err(error) => {
+                logging::warn!(error.code = %error.code(), "playback cache entry removal failed");
                 continue;
             }
         };
-        match tokio::fs::remove_file(&path).await {
+        match workspace.remove(target.confirmed_by_user()).await {
             Ok(()) => removed += 1,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(workspace::WorkspaceError::NotFound) => {}
             Err(error) => {
-                logging::warn!(reason = %error, "playback cache entry removal failed");
+                logging::warn!(error.code = %error.code(), "playback cache entry removal failed");
             }
         }
     }

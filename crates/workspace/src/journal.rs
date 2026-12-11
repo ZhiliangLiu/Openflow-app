@@ -7,7 +7,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use serde_json::Map;
 use serde_json::Value;
@@ -459,8 +463,23 @@ impl IntentChange {
     }
 }
 
+static JOURNAL_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn next_journal_sequence() -> u64 {
+    JOURNAL_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
+
+fn current_timestamp_nanos() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 struct JournalIntent {
     transaction_id: String,
+    sequence: u64,
+    created_nanos: u64,
     changes: Vec<IntentChange>,
 }
 
@@ -477,6 +496,8 @@ impl JournalIntent {
             "transaction".to_owned(),
             Value::String(self.transaction_id.clone()),
         );
+        object.insert("sequence".to_owned(), Value::from(self.sequence));
+        object.insert("created_nanos".to_owned(), Value::from(self.created_nanos));
         object.insert("changes".to_owned(), Value::Array(changes));
         Value::Object(object)
     }
@@ -490,6 +511,11 @@ impl JournalIntent {
             return Err(invalid_record("read journal version"));
         }
         let transaction_id = required_text(object, "transaction")?.to_owned();
+        let sequence = object.get("sequence").and_then(Value::as_u64).unwrap_or(0);
+        let created_nanos = object
+            .get("created_nanos")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let changes = object
             .get("changes")
             .and_then(Value::as_array)
@@ -503,6 +529,8 @@ impl JournalIntent {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             transaction_id,
+            sequence,
+            created_nanos,
             changes,
         })
     }
@@ -791,13 +819,15 @@ impl Workspace {
         }
         let started = Instant::now();
         let fault = self.journal_fault();
+        let journal_path = journal_directory()?;
         let mut paths = Vec::new();
         for change in &batch.changes {
             paths.extend(change.paths().into_iter().cloned());
         }
-        let path_refs = paths.iter().collect::<Vec<_>>();
+        let mut path_refs = paths.iter().collect::<Vec<_>>();
+        path_refs.push(&journal_path);
         let _structural = self.lock_structure(&path_refs)?;
-        let journal = self.resolve_directory(&journal_directory()?)?;
+        let journal = self.resolve_directory(&journal_path)?;
         let prepared = self.prepare_batch(&journal, &batch, fault, cancel)?;
         if cancel.is_cancelled() {
             remove_record(&journal, &prepared.intent.transaction_id);
@@ -880,6 +910,8 @@ impl Workspace {
         let record = journal.open_dir(&record_name)?;
         let intent = JournalIntent {
             transaction_id,
+            sequence: next_journal_sequence(),
+            created_nanos: current_timestamp_nanos(),
             changes,
         };
         self.stage_record(journal, &record, &intent, batch, fault, cancel)
@@ -996,7 +1028,7 @@ impl Workspace {
         if path.as_str().is_empty() || is_journal_path(path) {
             return Err(WorkspaceError::Protected);
         }
-        if !occupied.insert(path.as_str().to_owned()) {
+        if !occupied.insert(path.as_str().to_lowercase()) {
             return Err(WorkspaceError::InvalidPath);
         }
         self.resolve_access_parent(path)
@@ -1296,6 +1328,7 @@ impl Workspace {
         }
         names.sort();
         let mut report = RecoveryReport::default();
+        let mut committed_records = Vec::new();
         for name in names {
             if cancel.is_cancelled() {
                 return Err(WorkspaceError::Cancelled);
@@ -1332,6 +1365,29 @@ impl Workspace {
                     continue;
                 }
             };
+            let commit_time = record
+                .inspect("commit")
+                .ok()
+                .flatten()
+                .map(|info| info.modified)
+                .unwrap_or(UNIX_EPOCH);
+            committed_records.push((
+                (
+                    commit_time,
+                    intent.created_nanos,
+                    intent.sequence,
+                    name.clone(),
+                ),
+                name,
+                record,
+                intent,
+            ));
+        }
+        committed_records.sort_by(|left, right| left.0.cmp(&right.0));
+        for (_, name, record, intent) in committed_records {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
             let mut paths = Vec::new();
             for change in &intent.changes {
                 paths.push(change.path().clone());
@@ -1384,7 +1440,13 @@ fn local_state_path() -> Result<WorkspacePath, WorkspaceError> {
 }
 
 pub(crate) fn is_journal_path(path: &WorkspacePath) -> bool {
-    path.as_str() == JOURNAL_DIRECTORY || path.as_str().starts_with(".openflow/journal/")
+    let mut segments = path.segments();
+    matches!(
+        (segments.next(), segments.next()),
+        (Some(first), Some(second))
+            if first.eq_ignore_ascii_case(OPENFLOW_DIRECTORY)
+                && second.eq_ignore_ascii_case("journal")
+    )
 }
 fn is_record_name(name: &str) -> bool {
     Uuid::parse_str(name).is_ok_and(|uuid| uuid.hyphenated().to_string() == name)

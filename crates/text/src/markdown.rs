@@ -1106,32 +1106,43 @@ fn block_scalar_range(yaml: &str, start: usize) -> Range<usize> {
         Some(index) => index + 1,
         None => 0,
     };
-    let indentation = start - line_start;
+    let root_scalar = start == line_start;
     let mut cursor = line_start;
     let mut end = start;
     let mut first_line = true;
+    let mut header_indent = 0usize;
+    let mut body_indent: Option<usize> = None;
     while cursor < yaml.len() {
         let line_end = match yaml.get(cursor..).and_then(|rest| rest.find('\n')) {
             Some(offset) => cursor + offset,
             None => yaml.len(),
         };
-        let content_end = if yaml.as_bytes().get(line_end) == Some(&b'\r') {
-            line_end.saturating_sub(1)
+        let content_end = if line_end > cursor && yaml.as_bytes().get(line_end - 1) == Some(&b'\r')
+        {
+            line_end - 1
         } else {
             line_end
         };
         let line = yaml.get(cursor..content_end).unwrap_or("");
-        if line.trim().is_empty() {
+        if first_line {
+            header_indent = line.len() - line.trim_start_matches(' ').len();
+            end = content_end;
+            first_line = false;
+        } else if line.trim().is_empty() {
             end = content_end;
         } else {
             let leading = line.len() - line.trim_start_matches(' ').len();
-            if first_line || leading >= indentation {
-                end = content_end;
-            } else {
-                break;
+            match body_indent {
+                Some(indent) if leading >= indent => {
+                    end = content_end;
+                }
+                None if root_scalar || leading > header_indent => {
+                    body_indent = Some(leading);
+                    end = content_end;
+                }
+                _ => break,
             }
         }
-        first_line = false;
         cursor = line_end + 1;
     }
     start..end

@@ -133,11 +133,27 @@ impl WelcomeView {
                 cx.notify();
             }
         });
+        let intro = if !window.is_window_active() || cx.reduce_motion() {
+            IntroStage::Done
+        } else {
+            let weak = cx.weak_entity();
+            window.defer(cx, move |_, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |view, cx| {
+                        if view.intro == IntroStage::Pending {
+                            view.intro = IntroStage::Running;
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+            IntroStage::Pending
+        };
         let mut view = Self {
             app_state,
             prefs,
             step: WelcomeStep::Welcome,
-            intro: IntroStage::Pending,
+            intro,
             focus: cx.focus_handle(),
             model_query: ModelQuery::Pending,
             model_generation: 0,
@@ -243,29 +259,14 @@ impl WelcomeView {
         cx.emit(Navigate(Route::Settings(SettingsSection::TextModels)));
     }
 
-    fn schedule_intro_done(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        window.defer(cx, move |_, cx| {
-            if let Some(view) = view.upgrade() {
-                view.update(cx, |view, cx| {
-                    if view.intro != IntroStage::Done {
-                        view.intro = IntroStage::Done;
-                        cx.notify();
-                    }
-                });
-            }
-        });
-    }
-
-    fn intro_opacity(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+    fn intro_opacity(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
         match self.intro {
             IntroStage::Done => 1.0,
             IntroStage::Pending => {
                 if !window.is_window_active() || cx.reduce_motion() {
-                    self.schedule_intro_done(window, cx);
                     1.0
                 } else {
-                    let value = crate::motion::transition(
+                    crate::motion::transition(
                         "welcome-intro-opacity",
                         0.0_f32,
                         MotionDuration::Normal,
@@ -273,39 +274,23 @@ impl WelcomeView {
                         MotionChannel::Opacity,
                         window,
                         cx,
-                    );
-                    let view = cx.weak_entity();
-                    window.defer(cx, move |_, cx| {
-                        if let Some(view) = view.upgrade() {
-                            view.update(cx, |view, cx| {
-                                if view.intro == IntroStage::Pending {
-                                    view.intro = IntroStage::Running;
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    });
-                    value
+                    )
                 }
             }
             IntroStage::Running => {
                 if !window.is_window_active() || cx.reduce_motion() {
-                    self.schedule_intro_done(window, cx);
-                    return 1.0;
+                    1.0
+                } else {
+                    crate::motion::transition(
+                        "welcome-intro-opacity",
+                        1.0_f32,
+                        MotionDuration::Normal,
+                        MotionEasing::Enter,
+                        MotionChannel::Opacity,
+                        window,
+                        cx,
+                    )
                 }
-                let value = crate::motion::transition(
-                    "welcome-intro-opacity",
-                    1.0_f32,
-                    MotionDuration::Normal,
-                    MotionEasing::Enter,
-                    MotionChannel::Opacity,
-                    window,
-                    cx,
-                );
-                if value >= 1.0 {
-                    self.schedule_intro_done(window, cx);
-                }
-                value
             }
         }
     }
@@ -363,7 +348,7 @@ impl WelcomeView {
         .into()
     }
 
-    fn welcome_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn welcome_step(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let viewport = window.viewport_size();

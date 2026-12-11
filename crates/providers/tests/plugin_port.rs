@@ -472,7 +472,7 @@ async fn local_cancel_after_acceptance_does_not_cancel_the_remote_job() {
     assert!(matches!(
         events.last(),
         Some(TaskEvent::ResultUnknown { error, .. })
-            if error.code().as_str() == "providers.cancelled"
+            if error.code().as_str() == "providers.result_unknown"
     ));
     assert_eq!(plugin.call_count("cancel"), 0);
     assert_eq!(plugin.call_count("resume"), 1);

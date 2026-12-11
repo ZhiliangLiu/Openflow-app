@@ -738,6 +738,32 @@ async fn staged_changes_block_the_checkpoint() {
 }
 
 #[tokio::test]
+async fn interrupted_index_update_is_repaired() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let initial = initialize(&workspace, &entries).await;
+
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    stage_checkpoint_blob(&directory, "openflow.toml");
+    std::fs::write(
+        directory.path().join(".git/openflow-checkpoint"),
+        b"pending",
+    )
+    .expect("checkpoint marker");
+    workspace
+        .checkpoint_tree(
+            CheckpointRequest::new("Checkpoint: repaired")
+                .with_entries(entries)
+                .with_expected_head(Some(initial.commit().clone())),
+            &cancel(),
+        )
+        .await
+        .expect("interrupted index is rebuilt");
+    assert!(!directory.path().join(".git/openflow-checkpoint").exists());
+}
+
+#[tokio::test]
 async fn detached_head_blocks_the_checkpoint() {
     let (directory, workspace) = temporary_project().await;
     write_disk(&directory, "openflow.toml", b"schema_version = 2\n");

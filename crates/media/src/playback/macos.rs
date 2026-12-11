@@ -1,7 +1,8 @@
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -41,6 +42,7 @@ const MAIN_LOOP_ACTIVE: Duration = Duration::from_millis(10);
 const MAIN_LOOP_IDLE: Duration = Duration::from_millis(200);
 const STATE_PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 const PREROLL_TIMEOUT: Duration = Duration::from_millis(500);
+const MAIN_DISPATCH_TIMEOUT: Duration = Duration::from_secs(2);
 const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_VIDEO_WIDTH: u32 = 3840;
 const MAX_VIDEO_HEIGHT: u32 = 2160;
@@ -52,6 +54,11 @@ const BLACK_LUMA_LIMIT: u32 = 8;
 static LIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static LIVE_OUTPUTS: AtomicUsize = AtomicUsize::new(0);
 static LIVE_SURFACES: AtomicUsize = AtomicUsize::new(0);
+static NEXT_MAIN_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static MAIN_OBJECTS: RefCell<HashMap<u64, MainObjects>> = RefCell::new(HashMap::new());
+}
 
 pub struct MacVideoSurface {
     buffer: CFRetained<CVPixelBuffer>,
@@ -94,11 +101,13 @@ struct MainObjects {
     player: Retained<AVPlayer>,
     item: Retained<AVPlayerItem>,
     output: Retained<AVPlayerItemVideoOutput>,
+    #[expect(
+        dead_code,
+        reason = "retains the asset for the lifetime of the player item"
+    )]
     asset: Retained<AVURLAsset>,
     video_output: bool,
 }
-
-unsafe impl Send for MainObjects {}
 
 impl Drop for MainObjects {
     fn drop(&mut self) {
@@ -109,38 +118,174 @@ impl Drop for MainObjects {
     }
 }
 
+struct MainHandle {
+    id: u64,
+    released: bool,
+}
+
+impl MainHandle {
+    fn release(&mut self, wait: bool) -> Result<(), PlaybackError> {
+        if self.released {
+            return Ok(());
+        }
+        release_on_main(self.id, wait)?;
+        self.released = true;
+        Ok(())
+    }
+}
+
+impl Drop for MainHandle {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            if let Err(error) = release_on_main(self.id, false) {
+                logging::debug!(?error, "macos playback drop release failed");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemStatus {
+    Unknown,
+    ReadyToPlay,
+    Failed,
+}
+
 struct Native {
-    objects: MainObjects,
+    handle: MainHandle,
+    path: PathBuf,
     frame_times: Option<Vec<Duration>>,
     last_frame_pts: Option<Duration>,
 }
 
 impl Native {
-    fn current_time(&self) -> Duration {
-        duration_from_seconds(cm_seconds(unsafe { self.objects.item.currentTime() }))
-            .unwrap_or(Duration::ZERO)
+    fn seek(
+        &self,
+        target: Duration,
+        mode: SeekMode,
+        commands: mpsc::Sender<Command>,
+        session: SessionId,
+        revision: u64,
+    ) -> Result<(), PlaybackError> {
+        with_main_objects(self.handle.id, move |objects| {
+            let handler = seek_handler(commands, session, revision, target);
+            let tolerance = match mode {
+                SeekMode::Keyframe => unsafe { objc2_core_media::kCMTimePositiveInfinity },
+                SeekMode::Accurate => zero_time(),
+            };
+            unsafe {
+                objects
+                    .player
+                    .seekToTime_toleranceBefore_toleranceAfter_completionHandler(
+                        cm_time(target),
+                        tolerance,
+                        tolerance,
+                        &handler,
+                    );
+            }
+        })
     }
 
-    fn seek(&self, target: Duration, mode: SeekMode, handler: &RcBlock<dyn Fn(Bool)>) {
-        let tolerance = match mode {
-            SeekMode::Keyframe => unsafe { objc2_core_media::kCMTimePositiveInfinity },
-            SeekMode::Accurate => zero_time(),
-        };
-        unsafe {
-            self.objects
-                .player
-                .seekToTime_toleranceBefore_toleranceAfter_completionHandler(
-                    cm_time(target),
-                    tolerance,
-                    tolerance,
-                    handler,
-                );
+    fn seek_to_zero(&self) -> Result<(), PlaybackError> {
+        with_main_objects(self.handle.id, |objects| unsafe {
+            objects.player.seekToTime(zero_time());
+        })
+    }
+
+    fn set_rate(&self, rate: f32) -> Result<(), PlaybackError> {
+        with_main_objects(self.handle.id, move |objects| unsafe {
+            objects.player.setRate(rate);
+        })
+    }
+
+    fn loop_restart(&self, rate: f32) -> Result<(), PlaybackError> {
+        with_main_objects(self.handle.id, move |objects| unsafe {
+            objects.player.seekToTime(zero_time());
+            objects.player.setRate(rate);
+        })
+    }
+
+    fn pause(&self) -> Result<(), PlaybackError> {
+        with_main_objects(self.handle.id, |objects| unsafe {
+            objects.player.pause();
+        })
+    }
+
+    fn pause_and_time(&self) -> Result<Duration, PlaybackError> {
+        with_main_objects(self.handle.id, |objects| {
+            unsafe {
+                objects.player.pause();
+            }
+            duration_from_seconds(cm_seconds(unsafe { objects.item.currentTime() }))
+                .unwrap_or(Duration::ZERO)
+        })
+    }
+
+    fn set_volume(&self, volume: f32) {
+        if let Err(error) = with_main_objects(self.handle.id, move |objects| unsafe {
+            objects.player.setVolume(volume);
+        }) {
+            logging::debug!(?error, "macos playback set_volume failed");
         }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        if let Err(error) = with_main_objects(self.handle.id, move |objects| unsafe {
+            objects.player.setMuted(muted);
+        }) {
+            logging::debug!(?error, "macos playback set_muted failed");
+        }
+    }
+
+    fn item_status(&self) -> Option<ItemStatus> {
+        with_main_objects(self.handle.id, |objects| {
+            match unsafe { objects.item.status() } {
+                AVPlayerItemStatus::ReadyToPlay => ItemStatus::ReadyToPlay,
+                AVPlayerItemStatus::Failed => ItemStatus::Failed,
+                _ => ItemStatus::Unknown,
+            }
+        })
+        .ok()
+    }
+
+    fn playing_state(&self) -> Option<(bool, Duration)> {
+        with_main_objects(self.handle.id, |objects| {
+            let time_control = unsafe { objects.player.timeControlStatus() };
+            let waiting = time_control
+                == objc2_av_foundation::AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate;
+            let position = duration_from_seconds(cm_seconds(unsafe { objects.item.currentTime() }))
+                .unwrap_or(Duration::ZERO);
+            (waiting, position)
+        })
+        .ok()
+    }
+
+    fn copy_frame(&self) -> Option<(Duration, MacVideoSurface)> {
+        with_main_objects(self.handle.id, |objects| {
+            let output = &objects.output;
+            let item_time = unsafe { objects.item.currentTime() };
+            if !unsafe { output.hasNewPixelBufferForItemTime(item_time) } {
+                return None;
+            }
+            let mut display_time = zero_time();
+            let buffer = unsafe {
+                output.copyPixelBufferForItemTime_itemTimeForDisplay(item_time, &mut display_time)
+            }?;
+            let pts = duration_from_seconds(cm_seconds(display_time))
+                .or_else(|| duration_from_seconds(cm_seconds(item_time)))?;
+            Some((pts, MacVideoSurface::new(buffer.into())))
+        })
+        .ok()
+        .flatten()
     }
 
     fn frame_times(&mut self) -> &[Duration] {
         if self.frame_times.is_none() {
-            self.frame_times = Some(read_frame_times(self.objects.asset.as_super()));
+            let times = local_asset(&self.path, true)
+                .map(|asset| read_frame_times(asset.as_super()))
+                .unwrap_or_default();
+            self.frame_times = Some(times);
         }
         self.frame_times.as_deref().unwrap_or(&[])
     }
@@ -233,9 +378,7 @@ impl Live {
             PlaybackStatus::Ready | PlaybackStatus::Paused => {}
             PlaybackStatus::Ended => {
                 if let Some(native) = self.native.as_mut() {
-                    unsafe {
-                        native.objects.player.seekToTime(zero_time());
-                    }
+                    native.seek_to_zero()?;
                     native.last_frame_pts = None;
                 }
                 self.position = Duration::ZERO;
@@ -248,9 +391,7 @@ impl Live {
         let Some(native) = self.native.as_ref() else {
             return Err(PlaybackError::InvalidRequest);
         };
-        unsafe {
-            native.objects.player.setRate(rate_value(self.rate));
-        }
+        native.set_rate(rate_value(self.rate))?;
         self.status = PlaybackStatus::Playing;
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
         Ok(())
@@ -269,10 +410,7 @@ impl Live {
         let Some(native) = self.native.as_ref() else {
             return Err(PlaybackError::InvalidRequest);
         };
-        unsafe {
-            native.objects.player.pause();
-        }
-        self.position = native.current_time();
+        self.position = native.pause_and_time()?;
         self.status = PlaybackStatus::Paused;
         self.buffering = false;
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
@@ -301,8 +439,13 @@ impl Live {
             });
             return;
         };
-        let handler = seek_handler(commands.clone(), self.session, revision, target);
-        native.seek(target, mode, &handler);
+        if let Err(error) = native.seek(target, mode, commands.clone(), self.session, revision) {
+            events.push(PlaybackEvent::SeekFailed {
+                session: self.session,
+                revision,
+                error,
+            });
+        }
     }
 
     fn step(
@@ -341,10 +484,10 @@ impl Live {
             }
         };
         if self.status == PlaybackStatus::Playing {
-            if let Some(native) = self.native.as_ref() {
-                unsafe {
-                    native.objects.player.pause();
-                }
+            if let Some(native) = self.native.as_ref()
+                && let Err(error) = native.pause()
+            {
+                logging::debug!(?error, "macos playback step pause failed");
             }
             self.status = PlaybackStatus::Paused;
             self.buffering = false;
@@ -353,8 +496,19 @@ impl Live {
         let Some(native) = self.native.as_ref() else {
             return;
         };
-        let handler = seek_handler(commands.clone(), self.session, revision, target);
-        native.seek(target, SeekMode::Accurate, &handler);
+        if let Err(error) = native.seek(
+            target,
+            SeekMode::Accurate,
+            commands.clone(),
+            self.session,
+            revision,
+        ) {
+            events.push(PlaybackEvent::SeekFailed {
+                session: self.session,
+                revision,
+                error,
+            });
+        }
     }
 
     fn complete_seek(
@@ -401,11 +555,10 @@ impl Live {
         if self.native.is_none() || self.status == PlaybackStatus::Error {
             return;
         }
-        let item_status = match self.native.as_ref() {
-            Some(native) => unsafe { native.objects.item.status() },
-            None => return,
+        let Some(item_status) = self.native.as_ref().and_then(Native::item_status) else {
+            return;
         };
-        if item_status == AVPlayerItemStatus::Failed {
+        if item_status == ItemStatus::Failed {
             self.fail(PlaybackError::CorruptMedia, events);
             return;
         }
@@ -421,8 +574,8 @@ impl Live {
         self.tick_preroll(events);
     }
 
-    fn tick_loading(&mut self, item_status: AVPlayerItemStatus, events: &mut Vec<PlaybackEvent>) {
-        if item_status != AVPlayerItemStatus::ReadyToPlay {
+    fn tick_loading(&mut self, item_status: ItemStatus, events: &mut Vec<PlaybackEvent>) {
+        if item_status != ItemStatus::ReadyToPlay {
             return;
         }
         self.status = PlaybackStatus::Ready;
@@ -437,20 +590,10 @@ impl Live {
     }
 
     fn tick_playing(&mut self, events: &mut Vec<PlaybackEvent>) {
-        let Some(time_control) = self
-            .native
-            .as_ref()
-            .map(|native| unsafe { native.objects.player.timeControlStatus() })
-        else {
+        let Some((waiting, position)) = self.native.as_ref().and_then(Native::playing_state) else {
             return;
         };
-        self.position = self
-            .native
-            .as_ref()
-            .map(Native::current_time)
-            .unwrap_or(self.position);
-        let waiting = time_control
-            == objc2_av_foundation::AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate;
+        self.position = position;
         let buffering_changed = waiting != self.buffering;
         self.buffering = waiting;
         if self.video_enabled {
@@ -462,9 +605,8 @@ impl Live {
         {
             if self.looping {
                 if let Some(native) = self.native.as_mut() {
-                    unsafe {
-                        native.objects.player.seekToTime(zero_time());
-                        native.objects.player.setRate(rate_value(self.rate));
+                    if let Err(error) = native.loop_restart(rate_value(self.rate)) {
+                        logging::debug!(?error, "macos playback loop restart failed");
                     }
                     native.last_frame_pts = None;
                 }
@@ -501,20 +643,7 @@ impl Live {
         let Some(native) = self.native.as_mut() else {
             return false;
         };
-        let output = &native.objects.output;
-        let item_time = unsafe { native.objects.item.currentTime() };
-        if !unsafe { output.hasNewPixelBufferForItemTime(item_time) } {
-            return false;
-        }
-        let mut display_time = zero_time();
-        let Some(buffer) = (unsafe {
-            output.copyPixelBufferForItemTime_itemTimeForDisplay(item_time, &mut display_time)
-        }) else {
-            return false;
-        };
-        let Some(pts) = duration_from_seconds(cm_seconds(display_time))
-            .or_else(|| duration_from_seconds(cm_seconds(item_time)))
-        else {
+        let Some((pts, surface)) = native.copy_frame() else {
             return false;
         };
         if native
@@ -528,7 +657,7 @@ impl Live {
             session: self.session,
             revision: self.revision,
             pts,
-            pixels: VideoPixels::MacSurface(MacVideoSurface::new(buffer.into())),
+            pixels: VideoPixels::MacSurface(surface),
         });
         true
     }
@@ -537,10 +666,9 @@ impl Live {
         self.rate = rate;
         if self.status == PlaybackStatus::Playing
             && let Some(native) = self.native.as_ref()
+            && let Err(error) = native.set_rate(rate_value(rate))
         {
-            unsafe {
-                native.objects.player.setRate(rate_value(rate));
-            }
+            logging::debug!(?error, "macos playback set_rate failed");
         }
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
     }
@@ -548,9 +676,7 @@ impl Live {
     fn set_volume(&mut self, volume: f32, events: &mut Vec<PlaybackEvent>) {
         self.volume = volume.clamp(0.0, 1.0);
         if let Some(native) = self.native.as_ref() {
-            unsafe {
-                native.objects.player.setVolume(self.volume);
-            }
+            native.set_volume(self.volume);
         }
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
     }
@@ -558,9 +684,7 @@ impl Live {
     fn set_muted(&mut self, muted: bool, events: &mut Vec<PlaybackEvent>) {
         self.muted = muted;
         if let Some(native) = self.native.as_ref() {
-            unsafe {
-                native.objects.player.setMuted(muted);
-            }
+            native.set_muted(muted);
         }
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
     }
@@ -591,24 +715,34 @@ impl Live {
     }
 
     fn open_native(mut self, request: OpenRequest) -> Self {
-        match open_on_main(request, self.volume, self.muted) {
-            Ok(objects) => match prepare_native(objects) {
-                Ok((objects, metadata)) => {
-                    self.metadata = Some(Arc::new(metadata));
-                    self.native = Some(Native {
-                        objects,
-                        frame_times: None,
-                        last_frame_pts: None,
-                    });
-                }
-                Err((objects, error)) => {
-                    if let Err(release_error) = release_on_main(objects, true) {
-                        logging::debug!(?release_error, "macos playback open release failed");
+        let path = request.path.clone();
+        let probe = local_asset(&path, false).and_then(|asset| {
+            let metadata = read_metadata(asset.as_super());
+            if metadata.video.is_none() && metadata.audio.is_none() {
+                Err(PlaybackError::CorruptMedia)
+            } else {
+                Ok(metadata)
+            }
+        });
+        match probe {
+            Ok(metadata) => {
+                let has_video = metadata.video.is_some();
+                match open_on_main(request, self.volume, self.muted, has_video) {
+                    Ok(handle) => {
+                        self.metadata = Some(Arc::new(metadata));
+                        self.native = Some(Native {
+                            handle,
+                            path,
+                            frame_times: None,
+                            last_frame_pts: None,
+                        });
                     }
-                    self.status = PlaybackStatus::Error;
-                    self.error = Some(error);
+                    Err(error) => {
+                        self.status = PlaybackStatus::Error;
+                        self.error = Some(error);
+                    }
                 }
-            },
+            }
             Err(error) => {
                 self.status = PlaybackStatus::Error;
                 self.error = Some(error);
@@ -618,57 +752,32 @@ impl Live {
     }
 }
 
-fn prepare_native(
-    mut objects: MainObjects,
-) -> Result<(MainObjects, PlaybackMetadata), (MainObjects, PlaybackError)> {
-    let asset = objects.asset.as_super();
-    if !unsafe { asset.isPlayable() } {
-        return Err((objects, PlaybackError::UnsupportedCodec));
-    }
-    let metadata = read_metadata(asset);
-    if metadata.video.is_none() && metadata.audio.is_none() {
-        return Err((objects, PlaybackError::CorruptMedia));
-    }
-    objects.video_output = metadata.video.is_some();
-    if objects.video_output {
-        LIVE_OUTPUTS.fetch_add(1, Ordering::SeqCst);
-    }
-    Ok((objects, metadata))
-}
-
 fn open_on_main(
     request: OpenRequest,
     volume: f32,
     muted: bool,
-) -> Result<MainObjects, PlaybackError> {
-    let path = request.path.as_path();
-    let file = std::fs::metadata(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => PlaybackError::FileMissing,
-        std::io::ErrorKind::PermissionDenied => PlaybackError::PermissionDenied,
-        _ => PlaybackError::CorruptMedia,
-    })?;
-    if !file.is_file() {
-        return Err(PlaybackError::FileMissing);
-    }
-    let (sender, receiver) = mpsc::channel();
-    let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
-        let result = objc2::rc::autoreleasepool(|_| create_on_main(&request, volume, muted));
-        if sender.send(result).is_err() {
-            logging::debug!("macos playback main creation dropped");
-        }
-    });
-    schedule_on_main(&block)?;
-    receiver
-        .recv_timeout(Duration::from_secs(10))
-        .map_err(|_| PlaybackError::TimedOut)?
+    has_video: bool,
+) -> Result<MainHandle, PlaybackError> {
+    run_on_main(Duration::from_secs(10), move |marker| {
+        let objects = create_on_main(marker, &request, volume, muted, has_video)?;
+        let id = NEXT_MAIN_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
+        MAIN_OBJECTS.with(|store| {
+            store.borrow_mut().insert(id, objects);
+        });
+        Ok(MainHandle {
+            id,
+            released: false,
+        })
+    })?
 }
 
 fn create_on_main(
+    marker: MainThreadMarker,
     request: &OpenRequest,
     volume: f32,
     muted: bool,
+    has_video: bool,
 ) -> Result<MainObjects, PlaybackError> {
-    let marker = MainThreadMarker::new().ok_or(PlaybackError::BackendUnavailable)?;
     let path = request.path.to_str().ok_or(PlaybackError::InvalidRequest)?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
     let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
@@ -686,13 +795,59 @@ fn create_on_main(
         item.addOutput(output.as_super());
     }
     LIVE_SESSIONS.fetch_add(1, Ordering::SeqCst);
+    if has_video {
+        LIVE_OUTPUTS.fetch_add(1, Ordering::SeqCst);
+    }
     Ok(MainObjects {
         player,
         item,
         output,
         asset,
-        video_output: false,
+        video_output: has_video,
     })
+}
+
+fn run_on_main<R, F>(timeout: Duration, operation: F) -> Result<R, PlaybackError>
+where
+    R: Send + 'static,
+    F: FnOnce(MainThreadMarker) -> R + Send + 'static,
+{
+    if let Some(marker) = MainThreadMarker::new() {
+        return Ok(objc2::rc::autoreleasepool(|_| operation(marker)));
+    }
+    let (sender, receiver) = mpsc::channel();
+    let task = RefCell::new(Some(operation));
+    let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
+        let result = objc2::rc::autoreleasepool(|_| {
+            let marker = MainThreadMarker::new();
+            let operation = task.borrow_mut().take();
+            match (marker, operation) {
+                (Some(marker), Some(operation)) => Ok(operation(marker)),
+                _ => Err(PlaybackError::BackendUnavailable),
+            }
+        });
+        if sender.send(result).is_err() {
+            logging::debug!("macos playback main dispatch dropped");
+        }
+    });
+    schedule_on_main(&block)?;
+    receiver
+        .recv_timeout(timeout)
+        .map_err(|_| PlaybackError::TimedOut)?
+}
+
+fn with_main_objects<R, F>(id: u64, operation: F) -> Result<R, PlaybackError>
+where
+    R: Send + 'static,
+    F: FnOnce(&MainObjects) -> R + Send + 'static,
+{
+    run_on_main(MAIN_DISPATCH_TIMEOUT, move |_marker| {
+        MAIN_OBJECTS.with(|store| {
+            let store = store.borrow();
+            let objects = store.get(&id).ok_or(PlaybackError::InvalidRequest)?;
+            Ok(operation(objects))
+        })
+    })?
 }
 
 fn schedule_on_main(block: &RcBlock<dyn Fn()>) -> Result<(), PlaybackError> {
@@ -705,13 +860,23 @@ fn schedule_on_main(block: &RcBlock<dyn Fn()>) -> Result<(), PlaybackError> {
     Ok(())
 }
 
-fn release_on_main(objects: MainObjects, wait: bool) -> Result<(), PlaybackError> {
+fn release_on_main(id: u64, wait: bool) -> Result<(), PlaybackError> {
+    if MainThreadMarker::new().is_some() {
+        objc2::rc::autoreleasepool(|_| {
+            MAIN_OBJECTS.with(|store| {
+                let released = store.borrow_mut().remove(&id);
+                drop(released);
+            });
+        });
+        return Ok(());
+    }
     let (sender, receiver) = mpsc::channel();
-    let holder = std::cell::RefCell::new(Some(objects));
     let block: RcBlock<dyn Fn()> = RcBlock::new(move || {
         objc2::rc::autoreleasepool(|_| {
-            let released = holder.borrow_mut().take();
-            drop(released);
+            MAIN_OBJECTS.with(|store| {
+                let released = store.borrow_mut().remove(&id);
+                drop(released);
+            });
         });
         if sender.send(()).is_err() {
             logging::debug!("macos playback main release dropped");
@@ -720,7 +885,7 @@ fn release_on_main(objects: MainObjects, wait: bool) -> Result<(), PlaybackError
     schedule_on_main(&block)?;
     if wait {
         receiver
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(MAIN_DISPATCH_TIMEOUT)
             .map_err(|_| PlaybackError::TimedOut)?;
     }
     Ok(())
@@ -872,8 +1037,8 @@ impl Worker {
             .is_some_and(|live| live.session == session)
         {
             if let Some(mut live) = self.live.take()
-                && let Some(native) = live.native.take()
-                && let Err(error) = release_on_main(native.objects, true)
+                && let Some(mut native) = live.native.take()
+                && let Err(error) = native.handle.release(true)
             {
                 logging::debug!(?error, "macos playback release failed");
             }
@@ -1248,9 +1413,8 @@ fn extract_requested_frame(
     if cancel.is_cancelled() {
         return Err(PlaybackError::Cancelled);
     }
-    let (presentation_time, frame) =
-        generate_image(&generator, request.presentation_time(), request.max_size())?;
-    let media_time = presentation_time.saturating_add(request.timeline_origin());
+    let (media_time, frame) = generate_image(&generator, request.media_time(), request.max_size())?;
+    let presentation_time = media_time.saturating_sub(request.timeline_origin());
     Ok(ExtractedFrame::new(presentation_time, media_time, frame))
 }
 
@@ -1322,8 +1486,8 @@ fn playback_loop(
         }
     }
     if let Some(mut live) = worker.live.take()
-        && let Some(native) = live.native.take()
-        && let Err(error) = release_on_main(native.objects, false)
+        && let Some(mut native) = live.native.take()
+        && let Err(error) = native.handle.release(false)
     {
         logging::debug!(?error, "macos playback shutdown release failed");
     }

@@ -354,16 +354,8 @@ pub(crate) fn focusable_row(
         })
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The shared clickable helper is the single owner of the interaction cursor, so screens never set one themselves."
-)]
-pub fn clickable<T: Styled>(control: T, enabled: bool) -> T {
-    if enabled {
-        control.cursor_pointer()
-    } else {
-        control.cursor_default()
-    }
+pub fn clickable<T: Styled>(control: T, _enabled: bool) -> T {
+    control.cursor_default()
 }
 
 pub fn selection_switch(
@@ -622,7 +614,7 @@ mod tests {
         let clicks = Rc::new(Cell::new(0));
         let (_, window) = cx.add_window_view(|_, _| Buttons(clicks.clone()));
 
-        for (x, expected) in [(50., "PointingHand"), (150., "Arrow"), (250., "Arrow")] {
+        for (x, expected) in [(50., "Arrow"), (150., "Arrow"), (250., "Arrow")] {
             let position = point(px(x), px(16.));
             window.update(|window, cx| {
                 window.draw(cx).clear(cx);
@@ -665,9 +657,9 @@ mod tests {
 
         for (x, y, expected) in [
             (1., 14., "Arrow"),
-            (5., 14., "PointingHand"),
-            (100., 14., "PointingHand"),
-            (195., 14., "PointingHand"),
+            (5., 14., "Arrow"),
+            (100., 14., "Arrow"),
+            (195., 14., "Arrow"),
             (100., 40., "Arrow"),
         ] {
             let position = point(px(x), px(y));
@@ -706,10 +698,10 @@ mod tests {
 
         for (x, y, expected) in [
             (1., 14., "Arrow"),
-            (5., 14., "PointingHand"),
-            (14., 14., "PointingHand"),
-            (14., 40., "PointingHand"),
-            (100., 40., "PointingHand"),
+            (5., 14., "Arrow"),
+            (14., 14., "Arrow"),
+            (14., 40., "Arrow"),
+            (100., 40., "Arrow"),
         ] {
             let position = point(px(x), px(y));
             window.update(|window, cx| {

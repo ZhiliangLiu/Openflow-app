@@ -346,6 +346,30 @@ async fn archive_rejects_traversal_links_and_alias_collisions() {
 }
 
 #[tokio::test]
+async fn archive_rejects_journal_entries_and_openflow_targets() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let cancel = CancellationToken::new();
+    let bytes = archive(&[(
+        ".openflow/journal/11111111-1111-4111-8111-111111111111/commit",
+        b"commit",
+    )]);
+    let result = workspace
+        .stage_project_archive(&bytes, &path("project"), ArchiveLimits::default(), &cancel)
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::InvalidArchive)));
+    let bytes = archive(&[("canvas.json", b"{}")]);
+    let result = workspace
+        .stage_project_archive(
+            &bytes,
+            &path(".openflow"),
+            ArchiveLimits::default(),
+            &cancel,
+        )
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::Protected)));
+}
+
+#[tokio::test]
 async fn archive_counts_actual_bytes() {
     let (_directory, workspace) = temporary_workspace().await;
     let target = path("project");

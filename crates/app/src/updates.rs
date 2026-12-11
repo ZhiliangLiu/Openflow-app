@@ -6,11 +6,17 @@ use cargo_packager_updater::{Config, Update, UpdaterBuilder};
 use crate::tasks::TaskDescriptor;
 use crate::*;
 
+#[derive(Default)]
+struct UpdatePayload {
+    update: Option<Update>,
+    downloaded: Option<(String, Vec<u8>)>,
+}
+
 pub(crate) struct UpdateCoordinator {
     config: UpdateConfig,
+    operation: StateMutex<()>,
     status: StateMutex<UpdateStatus>,
-    update: StateMutex<Option<Update>>,
-    downloaded: StateMutex<Option<Vec<u8>>>,
+    payload: StateMutex<UpdatePayload>,
 }
 
 impl UpdateCoordinator {
@@ -32,9 +38,9 @@ impl UpdateCoordinator {
         };
         Self {
             config,
+            operation: StateMutex::new(()),
             status: StateMutex::new(status),
-            update: StateMutex::new(None),
-            downloaded: StateMutex::new(None),
+            payload: StateMutex::new(UpdatePayload::default()),
         }
     }
 
@@ -53,16 +59,27 @@ impl UpdateCoordinator {
     }
 
     pub(crate) fn check(&self) -> Result<UpdateStatus, AppError> {
+        let _op = self
+            .operation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let channel = self.config.channel().to_owned();
+        if self.config.uses_package_manager() {
+            let status = UpdateStatus::PackageManager { channel };
+            self.set_status(status.clone());
+            return Ok(status);
+        }
+        if !self.config.is_configured() {
+            let status = UpdateStatus::Unavailable {
+                channel,
+                reason: "app.update_source_unavailable".to_owned(),
+            };
+            self.set_status(status.clone());
+            return Ok(status);
+        }
         self.set_status(UpdateStatus::Checking {
             channel: channel.clone(),
         });
-        if !self.config.is_configured() {
-            return Ok(UpdateStatus::Unavailable {
-                channel,
-                reason: "app.update_source_unavailable".to_owned(),
-            });
-        }
         let endpoint = self
             .config
             .endpoint()
@@ -100,14 +117,13 @@ impl UpdateCoordinator {
                     version: update.version.clone(),
                     notes: update.body.clone(),
                 };
-                *self
-                    .update
+                let mut payload = self
+                    .payload
                     .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = Some(update);
-                *self
-                    .downloaded
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = None;
+                    .unwrap_or_else(|error| error.into_inner());
+                payload.update = Some(update);
+                payload.downloaded = None;
+                drop(payload);
                 self.set_status(status.clone());
                 Ok(status)
             }
@@ -117,6 +133,13 @@ impl UpdateCoordinator {
                     version: env!("CARGO_PKG_VERSION").to_owned(),
                     checked_at_ms,
                 };
+                let mut payload = self
+                    .payload
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                payload.update = None;
+                payload.downloaded = None;
+                drop(payload);
                 self.set_status(status.clone());
                 Ok(status)
             }
@@ -127,11 +150,16 @@ impl UpdateCoordinator {
         &self,
         on_progress: impl Fn(u64, Option<u64>) + Send + Sync,
     ) -> Result<UpdateStatus, AppError> {
+        let _op = self
+            .operation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let channel = self.config.channel().to_owned();
         let update = self
-            .update
+            .payload
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .update
             .clone()
             .ok_or_else(|| app_error("app.update_not_available"))?;
         let version = update.version.clone();
@@ -144,29 +172,38 @@ impl UpdateCoordinator {
         let bytes = update
             .download_extended(|received, total| on_progress(received as u64, total), || {})
             .map_err(update_error)?;
-        *self
-            .downloaded
+        self.payload
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(bytes);
+            .unwrap_or_else(|error| error.into_inner())
+            .downloaded = Some((version.clone(), bytes));
         let status = UpdateStatus::Downloaded { channel, version };
         self.set_status(status.clone());
         Ok(status)
     }
 
     pub(crate) fn install(&self) -> Result<UpdateStatus, AppError> {
+        let _op = self
+            .operation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let channel = self.config.channel().to_owned();
-        let update = self
-            .update
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-            .ok_or_else(|| app_error("app.update_not_available"))?;
-        let bytes = self
-            .downloaded
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-            .ok_or_else(|| app_error("app.update_not_available"))?;
+        let (update, bytes) = {
+            let mut payload = self
+                .payload
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let update = payload
+                .update
+                .clone()
+                .ok_or_else(|| app_error("app.update_not_available"))?;
+            let Some((downloaded_version, bytes)) = payload.downloaded.take() else {
+                return Err(app_error("app.update_not_available"));
+            };
+            if downloaded_version != update.version {
+                return Err(app_error("app.update_not_available"));
+            }
+            (update, bytes)
+        };
         let version = update.version.clone();
         self.set_status(UpdateStatus::Installing {
             channel: channel.clone(),

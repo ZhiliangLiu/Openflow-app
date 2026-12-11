@@ -27,7 +27,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct PlanTool {
     pub(crate) inner: Weak<RuntimeInner>,
     pub(crate) state: Arc<SessionState>,
-    pub(crate) run_id: types::RunId,
 }
 
 impl crate::contracts::Tool for PlanTool {
@@ -131,7 +130,6 @@ impl crate::contracts::Tool for PlanTool {
                 .await
                 .map_err(|error| ToolError::Failed(error.code().to_owned()))?;
             self.state.publish(AgentEvent::Plan(plan_state));
-            let _ = self.run_id;
             Ok(crate::contracts::ToolOutput::text(
                 "用户已批准此计划，计划模式已关闭。请开始执行获批的计划。",
             ))
@@ -830,9 +828,7 @@ async fn run_child(
                         Ok(SessionDelivery::Event { event, .. }) => {
                             match &event {
                                 AgentEvent::Question(request) => {
-                                    if let Some(slot) = lock(&pending_question).as_mut() {
-                                        *slot = request.question.clone();
-                                    }
+                                    *lock(&pending_question) = Some(request.question.clone());
                                     context.progress(ToolUpdate::new(vec![ToolContent::Text(format!(
                                         "{result_name}：{}",
                                         request.question

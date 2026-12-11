@@ -1413,11 +1413,24 @@ struct StdioProcess {
 
 impl StdioProcess {
     async fn terminate(self) {
+        let _ = self
+            .terminate_until(Instant::now() + Duration::from_secs(2))
+            .await;
+    }
+
+    async fn terminate_until(self, deadline: Instant) -> bool {
         let mut child = self.child;
         if let Err(_error) = child.start_kill() {
             logging::debug!(status = "failed", "request finished");
         }
-        match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(2));
+        if remaining.is_zero() {
+            logging::debug!(status = "failed", "request finished");
+            return true;
+        }
+        match tokio::time::timeout(remaining, child.wait()).await {
             Ok(Ok(status)) => {
                 let status_code = status
                     .code()
@@ -1428,9 +1441,15 @@ impl StdioProcess {
                     status_code = status_code,
                     "request finished"
                 );
+                false
             }
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(_)) => {
                 logging::debug!(status = "failed", "request finished");
+                false
+            }
+            Err(_) => {
+                logging::debug!(status = "failed", "request finished");
+                true
             }
         }
     }
@@ -1632,8 +1651,10 @@ impl ConnectionInner {
             }
         }
         let process = lock(&self.stdio).take();
-        if let Some(process) = process {
-            process.terminate().await;
+        if let Some(process) = process
+            && process.terminate_until(deadline).await
+        {
+            forced = true;
         }
         if let Some(stderr) = &self.stderr {
             let ring = lock(stderr);
@@ -2479,7 +2500,10 @@ impl McpClient {
                 }
             };
             if let Some(connection) = shutdown {
-                connection.shutdown(McpStatus::Disabled).await;
+                let shutdown_deadline = connect_deadline.min(Instant::now() + CLEANUP_TIMEOUT);
+                connection
+                    .shutdown_until(McpStatus::Disabled, shutdown_deadline)
+                    .await;
             }
             match step {
                 Step::Return(connection) => {
@@ -2545,18 +2569,22 @@ impl McpClient {
         let deadline = effective_deadline(context, CLOSE_TIMEOUT);
         let slot = lock(&self.registry).remove(&server);
         if let Some(slot) = slot {
-            slot.closed.store(true, Ordering::Release);
             if let Some(cancel) = lock(&slot.connect_cancel).take() {
                 cancel.cancel();
             }
-            let mut receiver = slot.version.subscribe();
-            let (connection, connecting) =
-                match std::mem::replace(&mut *lock(&slot.state), SlotState::Empty) {
-                    SlotState::Ready { connection, .. } => (Some(connection), false),
-                    SlotState::Connecting { .. } => (None, true),
-                    SlotState::Failed { .. } | SlotState::Empty => (None, false),
-                };
-            bump_version(&slot);
+            let (connection, connecting, mut receiver) = {
+                let mut state = lock(&slot.state);
+                slot.closed.store(true, Ordering::Release);
+                let (connection, connecting) =
+                    match std::mem::replace(&mut *state, SlotState::Empty) {
+                        SlotState::Ready { connection, .. } => (Some(connection), false),
+                        SlotState::Connecting { .. } => (None, true),
+                        SlotState::Failed { .. } | SlotState::Empty => (None, false),
+                    };
+                bump_version(&slot);
+                let receiver = slot.version.subscribe();
+                (connection, connecting, receiver)
+            };
             if let Some(connection) = connection
                 && connection
                     .shutdown_until(McpStatus::Disabled, deadline)
@@ -2594,24 +2622,28 @@ impl McpClient {
         let mut connections = Vec::new();
         let mut connecting = Vec::new();
         for slot in slots {
-            slot.closed.store(true, Ordering::Release);
             if let Some(cancel) = lock(&slot.connect_cancel).take() {
                 cancel.cancel();
             }
-            let receiver = slot.version.subscribe();
-            let (connection, was_connecting) =
-                match std::mem::replace(&mut *lock(&slot.state), SlotState::Empty) {
-                    SlotState::Ready { connection, .. } => (Some(connection), false),
-                    SlotState::Connecting { .. } => (None, true),
-                    SlotState::Failed { .. } | SlotState::Empty => (None, false),
-                };
+            let (connection, was_connecting, receiver) = {
+                let mut state = lock(&slot.state);
+                slot.closed.store(true, Ordering::Release);
+                let (connection, was_connecting) =
+                    match std::mem::replace(&mut *state, SlotState::Empty) {
+                        SlotState::Ready { connection, .. } => (Some(connection), false),
+                        SlotState::Connecting { .. } => (None, true),
+                        SlotState::Failed { .. } | SlotState::Empty => (None, false),
+                    };
+                bump_version(&slot);
+                let receiver = slot.version.subscribe();
+                (connection, was_connecting, receiver)
+            };
             if let Some(connection) = connection {
                 connections.push(connection);
             }
             if was_connecting {
                 connecting.push(receiver);
             }
-            bump_version(&slot);
         }
         let shutdowns = connections
             .iter()
@@ -2644,48 +2676,46 @@ fn spawn_connect(
 ) {
     tokio::spawn(async move {
         let inner = open_connection_with_timeout(&http, &config, CONNECT_TIMEOUT, cancel).await;
-        let still_current = {
-            let state = lock(&slot.state);
-            !slot.closed.load(Ordering::Acquire)
+        let stale = {
+            let mut state = lock(&slot.state);
+            let still_current = !slot.closed.load(Ordering::Acquire)
                 && matches!(
                     &*state,
                     SlotState::Connecting { revision } if *revision == config.revision
-                )
-        };
-        if !still_current {
-            if let Ok(connection) = inner {
-                Arc::new(connection).shutdown(McpStatus::Disabled).await;
-            }
-            bump_version(&slot);
-            return;
-        }
-        {
-            let mut state = lock(&slot.state);
-            match inner {
-                Ok(connection) => {
-                    let connection = Arc::new(connection);
-                    connection.start_watchdog();
-                    *state = SlotState::Ready {
-                        revision: config.revision,
-                        connection,
-                    };
-                }
-                Err(error) => {
-                    if !matches!(error.kind(), ConnectorErrorCode::Cancelled)
-                        && !slot.degraded_logged.swap(true, Ordering::AcqRel)
-                    {
-                        logging::warn!(
-                            error.code = %error.code(),
-                            status = "failed",
-                            "connection state degraded"
-                        );
+                );
+            if !still_current {
+                Some(inner)
+            } else {
+                match inner {
+                    Ok(connection) => {
+                        let connection = Arc::new(connection);
+                        connection.start_watchdog();
+                        *state = SlotState::Ready {
+                            revision: config.revision,
+                            connection,
+                        };
                     }
-                    *state = SlotState::Failed {
-                        revision: config.revision,
-                        error,
-                    };
+                    Err(error) => {
+                        if !matches!(error.kind(), ConnectorErrorCode::Cancelled)
+                            && !slot.degraded_logged.swap(true, Ordering::AcqRel)
+                        {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                status = "failed",
+                                "connection state degraded"
+                            );
+                        }
+                        *state = SlotState::Failed {
+                            revision: config.revision,
+                            error,
+                        };
+                    }
                 }
+                None
             }
+        };
+        if let Some(Ok(connection)) = stale {
+            Arc::new(connection).shutdown(McpStatus::Disabled).await;
         }
         bump_version(&slot);
     });

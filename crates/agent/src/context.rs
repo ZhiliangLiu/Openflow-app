@@ -339,7 +339,6 @@ impl RuntimeInner {
         }
         let project_data = select_project_data(&entries, &project_contexts);
         let mut attached_project_data = HashSet::new();
-        let mut last_tool_call_ids = HashSet::new();
         for entry in &entries {
             if entry.custom_type() == Some("openflowDeletedUser")
                 || entry.custom_type() == Some("openflowDeletedEntry")
@@ -483,7 +482,6 @@ impl RuntimeInner {
                                 .get("arguments")
                                 .cloned()
                                 .unwrap_or_else(|| Value::Object(Default::default()));
-                            last_tool_call_ids.insert(id.clone());
                             blocks.push(providers::MessageBlock::tool_call(id, name, arguments));
                         }
                         _ => {}
@@ -501,7 +499,6 @@ impl RuntimeInner {
                 ));
             }
         }
-        let _ = last_tool_call_ids;
         if !task_id.is_empty()
             && !attached_project_data.contains(task_id)
             && let Some(frozen) = project_contexts.get(task_id)
@@ -910,23 +907,35 @@ fn build_system_prompt(
         extras.push(resources.instructions.clone());
     }
     if skills_active {
-        let skill_lines = resources
+        let mut skill_blocks = Vec::new();
+        for skill in resources
             .skills
             .iter()
             .filter(|skill| !skill.disable_model_invocation)
-            .map(|skill| {
-                format!(
-                    "  <skill name=\"{}\" location=\"{}\">{}</skill>",
-                    escape_prompt_attr(&skill.name),
-                    escape_prompt_attr(&skill.location),
-                    escape_prompt_text(skill.description.trim())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !skill_lines.is_empty() {
+        {
+            let mut block = String::from("  <skill>\n");
+            block.push_str(&format!("    <name>{}</name>\n", escape_xml(&skill.name)));
+            if !skill.display_name.trim().is_empty() && skill.display_name != skill.name {
+                block.push_str(&format!(
+                    "    <display_name>{}</display_name>\n",
+                    escape_xml(&skill.display_name)
+                ));
+            }
+            block.push_str(&format!(
+                "    <description>{}</description>\n",
+                escape_xml(&skill.description)
+            ));
+            block.push_str(&format!(
+                "    <location>{}</location>\n",
+                escape_xml(&skill.location)
+            ));
+            block.push_str("  </skill>");
+            skill_blocks.push(block);
+        }
+        if !skill_blocks.is_empty() {
             extras.push(format!(
-                "## 可用技能目录\n<available_skills>\n{skill_lines}\n</available_skills>"
+                "<available_skills>\n{}\n</available_skills>",
+                skill_blocks.join("\n")
             ));
         }
     }
@@ -967,16 +976,10 @@ fn build_system_prompt(
     prompt
 }
 
-fn escape_prompt_attr(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-}
-
-fn escape_prompt_text(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 fn first_line(text: &str) -> String {

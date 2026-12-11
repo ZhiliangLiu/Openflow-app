@@ -2,11 +2,12 @@ use std::sync::{Arc, Weak};
 
 use agent::{
     AgentError, ApprovalDecision as AgentApprovalDecision, ApprovalRequest as AgentApprovalRequest,
-    QuestionAnswer, QuestionField, QuestionRequest, QuestionSink, ToolScope,
+    MessagePart, QuestionAnswer, QuestionField, QuestionRequest, QuestionSink, SessionSnapshot,
+    ToolScope, ToolStatus,
 };
 use types::CancellationToken;
 
-use crate::adapters::run_admission::RunRegistry;
+use crate::adapters::run_admission::{ActiveRunBinding, AgentManager, RunRegistry};
 use crate::tasks::QuestionValidator;
 use crate::{
     AppError, AppHandle, ApprovalDecision, ApprovalRequest, PortFuture, Shared, app_error,
@@ -96,11 +97,28 @@ impl QuestionSink for AppQuestionSink {
                 let state = handle.state();
                 state.project.as_ref().map(|project| project.id)
             };
-            let Some(active) = self.runs.latest_for_approval(current_project_id) else {
-                return Err(AgentError::ApprovalInvalid);
+            let matched = match request.run_id().and_then(|run_id| {
+                self.runs
+                    .for_approval(None, Some(run_id))
+                    .map(|binding| (binding, false))
+            }) {
+                Some(matched) => Some(matched),
+                None => resolve_approval_binding(&handle, &self.runs, request.call_id()).await,
             };
-            if active.scope == ToolScope::Scheduled {
+            let (active, snapshot_scheduled) = match matched {
+                Some((binding, scheduled)) => (binding, scheduled),
+                None => {
+                    let Some(binding) = self.runs.for_approval(current_project_id, None) else {
+                        return Err(AgentError::ApprovalInvalid);
+                    };
+                    (binding, false)
+                }
+            };
+            if active.scope == ToolScope::Scheduled || snapshot_scheduled {
                 return Ok(AgentApprovalDecision::Denied);
+            }
+            if current_project_id != Some(active.project_id) {
+                return Err(AgentError::ApprovalInvalid);
             }
             let app_request = match request {
                 AgentApprovalRequest::Command(approval) => {
@@ -132,6 +150,38 @@ impl QuestionSink for AppQuestionSink {
             }
         })
     }
+}
+
+async fn resolve_approval_binding(
+    handle: &AppHandle,
+    runs: &RunRegistry,
+    call_id: &str,
+) -> Option<(ActiveRunBinding, bool)> {
+    let manager = AgentManager::for_handle(handle).ok()?;
+    for binding in runs.active_bindings() {
+        let Ok((snapshot, _)) = manager.runtime().subscribe(&binding.session).await else {
+            continue;
+        };
+        if snapshot.run_id.as_ref() == Some(&binding.run_id)
+            && snapshot_has_running_call(&snapshot, call_id)
+        {
+            let resolved = runs.for_approval(None, Some(&binding.run_id))?;
+            return Some((resolved, snapshot.scheduled));
+        }
+    }
+    None
+}
+
+fn snapshot_has_running_call(snapshot: &SessionSnapshot, call_id: &str) -> bool {
+    snapshot.messages.iter().rev().any(|message| {
+        message.parts.iter().rev().any(|part| {
+            matches!(
+                part,
+                MessagePart::Tool { call, .. }
+                    if call.id == call_id && call.status == ToolStatus::Running
+            )
+        })
+    })
 }
 
 fn build_question_validator(fields: Vec<QuestionField>) -> QuestionValidator {

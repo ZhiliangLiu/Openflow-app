@@ -133,6 +133,7 @@ impl RuntimeInner {
                     run_id,
                     stream,
                     logical.current(),
+                    turn_index,
                     cancel,
                     &mut turn,
                     &mut retry_message,
@@ -276,6 +277,7 @@ impl RuntimeInner {
         run_id: &types::RunId,
         mut stream: crate::contracts::ModelEvents,
         task_id: &str,
+        turn_index: usize,
         cancel: &types::CancellationToken,
         turn: &mut Turn,
         retry_message: &mut Option<String>,
@@ -307,6 +309,7 @@ impl RuntimeInner {
             }
             match event {
                 providers::TextEvent::TextDelta { block_id, text } => {
+                    let block_id = format!("{turn_index}:{block_id}");
                     if !text.is_empty() {
                         started.get_or_insert_with(Instant::now);
                     }
@@ -331,6 +334,7 @@ impl RuntimeInner {
                     });
                 }
                 providers::TextEvent::ThinkingDelta { block_id, text } => {
+                    let block_id = format!("{turn_index}:{block_id}");
                     if !text.is_empty() {
                         started.get_or_insert_with(Instant::now);
                     }
@@ -355,6 +359,7 @@ impl RuntimeInner {
                     });
                 }
                 providers::TextEvent::ReasoningReplay { block_id, data } => {
+                    let block_id = format!("{turn_index}:{block_id}");
                     let position = ensure_block(turn, &block_id, TurnBlockKind::Thinking, "");
                     if let Some(block) = turn.blocks.get_mut(position) {
                         block.replay = Some(data);
@@ -365,6 +370,7 @@ impl RuntimeInner {
                     call_id,
                     name,
                 } => {
+                    let block_id = format!("{turn_index}:{block_id}");
                     ensure_call(turn, &call_id, &name, Value::Null);
                     let position = ensure_block(turn, &block_id, TurnBlockKind::ToolCall, &name);
                     if let Some(block) = turn.blocks.get_mut(position) {
@@ -405,6 +411,7 @@ impl RuntimeInner {
                     call_id,
                     arguments,
                 } => {
+                    let block_id = format!("{turn_index}:{block_id}");
                     let name = turn
                         .calls
                         .iter()
@@ -701,7 +708,15 @@ impl RuntimeInner {
                     let mut part = Map::new();
                     part.insert("type".to_owned(), Value::String("thinking".to_owned()));
                     part.insert("thinking".to_owned(), Value::String(block.text.clone()));
-                    if let Some(replay) = &block.replay {
+                    if !failed
+                        && matches!(
+                            turn.reason,
+                            Some(
+                                providers::FinishReason::Stop | providers::FinishReason::ToolCalls
+                            )
+                        )
+                        && let Some(replay) = &block.replay
+                    {
                         part.insert(
                             "openflowReasoningReplay".to_owned(),
                             json!({

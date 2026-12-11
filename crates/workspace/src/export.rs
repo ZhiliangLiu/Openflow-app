@@ -358,7 +358,7 @@ fn collect_entries(
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             return Err(WorkspaceError::InvalidPath);
         };
-        if is_temporary_name(&name) {
+        if is_temporary_name(&name) || name.eq_ignore_ascii_case(".openflow") {
             continue;
         }
         if name.contains('\\') || name.contains(':') {

@@ -128,9 +128,41 @@ impl DirectoryHandle {
         }
         let canonical = std::fs::canonicalize(path)
             .map_err(|error| WorkspaceError::io("canonicalize root", Some(path), error))?;
+        let metadata = std::fs::symlink_metadata(&canonical)
+            .map_err(|error| WorkspaceError::io("inspect root", Some(&canonical), error))?;
+        if metadata.file_type().is_symlink() {
+            return Err(WorkspaceError::Symlink);
+        }
+        if !metadata.is_dir() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        let fd = rustix::fs::open(
+            &canonical,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            if error == rustix::io::Errno::LOOP {
+                WorkspaceError::Symlink
+            } else {
+                WorkspaceError::io("open root", Some(&canonical), error.into())
+            }
+        })?;
+        let pinned = std::fs::File::from(fd);
+        let pinned_metadata = pinned
+            .metadata()
+            .map_err(|error| WorkspaceError::io("read root metadata", Some(&canonical), error))?;
+        if !pinned_metadata.is_dir() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        let expected_identity = EntryIdentity::from_std_metadata(&pinned_metadata);
         let dir = Dir::open_ambient_dir(&canonical, ambient_authority())
             .map_err(|error| WorkspaceError::io("open root", Some(&canonical), error))?;
         let handle = Self::from_dir(dir, Some(&canonical))?;
+        if handle.identity() != expected_identity {
+            return Err(WorkspaceError::Protected);
+        }
+        drop(pinned);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         logging::debug!(state = "success", duration_ms, "workspace root opened");
         Ok((handle, canonical))

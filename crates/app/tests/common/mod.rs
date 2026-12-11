@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use app::{
@@ -13,6 +14,25 @@ use logging::LogConfig;
 #[derive(Clone, Default)]
 pub struct MemoryCredentials {
     values: Arc<Mutex<HashMap<String, String>>>,
+    fail_sets: Arc<AtomicBool>,
+}
+
+impl MemoryCredentials {
+    pub fn value(&self, key: &str) -> Option<String> {
+        self.values.lock().expect("credentials").get(key).cloned()
+    }
+
+    pub fn contains_secret(&self, secret: &str) -> bool {
+        self.values
+            .lock()
+            .expect("credentials")
+            .values()
+            .any(|value| value == secret)
+    }
+
+    pub fn fail_sets(&self) {
+        self.fail_sets.store(true, Ordering::SeqCst);
+    }
 }
 
 impl CredentialStore for MemoryCredentials {
@@ -27,6 +47,12 @@ impl CredentialStore for MemoryCredentials {
     }
 
     fn set(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError> {
+        if self.fail_sets.load(Ordering::SeqCst) {
+            return Err(AppError::builder(app::ErrorCode::from_static(
+                "app.credential_store_unavailable",
+            ))
+            .build());
+        }
         self.values
             .lock()
             .expect("credentials")

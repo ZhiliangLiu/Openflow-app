@@ -49,13 +49,14 @@ impl WorkspaceWatcher {
                 self.ended = true;
                 return None;
             }
-            if let Some(change) = self.pending.pop_front() {
-                return Some(change);
-            }
-            if self.rescan.swap(false, Ordering::Acquire) {
+            if self.rescan.swap(false, Ordering::AcqRel) {
                 self.pending.clear();
+                self.drain_receiver();
                 self.report_degraded();
                 return Some(WorkspaceChange::RescanRequired);
+            }
+            if let Some(change) = self.pending.pop_front() {
+                return Some(change);
             }
             let event = tokio::select! {
                 event = self.receiver.recv() => event,
@@ -65,15 +66,26 @@ impl WorkspaceWatcher {
                 self.ended = true;
                 return None;
             };
+            if self.rescan.swap(false, Ordering::AcqRel) {
+                self.pending.clear();
+                self.drain_receiver();
+                self.report_degraded();
+                return Some(WorkspaceChange::RescanRequired);
+            }
             match map_event(&self.root, self.identity, event) {
                 Ok(changes) => self.pending.extend(changes),
                 Err(()) => {
                     self.pending.clear();
+                    self.drain_receiver();
                     self.report_degraded();
                     return Some(WorkspaceChange::RescanRequired);
                 }
             }
         }
+    }
+
+    fn drain_receiver(&mut self) {
+        while self.receiver.try_recv().is_ok() {}
     }
 
     fn report_degraded(&mut self) {
@@ -125,6 +137,9 @@ impl Workspace {
 }
 
 fn queue_event(result: notify::Result<Event>, sender: &mpsc::Sender<Event>, rescan: &AtomicBool) {
+    if rescan.load(Ordering::Acquire) {
+        return;
+    }
     if let Ok(event) = result
         && !event.need_rescan()
         && sender.try_send(event).is_ok()

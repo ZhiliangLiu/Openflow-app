@@ -4853,19 +4853,21 @@ mod tests {
         );
         window.update(|window, cx| window.render_frame(cx));
         window.run_until_parked();
-        window.update(|window, _| {
-            let label = window
-                .try_find("toast-card")
-                .and_then(|card| card.label().map(str::to_owned));
-            assert_eq!(
-                label.as_deref(),
-                Some(
-                    rust_i18n::t!("assets.notice.retained_one", count = format::integer(1))
-                        .as_ref()
-                ),
-                "the retained notice names the count"
-            );
+        let label = window.update(|window, _| {
+            (0..8).find_map(|sequence| {
+                window
+                    .try_find(ElementId::NamedChild(
+                        Arc::new(ElementId::NamedInteger("toast".into(), sequence)),
+                        "toast-card".into(),
+                    ))
+                    .and_then(|card| card.label().map(str::to_owned))
+            })
         });
+        assert_eq!(
+            label.as_deref(),
+            Some(rust_i18n::t!("assets.notice.retained_one", count = format::integer(1)).as_ref()),
+            "the retained notice names the count"
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

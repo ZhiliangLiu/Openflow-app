@@ -173,6 +173,9 @@ impl EntityInputHandler for RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let source_range = range
+            .as_ref()
+            .and_then(|range| self.source_range_from_display(range));
         if self.session().composition().is_some() {
             let marked = self
                 .input_text()
@@ -191,11 +194,22 @@ impl EntityInputHandler for RichTextEditor {
             self.after_change(change, window, cx);
         }
         let head = self.session().selection().head;
-        let range = match range {
-            Some(range) => self.source_range_from_display(&range),
-            None => None,
-        };
+        let range = source_range;
         let operation = if text == "\n" {
+            if let Some(range) = range {
+                let selection = Selection {
+                    anchor: Position {
+                        offset: range.start,
+                        ..head
+                    },
+                    head: Position {
+                        offset: range.end,
+                        ..head
+                    },
+                };
+                let change = self.session_mut().set_selection(selection);
+                self.after_change(change, window, cx);
+            }
             EditOperation::SplitBlock
         } else if let Some(range) = range {
             EditOperation::ReplaceRange {
@@ -218,12 +232,24 @@ impl EntityInputHandler for RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.session().composition().is_none()
-            && let Some(range) = range
-        {
-            let source = self.source_range_from_display(&range);
+        let source_range = range
+            .as_ref()
+            .and_then(|range| self.source_range_from_display(range));
+        if self.session().composition().is_some() {
+            let marked = self
+                .input_text()
+                .and_then(|display| self.composition_range(&display));
+            if range
+                .as_ref()
+                .is_some_and(|range| Some(range) != marked.as_ref())
+            {
+                let change = self.session_mut().cancel_composition();
+                self.after_change(change, window, cx);
+            }
+        }
+        if self.session().composition().is_none() && range.is_some() {
             let head = self.session().selection().head;
-            if let Some(range) = source {
+            if let Some(range) = source_range {
                 let selection = Selection {
                     anchor: Position {
                         offset: range.start,

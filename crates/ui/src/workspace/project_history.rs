@@ -16,7 +16,7 @@ use app::WorkspacePath;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -241,6 +241,15 @@ impl ProjectHistoryPanel {
             cx.notify();
         });
         panel._subscriptions.push(subscription);
+        let checkpoint_subscription = cx.subscribe_in(
+            &panel.checkpoint_title,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.create_checkpoint(window, cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            },
+        );
+        panel._subscriptions.push(checkpoint_subscription);
         panel
     }
 
@@ -1016,7 +1025,7 @@ fn media_counts(plan: &RestorePlan) -> (usize, usize, usize) {
 }
 
 impl Render for ProjectHistoryPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let rows = self.rows();
@@ -1124,16 +1133,21 @@ impl Render for ProjectHistoryPanel {
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_1().min_w_0().child(input_style(
-                                Input::new(&self.checkpoint_title).w_full().aria_label(
-                                    t!("project_history.checkpoint.title").into_owned(),
-                                ),
-                                Size::Small,
-                                !saving_checkpoint,
-                                false,
-                                false,
-                                cx,
-                            )))
+                            .child(
+                                div().flex_1().min_w_0().child(input_style(
+                                    Input::new(&self.checkpoint_title).w_full().aria_label(
+                                        t!("project_history.checkpoint.title").into_owned(),
+                                    ),
+                                    Size::Small,
+                                    !saving_checkpoint,
+                                    self.checkpoint_title
+                                        .read(cx)
+                                        .focus_handle(cx)
+                                        .is_focused(window),
+                                    false,
+                                    cx,
+                                )),
+                            )
                             .child(
                                 icon_button(
                                     "project-history-checkpoint",

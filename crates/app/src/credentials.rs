@@ -47,6 +47,11 @@ fn store_error(error: keyring::Error) -> AppError {
         .build()
 }
 
+pub(crate) struct StagedCredential {
+    key: CredentialKey,
+    previous: Option<Secret<String>>,
+}
+
 impl AppHandle {
     pub(crate) fn credential(
         &self,
@@ -65,5 +70,47 @@ impl AppHandle {
 
     pub(crate) fn delete_credential(&self, key: &CredentialKey) -> Result<(), AppError> {
         self.0.credentials.delete(key)
+    }
+
+    pub(crate) fn stage_credential(
+        &self,
+        key: &CredentialKey,
+        secret: &Secret<String>,
+    ) -> Result<StagedCredential, AppError> {
+        let previous = self.credential(key)?;
+        self.set_credential(key, secret)?;
+        Ok(StagedCredential {
+            key: key.clone(),
+            previous,
+        })
+    }
+
+    pub(crate) fn rollback_credentials(&self, staged: Vec<StagedCredential>) {
+        for staged in staged.into_iter().rev() {
+            let result = match staged.previous {
+                Some(secret) => self.set_credential(&staged.key, &secret),
+                None => self.delete_credential(&staged.key),
+            };
+            if let Err(error) = result {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "credential rollback failed"
+                );
+            }
+        }
+    }
+
+    pub(crate) fn apply_credential_deletes<'a>(
+        &self,
+        keys: impl IntoIterator<Item = &'a CredentialKey>,
+    ) {
+        for key in keys {
+            if let Err(error) = self.delete_credential(key) {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "credential cleanup failed"
+                );
+            }
+        }
     }
 }

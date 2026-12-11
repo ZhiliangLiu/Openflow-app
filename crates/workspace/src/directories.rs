@@ -418,7 +418,7 @@ fn walk_page(
             continue;
         };
         if let Some(resume) = state.resume {
-            match entry_path.as_str().cmp(resume) {
+            match compare_walk_order(entry_path.as_str(), resume) {
                 std::cmp::Ordering::Equal => {
                     state.resume = None;
                     if entry_type == EntryType::Directory
@@ -478,6 +478,22 @@ fn walk_page(
         }
     }
     Ok(())
+}
+
+fn compare_walk_order(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left_segments = left.split('/');
+    let mut right_segments = right.split('/');
+    loop {
+        match (left_segments.next(), right_segments.next()) {
+            (Some(l), Some(r)) => match l.as_bytes().cmp(r.as_bytes()) {
+                std::cmp::Ordering::Equal => continue,
+                ordering => return ordering,
+            },
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
 }
 
 fn is_strict_prefix(prefix: &str, text: &str) -> bool {

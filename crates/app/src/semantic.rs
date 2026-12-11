@@ -72,7 +72,7 @@ const PROJECT_DIRECTORIES: [&str; 13] = [
     ".openflow/sessions",
     ".openflow/attachments",
 ];
-const PROJECT_FILE_DIRECTORIES: [&str; 2] = [".openflow/journal", ".openflow/trash"];
+const PROJECT_FILE_DIRECTORIES: [&str; 1] = [".openflow/trash"];
 const CREATED_PARENT_DIRECTORIES: [&str; 2] = ["media", ".openflow"];
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
 
@@ -2049,6 +2049,11 @@ impl AppHandle {
         let mut created = Vec::new();
         let mut created_directories = Vec::new();
         let preparation: Result<(), AppError> = async {
+            for directory in [".openflow", ".openflow/journal"] {
+                let path = WorkspacePath::parse(directory)?;
+                workspace.create_private_directory(&path).await?;
+                created_directories.push(path);
+            }
             for directory in PROJECT_DIRECTORIES
                 .iter()
                 .chain(PROJECT_FILE_DIRECTORIES.iter())
@@ -2510,18 +2515,19 @@ impl AppHandle {
             .await
             .map_err(AgentEditError::from)?;
         let mut plan = RenamePlanFiles::default();
+        let ctx = RenamePlanContext {
+            workspace: &workspace,
+            semantic: &semantic,
+            snapshot: &snapshot,
+            cancel: &cancel,
+        };
         match &request {
             SemanticRenameRequest::Rename { from, to } => {
-                self.plan_rename_subject(
-                    &workspace, &semantic, &snapshot, from, to, &cancel, &mut plan,
-                )
-                .await?;
+                self.plan_rename_subject(&ctx, from, to, &mut plan).await?;
             }
             SemanticRenameRequest::RepairLast { path, revision } => {
-                self.plan_repair_last(
-                    &workspace, &semantic, &snapshot, path, revision, &cancel, &mut plan,
-                )
-                .await?;
+                self.plan_repair_last(&ctx, path, revision, &mut plan)
+                    .await?;
             }
         }
         let patches = plan
@@ -2649,25 +2655,21 @@ impl AppHandle {
         Ok(result)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "rename planning threads the live project state"
-    )]
     async fn plan_rename_subject(
         &self,
-        workspace: &Workspace,
-        semantic: &Arc<SemanticProject>,
-        snapshot: &Arc<SemanticSnapshot>,
+        ctx: &RenamePlanContext<'_>,
         from: &RenameSubject,
         to: &SymbolId,
-        cancel: &CancellationToken,
         plan: &mut RenamePlanFiles,
     ) -> Result<(), AgentEditError> {
+        let RenamePlanContext {
+            workspace,
+            semantic,
+            snapshot,
+            cancel,
+        } = *ctx;
         match from {
-            RenameSubject::Canvas(canvas) => {
-                self.plan_canvas_rename(workspace, semantic, snapshot, canvas, to, cancel, plan)
-                    .await
-            }
+            RenameSubject::Canvas(canvas) => self.plan_canvas_rename(ctx, canvas, to, plan).await,
             RenameSubject::Reference(target) => {
                 let root = target.root().cloned().ok_or_else(|| {
                     AgentEditError::Error(app_error("project_model.ref.root_missing"))
@@ -2729,20 +2731,19 @@ impl AppHandle {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "rename planning threads the live project state"
-    )]
     async fn plan_canvas_rename(
         &self,
-        workspace: &Workspace,
-        semantic: &Arc<SemanticProject>,
-        _snapshot: &Arc<SemanticSnapshot>,
+        ctx: &RenamePlanContext<'_>,
         canvas: &SymbolId,
         to: &SymbolId,
-        cancel: &CancellationToken,
         plan: &mut RenamePlanFiles,
     ) -> Result<(), AgentEditError> {
+        let RenamePlanContext {
+            workspace,
+            semantic,
+            cancel,
+            ..
+        } = *ctx;
         if to.is_base_variant() {
             return Err(AgentEditError::Error(app_error(
                 "project_model.invalid_schema",
@@ -2985,20 +2986,19 @@ impl AppHandle {
         Ok(())
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "repair planning threads the live project state"
-    )]
     async fn plan_repair_last(
         &self,
-        workspace: &Workspace,
-        semantic: &Arc<SemanticProject>,
-        snapshot: &Arc<SemanticSnapshot>,
+        ctx: &RenamePlanContext<'_>,
         path: &WorkspacePath,
         revision: &FileRevision,
-        cancel: &CancellationToken,
         plan: &mut RenamePlanFiles,
     ) -> Result<(), AgentEditError> {
+        let RenamePlanContext {
+            workspace,
+            semantic,
+            snapshot,
+            cancel,
+        } = *ctx;
         let evidence = semantic
             .repair_evidence(path)
             .ok_or_else(|| AgentEditError::Error(app_error("project_model.stale_plan")))?;
@@ -3231,6 +3231,14 @@ fn entity_image_extension(path: &Path) -> Result<String, AppError> {
 
 fn is_semantic_image_path(path: &Path) -> bool {
     entity_image_extension(path).is_ok()
+}
+
+#[derive(Clone, Copy)]
+struct RenamePlanContext<'a> {
+    workspace: &'a Workspace,
+    semantic: &'a Arc<SemanticProject>,
+    snapshot: &'a Arc<SemanticSnapshot>,
+    cancel: &'a CancellationToken,
 }
 
 #[derive(Default)]

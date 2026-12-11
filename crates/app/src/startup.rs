@@ -97,6 +97,7 @@ impl App {
             personalization_lock: Mutex::new(()),
             balance_cache: StateMutex::new(Default::default()),
             quote_cache: StateMutex::new(Default::default()),
+            media_loopback_downloads: config.media_loopback_downloads,
             #[cfg(feature = "test-support")]
             scripted_text: StateMutex::new(None),
             state: StateMutex::new(State {
