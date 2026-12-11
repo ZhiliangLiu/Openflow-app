@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use app::{
-    App, AppConfig, AppError, AppHandle, CredentialKey, CredentialStore, NewProject,
-    NewSemanticProject, PlatformPorts, ProjectSummary, Secret, WorkspacePath,
+    App, AppConfig, AppError, AppHandle, CredentialKey, CredentialStore, NewSemanticProject,
+    PlatformPorts, ProjectSummary, Secret, WorkspacePath,
 };
 use logging::LogConfig;
 
@@ -74,13 +74,7 @@ pub async fn create_project(
     temp: &tempfile::TempDir,
     name: &str,
 ) -> (ProjectSummary, PathBuf) {
-    let directory = temp.path().join(name);
-    std::fs::create_dir_all(&directory).expect("project dir");
-    let summary = handle
-        .create_project(NewProject::new(directory.clone()))
-        .await
-        .expect("create project");
-    (summary, directory)
+    create_semantic_project(handle, temp, name).await
 }
 
 pub async fn create_semantic_project(

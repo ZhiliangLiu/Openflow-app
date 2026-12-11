@@ -4,16 +4,17 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use app::{App, AppConfig, FlushOutcome, PlatformPorts, ProjectLocation};
+use app::{App, AppConfig, FlushOutcome, NewSemanticProject, PlatformPorts, ProjectLocation};
 use logging::{LogConfig, LogEvents};
 
 const CHILD_MODE: &str = "OPENFLOW_APP_STARTUP_TEST";
 const CHILD_ROOT: &str = "OPENFLOW_APP_STARTUP_TEST_ROOT";
 const STARTUP_FILE: &str = "openflow-startup-failure.txt";
 
-#[test]
-fn logging_failure_degrades_and_writes_startup_file() {
+#[tokio::test]
+async fn logging_failure_degrades_and_writes_startup_file() {
     let root = tempfile::tempdir().expect("root");
+    prepare_project(root.path()).await;
     let child = child("logging", "logging_child", root.path())
         .env("HOME", root.path().join("home"))
         .env("LOCALAPPDATA", root.path().join("local"))
@@ -23,9 +24,10 @@ fn logging_failure_degrades_and_writes_startup_file() {
     assert_child(child);
 }
 
-#[test]
-fn lock_directory_failure_only_fails_open_project() {
+#[tokio::test]
+async fn lock_directory_failure_only_fails_open_project() {
     let root = tempfile::tempdir().expect("root");
+    prepare_project(root.path()).await;
     let child = child("lock", "lock_child", root.path())
         .env_remove("HOME")
         .env_remove("LOCALAPPDATA")
@@ -33,6 +35,31 @@ fn lock_directory_failure_only_fails_open_project() {
         .spawn()
         .expect("start lock directory child");
     assert_child(child);
+}
+
+async fn prepare_project(root: &Path) {
+    let data = root.join("parent-data");
+    let installation = root.join("parent-installation");
+    for directory in [&data, &installation] {
+        fs::create_dir_all(directory).expect("parent directory");
+    }
+    let mut app = App::start(
+        AppConfig::new(
+            data.clone(),
+            installation,
+            LogConfig::new(data.join("logs"), "test").with_stderr(false),
+        ),
+        PlatformPorts::default(),
+    )
+    .await
+    .expect("parent app");
+    let project = root.join("project");
+    fs::create_dir_all(&project).expect("project directory");
+    app.handle()
+        .create_semantic_project(NewSemanticProject::new(project, "project"))
+        .await
+        .expect("prepare semantic project");
+    app.shutdown().await.expect("parent shutdown");
 }
 
 fn child(mode: &str, test: &str, root: &Path) -> Command {
