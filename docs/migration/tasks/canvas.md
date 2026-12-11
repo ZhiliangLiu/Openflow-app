@@ -4,6 +4,8 @@
 
 `canvas` turns legacy canvas bytes into an editable in-process document. It first delivers the interfaces for open, move, rename, undo, save and reopen, then the remaining commands, copying, queries and arrangement. Behavior, data formats and public signatures follow the [canvas specification](../modules/canvas.md).
 
+This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../modules/project-model.md#implementation-plan) removes the legacy open-in-place paths: the application accepts only version 2 canvases and refuses legacy canvases before any write, and the built-in AI migration guide moves legacy content into a new project. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
+
 ## 2. Implementation rules
 
 - Modify only the files listed for the current task. Code carries no comments and no `unwrap`, `panic!` or `unsafe`, except in tests. Use only the dependencies listed in T1. Whole-graph layout dependencies are wired in after T8 validates them.

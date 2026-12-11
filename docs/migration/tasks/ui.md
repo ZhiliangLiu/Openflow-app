@@ -4,6 +4,8 @@
 
 `ui` is the executable entry point and GPUI view layer of the Openflow desktop app. It owns the home page, projects, the global asset library, the workspace (canvas, documents, split view, AI assistant), full-page settings, the global command palette, native menus, localization, theme mounting, declarative plugin rendering and the `PlatformPorts` implementation. All business logic, file writes and settings persistence go through `app::AppHandle`; it does not depend on business crates directly, and does not use `std::fs` to read or write user data. Screen design, performance budgets, visual interaction constraints and interface contracts are defined by the [ui module specification](../modules/ui.md) and the [app module specification](../modules/app.md); this document covers only the step-by-step construction, file ownership and acceptance commands.
 
+This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../modules/project-model.md#implementation-plan) removes the legacy project and session paths from normal loading: opening a legacy project is refused before any write with the AI migration entry, and session files from `master` or the old `.agent/sessions` directory stay outside project session loading. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
+
 Terms used in this document:
 
 | Term | Meaning |
