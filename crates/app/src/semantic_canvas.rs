@@ -317,7 +317,68 @@ impl SemanticMediaMount {
     }
 }
 
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SemanticCanvasCreation {
+    path: WorkspacePath,
+    id: String,
+    name: String,
+}
+
+impl SemanticCanvasCreation {
+    pub fn new(path: WorkspacePath, id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            path,
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 impl AppHandle {
+    pub async fn create_semantic_canvas(
+        &self,
+        creation: SemanticCanvasCreation,
+        cancel: CancellationToken,
+    ) -> Result<SemanticCanvasView, AppError> {
+        if !creation.path.as_str().starts_with("canvases/")
+            || !creation
+                .path
+                .as_str()
+                .to_ascii_lowercase()
+                .ends_with(".json")
+        {
+            return Err(app_error("app.invalid_path"));
+        }
+        let document = CanvasDocumentV2::new(creation.id.clone(), creation.name.clone())?;
+        let bytes = document.to_bytes()?;
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let epoch = handle.project_epoch()?;
+            let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                creation.path.clone(),
+                bytes,
+                None,
+            ));
+            handle.commit_project_edit(transaction, cancel).await?;
+            handle.open_semantic_canvas(&creation.path).await
+        })
+        .await
+    }
+
     pub async fn import_semantic_media(
         &self,
         request: SemanticMediaImport,

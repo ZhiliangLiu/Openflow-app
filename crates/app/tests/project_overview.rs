@@ -1,18 +1,27 @@
 mod common;
 
-use app::{WorkspacePath, project_export_file_name};
+use app::{SemanticCanvasCreation, project_export_file_name};
 
 #[tokio::test]
 async fn overview_rename_and_create_canvas() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
-    let (_, project) = common::create_project(&handle, &temp, "project").await;
-    std::fs::create_dir_all(project.join("assets/nested")).expect("assets");
-    std::fs::write(project.join("assets/nested/cover.png"), b"png").expect("cover");
-    std::fs::write(project.join("notes.txt"), b"notes").expect("notes");
+    let (_, project) = common::create_semantic_project(&handle, &temp, "project").await;
+    std::fs::create_dir_all(project.join("media/imports")).expect("media");
+    std::fs::write(project.join("media/imports/cover.png"), b"png").expect("cover");
+    let manifest = common::semantic_manifest_text(&project);
+    let manifest = manifest.replacen(
+        "[creative_defaults]",
+        "cover = \"media/imports/cover.png\"\n\n[creative_defaults]",
+        1,
+    );
+    std::fs::write(project.join("openflow.toml"), manifest).expect("manifest");
     let overview = handle.project_overview(&project).await.expect("overview");
-    assert!(overview.canvas_count() >= 1);
-    assert!(overview.cover().is_some());
+    assert_eq!(overview.canvas_count(), 1);
+    assert_eq!(
+        overview.cover(),
+        Some(project.join("media/imports/cover.png").as_path())
+    );
     assert!(!overview.truncated());
 
     let renamed = handle
@@ -20,16 +29,23 @@ async fn overview_rename_and_create_canvas() {
         .await
         .expect("rename");
     assert_eq!(renamed.name(), "Renamed");
-    let changed = handle
-        .create_canvas(&common::path("new.json"))
+    assert!(common::semantic_manifest_text(&project).contains("name = \"Renamed\""));
+    let created = handle
+        .create_semantic_canvas(
+            SemanticCanvasCreation::new(common::path("canvases/second.json"), "second", "Second"),
+            types::CancellationToken::new(),
+        )
         .await
         .expect("create canvas");
-    assert_eq!(changed.path(), &common::path("new.json"));
+    assert_eq!(created.path(), &common::path("canvases/second.json"));
     let error = handle
-        .create_canvas(&common::path("new.json"))
+        .create_semantic_canvas(
+            SemanticCanvasCreation::new(common::path("canvases/second.json"), "second", "Second"),
+            types::CancellationToken::new(),
+        )
         .await
         .expect_err("duplicate canvas");
-    assert_eq!(error.code().as_str(), "workspace.already_exists");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
     let blank = handle
         .rename_project(&project, "   ")
         .await
@@ -40,7 +56,6 @@ async fn overview_rename_and_create_canvas() {
         .await
         .expect_err("missing project");
     assert_eq!(missing.code().as_str(), "workspace.not_found");
-    let _ = WorkspacePath::parse("x");
     app.shutdown().await.expect("shutdown");
 }
 
