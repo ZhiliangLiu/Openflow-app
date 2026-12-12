@@ -2830,7 +2830,7 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Role, TestAppContext, px, size};
+    use gpui_kit::{AppContext as _, Pixels, Role, TestAppContext, px, size};
     use theme::{AppTheme, AppearanceMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
@@ -3181,12 +3181,12 @@ mod tests {
             window.render_frame(cx);
             let panel = window.find("home-activity-panel").bounds();
             let layout = cx.global::<AppTheme>().style.layout;
-            let page_width = (px(1610.) - layout.page_padding_x * 2.).min(layout.browse_max_width);
+            let page_width = px(1610.).min(layout.browse_max_width);
             let page_left = (px(1610.) - page_width) / 2.;
             assert_close(panel.size.width, layout.activity_width, "wide panel width");
             assert_close(
                 panel.right(),
-                page_left + page_width,
+                page_left + page_width - layout.page_padding_x,
                 "wide panel right edge",
             );
         });
