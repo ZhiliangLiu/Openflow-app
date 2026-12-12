@@ -650,6 +650,12 @@ impl ReferenceDetails {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let source = source.into();
+        let anchor = anchor.into();
+        let cursor = self
+            .options_for(&source, cx)
+            .map(|options| initial_cursor(&options))
+            .unwrap_or_default();
         let details = cx.weak_entity();
         claim_right_details(
             cx.entity_id(),
@@ -661,12 +667,7 @@ impl ReferenceDetails {
             window,
             cx,
         );
-        let source = source.into();
-        let cursor = self
-            .options_for(&source, cx)
-            .map(|options| initial_cursor(&options))
-            .unwrap_or_default();
-        self.state = Some(ReferenceDetailsState::new(source, anchor.into()).with_cursor(cursor));
+        self.state = Some(ReferenceDetailsState::new(source, anchor).with_cursor(cursor));
         self.focus_handle.focus(window, cx);
         self.watch_anchor(cx);
         cx.notify();
