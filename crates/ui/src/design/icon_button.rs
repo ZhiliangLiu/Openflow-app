@@ -3,16 +3,18 @@ use std::rc::Rc;
 use gpui_kit::base::h_flex;
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, App, ClickEvent, ClipboardItem, ElementId, Entity, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, RenderOnce, SharedString, StyleRefinement,
-    Styled, Subscription, Task, Transformation, WeakEntity, Window, div, size,
+    Action, App, ClickEvent, ClipboardItem, ElementId, Entity, HighlightStyle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
+    SharedString, StyleRefinement, Styled, Subscription, Task, Transformation, WeakEntity, Window,
+    div, size,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, FocusRingPlacement, StyleTheme, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, ResolvedMode, StyleTheme, TypographyRole};
 
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
@@ -151,6 +153,7 @@ pub struct IconButton {
     disabled: bool,
     shortcut: Option<Box<dyn Action>>,
     confirming: Option<Icon>,
+    reveal_group: Option<SharedString>,
     size: Option<Size>,
     on_click: Option<Rc<ClickHandler>>,
 }
@@ -170,6 +173,7 @@ impl IconButton {
             disabled: false,
             shortcut: None,
             confirming: None,
+            reveal_group: None,
             size: None,
             on_click: None,
         }
@@ -187,6 +191,11 @@ impl IconButton {
 
     pub fn confirming(mut self, icon: impl Into<Icon>) -> Self {
         self.confirming = Some(icon.into());
+        self
+    }
+
+    pub(crate) fn reveal_on_hover(mut self, group: impl Into<SharedString>) -> Self {
+        self.reveal_group = Some(group.into());
         self
     }
 
@@ -319,6 +328,12 @@ impl RenderOnce for IconButton {
             Some(action) => button.tooltip_with_action(self.label, &**action, None),
             None => button.tooltip(self.label),
         };
+        button = button.when_some(self.reveal_group, |button, group| {
+            button
+                .opacity(0.)
+                .group_hover(group, |style| style.opacity(1.))
+                .focus(|style| style.opacity(1.))
+        });
         let confirmation = confirmation.map(|state| IconConfirmation(state.downgrade()));
         button.when_some(self.on_click, |button, handler| {
             button.on_click(move |event, window, cx| {
@@ -328,18 +343,36 @@ impl RenderOnce for IconButton {
     }
 }
 
+fn markdown_text_view_style(cx: &App) -> TextViewStyle {
+    let theme = cx.global::<AppTheme>();
+    let mut style = TextViewStyle::default().inline_code(HighlightStyle {
+        color: Some(theme.colors.text.primary),
+        background_color: Some(theme.colors.surface.sunken),
+        ..Default::default()
+    });
+    style.is_dark = matches!(theme.mode, ResolvedMode::Dark);
+    style.highlight_theme = match theme.mode {
+        ResolvedMode::Light => HighlightTheme::default_light(),
+        ResolvedMode::Dark => HighlightTheme::default_dark(),
+    };
+    style
+}
+
 pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
-    let style = &cx.global::<AppTheme>().style;
+    let theme = cx.global::<AppTheme>();
+    let style = &theme.style;
     let height = style.size_metrics(Size::XSmall).button_height;
     let top_padding = scaled(
         height + style.space.control_gap + style.space.control_padding_x,
         cx,
     );
-    let mut code_block = StyleRefinement::default();
+    let mut code_block = StyleRefinement::default()
+        .bg(theme.colors.surface.sunken)
+        .text_color(theme.colors.text.primary);
     code_block.padding.top = Some(top_padding.into());
 
     TextView::new(state)
-        .style(TextViewStyle::default().code_block(code_block))
+        .style(markdown_text_view_style(cx).code_block(code_block))
         .code_block_actions(|block, _, cx| {
             let code = block.code();
             h_flex()
@@ -371,16 +404,18 @@ fn confirmation_frame(phase: f32) -> (bool, f32) {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::Arc;
 
+    use gpui_kit::component::highlighter::HighlightTheme;
     use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
         div,
     };
-    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
-    use super::{IconButton, IconConfirmation, confirmation_frame};
+    use super::{IconButton, IconConfirmation, confirmation_frame, markdown_text_view_style};
     use crate::agent::cards::copy_action;
     use crate::design::icons::{Concept, concept};
 
@@ -391,6 +426,45 @@ mod tests {
         assert_eq!(confirmation_frame(0.5), (true, 0.));
         assert_eq!(confirmation_frame(0.75), (true, 0.5));
         assert_eq!(confirmation_frame(1.), (true, 1.));
+    }
+
+    #[gpui_kit::test]
+    fn markdown_style_follows_the_active_palette_and_appearance(cx: &mut TestAppContext) {
+        cx.update(|cx| gpui_kit::init(cx));
+        let registry = ThemeRegistry::with_builtins();
+        for palette in registry.palettes() {
+            for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                let app_theme = AppTheme::resolve(StyleTheme::Precision, palette, mode, None);
+                cx.update(|cx| theme::install(app_theme.clone(), cx));
+                cx.update(|cx| {
+                    let style = markdown_text_view_style(cx);
+                    assert_eq!(style.is_dark, matches!(mode, ResolvedMode::Dark));
+                    assert_eq!(
+                        style.highlight_theme.appearance,
+                        if matches!(mode, ResolvedMode::Dark) {
+                            gpui_kit::component::ThemeMode::Dark
+                        } else {
+                            gpui_kit::component::ThemeMode::Light
+                        }
+                    );
+                    if matches!(mode, ResolvedMode::Dark) {
+                        assert!(Arc::ptr_eq(
+                            &style.highlight_theme,
+                            &HighlightTheme::default_dark()
+                        ));
+                        assert!(!Arc::ptr_eq(
+                            &style.highlight_theme,
+                            &HighlightTheme::default_light()
+                        ));
+                    }
+                    assert_eq!(
+                        style.inline_code.background_color,
+                        Some(app_theme.colors.surface.sunken)
+                    );
+                    assert_eq!(style.inline_code.color, Some(app_theme.colors.text.primary));
+                });
+            }
+        }
     }
 
     struct ConfirmationFixture {

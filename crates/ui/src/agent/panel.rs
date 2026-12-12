@@ -13,7 +13,7 @@ use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, TypographyRole};
+use theme::{AppTheme, Elevation, ResolvedMode, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
@@ -24,6 +24,7 @@ use crate::design::generative_art::art_fallback;
 use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
+use crate::design::mention_picker::reference_display_name;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, Disclosure, InlineAlert, ReferenceAnchor, ReferenceDetails,
     ReferenceDetailsEvent, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
@@ -604,8 +605,6 @@ impl AgentPanel {
         self.submit_message(session, prompt, cx);
     }
 
-    pub fn open_history_sheet(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
-
     pub fn insert_skill_command(
         &mut self,
         skill_name: &str,
@@ -638,15 +637,23 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
         self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
             transcript.snapshot_show_conversation(
                 "@{linxiao} 把客栈门口的雨夜镜头写成三格分镜，保持青色布衣和左眉疤。",
                 "已按 @{linxiao} 的默认变体整理雨夜推门分镜。\n\n1. 全景：客栈木门在雨幕里半开，灯笼照亮湿漉漉的石阶。\n\n2. 中景：@{linxiao} 停在门槛外，左眉尾的浅疤被侧光勾出。\n\n3. 近景：手指推开木门，雨珠从袖口滑落。\n\n需要我把这三格写成 `nodes/shot.xml` 的 image-gen 节点吗？",
                 cx,
             );
         });
-        self.insert_reference_text("@{linxiao} ", window, cx);
         self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
             composer.set_context_usage(
                 Some(ContextUsage {
                     tokens: 18_240,
@@ -975,7 +982,10 @@ impl AgentPanel {
         cx.spawn(async move |this, cx| {
             let mut resolved = Vec::with_capacity(message.mentions.len());
             for item in &message.mentions {
-                match handle.resolve_mention(item.reference.clone()).await {
+                let Some(reference) = item.reference.clone() else {
+                    continue;
+                };
+                match handle.resolve_mention(reference).await {
                     Ok(mention) => resolved.push(mention),
                     Err(error) => {
                         release_failed_prompt(
@@ -1054,12 +1064,7 @@ impl AgentPanel {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self
-            .transcript
-            .read(cx)
-            .session_name()
-            .cloned()
-            .unwrap_or_else(|| SharedString::from(t!("agent.title")));
+        let name = header_title(self.transcript.read(cx).session_name());
         let panel = cx.weak_entity();
         let new_chat_label = SharedString::from(t!("agent.new_chat"));
         let theme = cx.global::<AppTheme>();
@@ -1073,10 +1078,14 @@ impl AgentPanel {
             .border_b(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
             .child(
-                typography(div(), TypographyRole::PanelTitle, control_size(cx), cx)
-                    .min_w_0()
-                    .truncate()
-                    .child(name),
+                h_flex().flex_1().min_w_0().when_some(name, |row, name| {
+                    row.child(
+                        typography(div(), TypographyRole::PanelTitle, control_size(cx), cx)
+                            .min_w_0()
+                            .truncate()
+                            .child(name),
+                    )
+                }),
             )
             .child(
                 icon_button(
@@ -1262,6 +1271,10 @@ fn error_tone(error: &app::AppError) -> StatusTone {
     }
 }
 
+fn header_title(session_name: Option<&SharedString>) -> Option<SharedString> {
+    session_name.cloned()
+}
+
 fn row_element_id(row: &TranscriptRow) -> ElementId {
     match row {
         TranscriptRow::Welcome => ElementId::Name(SharedString::from("agent-welcome")),
@@ -1324,6 +1337,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
     let banner = div()
         .w_full()
         .h(px(124.))
+        .relative()
         .rounded(theme.style.radius.card)
         .border_1()
         .border_color(theme.colors.border.subtle)
@@ -1335,7 +1349,16 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                 .with_loading(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
                 .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
                 .id("agent-welcome-banner"),
-        );
+        )
+        .when_some(banner_scrim(theme), |banner, scrim| {
+            banner.child(
+                div()
+                    .id("agent-welcome-scrim")
+                    .absolute()
+                    .inset_0()
+                    .bg(scrim),
+            )
+        });
     let body = v_flex()
         .w_full()
         .min_w_0()
@@ -1364,6 +1387,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                 })
                 .child(
                     h_flex()
+                        .w_full()
                         .gap_2()
                         .items_center()
                         .child(
@@ -1372,13 +1396,29 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                                 .text_color(theme.colors.text.secondary),
                         )
                         .child(
-                            typography(div().min_w_0(), TypographyRole::Control, size, cx)
+                            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
                                 .child(label),
+                        )
+                        .child(
+                            Icon::new(suggestion_affordance())
+                                .xsmall()
+                                .text_color(theme.colors.text.muted),
                         ),
                 )
                 .into_any_element()
         }));
     BrandBackdrop::new().child(body).into_any_element()
+}
+
+fn suggestion_affordance() -> IconName {
+    concept(Concept::Expand)
+}
+
+fn banner_scrim(theme: &AppTheme) -> Option<Hsla> {
+    match theme.mode {
+        ResolvedMode::Light => None,
+        ResolvedMode::Dark => Some(theme.colors.surface.scrim),
+    }
 }
 
 fn thinking_pulse(entry_id: &SharedString, cx: &App, window: &Window) -> AnyElement {
@@ -1545,6 +1585,10 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
     let danger = theme.colors.status.danger;
     let stream_fade = theme.style.motion.normal;
     let stream_stagger = theme.style.motion.stagger_step;
+    let snapshot = transcript
+        .read(cx)
+        .semantic_snapshot()
+        .map(|snapshot| snapshot.core());
     match row {
         TranscriptRow::Welcome => render_empty_conversation(composer, cx),
         TranscriptRow::UserMessage {
@@ -1563,12 +1607,13 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                         }
                     },
                 );
-                cards::render_user_message(
+                cards::render_user_message_with_snapshot(
                     view,
                     thumbnails,
                     app,
                     Some(on_mention),
                     window.scale_factor(),
+                    snapshot,
                     cx,
                 )
             })
@@ -1607,15 +1652,23 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     )
                     .into_any_element()
             };
+            let copy_group =
+                SharedString::from(format!("agent-chunk-copy-{entry_id}-{chunk_ix}"));
             v_flex()
+                .group(copy_group.clone())
                 .min_w_0()
                 .gap_1()
                 .child(body)
                 .when(*sealed, |column| {
-                    column.child(h_flex().justify_end().child(cards::copy_action(
-                        ElementId::named_usize(entry_id.clone(), *chunk_ix),
-                        source.clone(),
-                    )))
+                    column.child(
+                        h_flex().justify_end().child(
+                            cards::copy_action(
+                                ElementId::named_usize(entry_id.clone(), *chunk_ix),
+                                source.clone(),
+                            )
+                            .reveal_on_hover(copy_group),
+                        ),
+                    )
                 })
                 .into_any_element()
         }
@@ -1914,11 +1967,15 @@ mod tests {
         AppError, AppHandle, FinishReason, ModelConfig, ModelSelection, NewSemanticProject,
         ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
     };
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
-    use theme::{ThemePreference, ThemeRegistry};
+    use gpui_kit::{AppContext as _, SharedString, TestAppContext, VisualTestContext};
+    use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
-    use super::{AgentPanel, error_tone, retry_seconds, tick_retry_remaining};
+    use super::{
+        AgentPanel, banner_scrim, error_tone, header_title, retry_seconds, suggestion_affordance,
+        tick_retry_remaining,
+    };
     use crate::design::StatusTone;
+    use crate::design::icons::{Concept, concept};
     use crate::perf::WorkloadCounters;
     use crate::state::{AppState, UiPreferences};
 
@@ -2291,10 +2348,11 @@ mod tests {
         let mention = crate::agent::composer::PendingMention {
             key: "asset:imports/missing.png".to_owned(),
             label: "missing.png".to_owned(),
-            reference: app::MentionCandidateRef::AssetFile {
+            reference: Some(app::MentionCandidateRef::AssetFile {
                 path: app::AssetPath::parse("imports/missing.png").expect("asset path"),
-            },
+            }),
             template_kind: None,
+            default_source: None,
         };
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -2315,5 +2373,28 @@ mod tests {
         assert!(window.update(|_, cx| panel.read(cx).last_message.is_none()));
         assert!(provider.recorded_requests().is_empty());
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn header_does_not_repeat_the_workspace_assistant_title() {
+        assert_eq!(header_title(None), None);
+        let name = SharedString::from("雨夜推门分镜");
+        assert_eq!(header_title(Some(&name)), Some(name));
+    }
+
+    #[test]
+    fn empty_state_suggestions_show_a_trailing_affordance() {
+        assert!(suggestion_affordance() == concept(Concept::Expand));
+    }
+
+    #[test]
+    fn banner_scrim_uses_the_dark_surface_token_only_in_dark_mode() {
+        let registry = ThemeRegistry::with_builtins();
+        for palette in registry.palettes() {
+            let light = AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Light, None);
+            assert_eq!(banner_scrim(&light), None);
+            let dark = AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Dark, None);
+            assert_eq!(banner_scrim(&dark), Some(dark.colors.surface.scrim));
+        }
     }
 }
