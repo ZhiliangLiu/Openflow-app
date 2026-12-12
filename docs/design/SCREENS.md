@@ -50,7 +50,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Continue creating sits below Quick start in the main column: recent project large cover spanning 2 × 2, three small cards on the right; with one project only the large card shows; under Compact it becomes a horizontally scrolling row whose fade color matches `home_background()` | FeatureRow, CoverArt, HorizontalScroller |
 | The activity column starts with the "开始使用" (Get started) checklist (connect model, create project, first generation), disappearing when all are done or dismissed. Assistant activity is its own bordered, padded panel that hugs its content, like the checklist, with a title and "全部 / 需处理" (All / Needs attention) filter header, inline empty state and actions, and rows; under Compact the activity column moves below the main column | Surface, EmptyState Inline, Row, SegmentedControl, [Common Patterns · First Run](PATTERNS.md#first-run-and-empty-projects) |
 | Attachments show as AttachmentChip, images with a 56 thumbnail | AttachmentChip |
-| When the activity panel is empty, use an Inline empty state with actions ("新建项目" (New project), "打开文件夹…" (Open folder…)), not a large blank; hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
+| When there is no activity yet, use an Inline empty state with actions ("新建项目" (New project), "打开文件夹…" (Open folder…)), not a large blank; when the Needs attention filter has no matches, show its short empty message. Hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
 | Blocks stagger in on first paint | First reveal pattern |
 
 ### `projects` Projects
