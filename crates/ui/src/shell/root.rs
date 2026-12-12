@@ -872,10 +872,18 @@ impl AppShell {
         }
     }
 
+    pub fn snapshot_close_plugin_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(settings) = self.settings.as_ref() {
+            settings.update(cx, |settings, cx| {
+                settings.snapshot_close_plugin_settings(window, cx);
+            });
+        }
+    }
+
     pub fn snapshot_plugin_settings_ready(&self, cx: &App) -> bool {
         self.settings
             .as_ref()
-            .is_some_and(|settings| settings.snapshot_plugin_settings_ready(cx))
+            .is_some_and(|settings| settings.read(cx).snapshot_plugin_settings_ready(cx))
     }
 
     pub fn set_snapshot_plugin_install_path(&mut self, path: PathBuf) {

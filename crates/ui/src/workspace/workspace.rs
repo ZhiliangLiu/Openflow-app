@@ -1941,7 +1941,12 @@ impl WorkspaceShell {
             | SnapshotOverlay::MediaViewerCompare
             | SnapshotOverlay::TaskCenter
             | SnapshotOverlay::WorkspaceVersionHistory
-            | SnapshotOverlay::WorkspaceTrash => Err(format!(
+            | SnapshotOverlay::WorkspaceTrash
+            | SnapshotOverlay::PluginPermission
+            | SnapshotOverlay::PluginUninstall
+            | SnapshotOverlay::PluginDeleteData
+            | SnapshotOverlay::PluginActionPermission
+            | SnapshotOverlay::CanvasPluginNodeMenu => Err(format!(
                 "{} is not a workspace file overlay",
                 overlay.slug()
             )),

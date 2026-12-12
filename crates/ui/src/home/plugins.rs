@@ -55,7 +55,7 @@ pub struct PluginsView {
 }
 
 impl PluginsView {
-    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let region = cx.focus_handle();
         let install_focus = cx.focus_handle().tab_stop(true);
         let mut reveal = RevealBatch::default();
@@ -213,8 +213,8 @@ impl PluginsView {
             let result = handle
                 .inspect_plugin_package(path, locale, app::CancellationToken::new())
                 .await;
-            if let Some(this) = this.upgrade() {
-                if let Err(error) = this.update_in(cx, |view, window, cx| {
+            if let Some(this) = this.upgrade()
+                && let Err(error) = this.update_in(cx, |view, window, cx| {
                     view.installing = false;
                     match result {
                         Ok(inspection) => {
@@ -234,9 +234,9 @@ impl PluginsView {
                         }
                     }
                     cx.notify();
-                }) {
-                    logging::warn!(reason = ?error, "plugin inspect result window unavailable");
-                }
+                })
+            {
+                logging::warn!(reason = ?error, "plugin inspect result window unavailable");
             }
         })
         .detach();
@@ -320,10 +320,11 @@ impl PluginsView {
             .first()
             .cloned()
             .ok_or_else(|| "no installed plugin for the snapshot".to_owned())?;
+        let focus = self.redirect_focus(plugin.plugin());
         plugin_ui::show_uninstall_confirmation(
             plugin,
             self.app_state.clone(),
-            self.redirect_focus(&plugin),
+            focus,
             self.region.clone(),
             window,
             cx,
@@ -343,10 +344,11 @@ impl PluginsView {
             .first()
             .cloned()
             .ok_or_else(|| "no installed plugin for the snapshot".to_owned())?;
+        let focus = self.focus_for_menu(plugin.plugin());
         plugin_ui::show_delete_data_confirmation(
             plugin,
             self.app_state.clone(),
-            self.focus_for_menu(&plugin),
+            focus,
             self.region.clone(),
             window,
             cx,
@@ -432,7 +434,7 @@ impl PluginsView {
     fn render_card(
         &mut self,
         plugin: &app::InstalledPlugin,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
@@ -462,6 +464,7 @@ impl PluginsView {
             "toggle".into(),
         );
         let switch_plugin = plugin_id.clone();
+        let switch_view = cx.entity().downgrade();
         let switch = selection_switch(
             switch_id,
             switch_label,
@@ -470,9 +473,13 @@ impl PluginsView {
             enabled,
             cx,
         )
-        .on_change(cx.listener(move |this, checked, _, cx| {
-            this.set_enabled(switch_plugin.clone(), *checked, cx);
-        }));
+        .on_change(move |checked, _, _, cx| {
+            if let Some(view) = switch_view.upgrade() {
+                view.update(cx, |this, cx| {
+                    this.set_enabled(switch_plugin.clone(), checked, cx);
+                });
+            }
+        });
         let configure = plugin.settings_page().then(|| {
             let plugin_id = plugin_id.clone();
             action_button(

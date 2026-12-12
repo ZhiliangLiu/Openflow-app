@@ -1902,7 +1902,7 @@ impl SemanticCanvasPanel {
         let Some(card) = self.projection.card(&node) else {
             return;
         };
-        let node_title = SharedString::from(card.title().to_owned());
+        let node_title = card.title().to_owned();
         let panel = cx.weak_entity();
         let restore = self.focus_handle.clone();
         let action_for_confirm = action.clone();
@@ -4085,6 +4085,10 @@ fn settle_canvas_thumbnails(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a semantic card render needs its scene, viewport and interaction state"
+)]
 fn semantic_card_element(
     card: &SemanticCard,
     zoom: f32,

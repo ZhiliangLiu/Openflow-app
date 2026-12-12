@@ -212,6 +212,13 @@ pub fn node_element_id(plugin: &app::PluginId, node: &app::UiId) -> ElementId {
     )
 }
 
+pub type PluginDialogHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type PluginNodeActionHandler = Rc<dyn Fn(&app::PluginNodeAction, &mut Window, &mut App)>;
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "rendering a plugin tree threads one shared context through recursion"
+)]
 pub fn render_ui_tree(
     plugin: &app::PluginId,
     tree: &app::UiTree,
@@ -234,6 +241,10 @@ pub fn render_ui_tree(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "rendering a plugin tree threads one shared context through recursion"
+)]
 fn render_node(
     plugin: &app::PluginId,
     node: &app::UiNode,
@@ -357,7 +368,7 @@ fn render_node(
             )
             .tab_stop(enabled && !disabled)
             .on_change(move |checked, _, window, cx| {
-                sink(drafter(app::UiEventValue::Bool(*checked)), window, cx);
+                sink(drafter(app::UiEventValue::Bool(checked)), window, cx);
             });
             h_flex()
                 .w_full()
@@ -423,7 +434,7 @@ fn event_drafter(
 }
 
 fn spacing_value(spacing: app::UiSpacing, cx: &App) -> Pixels {
-    let space = cx.global::<AppTheme>().style.space;
+    let space = &cx.global::<AppTheme>().style.space;
     match spacing {
         app::UiSpacing::Tight => space.control_gap,
         app::UiSpacing::Normal => space.section_gap,
@@ -563,7 +574,7 @@ fn plugin_status_element_id(status: &app::PluginNodeStatus) -> ElementId {
 pub fn plugin_status_row(
     status: &app::PluginNodeStatus,
     cancelling: bool,
-    on_cancel: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_cancel: PluginDialogHandler,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -613,7 +624,7 @@ pub fn plugin_status_row(
 
 pub fn plugin_node_actions_menu(
     actions: &[app::PluginNodeAction],
-    on_select: Rc<dyn Fn(&app::PluginNodeAction, &mut Window, &mut App)>,
+    on_select: PluginNodeActionHandler,
 ) -> Option<AppMenu> {
     if actions.is_empty() {
         return None;
@@ -694,12 +705,12 @@ pub(crate) fn show_install_confirmation(
             .min_w_0()
             .gap(cx.global::<AppTheme>().style.layout.section_gap)
             .child(field_value(
-                t!("plugins.permission.source"),
+                t!("plugins.permission.source").into(),
                 SharedString::from(dialog_source.clone()),
                 cx,
             ))
             .child(field_value(
-                t!("plugins.permission.id"),
+                t!("plugins.permission.id").into(),
                 SharedString::from(pending.plugin().as_str()),
                 cx,
             ))
@@ -786,7 +797,7 @@ pub(crate) fn show_install_confirmation(
             );
         }
         if let Some(error) = state.error.clone() {
-            body = body.child(error_alert("plugin-install-error", error, cx));
+            body = body.child(error_alert("plugin-install-error", error));
         }
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
@@ -889,7 +900,7 @@ fn defer_focus_restore(
     });
 }
 
-fn error_alert(id: &'static str, error: LocalizedError, cx: &App) -> AnyElement {
+fn error_alert(id: &'static str, error: LocalizedError) -> AnyElement {
     let mut alert = InlineAlert::new(id, error.message).tone(StatusTone::Danger);
     if let Some(quote) = error.external_quote {
         alert = alert.detail(quote);
@@ -928,28 +939,28 @@ pub(crate) fn show_uninstall_confirmation(
                 let restore = dialog_restore.clone();
                 let fallback = dialog_fallback.clone();
                 move |_, window, cx| {
+                    let plugin = plugin.clone();
+                    let app_state = app_state.clone();
+                    let restore = restore.clone();
+                    let fallback = fallback.clone();
                     window.close_dialog(cx);
                     window.defer(cx, move |window, cx| {
                         show_delete_data_confirmation(
-                            plugin.clone(),
-                            app_state.clone(),
-                            restore.clone(),
-                            fallback.clone(),
-                            window,
-                            cx,
+                            plugin, app_state, restore, fallback, window, cx,
                         );
                     });
                 }
             });
         let mut body = v_flex().w_full().min_w_0();
         if let Some(error) = state.error.clone() {
-            body = body.child(error_alert("plugin-uninstall-error", error, cx));
+            body = body.child(error_alert("plugin-uninstall-error", error));
         }
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let plugin_id = plugin.plugin().clone();
         let generation = plugin.generation();
         let name = plugin.name().to_owned();
+        let submitting = state.borrow().submitting;
         let confirm_restore = dialog_restore.clone();
         let cancel_restore = dialog_restore.clone();
         let confirm_fallback = dialog_fallback.clone();
@@ -965,7 +976,7 @@ pub(crate) fn show_uninstall_confirmation(
                     .leading(delete)
                     .cancel(t!("shell.action.cancel"))
                     .primary(t!("plugins.uninstall.confirm"))
-                    .primary_disabled(state.submitting),
+                    .primary_disabled(submitting),
             )
             .on_confirm(move |_, window, cx| {
                 if state.borrow().submitting {
@@ -1041,13 +1052,14 @@ pub(crate) fn show_delete_data_confirmation(
         let state = dialog_state.borrow();
         let mut body = v_flex().w_full().min_w_0();
         if let Some(error) = state.error.clone() {
-            body = body.child(error_alert("plugin-delete-data-error", error, cx));
+            body = body.child(error_alert("plugin-delete-data-error", error));
         }
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let plugin_id = plugin.plugin().clone();
         let generation = plugin.generation();
         let name = plugin.name().to_owned();
+        let submitting = state.borrow().submitting;
         let confirm_restore = dialog_restore.clone();
         let cancel_restore = dialog_restore.clone();
         let confirm_fallback = dialog_fallback.clone();
@@ -1062,7 +1074,7 @@ pub(crate) fn show_delete_data_confirmation(
                 DialogActions::new()
                     .cancel(t!("shell.action.cancel"))
                     .primary(t!("plugins.delete_data.confirm"))
-                    .primary_disabled(state.submitting),
+                    .primary_disabled(submitting),
             )
             .on_confirm(move |_, window, cx| {
                 if state.borrow().submitting {
@@ -1128,6 +1140,10 @@ pub(crate) fn show_delete_data_confirmation(
     });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the confirmation dialog mirrors the node action inputs"
+)]
 pub(crate) fn show_plugin_action_confirmation(
     action_label: SharedString,
     plugin_name: SharedString,
@@ -1136,7 +1152,7 @@ pub(crate) fn show_plugin_action_confirmation(
     restore: FocusHandle,
     window: &mut Window,
     cx: &mut App,
-    on_confirm: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_confirm: PluginDialogHandler,
 ) {
     if window.has_active_dialog(cx) {
         return;
@@ -1180,6 +1196,7 @@ pub(crate) fn show_plugin_action_confirmation(
         }
         let on_confirm = on_confirm.clone();
         let confirm_restore = dialog_restore.clone();
+        let cancel_restore = dialog_restore.clone();
         AppDialog::new("plugin-action-confirm")
             .variant(DialogVariant::Confirm)
             .size(DialogSize::Medium)
@@ -1198,7 +1215,7 @@ pub(crate) fn show_plugin_action_confirmation(
                 true
             })
             .on_cancel(move |_, window, cx| {
-                let restore = dialog_restore.clone();
+                let restore = cancel_restore.clone();
                 window.defer(cx, move |window, cx| restore.focus(window, cx));
             })
     });

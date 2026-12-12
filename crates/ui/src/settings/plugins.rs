@@ -3,13 +3,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AppContext as _, *};
+use gpui_kit::{AnyWindowHandle, AppContext as _, *};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
@@ -72,11 +72,12 @@ pub struct PluginsSettingsPage {
     busy: HashSet<app::PluginId>,
     page_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
+    window_handle: Option<AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl PluginsSettingsPage {
-    pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page_focus = cx.focus_handle().tab_stop(true);
         let mut page = Self {
             app_state: app_state.clone(),
@@ -96,6 +97,7 @@ impl PluginsSettingsPage {
             busy: HashSet::new(),
             page_focus,
             restore_focus: None,
+            window_handle: Some(window.window_handle()),
             _subscriptions: Vec::new(),
         };
         page.sync_row_focus(cx);
@@ -277,6 +279,10 @@ impl PluginsSettingsPage {
             self.clear(cx);
             return;
         };
+        let Some(window_handle) = self.window_handle else {
+            logging::warn!("plugin settings load requested without a window");
+            return;
+        };
         if self.snapshot.is_none() {
             self.load = PluginPageLoad::Loading;
         }
@@ -287,7 +293,6 @@ impl PluginsSettingsPage {
         let sequence = self.load_sequence;
         let query = app::PluginSettingsQuery::new(selected.clone(), summary.generation(), locale);
         let handle = self.app_state.read(cx).handle().clone();
-        let window_handle = cx.active_window();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = handle
@@ -296,12 +301,8 @@ impl PluginsSettingsPage {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            let Some(window_handle) = window_handle else {
-                logging::warn!("plugin settings load finished without a window");
-                return;
-            };
             if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
-                this.update(cx, |page, cx| {
+                this.update(cx, move |page, cx| {
                     if page.load_sequence != sequence || page.selected.as_ref() != Some(&selected) {
                         return;
                     }
@@ -407,9 +408,9 @@ impl PluginsSettingsPage {
                 let subscription = cx.subscribe_in(
                     &input,
                     window,
-                    move |this, _, event: &InputEvent, _window, cx| match event {
+                    move |this, _, event: &InputEvent, window, cx| match event {
                         InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                            this.commit_input(&component, cx);
+                            this.commit_input(&component, window, cx);
                         }
                         InputEvent::Change | InputEvent::Focus => cx.notify(),
                     },
@@ -426,7 +427,7 @@ impl PluginsSettingsPage {
         }
     }
 
-    fn commit_input(&mut self, id: &app::UiId, cx: &mut Context<Self>) {
+    fn commit_input(&mut self, id: &app::UiId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.inputs.get(id.as_str()) else {
             return;
         };
@@ -438,12 +439,18 @@ impl PluginsSettingsPage {
             id.clone(),
             app::UiEventKind::Commit,
             app::UiEventValue::Text(value),
+            window,
             cx,
         );
     }
 
-    fn send_draft(&mut self, draft: plugin_ui::PluginUiEventDraft, cx: &mut Context<Self>) {
-        self.send_event(draft.component, draft.kind, draft.value, cx);
+    fn send_draft(
+        &mut self,
+        draft: plugin_ui::PluginUiEventDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_event(draft.component, draft.kind, draft.value, window, cx);
     }
 
     fn send_event(
@@ -451,6 +458,7 @@ impl PluginsSettingsPage {
         component: app::UiId,
         kind: app::UiEventKind,
         value: app::UiEventValue,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.pending.is_some() {
@@ -468,7 +476,8 @@ impl PluginsSettingsPage {
         let event = app::UiEvent::new(revision, component, kind, value);
         let settings_event = app::PluginSettingsEvent::new(plugin, generation, revision, event);
         let handle = self.app_state.read(cx).handle().clone();
-        let window_handle = cx.active_window();
+        let window_handle = window.window_handle();
+        self.window_handle = Some(window_handle);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = handle
@@ -477,12 +486,8 @@ impl PluginsSettingsPage {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            let Some(window_handle) = window_handle else {
-                logging::warn!("plugin settings event finished without a window");
-                return;
-            };
             if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
-                this.update(cx, |page, cx| match result {
+                this.update(cx, move |page, cx| match result {
                     Ok(view) => page.accept_snapshot(view, window, cx),
                     Err(error) => {
                         page.pending = None;
@@ -622,18 +627,24 @@ impl PluginsSettingsPage {
             .child(
                 SettingRow::new(t!("settings.plugins.ffmpeg.title"))
                     .description(t!("settings.plugins.ffmpeg.description"))
-                    .control(StatusBadge::new(
-                        StatusTone::Neutral,
-                        t!("settings.plugins.not_available").into_owned(),
-                    )),
+                    .control(
+                        StatusBadge::new(
+                            StatusTone::Neutral,
+                            t!("settings.plugins.not_available").into_owned(),
+                        )
+                        .id("settings-plugins-ffmpeg-status"),
+                    ),
             )
             .child(
                 SettingRow::new(t!("settings.plugins.local_models.title"))
                     .description(t!("settings.plugins.local_models.description"))
-                    .control(StatusBadge::new(
-                        StatusTone::Neutral,
-                        t!("settings.plugins.not_available").into_owned(),
-                    )),
+                    .control(
+                        StatusBadge::new(
+                            StatusTone::Neutral,
+                            t!("settings.plugins.not_available").into_owned(),
+                        )
+                        .id("settings-plugins-local-models-status"),
+                    ),
             );
         let content = v_flex()
             .w_full()
@@ -686,6 +697,7 @@ impl PluginsSettingsPage {
             "toggle".into(),
         );
         let switch_plugin = plugin_id.clone();
+        let switch_view = cx.entity().downgrade();
         let switch = selection_switch(
             switch_id,
             switch_label,
@@ -694,9 +706,13 @@ impl PluginsSettingsPage {
             enabled,
             cx,
         )
-        .on_change(cx.listener(move |this, checked, _, cx| {
-            this.set_enabled(switch_plugin.clone(), *checked, cx);
-        }));
+        .on_change(move |checked, _, _, cx| {
+            if let Some(view) = switch_view.upgrade() {
+                view.update(cx, |this, cx| {
+                    this.set_enabled(switch_plugin.clone(), checked, cx);
+                });
+            }
+        });
         let configure = summary.settings_page().then(|| {
             let plugin_id = plugin_id.clone();
             action_button(
@@ -862,13 +878,11 @@ impl PluginsSettingsPage {
                 }
                 if let Some(view) = self.snapshot.as_ref() {
                     let page = cx.entity().downgrade();
-                    let sink: plugin_ui::PluginUiEventSink = Rc::new(move |draft, _window, cx| {
-                        if let Some(page) = page.upgrade()
-                            && let Err(error) = page.update(cx, |page, cx| {
-                                page.send_draft(draft.clone(), cx);
-                            })
-                        {
-                            logging::warn!(reason = ?error, "plugin settings page unavailable");
+                    let sink: plugin_ui::PluginUiEventSink = Rc::new(move |draft, window, cx| {
+                        if let Some(page) = page.upgrade() {
+                            page.update(cx, |page, cx| {
+                                page.send_draft(draft.clone(), window, cx);
+                            });
                         }
                     });
                     let resolver = |key: &str| resolved_label(view, key);
@@ -924,6 +938,7 @@ impl EventEmitter<Navigate> for PluginsSettingsPage {}
 
 impl Render for PluginsSettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_handle = Some(window.window_handle());
         let theme = cx.global::<AppTheme>().clone();
         let content = match self.selected.clone() {
             Some(selected) => match self.summary(cx, &selected) {

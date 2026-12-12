@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::h_flex;
@@ -5,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -89,6 +90,7 @@ pub enum StatusBadgeVariant {
 
 #[derive(IntoElement)]
 pub struct StatusBadge {
+    id: Option<ElementId>,
     tone: StatusTone,
     label: SharedString,
     variant: StatusBadgeVariant,
@@ -97,10 +99,16 @@ pub struct StatusBadge {
 impl StatusBadge {
     pub fn new(tone: StatusTone, label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
             tone,
             label: label.into(),
             variant: StatusBadgeVariant::default(),
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     pub fn variant(mut self, variant: StatusBadgeVariant) -> Self {
@@ -114,6 +122,12 @@ impl RenderOnce for StatusBadge {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let color = self.tone.color(theme);
+        let id = self.id.unwrap_or_else(|| {
+            ElementId::NamedChild(
+                Arc::new(ElementId::from("status-badge")),
+                self.label.clone(),
+            )
+        });
         let label = typography(
             div(),
             match self.variant {
@@ -129,7 +143,7 @@ impl RenderOnce for StatusBadge {
         })
         .child(self.label.clone());
         h_flex()
-            .id((ElementId::from("status-badge"), self.label.clone()))
+            .id(id)
             .role(Role::Status)
             .aria_label(self.label)
             .items_center()
@@ -143,6 +157,7 @@ impl RenderOnce for StatusBadge {
             })
             .child(StatusDot::new(self.tone))
             .child(label)
+            .test_support()
     }
 }
 

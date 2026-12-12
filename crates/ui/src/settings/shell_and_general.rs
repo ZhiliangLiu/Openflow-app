@@ -821,6 +821,12 @@ impl SettingsShell {
         self.plugins_page.read(cx).is_ready()
     }
 
+    pub fn snapshot_close_plugin_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugins_page
+            .update(cx, |page, cx| page.close_plugin(window, cx));
+        cx.notify();
+    }
+
     pub fn snapshot_open_plugin_settings(
         &mut self,
         id: &str,
@@ -2153,7 +2159,7 @@ impl SettingsShell {
             .into_any_element()
     }
 
-    fn render_plugins(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_plugins(&mut self, _cx: &mut Context<Self>) -> AnyElement {
         self.plugins_page.clone().into_any_element()
     }
 

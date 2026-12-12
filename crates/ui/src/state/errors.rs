@@ -211,6 +211,19 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("workspace.symlink_rejected", ErrorClass::Program),
     ("workspace.unsupported_entry", ErrorClass::Program),
     ("workspace.unsupported_filesystem", ErrorClass::Program),
+    ("plugins.permission_denied", ErrorClass::FilePermission),
+    ("plugins.timeout", ErrorClass::Server),
+    ("plugins.stale_handle", ErrorClass::ExternalModification),
+    ("plugins.config_conflict", ErrorClass::ExternalModification),
+    ("plugins.invalid_package", ErrorClass::Program),
+    ("plugins.incompatible_version", ErrorClass::Program),
+    ("plugins.not_newer", ErrorClass::Program),
+    ("plugins.capability_unavailable", ErrorClass::Program),
+    ("plugins.resource_limit", ErrorClass::Program),
+    ("plugins.trap", ErrorClass::Program),
+    ("plugins.cancelled", ErrorClass::Program),
+    ("plugins.legacy_unsupported", ErrorClass::Program),
+    ("plugins.invalid_ui", ErrorClass::Program),
 ];
 
 impl ErrorClass {
