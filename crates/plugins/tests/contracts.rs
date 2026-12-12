@@ -193,7 +193,10 @@ fn upgrade_requires_strictly_newer_precedence() {
     assert!(Version::parse("2.0.0").unwrap() > current);
 
     let build_metadata_only = Version::parse("1.2.3+build.7").unwrap();
-    assert_eq!(build_metadata_only.cmp(&current), std::cmp::Ordering::Equal);
+    assert_eq!(
+        build_metadata_only.cmp_precedence(&current),
+        std::cmp::Ordering::Equal
+    );
 
     let prerelease = Version::parse("1.2.4-alpha.1").unwrap();
     assert!(prerelease > current);
