@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Interaction, MediaBackdrop, TypographyRole};
+use theme::{AppTheme, MediaBackdrop, TypographyRole};
 
 use super::cache::{ImageMetadata, ThumbnailPresentation};
 use crate::design::icons::{Concept, asset_type, concept};
@@ -260,30 +260,20 @@ fn state_copy(state: &MediaState, asset_type: AssetType) -> Option<SharedString>
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ThumbnailChrome {
-    skeleton: bool,
     dashed: bool,
 }
 
 fn thumbnail_chrome(state: &MediaState) -> ThumbnailChrome {
     match state {
-        MediaState::Loading => ThumbnailChrome {
-            skeleton: true,
-            dashed: false,
-        },
-        MediaState::Missing => ThumbnailChrome {
-            skeleton: false,
-            dashed: true,
-        },
-        MediaState::Ready
+        MediaState::Missing => ThumbnailChrome { dashed: true },
+        MediaState::Loading
+        | MediaState::Ready
         | MediaState::PosterUnavailable
         | MediaState::Broken
         | MediaState::Unsupported(_)
         | MediaState::TooLarge
         | MediaState::NoPermission
-        | MediaState::RemoteBlocked => ThumbnailChrome {
-            skeleton: false,
-            dashed: false,
-        },
+        | MediaState::RemoteBlocked => ThumbnailChrome { dashed: false },
     }
 }
 
@@ -552,6 +542,7 @@ impl RenderOnce for MediaFrame {
         }
         let state_copy = state_copy(&state, self.asset_type);
         let chrome = thumbnail_chrome(&state);
+        let bordered = image.is_none() || chrome.dashed;
         let icon = if self.show_state_icon && image.is_none() {
             state_icon(&theme, self.asset_type, &state)
         } else {
@@ -578,12 +569,8 @@ impl RenderOnce for MediaFrame {
             .relative()
             .overflow_hidden()
             .rounded(radius)
-            .bg(if chrome.skeleton {
-                theme.colors.surface.sunken.into()
-            } else {
-                base
-            })
-            .border(theme.style.border.width)
+            .bg(base)
+            .when(bordered, |frame| frame.border(theme.style.border.width))
             .when(chrome.dashed, |frame| frame.border_dashed())
             .border_color(if chrome.dashed {
                 theme.colors.border.default
@@ -593,15 +580,6 @@ impl RenderOnce for MediaFrame {
             .when(alpha && image.is_some(), |frame| {
                 frame.bg(theme.media_checker(checker_cell))
             });
-        if chrome.skeleton {
-            frame = frame.child(
-                div()
-                    .absolute()
-                    .inset(theme.style.space.control_gap)
-                    .rounded(theme.style.radius.xs)
-                    .bg(theme.state_layer(theme.colors.surface.sunken, Interaction::Hover)),
-            );
-        }
         frame = if self.fill_container {
             frame.w_full().h_full()
         } else if let Some(size) = paint_size {
@@ -903,27 +881,18 @@ mod tests {
     }
 
     #[test]
-    fn loading_thumbnails_use_a_skeleton_and_missing_thumbnails_keep_a_label() {
+    fn only_missing_thumbnails_use_the_dashed_border_and_keep_a_label() {
         assert_eq!(
             thumbnail_chrome(&MediaState::Loading),
-            ThumbnailChrome {
-                skeleton: true,
-                dashed: false,
-            }
+            ThumbnailChrome { dashed: false }
         );
         assert_eq!(
             thumbnail_chrome(&MediaState::Ready),
-            ThumbnailChrome {
-                skeleton: false,
-                dashed: false,
-            }
+            ThumbnailChrome { dashed: false }
         );
         assert_eq!(
             thumbnail_chrome(&MediaState::Missing),
-            ThumbnailChrome {
-                skeleton: false,
-                dashed: true,
-            }
+            ThumbnailChrome { dashed: true }
         );
         assert_eq!(
             state_copy(&MediaState::Missing, AssetType::Image),

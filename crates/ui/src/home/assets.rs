@@ -42,14 +42,14 @@ use crate::design::media::frame::{
 use crate::design::media::grid::{MediaGrid, MediaGridState, MediaSortColumn, MediaView};
 use crate::design::media::info::MediaInfo;
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
-use crate::design::overlay_panel::{OverlayHeader, claim_right_details};
+use crate::design::overlay_panel::claim_right_details;
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
     DropZone, EmptyState, EmptyStateVariant, FilterBar, GenerativeArt, HoldToConfirmButton,
-    InlineAlert, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion, SearchField,
-    SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface, SurfaceVariant,
-    action_button,
+    InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row, ScrollRegion,
+    SearchField, SegmentedControl, SegmentedItem, SelectionBar, SplitPanel, StatusTone, Surface,
+    SurfaceVariant, ToolbarSeparator, action_button,
 };
 use crate::format;
 use crate::home::projects::RevealBatch;
@@ -2872,11 +2872,11 @@ impl AssetLibraryView {
             .items_center()
             .gap(theme.style.space.control_gap)
             .child(select)
-            .child(toolbar_separator(cx))
+            .child(ToolbarSeparator::new())
             .child(view)
             .child(density)
             .when(!self.split, |row| {
-                row.child(toolbar_separator(cx))
+                row.child(ToolbarSeparator::new())
                     .child(self.render_details_action(size, cx))
             })
             .into_any_element()
@@ -4079,17 +4079,6 @@ fn apply_to_view(
 
 fn theme_control_gap(cx: &App) -> Pixels {
     cx.global::<AppTheme>().style.space.control_gap
-}
-
-fn toolbar_separator(cx: &App) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    let size = theme.style.default_size;
-    div()
-        .w(theme.style.border.width)
-        .h(theme.style.size_metrics(size).icon)
-        .flex_shrink_0()
-        .bg(theme.colors.border.subtle)
-        .into_any_element()
 }
 
 fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx: &mut App) {

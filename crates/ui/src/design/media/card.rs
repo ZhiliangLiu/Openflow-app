@@ -68,12 +68,16 @@ impl Density {
     }
 }
 
-pub(crate) fn media_card_caption_height(density: Density, style: &StyleTokens) -> Pixels {
+pub(crate) fn media_card_caption_height(
+    density: Density,
+    style: &StyleTokens,
+    text_scale: f32,
+) -> Pixels {
     let size = style.default_size;
     let gap = style.space.control_gap;
-    let name = style.typography(TypographyRole::Body, size).line_height;
-    let type_size = style.typography(TypographyRole::Caption, size).line_height;
-    let extent = style.typography(TypographyRole::Metadata, size).line_height;
+    let name = style.typography(TypographyRole::Body, size).line_height * text_scale;
+    let type_size = style.typography(TypographyRole::Caption, size).line_height * text_scale;
+    let extent = style.typography(TypographyRole::Metadata, size).line_height * text_scale;
     let mut height = name + type_size + gap;
     if density.caption_lines() == 3 {
         height += extent + gap;
@@ -86,6 +90,7 @@ pub(crate) fn media_card_height(
     aspect: f32,
     density: Density,
     style: &StyleTokens,
+    text_scale: f32,
 ) -> Pixels {
     let chrome = selection_chrome_for_style(style);
     let inset = chrome.inset();
@@ -97,7 +102,7 @@ pub(crate) fn media_card_height(
         + chrome.stroke
         + thumbnail
         + style.space.control_gap
-        + media_card_caption_height(density, style)
+        + media_card_caption_height(density, style, text_scale)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -900,15 +905,15 @@ mod tests {
             .line_height;
         let gap = style.space.control_gap;
         assert_eq!(
-            media_card_caption_height(Density::Compact, &style),
+            media_card_caption_height(Density::Compact, &style, 1.),
             body + caption + gap
         );
         assert_eq!(
-            media_card_caption_height(Density::Standard, &style),
+            media_card_caption_height(Density::Standard, &style, 1.),
             body + caption + gap
         );
         assert_eq!(
-            media_card_caption_height(Density::Comfortable, &style),
+            media_card_caption_height(Density::Comfortable, &style, 1.),
             body + caption + metadata + gap + gap
         );
         let width = px(180.);
@@ -916,7 +921,7 @@ mod tests {
         let inset = chrome.inset();
         let aspect = 4. / 3.;
         let thumbnail = (width - inset - inset - chrome.stroke - chrome.stroke) * (1. / aspect);
-        let height = media_card_height(width, aspect, Density::Standard, &style);
+        let height = media_card_height(width, aspect, Density::Standard, &style, 1.);
         assert_eq!(
             height,
             inset
@@ -925,8 +930,30 @@ mod tests {
                 + chrome.stroke
                 + thumbnail
                 + gap
-                + media_card_caption_height(Density::Standard, &style)
+                + media_card_caption_height(Density::Standard, &style, 1.)
         );
         assert!(height > thumbnail + inset + inset);
+    }
+
+    #[test]
+    fn card_height_follows_the_font_scale() {
+        let style = theme::StyleTokens::for_style(theme::StyleTheme::Precision);
+        let body = style
+            .typography(TypographyRole::Body, style.default_size)
+            .line_height;
+        let caption = style
+            .typography(TypographyRole::Caption, style.default_size)
+            .line_height;
+        let gap = style.space.control_gap;
+        assert_eq!(
+            media_card_caption_height(Density::Standard, &style, 1.25),
+            body * 1.25 + caption * 1.25 + gap
+        );
+        let base = media_card_height(px(180.), 4. / 3., Density::Standard, &style, 1.);
+        let scaled = media_card_height(px(180.), 4. / 3., Density::Standard, &style, 1.25);
+        assert!(
+            scaled > base,
+            "the row height grows with the caption text under a larger font scale"
+        );
     }
 }
