@@ -235,14 +235,28 @@ mod tests {
 
     #[test]
     fn locale_scope_restores_the_locale_from_before_the_scope() {
-        let previous = rust_i18n::locale().to_string();
+        let outer = scope_locale(LocalePreference::En, None);
+        assert_eq!(&*rust_i18n::locale(), "en");
         {
-            let _guard = scope_locale(LocalePreference::En, None);
-            assert_eq!(&*rust_i18n::locale(), "en");
+            let _nested = scope_locale(LocalePreference::ZhCn, None);
+            assert_eq!(&*rust_i18n::locale(), "zh-CN");
             apply_locale(LocalePreference::ZhCn, None);
             assert_eq!(&*rust_i18n::locale(), "zh-CN");
         }
-        assert_eq!(&*rust_i18n::locale(), previous);
+        assert_eq!(&*rust_i18n::locale(), "en");
+        drop(outer);
+    }
+
+    #[test]
+    fn locale_scope_recovers_after_a_panic_while_holding_the_serial() {
+        let outcome = std::panic::catch_unwind(|| {
+            let _guard = scope_locale(LocalePreference::ZhCn, None);
+            panic!("locale scope panic");
+        });
+        assert!(outcome.is_err());
+        let guard = scope_locale(LocalePreference::En, None);
+        assert_eq!(&*rust_i18n::locale(), "en");
+        drop(guard);
     }
 
     #[test]

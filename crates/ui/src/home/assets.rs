@@ -4723,6 +4723,18 @@ mod tests {
 
         window.update(|window, cx| window.click("assets-select", cx));
         assert!(window.update(|_, cx| view.read(cx).selection_mode));
+        window.update(|_, cx| view.update(cx, |view, cx| view.reload(cx)));
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| view.entries.len() >= 3 && !view.loading && !view.metadata_loading,
+            "assets reload without a selection",
+        );
+        assert!(
+            window.update(|_, cx| view.read(cx).selection_mode),
+            "an explicit selection mode survives a refresh without a selection"
+        );
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.change_selection(
@@ -4757,6 +4769,7 @@ mod tests {
             window.press("escape", cx);
         });
         assert!(window.update(|_, cx| view.read(cx).selected.is_empty()));
+        assert!(!window.update(|_, cx| view.read(cx).selection_mode));
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.change_selection(vec![id("media/imports/one.txt")], window, cx);
@@ -4891,15 +4904,13 @@ mod tests {
                 view.reload(cx);
             });
         });
-        for _ in 0..40 {
-            runtime.block_on(async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            });
-            window.run_until_parked();
-            if window.update(|_, cx| view.read(cx).entries.len() >= 3) {
-                break;
-            }
-        }
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| view.entries.len() >= 3,
+            "assets loaded for the retained deletion",
+        );
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.change_selection(vec![id("media/imports/one.txt")], window, cx);
@@ -4918,16 +4929,13 @@ mod tests {
             })
         });
         assert!(started, "deletion starts from the current selection");
-        for _ in 0..60 {
-            runtime.block_on(async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            });
-            window.update(|window, cx| window.render_frame(cx));
-            window.run_until_parked();
-            if window.update(|_, cx| !view.read(cx).delete_in_flight) {
-                break;
-            }
-        }
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| !view.delete_in_flight,
+            "referenced deletion settles",
+        );
         assert!(
             directory.path().join("media/imports/one.txt").exists(),
             "referenced media stays on disk"
