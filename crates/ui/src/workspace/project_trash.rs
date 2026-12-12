@@ -464,14 +464,12 @@ impl Render for ProjectTrashPanel {
                 }
             }))
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .items_center()
-                    .justify_between()
                     .gap(theme.style.space.control_gap)
                     .child(
                         typography(
-                            div().flex_1().min_w_0().truncate(),
+                            div().w_full().min_w_0().truncate(),
                             TypographyRole::Caption,
                             size,
                             cx,
@@ -480,15 +478,25 @@ impl Render for ProjectTrashPanel {
                         .child(summary),
                     )
                     .child(
-                        action_button("project-trash-purge-all", !busy && entry_count > 0, cx)
-                            .danger()
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(concept(Concept::Delete)).xsmall())
-                            .label(t!("project_trash.purge.action"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm_purge(window, cx);
-                            })),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                action_button(
+                                    "project-trash-purge-all",
+                                    !busy && entry_count > 0,
+                                    cx,
+                                )
+                                .danger()
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(concept(Concept::Delete)).xsmall())
+                                .label(t!("project_trash.purge.action"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_purge(window, cx);
+                                })),
+                            ),
                     ),
             )
             .when_some(error, |panel, error| {
@@ -620,10 +628,22 @@ impl ProjectTrashPanel {
 
 #[cfg(test)]
 mod tests {
+    use app::AssetType;
     use chrono::DateTime;
     use chrono::Duration;
 
-    use super::remaining_days;
+    use super::{entry_asset_type, remaining_days};
+
+    #[test]
+    fn entry_asset_type_classifies_a_trashed_path_by_extension() {
+        assert_eq!(entry_asset_type("media/old.PNG"), AssetType::Image);
+        assert_eq!(entry_asset_type("media/clip.mp4"), AssetType::Video);
+        assert_eq!(entry_asset_type("media/voice.wav"), AssetType::Audio);
+        assert_eq!(entry_asset_type("media/model.glb"), AssetType::Model3d);
+        assert_eq!(entry_asset_type("docs/notes.md"), AssetType::Document);
+        assert_eq!(entry_asset_type("media/archive.zip"), AssetType::Other);
+        assert_eq!(entry_asset_type("media/no-extension"), AssetType::Other);
+    }
 
     #[test]
     fn remaining_days_rounds_partial_days_up() {
