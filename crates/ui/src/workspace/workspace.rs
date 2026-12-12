@@ -2740,14 +2740,9 @@ impl WorkspaceShell {
                 let workspace = cx.entity().downgrade();
                 cx.defer(move |cx| {
                     if let Some(workspace) = workspace.upgrade() {
-                        if let Err(error) = workspace.update(cx, |workspace, cx| {
+                        workspace.update(cx, |workspace, cx| {
                             workspace.refresh_creative_drawer(drawer, cx);
-                        }) {
-                            logging::warn!(
-                                reason = ?error,
-                                "creative studio drawer refresh skipped"
-                            );
-                        }
+                        });
                     }
                 });
             }

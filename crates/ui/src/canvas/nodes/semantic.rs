@@ -2649,6 +2649,7 @@ impl SemanticCanvasPanel {
                 .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
                 .child(
                     v_flex()
+                        .id("canvas-unmount-selection-names")
                         .max_h(cx.global::<AppTheme>().style.space.panel_padding * 8.)
                         .overflow_y_scroll()
                         .children(names.iter().cloned().map(|name| div().child(name))),

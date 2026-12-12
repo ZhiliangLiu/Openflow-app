@@ -1886,14 +1886,9 @@ impl AssetLibraryView {
                                         error.code = %error.code(),
                                         "canvas undo after adding an asset failed"
                                     );
-                                    if let Err(update_error) = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         ErrorCenter::report("assets.undo", error, cx);
-                                    }) {
-                                        logging::debug!(
-                                            reason = %update_error,
-                                            "asset undo window unavailable"
-                                        );
-                                    }
+                                    });
                                 }
                             })
                             .detach();
@@ -2283,25 +2278,15 @@ impl AssetLibraryView {
                                                 error.code = %error.code(),
                                                 "asset restore failed"
                                             );
-                                            if let Err(update_error) = cx.update(|cx| {
+                                            cx.update(|cx| {
                                                 ErrorCenter::report("assets.restore", error, cx);
-                                            }) {
-                                                logging::debug!(
-                                                    reason = %update_error,
-                                                    "asset restore window unavailable"
-                                                );
-                                            }
+                                            });
                                             break;
                                         }
                                     }
-                                    if let Err(update_error) = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         view.update(cx, |view, cx| view.reload(cx));
-                                    }) {
-                                        logging::debug!(
-                                            reason = %update_error,
-                                            "asset restore window unavailable"
-                                        );
-                                    }
+                                    });
                                 })
                                 .detach();
                             });

@@ -77,7 +77,7 @@ pub(super) fn tactile_press(
     }
     let control_shadow = raised.then(|| theme.shadow(Elevation::Control));
     let state = window.use_keyed_state((id.clone(), "button-press"), cx, |window, cx| {
-        let activation = cx.observe_window_activation(window, |state, window, cx| {
+        let activation = cx.observe_window_activation(window, |state: &mut ButtonPress, window, cx| {
             if !window.is_window_active() && state.pressed {
                 state.pressed = false;
                 cx.notify();

@@ -11,7 +11,7 @@ use crate::contracts::{
     ModelSelection, SessionFile, ToolAccess, ToolContext, ToolDefinition, ToolError,
     ToolInvocation, ToolOutput,
 };
-use crate::runtime::{RuntimeInner, SessionOpenRequest};
+use crate::runtime::RuntimeInner;
 
 pub(crate) struct ManageAutomationTool {
     pub(crate) inner: Weak<RuntimeInner>,
@@ -563,7 +563,7 @@ mod tests {
         SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
         TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, WorkspaceId,
     };
-    use crate::runtime::RuntimeInner;
+    use crate::runtime::{RuntimeInner, SessionOpenRequest};
     use types::RunId;
 
     type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;
