@@ -651,13 +651,10 @@ fn group_header(key: &str, cx: &App) -> AnyElement {
 }
 
 fn task_group(state: &TaskState) -> TaskGroup {
-    match state {
-        TaskState::Queued | TaskState::Running => TaskGroup::Active,
-        TaskState::Succeeded
-        | TaskState::Failed(_)
-        | TaskState::Cancelled
-        | TaskState::Interrupted
-        | TaskState::ResultUnknown(_) => TaskGroup::Recent,
+    if is_active(state) {
+        TaskGroup::Active
+    } else {
+        TaskGroup::Recent
     }
 }
 
@@ -665,17 +662,11 @@ fn group_tasks(tasks: &[TaskSnapshot]) -> TaskGroups {
     let mut queued = 0_u32;
     let mut groups = TaskGroups::default();
     for task in tasks {
-        let queue_position = match task.state() {
-            TaskState::Queued => {
-                queued += 1;
-                Some(queued)
-            }
-            TaskState::Running
-            | TaskState::Succeeded
-            | TaskState::Failed(_)
-            | TaskState::Cancelled
-            | TaskState::Interrupted
-            | TaskState::ResultUnknown(_) => None,
+        let queue_position = if matches!(task.state(), TaskState::Queued) {
+            queued += 1;
+            Some(queued)
+        } else {
+            None
         };
         let row = GroupedTask {
             task: task.clone(),
@@ -700,14 +691,10 @@ fn popover_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
 }
 
 fn task_elapsed_label(state: &TaskState, elapsed: Duration) -> Option<String> {
-    match state {
-        TaskState::Queued => None,
-        TaskState::Running
-        | TaskState::Succeeded
-        | TaskState::Failed(_)
-        | TaskState::Cancelled
-        | TaskState::Interrupted
-        | TaskState::ResultUnknown(_) => Some(format::elapsed(elapsed)),
+    if matches!(state, TaskState::Queued) {
+        None
+    } else {
+        Some(format::elapsed(elapsed))
     }
 }
 
@@ -1156,13 +1143,13 @@ fn is_active(state: &TaskState) -> bool {
 }
 
 fn is_clearable(state: &TaskState) -> bool {
-    match state {
+    matches!(
+        state,
         TaskState::Succeeded
-        | TaskState::Failed(_)
-        | TaskState::Cancelled
-        | TaskState::Interrupted => true,
-        TaskState::Queued | TaskState::Running | TaskState::ResultUnknown(_) => false,
-    }
+            | TaskState::Failed(_)
+            | TaskState::Cancelled
+            | TaskState::Interrupted
+    )
 }
 
 fn is_terminal(state: &TaskState) -> bool {

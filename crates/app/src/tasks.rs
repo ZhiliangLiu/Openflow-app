@@ -1495,6 +1495,10 @@ mod tests {
         assert!(handle.task(&unknown.task_id).is_some());
         assert_eq!(handle.clear_finished_tasks(), 0);
 
+        let (snapshot, _) = handle.subscribe();
+        let remaining: Vec<&TaskId> = snapshot.tasks().iter().map(|task| task.id()).collect();
+        assert_eq!(remaining, vec![&running.task_id, &queued.task_id, &unknown.task_id]);
+
         let mut cleared = 0usize;
         while let Ok(Some(AppEventDelivery::Event { event, .. })) =
             tokio::time::timeout(Duration::from_millis(50), events.next()).await

@@ -155,11 +155,10 @@ fn media_duration_in(duration: Duration, locale: &str) -> String {
 }
 
 fn elapsed_in(duration: Duration, locale: &str) -> String {
-    if duration < Duration::from_secs(1) {
-        return t!("format.elapsed.under_second", locale = locale).into_owned();
-    }
     let total = duration.as_secs();
-    if total < 60 {
+    if total == 0 {
+        t!("format.elapsed.under_second", locale = locale).into_owned()
+    } else if total < 60 {
         t!("format.elapsed.seconds", locale = locale, count = total).into_owned()
     } else {
         t!(
