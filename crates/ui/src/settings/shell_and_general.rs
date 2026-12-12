@@ -2330,8 +2330,7 @@ impl SettingsShell {
         let mut update_rows = v_flex().w_full().min_w_0().child(
             SettingRow::new(t!("settings.about.updates"))
                 .description(summary)
-                .control(update_action)
-                .divider(false),
+                .control(update_action),
         );
         if let UpdateStatus::Available { notes, .. } = &status
             && let Some(notes) = notes
