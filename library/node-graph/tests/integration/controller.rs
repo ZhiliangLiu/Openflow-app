@@ -7,6 +7,7 @@ use gpui_kit::ScrollDelta;
 use gpui_kit::ScrollEvent;
 use gpui_kit::TestAppContext;
 use gpui_kit::VisualTestContext;
+use gpui_kit::base::motion::Easing;
 use gpui_kit::point;
 use gpui_kit::px;
 use gpui_kit::size;
@@ -18,6 +19,7 @@ use node_graph::NodeId;
 use node_graph::Point;
 use node_graph::Size;
 use node_graph::Viewport;
+use theme::MotionTokens;
 
 use crate::support_host::Host;
 use crate::support_host::host_point;
@@ -323,4 +325,168 @@ fn select_nodes_emits_the_requested_selection(cx: &mut TestAppContext) {
     let selection = selection_of(&events).expect("selection event");
     assert_eq!(selection.nodes(), ids.as_slice());
     assert!(selection.edges().is_empty());
+}
+
+fn animated_host(
+    cx: &mut TestAppContext,
+) -> (Entity<Host>, &mut VisualTestContext, GraphController) {
+    let (host, cx, controller) = host_with_minimap(cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        cx.set_reduce_motion(false);
+    });
+    host.update(cx, |host, cx| {
+        host.config.viewport_duration = MotionTokens::default().normal;
+        cx.notify();
+    });
+    frame(cx);
+    (host, cx, controller)
+}
+
+fn commits(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<Viewport> {
+    host.read_with(cx, |host, _| {
+        host.events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                GraphEvent::ViewportChanged(viewport) => Some(*viewport),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn viewport_previews_world_center_and_log_zoom_then_commits_once(cx: &mut TestAppContext) {
+    let (host, cx, controller) = animated_host(cx);
+    let motion = MotionTokens::default();
+    cx.update(|window, _| controller.center_on(Point::new(700., 300.), Some(4.), window));
+    frame(cx);
+    cx.background_executor.advance_clock(motion.normal / 2);
+    frame(cx);
+    let curve = motion.easing_move;
+    let easing = Easing::cubic_bezier(curve.x1, curve.y1, curve.x2, curve.y2).unwrap_or_default();
+    let progress = easing.sample(0.5);
+    let center = controller.screen_to_world(Point::new(500., 400.));
+    assert_close(center.x, 500. + 200. * progress);
+    assert_close(center.y, 400. - 100. * progress);
+    let sampled = host.read_with(cx, |host, _| host.viewport);
+    assert_close(sampled.zoom, 4_f32.powf(progress));
+    assert!(commits(&host, cx).is_empty());
+
+    cx.background_executor.advance_clock(motion.normal / 2);
+    frame(cx);
+    let final_view = host.read_with(cx, |host, _| host.viewport);
+    assert_eq!(final_view.zoom, 4.);
+    assert_eq!(final_view.offset, Point::new(-2300., -800.));
+    assert_eq!(commits(&host, cx), vec![final_view]);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+
+    cx.update(|window, _| controller.reset_zoom(window));
+    frame(cx);
+    cx.background_executor.advance_clock(motion.normal);
+    frame(cx);
+    let reset = host.read_with(cx, |host, _| host.viewport);
+    assert_eq!(reset.zoom, 1.);
+    assert_eq!(reset.offset, Point::new(-200., 100.));
+}
+
+#[gpui_kit::test]
+fn pointer_down_commits_the_current_sample_and_stops_the_transition(cx: &mut TestAppContext) {
+    let (host, cx, controller) = animated_host(cx);
+    let duration = MotionTokens::default().normal;
+    cx.update(|window, _| controller.center_on(Point::new(100., 200.), None, window));
+    frame(cx);
+    cx.background_executor.advance_clock(duration / 2);
+    frame(cx);
+    let sampled = host.read_with(cx, |host, _| host.viewport);
+    assert!(sampled.offset.x > 0. && sampled.offset.x < 400.);
+    cx.simulate_mouse_down(host_point(60., 80.), MouseButton::Left, Modifiers::default());
+    assert_eq!(commits(&host, cx), vec![sampled]);
+    cx.background_executor.advance_clock(duration);
+    frame(cx);
+    assert_eq!(host.read_with(cx, |host, _| host.viewport), sampled);
+    assert_eq!(commits(&host, cx), vec![sampled]);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn reduced_motion_jumps_without_previews_or_an_idle_frame(cx: &mut TestAppContext) {
+    let (host, cx, controller) = animated_host(cx);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        controller.center_on(Point::new(50., 100.), Some(2.), window);
+    });
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_eq!(viewport.zoom, 2.);
+    assert_eq!(viewport.offset, Point::new(400., 200.));
+    assert_eq!(commits(&host, cx), vec![viewport]);
+    assert!(host.read_with(cx, |host, _| {
+        host.events
+            .borrow()
+            .iter()
+            .all(|event| !matches!(event, GraphEvent::ViewportPreview(_)))
+    }));
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn minimap_click_animates_but_drag_takes_over_immediately(cx: &mut TestAppContext) {
+    let (host, cx, _) = animated_host(cx);
+    let duration = MotionTokens::default().normal;
+    let target = minimap_point(250., 200.);
+    cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    frame(cx);
+    cx.background_executor.advance_clock(duration / 2);
+    frame(cx);
+    let sampled = host.read_with(cx, |host, _| host.viewport);
+    assert!(sampled.offset.x > 0. && sampled.offset.x < 250.);
+    assert!(commits(&host, cx).is_empty());
+    cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+    let end = minimap_point(300., 300.);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    let dragged = host.read_with(cx, |host, _| host.viewport);
+    assert_ne!(dragged, sampled);
+    cx.background_executor.advance_clock(duration);
+    frame(cx);
+    assert_eq!(host.read_with(cx, |host, _| host.viewport), dragged);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn node_focus_centers_measured_bounds_then_stops_after_one_glow(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(
+        cx,
+        vec![node("target", 1200., 800., 100., 50.).with_fixed_size(true)],
+        Vec::new(),
+    );
+    let controller = GraphController::new();
+    let motion = MotionTokens::default();
+    cx.update(|window, cx| {
+        window.activate_window();
+        cx.set_reduce_motion(false);
+    });
+    cx.run_until_parked();
+    controller.focus_node_on_layout(NodeId::new("target"));
+    host.update(cx, |host, cx| {
+        host.controller = Some(controller.clone());
+        host.config.viewport_duration = motion.normal;
+        cx.notify();
+    });
+    frame(cx);
+    frame(cx);
+    cx.background_executor.advance_clock(motion.normal);
+    frame(cx);
+    let target = host.read_with(cx, |host, _| host.viewport);
+    assert_eq!(target.offset, Point::new(-750., -425.));
+    assert_eq!(commits(&host, cx), vec![target]);
+    assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+    cx.background_executor.advance_clock(motion.emphasis);
+    frame(cx);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+    assert_eq!(commits(&host, cx), vec![target]);
 }

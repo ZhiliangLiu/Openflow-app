@@ -44,10 +44,10 @@ use crate::contracts::Rect;
 use crate::contracts::Size;
 use crate::controller::GraphController;
 use crate::data::GraphData;
+use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::interaction::FrameInputs;
-use crate::spatial::MarqueeRule;
-use crate::spatial::marquee_selects;
 use crate::viewport::ZoomRange;
+use crate::viewport::center_viewport;
 use crate::viewport::screen_to_world;
 use crate::viewport::wheel_zoom_factor;
 
@@ -58,6 +58,7 @@ pub struct MiniMap {
     id: ElementId,
     graph: Entity<GraphData>,
     controller: GraphController,
+    hide_when_fitted: bool,
 }
 
 impl MiniMap {
@@ -70,7 +71,13 @@ impl MiniMap {
             id: id.into(),
             graph,
             controller: controller.clone(),
+            hide_when_fitted: false,
         }
+    }
+
+    pub fn hide_when_fitted(mut self) -> Self {
+        self.hide_when_fitted = true;
+        self
     }
 }
 
@@ -84,6 +91,7 @@ impl IntoElement for MiniMap {
                 id: self.id,
                 graph: self.graph,
                 controller: self.controller,
+                hide_when_fitted: self.hide_when_fitted,
             })
             .into_any_element()
     }
@@ -93,6 +101,7 @@ struct MiniMapCanvas {
     id: ElementId,
     graph: Entity<GraphData>,
     controller: GraphController,
+    hide_when_fitted: bool,
 }
 
 struct MiniMapFrame {
@@ -111,7 +120,6 @@ struct MiniMapGeometry {
 
 struct MiniMapNode {
     id: NodeId,
-    world: Rect,
     pixels: Bounds<Pixels>,
 }
 
@@ -147,22 +155,23 @@ impl MiniMapMapping {
 #[derive(Default)]
 struct MiniMapState {
     hovered: Option<NodeId>,
+    pressed: Option<PixelPoint>,
     dragging: bool,
 }
 
 impl MiniMapGeometry {
-    fn node_at(&self, world: Point) -> Option<NodeId> {
+    fn node_at(&self, position: PixelPoint) -> Option<NodeId> {
         self.nodes
             .iter()
             .rev()
-            .find(|node| rect_contains_point(node.world, world))
+            .find(|node| node.pixels.contains(&position))
             .map(|node| node.id.clone())
     }
 }
 
 impl Element for MiniMapCanvas {
     type RequestLayoutState = ();
-    type PrepaintState = MiniMapFrame;
+    type PrepaintState = Option<MiniMapFrame>;
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -199,27 +208,20 @@ impl Element for MiniMapCanvas {
             }),
             None => Rc::new(RefCell::new(MiniMapState::default())),
         };
+        let inputs = self.controller.inputs();
+        let graph = self.graph.read(cx);
+        let content = graph.content_bounds(None);
+        let visible = inputs.as_ref().and_then(|inputs| visible_world(inputs));
+        if self.hide_when_fitted
+            && state.borrow().pressed.is_none()
+            && content.is_none_or(|bounds| visible.is_some_and(|view| view.contains_rect(&bounds)))
+        {
+            return None;
+        }
         let theme = match cx.try_global::<AppTheme>() {
             Some(theme) => theme.clone(),
             None => ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
         };
-        let inputs = self.controller.inputs();
-        let (content, nodes) = {
-            let graph = self.graph.read(cx);
-            (
-                graph.content_bounds(None),
-                graph
-                    .nodes()
-                    .map(|node| {
-                        (
-                            node.id.clone(),
-                            Rect::new(node.position, node.size.unwrap_or_default()),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let visible = inputs.as_ref().and_then(|inputs| visible_world(inputs));
         let union = match (content, visible) {
             (Some(content), Some(visible)) => content.union(&visible),
             (Some(content), None) => content,
@@ -227,28 +229,35 @@ impl Element for MiniMapCanvas {
             (None, None) => Rect::default(),
         };
         let mapping = mapping_for(bounds, union);
-        let nodes = nodes
-            .into_iter()
-            .map(|(id, world)| MiniMapNode {
-                id,
-                world,
-                pixels: mapping.rect_to_pixels(world),
+        let nodes = graph
+            .nodes()
+            .map(|node| {
+                let world = Rect::new(node.position, node.size.unwrap_or_default());
+                let mut pixels = mapping.rect_to_pixels(world);
+                let minimum = theme.style.focus_ring_width();
+                if pixels.size.width < minimum || pixels.size.height < minimum {
+                    pixels = pixels.dilate(minimum);
+                }
+                MiniMapNode {
+                    id: node.id.clone(),
+                    pixels,
+                }
             })
             .collect();
         let viewport = visible.map(|visible| mapping.rect_to_pixels(visible));
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
         let geometry = Rc::new(MiniMapGeometry {
             mapping,
             nodes,
             viewport,
             hitbox,
         });
-        MiniMapFrame {
+        Some(MiniMapFrame {
             bounds,
             theme,
             geometry,
             state,
-        }
+        })
     }
 
     fn paint(
@@ -261,6 +270,9 @@ impl Element for MiniMapCanvas {
         window: &mut Window,
         _cx: &mut App,
     ) {
+        let Some(frame) = frame else {
+            return;
+        };
         register_listeners(
             frame.geometry.clone(),
             frame.state.clone(),
@@ -341,11 +353,26 @@ fn register_listeners(
     });
 
     let up_state = state.clone();
-    window.on_mouse_event(move |_event: &MouseUpEvent, phase, _window, _cx| {
-        if !phase.bubble() {
+    let up_geometry = geometry.clone();
+    let up_controller = controller.clone();
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _cx| {
+        if !phase.bubble() || event.button != MouseButton::Left {
             return;
         }
-        up_state.borrow_mut().dragging = false;
+        let mut state = up_state.borrow_mut();
+        let Some(pressed) = state.pressed.take() else {
+            return;
+        };
+        if std::mem::take(&mut state.dragging) {
+            window.refresh();
+        } else if up_geometry.hitbox.is_hovered(window) {
+            if let Some(id) = up_geometry.node_at(pressed) {
+                up_controller.focus_node(id, window);
+            } else {
+                let world = up_geometry.mapping.pixel_to_world(pressed);
+                up_controller.center_on(world, None, window);
+            }
+        }
     });
 
     let exit_state = state;
@@ -356,6 +383,7 @@ fn register_listeners(
         }
         let had_hover = {
             let mut state = exit_state.borrow_mut();
+            state.pressed = None;
             state.dragging = false;
             state.hovered.take().is_some()
         };
@@ -366,11 +394,12 @@ fn register_listeners(
 
     let scroll_geometry = geometry.clone();
     let scroll_controller = controller.clone();
-    window.on_mouse_event(move |event: &ScrollEvent, phase, window, _cx| {
+    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if !phase.bubble() || !scroll_geometry.hitbox.is_hovered(window) {
             return;
         }
-        handle_scroll(&scroll_geometry, &scroll_controller, event, window);
+        scroll_controller.cancel_viewport_transition(window, cx);
+        handle_scroll(&scroll_geometry, &scroll_controller, event, window, cx);
     });
 }
 
@@ -382,12 +411,12 @@ fn handle_down(
     window: &mut Window,
     cx: &mut App,
 ) {
+    controller.cancel_viewport_transition(window, cx);
     if event.button != MouseButton::Left {
         return;
     }
-    state.borrow_mut().dragging = true;
-    let world = geometry.mapping.pixel_to_world(event.position);
-    if let Some(id) = geometry.node_at(world) {
+    state.borrow_mut().pressed = Some(event.position);
+    if let Some(id) = geometry.node_at(event.position) {
         let event = if event.click_count >= 2 {
             GraphEvent::MiniMapNodeActivated(id)
         } else {
@@ -395,7 +424,6 @@ fn handle_down(
         };
         controller.emit(event, window, cx);
     }
-    controller.center_on(world, None, window);
 }
 
 fn handle_move(
@@ -409,7 +437,7 @@ fn handle_move(
 ) {
     let world = geometry.mapping.pixel_to_world(event.position);
     let hovered = if inside {
-        geometry.node_at(world)
+        geometry.node_at(event.position)
     } else {
         None
     };
@@ -417,8 +445,12 @@ fn handle_move(
         let mut state = state.borrow_mut();
         let changed = state.hovered != hovered;
         state.hovered = hovered.clone();
-        if event.pressed_button.is_none() {
+        if event.pressed_button != Some(MouseButton::Left) {
+            state.pressed = None;
             state.dragging = false;
+        } else if let Some(start) = state.pressed {
+            let delta = event.position - start;
+            state.dragging |= f32::from(delta.x).hypot(f32::from(delta.y)) >= DRAG_THRESHOLD_PX;
         }
         (changed, state.dragging)
     };
@@ -426,7 +458,10 @@ fn handle_move(
         controller.emit(GraphEvent::MiniMapNodeHovered(hovered), window, cx);
     }
     if dragging && event.pressed_button == Some(MouseButton::Left) {
-        controller.center_on(world, None, window);
+        controller.cancel_viewport_transition(window, cx);
+        if let Some(inputs) = controller.inputs() {
+            center_now(controller, &inputs, world, inputs.viewport.zoom, window, cx);
+        }
     }
 }
 
@@ -435,6 +470,7 @@ fn handle_scroll(
     controller: &GraphController,
     event: &ScrollEvent,
     window: &mut Window,
+    cx: &mut App,
 ) {
     let Some(inputs) = controller.inputs() else {
         return;
@@ -444,17 +480,22 @@ fn handle_scroll(
         ScrollDelta::Pixels(delta) => wheel_zoom_factor(Some(f32::from(delta.y)), None),
         ScrollDelta::Lines(delta) => wheel_zoom_factor(None, Some(delta.y)),
     };
-    let range = ZoomRange::from_config(&inputs.config);
-    let zoom = range.clamp(inputs.viewport.zoom * factor);
-    controller.center_on(world, Some(zoom), window);
+    let zoom = inputs.viewport.zoom * factor;
+    center_now(controller, &inputs, world, zoom, window, cx);
 }
 
-fn rect_contains_point(rect: Rect, point: Point) -> bool {
-    marquee_selects(
-        Rect::new(point, Size::default()),
-        rect,
-        MarqueeRule::Contain,
-    )
+fn center_now(
+    controller: &GraphController,
+    inputs: &FrameInputs,
+    world: Point,
+    zoom: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let size = inputs.bounds.size;
+    let view = Size::new(f32::from(size.width), f32::from(size.height));
+    let viewport = center_viewport(world, zoom, view, ZoomRange::from_config(&inputs.config));
+    controller.emit(GraphEvent::ViewportChanged(viewport), window, cx);
 }
 
 fn visible_world(inputs: &FrameInputs) -> Option<Rect> {

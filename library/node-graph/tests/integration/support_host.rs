@@ -115,7 +115,9 @@ impl Host {
                     edge.style = EdgeStyle::Bezier;
                     self.edges.push(edge);
                 }
-                GraphEvent::ViewportChanged(viewport) => self.viewport = viewport,
+                GraphEvent::ViewportPreview(viewport) | GraphEvent::ViewportChanged(viewport) => {
+                    self.viewport = viewport;
+                }
                 GraphEvent::SelectionChanged(selection) => self.selection = selection,
                 _ => return,
             }
